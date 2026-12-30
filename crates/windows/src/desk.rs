@@ -106,6 +106,28 @@ fn attach(app: &mut App, window: &Window) -> Result<(), String> {
     }
 }
 
+// Only the hosted debug window probe records these static checkpoints.
+// Do not log file names, documents, native input or user-visible messages.
+#[cfg(debug_assertions)]
+fn checkpoint(stage: &'static str) {
+    use std::io::Write;
+    if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+        || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+        || env::var("PREVIEW_BUILD").as_deref() != Ok("workspace")
+    {
+        return;
+    }
+    if let Some(root) = env::var_os("LOCALAPPDATA")
+        && let Ok(mut log) = fs::OpenOptions::new().create(true).append(true)
+            .open(PathBuf::from(root).join("shutdown.txt"))
+    {
+        let _ = writeln!(log, "{stage}");
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn checkpoint(_: &'static str) {}
+
 pub fn run() -> Result<(), String> {
     let event_loop = EventLoop::<WorkReady>::with_user_event()
         .build()
@@ -165,11 +187,13 @@ pub fn run() -> Result<(), String> {
         next_memory_check: Instant::now(),
         restore_attempts: 0,
     };
+    checkpoint("run");
     event_loop.run_app(&mut desk).map_err(|e| e.to_string())?;
-    match desk.error.take() {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+    checkpoint("loop-ended");
+    let result = desk.error.take().map_or(Ok(()), Err);
+    drop(desk);
+    checkpoint("desk-dropped");
+    result
 }
 
 struct Desk {
@@ -731,6 +755,7 @@ impl Desk {
                     continue;
                 }
                 Request::Exit => {
+                    checkpoint("exit");
                     event_loop.exit();
                     break;
                 }
@@ -782,7 +807,9 @@ impl Desk {
 
 impl Drop for Desk {
     fn drop(&mut self) {
+        checkpoint("drop");
         self.disconnect();
+        checkpoint("detached");
     }
 }
 
@@ -867,7 +894,11 @@ impl ApplicationHandler<WorkReady> for Desk {
         }
         self.drain(false);
         match event {
-            WindowEvent::CloseRequested => self.app.event(Event::Close),
+            WindowEvent::CloseRequested => {
+                checkpoint("close");
+                self.app.event(Event::Close);
+                checkpoint("close-handled");
+            }
             WindowEvent::Destroyed => {
                 self.disconnect();
                 event_loop.exit();
@@ -1023,6 +1054,8 @@ impl ApplicationHandler<WorkReady> for Desk {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        checkpoint("exiting");
         self.disconnect();
+        checkpoint("exiting-complete");
     }
 }

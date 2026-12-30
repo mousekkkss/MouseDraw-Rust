@@ -6,6 +6,11 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
 $inbox = Join-Path $env:RUNNER_TEMP 'preview'
 $root = Join-Path $env:RUNNER_TEMP ("drawing-" + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $root
+$program = Join-Path $root 'MouseDraw-Rust.exe'
+$trace = Join-Path $root 'shutdown.txt'
+if ($env:PREVIEW_BUILD -ceq 'workspace') {
+    Copy-Item -LiteralPath 'target/debug/MouseDraw-Rust.exe' -Destination $program
+} else {
 $packed = Join-Path $inbox 'MouseDraw-Rust-Windows-x64-portable.zip'
 $checks = Get-Content -LiteralPath (Join-Path $inbox 'Windows-SHA256SUMS.txt')
 function Assert-PreviewBytes([string]$Path) {
@@ -15,7 +20,6 @@ function Assert-PreviewBytes([string]$Path) {
 }
 Assert-PreviewBytes $packed
 $zip = [IO.Compression.ZipFile]::OpenRead($packed)
-$program = Join-Path $root 'MouseDraw-Rust.exe'
 try {
     if ($zip.Entries.Count -ne 1 -or $zip.Entries[0].FullName -cne 'MouseDraw-Rust.exe') {
         throw 'Expected one portable executable'
@@ -29,6 +33,7 @@ Assert-PreviewBytes $program
     $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary).ProductVersion
     Assert-MdWindowsPe -File $binary -Version $version -Preview
 } $program
+}
 
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
@@ -351,6 +356,8 @@ try {
         if (!$client.WaitForExit(20000)) {
             $client.Refresh()
             if (!$client.MainWindowHandle) { throw 'Window closed but process stalled during teardown' }
+            $type = [NativeCanvasProbe]::Describe($client.MainWindowHandle)
+            Write-Host "Window class $type. Threads $($client.Threads.Count). CPU $($client.TotalProcessorTime)."
             $probe = Read-SheetPixels $client.MainWindowHandle $false $false
             throw "Window stayed open after save. Responding=$($client.Responding) sheet=$($probe | ConvertTo-Json -Compress)"
         }
@@ -371,6 +378,9 @@ try {
     if (!$client.Responding) { throw 'Application stopped processing events' }
     'Portable preview passed isolated window, import, input and restore checks.'
 } finally {
+    if (Test-Path -LiteralPath $trace -PathType Leaf) {
+        Write-Host ('Shutdown checkpoints ' + ((Get-Content -LiteralPath $trace) -join ' '))
+    }
     # This process owns the synthetic sheet and is the only one this job started.
     if (!$client.HasExited) { $client.Kill(); $client.WaitForExit(5000) | Out-Null }
     $client.Dispose()

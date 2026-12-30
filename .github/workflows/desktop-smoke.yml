@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       build:
-        description: Successful native preview run on main
+        description: Successful preview run on main or workspace for debug-only lifecycle tracing
         type: string
         required: true
 permissions:
@@ -30,7 +30,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Check hosted inputs
+        run: python tools/public_tree.py
       - name: Require a completed build from the main branch of this repository
+        if: inputs.build != 'workspace'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -44,11 +47,25 @@ jobs:
               "$($job.repository.id)" -cne $env:GITHUB_REPOSITORY_ID) { throw 'Not a trusted preview build' }
           "Testing main revision $($job.head_sha)"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: inputs.build != 'workspace'
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.build }}
           name: Windows-x64
           path: ${{ runner.temp }}/preview
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: inputs.build == 'workspace'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/release
+            target/debug
+          key: win-x64-1.96-check-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: win-x64-1.96-check-
+      - name: Build the checked-out debug executable in isolation
+        if: inputs.build == 'workspace'
+        run: cargo build --locked -p mousedraw-windows
       - name: Open a synthetic sheet, draw and restore the native window
         shell: pwsh
         run: ./tools/test-preview-window.ps1
