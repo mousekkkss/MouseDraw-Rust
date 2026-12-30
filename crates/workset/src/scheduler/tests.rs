@@ -4,6 +4,47 @@ use std::sync::mpsc::channel;
 const LIMIT: Duration = Duration::from_secs(5);
 
 #[test]
+fn next_interaction_can_prepare_during_ui_cooldown_but_not_take_the_reserve() {
+    let pool = Scheduler::new(2, 2, 32).unwrap();
+    pool.set_drawing(true);
+    let idle = pool.submit(Priority::Idle, 1, |_| Ok(())).unwrap();
+    let (tx, ready) = channel();
+    let (release, gate) = channel();
+    let work = pool.prepare_if_spare(8, move |ctx| {
+        tx.send(ctx.priority).unwrap();
+        gate.recv_timeout(LIMIT).map_err(|_| "等待超时".into())
+    }).unwrap();
+    assert_eq!(ready.recv_timeout(LIMIT).unwrap(), Priority::Interactive);
+    let extra = pool.prepare_if_spare(1, |_| Ok(())).unwrap();
+    assert_eq!(pool.stats().queued_by_priority, [0, 0, 0, 2]);
+    assert!(pool.prepare_if_spare(1, |_| Ok(())).is_err());
+    let (signal, delivered) = channel();
+    let restore = pool.submit(Priority::Interactive, 24, move |_| {
+        signal.send(()).unwrap();
+        Ok(())
+    }).unwrap();
+    delivered.recv_timeout(LIMIT).unwrap();
+    restore.join().unwrap();
+    release.send(()).unwrap();
+    work.join().unwrap();
+    assert_eq!(pool.stats().queued_by_priority, [0, 0, 0, 2]);
+    drop((extra, idle));
+}
+
+#[test]
+fn preparation_stays_idle_under_pressure_or_with_one_worker() {
+    for (workers, thermal, bytes) in [(1, 0, 1), (3, 2, 1), (3, 0, 17)] {
+        let pool = Scheduler::new(workers, 2, 32).unwrap();
+        pool.set_drawing(true);
+        pool.adapt(Load { thermal, ..Default::default() });
+        let pending = pool.prepare_if_spare(bytes, |_| Ok(())).unwrap();
+        assert_eq!(pool.stats().queued_by_priority, [0, 0, 0, 1]);
+        drop(pending);
+        assert_eq!(pool.stats().queued, 0);
+    }
+}
+
+#[test]
 fn full_queue_still_accepts_interactive_and_orders_ready_work() {
     let pool = Scheduler::new(1, 3, 32).unwrap();
     let (entered, start) = channel();

@@ -731,6 +731,7 @@ impl Desk {
         self.start_canvas_stroke(p, pos, tool, received);
     }
     fn start_canvas_stroke(&mut self, p: Pointer, pos: Pos2, tool: Tool, received: std::time::Instant) {
+        self.stop_brush_preparation();
         let id = (p.source, p.id);
         self.seed = self.seed.wrapping_add(1);
         let mut brush = self.brushes[slot(tool)].clone();

@@ -1,9 +1,9 @@
-//! The selected brush can spend idle time preparing its first impression.
+//! The selected brush can use spare capacity before its first impression.
 //! This never feeds a rendering decision. Every cache hit still goes through
 //! the ink engine's full resource identity and curve checks.
 use super::{Brush, Depth, Desk, TipShape, Tool};
 use mousedraw_ink::PaperKind;
-use mousedraw_workset::{Priority, Ticket};
+use mousedraw_workset::Ticket;
 
 const LIMIT: usize = 6 * 1024 * 1024;
 
@@ -43,14 +43,22 @@ pub(super) struct Selection {
 }
 
 impl Desk {
+    pub(crate) fn stop_brush_preparation(&mut self) {
+        // A real contact owns the stroke now. Dropping a ticket removes an
+        // unstarted request or stops the next stage of a running one.
+        self.catalogue.preparation.task = None;
+    }
+
     pub(crate) fn prepare_selected_brush(&mut self) {
         if self.gallery.open || self.low_memory() || self.thermal.is_some_and(|v| v >= 2) {
             self.catalogue.preparation = Selection::default();
             return;
         }
-        if self.input.contact.is_some() || self.editor.drawing() || self.paint.busy()
-            || self.input.ui.is_some() || self.input.resize.is_some()
-        {
+        if self.input.contact.is_some() || self.editor.drawing() || self.paint.busy() {
+            self.stop_brush_preparation();
+            return;
+        }
+        if self.input.ui.is_some() || self.input.resize.is_some() {
             return;
         }
         let task = &mut self.catalogue.preparation.task;
@@ -67,7 +75,7 @@ impl Desk {
         if !(1..=LIMIT).contains(&work) { return; }
         let Ok(pool) = self.resources.queue() else { return; };
         let brush = self.brush().clone();
-        self.catalogue.preparation.task = pool.submit(Priority::Idle, work, move |ctx| {
+        self.catalogue.preparation.task = pool.prepare_if_spare(work, move |ctx| {
             let copy = brush.normalized().at_contact(tool, depth == Depth::Sixteen);
             copy.warm_materials(|| ctx.checkpoint().is_ok());
             Ok(())
@@ -114,6 +122,43 @@ mod tests {
         d.thermal = Some(2);
         d.prepare_selected_brush();
         assert!(d.catalogue.preparation.task.is_none());
+    }
+
+    #[test]
+    fn selection_frame_prepares_before_the_ui_throttle_is_released() {
+        use std::time::{Duration, Instant};
+        let mut d = select();
+        let pool = mousedraw_workset::Scheduler::new(3, 16, 256 << 20).unwrap();
+        d.resources.pool = Ok(pool.clone());
+        d.timing.control();
+        let _ = d.run(Duration::from_millis(16));
+        assert!(pool.stats().drawing);
+        let mut task = d.catalogue.preparation.task.take().unwrap();
+        let started = Instant::now();
+        loop {
+            if let Some(result) = task.try_take() {
+                result.unwrap();
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "UI throttle blocked the selected brush");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(pool.stats().drawing);
+        assert_eq!(d.paint.committed, 0);
+    }
+
+    #[test]
+    fn contact_releases_queued_preparation_without_waiting_for_cooldown() {
+        let mut d = select();
+        let pool = mousedraw_workset::Scheduler::new(1, 8, 32 << 20).unwrap();
+        pool.set_drawing(true);
+        d.resources.pool = Ok(pool.clone());
+        d.prepare_selected_brush();
+        assert_eq!(pool.stats().queued, 1);
+        d.input.contact = Some((Source::Pen, 41));
+        d.prepare_selected_brush();
+        assert_eq!(pool.stats().queued, 0);
+        assert_eq!(pool.stats().cancelled, 1);
     }
 
     #[test]

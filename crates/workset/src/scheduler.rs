@@ -659,6 +659,31 @@ impl Scheduler {
         T: Send + 'static,
         F: FnOnce(&Context) -> Result<T, String> + Send + 'static,
     {
+        self.enqueue(priority, bytes, false, task)
+    }
+
+    /// Speculative preparation of the next interaction. It may use a free
+    /// worker during UI cooldown only if one remains free for demanded work.
+    /// It never consumes a reserved queue slot or changes ordinary throttling.
+    pub fn prepare_if_spare<T, F>(&self, bytes: usize, task: F) -> Result<Ticket<T>, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Context) -> Result<T, String> + Send + 'static,
+    {
+        self.enqueue(Priority::Idle, bytes, true, task)
+    }
+
+    fn enqueue<T, F>(
+        &self,
+        priority: Priority,
+        bytes: usize,
+        speculative: bool,
+        task: F,
+    ) -> Result<Ticket<T>, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Context) -> Result<T, String> + Send + 'static,
+    {
         let shared = self.shared();
         let (sender, receiver) = mpsc::sync_channel(1);
         let callback = shared.completion.get().cloned();
@@ -668,7 +693,7 @@ impl Scheduler {
             flag: Arc::clone(&flag),
             shared: Arc::downgrade(shared),
         };
-        let job = Job {
+        let mut job = Job {
             flag,
             bytes,
             priority,
@@ -697,7 +722,19 @@ impl Scheduler {
                 state.rejected += 1;
                 return Err(FULL.into());
             }
-            state.jobs[priority as usize].push_back(job);
+            // Check admission as Idle first. Decide under the queue lock so
+            // two parallel requesters cannot both claim the same spare lane.
+            if speculative
+                && state.load.strain() == 0
+                && state.active.iter().sum::<usize>() + 1 < state.workers
+                && state.active[Priority::Interactive as usize] == 0
+                && state.jobs[Priority::Interactive as usize].is_empty()
+                && state.jobs[Priority::Save as usize].is_empty()
+                && bytes <= state.hard_limit.saturating_sub(state.running_bytes) / 2
+            {
+                job.priority = Priority::Interactive;
+            }
+            state.jobs[job.priority as usize].push_back(job);
         }
         shared.wake.notify_all();
         Ok(ticket)
