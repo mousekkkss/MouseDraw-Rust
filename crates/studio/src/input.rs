@@ -536,7 +536,7 @@ impl Desk {
                 }
                 #[cfg(feature="diagnostics")]
                 self.paint.observe_input(p,received,self.projects.current.key);
-                self.input.hover = Some(pos);
+                self.input.hover = (!release || p.source != Source::Finger).then_some(pos);
             }
             if release {
                 self.timing.up();
@@ -552,6 +552,14 @@ impl Desk {
         }
         if p.phase==Phase::Down && self.input.ui.is_none() && !self.geometry.active() && self.guides_pointer(p,pos){return;}
         if self.scale_pointer(p,pos){return;}
+        // All specialist captures, the current stroke and touch gestures
+        // have had their packets. Only a finger that started on a widget
+        // can move or release egui's pointer from here.
+        if p.source == Source::Finger && !down
+            && self.input.ui.is_none_or(|(source, n, _)| (source, n) != id)
+        {
+            return;
+        }
         if self.input.ui.is_some() || !self.in_canvas(pos) {
             self.input.hover = None;
             self.send_ui_pointer(p, pos);
@@ -666,6 +674,7 @@ impl Desk {
         self.message.clear();
         let tool = self.tool_for_pointer(p);
         if p.source == Source::Finger && self.begin_finger_hold(p, pos, tool, received) {
+            if self.input.contact.is_none() { self.input.hover = None; }
             return;
         }
         self.start_canvas_stroke(p, pos, tool, received);

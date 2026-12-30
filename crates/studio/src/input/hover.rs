@@ -19,6 +19,12 @@ impl Desk {
 
     pub(super) fn track_nib(&mut self, p: Pointer) {
         if self.input.contact.is_some_and(|owner| owner != (p.source, p.id)) { return; }
+        if p.source == Source::Finger {
+            // A delayed finger tail after a resize, cancellation or return
+            // to the foreground must not clear a newer stylus projection.
+            if p.phase != Phase::Down { return; }
+            self.input.hover = None;
+        }
         let pen = matches!(p.source, Source::Pen | Source::Eraser);
         self.input.hovering_pen = pen && p.phase == Phase::Hover;
         self.input.nib = if pen && !matches!(p.phase, Phase::Cancel | Phase::Leave) {

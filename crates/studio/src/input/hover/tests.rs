@@ -67,6 +67,72 @@ fn hover_reprojects_around_the_real_pen_without_pressure_or_history() {
 }
 
 #[test]
+fn a_late_finger_tail_does_not_replace_a_new_tip_or_feed_a_widget() {
+    let mut d = desk();
+    d.finger_paint = false;
+    packet(&mut d, Source::Finger, Phase::Down, 1, 10);
+    assert!(d.input.gesture.active());
+    d.event(Event::Interrupted);
+    assert!(!d.input.gesture.active());
+    packet(&mut d, Source::Pen, Phase::Hover, 0, 20);
+    let at = d.input.hover.unwrap();
+    let tip = d.screen_tip(at);
+    assert!(d.input.hovering_pen);
+    d.raw.events.clear();
+    for phase in [Phase::Move, Phase::Cancel, Phase::Up] {
+        d.event(Event::Pointer(Pointer {
+            id: 7, source: Source::Finger, phase, buttons: 0, time_us: 21,
+            x: 4., y: 7., pressure: 1., tilt_x: 0., tilt_y: 0., azimuth: 0.,
+        }));
+        assert!(d.input.hovering_pen && d.input.hover == Some(at));
+        assert_eq!(d.screen_tip(at), tip);
+    }
+    assert!(d.raw.events.is_empty() && d.input.ui.is_none());
+    assert!(!d.editor.can_undo());
+}
+
+#[test]
+fn dialog_release_and_cancel_keep_their_own_touch_and_button_pairs() {
+    let mut d = desk();
+    d.shell.settings = true;
+    for (phase, expected) in [(Phase::Up, egui::TouchPhase::End),
+                              (Phase::Cancel, egui::TouchPhase::Cancel)] {
+        d.raw.events.clear();
+        packet(&mut d, Source::Finger, Phase::Down, 1, 10);
+        packet(&mut d, Source::Finger, Phase::Move, 1, 20);
+        packet(&mut d, Source::Finger, phase, 0, 30);
+        assert!(d.input.ui.is_none());
+        let touch = d.raw.events.iter().filter_map(|e| match e {
+            egui::Event::Touch {phase, ..} => Some(*phase),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(touch, [egui::TouchPhase::Start, egui::TouchPhase::Move, expected]);
+        let buttons = d.raw.events.iter().filter_map(|e| match e {
+            egui::Event::PointerButton {pressed, ..} => Some(*pressed),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(buttons, [true, false]);
+        assert!(matches!(d.raw.events.last(), Some(egui::Event::PointerGone)));
+    }
+}
+
+#[test]
+fn a_finger_lift_leaves_ink_with_no_stale_outline() {
+    let mut d = desk();
+    d.finger_paint = true;
+    for profile in [crate::gesture::Profile::Auto, crate::gesture::Profile::Workbench,
+                    crate::gesture::Profile::Studio] {
+        d.controls.apply_profile(profile);
+        packet(&mut d, Source::Finger, Phase::Down, 1, 10);
+        packet(&mut d, Source::Finger, Phase::Up, 0, 20);
+        d.finish_ink();
+        assert!(d.input.hover.is_none() && d.input.nib.is_none());
+        assert!(d.editor.can_undo() && d.editor.doc().stored_tiles() > 0);
+        d.undo();
+    }
+}
+
+#[test]
 fn inverted_end_and_secondary_button_take_priority_over_the_primary_tool() {
     let mut d = desk();
     let center = d.view.rect.center();

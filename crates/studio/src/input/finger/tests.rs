@@ -205,12 +205,19 @@ fn a_second_finger_on_the_paper_joins_a_pan_started_in_the_margin() {
     for profile in [Profile::Auto, Profile::Workbench, Profile::Studio] {
         let mut d = desk(profile);
         d.view.fitted = false;
+        // The tablet fit reserves the top strip and offsets paper vertically.
+        // At 1% scale the whole paper is shorter than that offset. Establish
+        // a known manual pose before sending a horizontal pair of contacts.
+        d.view.pan = egui::Vec2::ZERO;
         d.view.zoom = 0.01;
         let center = d.view.rect.center();
+        assert!(d.view.hit(center));
         assert!(!d.view.hit(center - egui::vec2(130., 0.)));
         touch(&mut d, 1, Phase::Down, -130., 1);
         assert!(d.input.pan.is_some());
         touch(&mut d, 1, Phase::Move, -110., 2);
+        assert!((d.view.pan - egui::vec2(20., 0.)).length() < 0.001);
+        assert!(!d.view.hit(center - egui::vec2(110., 0.)));
         assert!(d.view.hit(center + egui::vec2(20., 0.)));
         let before = (d.view.zoom, d.view.pan);
         touch(&mut d, 9, Phase::Down, 20., 3);
