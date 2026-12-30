@@ -3,6 +3,8 @@
 //! input, mutating it or interpreting any embedded file name.
 use super::*;
 use std::{collections::BTreeSet,io};
+mod frames;
+pub(super) use frames::png as inspect_animation;
 #[cfg(test)]
 mod tests;
 
@@ -111,8 +113,8 @@ fn pages(
     Ok(out)
 }
 
-// Read just enough GIF block framing to distinguish a static GIF from
-// an animation. Compressed bytes may contain arbitrary separator bytes.
+// Walk the sub-block framing to the trailer. A second image descriptor
+// alone does not prove the rest of the animation is present.
 fn gif(input:&mut BufReader<impl Read+Seek>,len:u64,ctx:&Context)->Result<bool>{
     fn get<const N:usize>(r:&mut impl Read)->Result<[u8;N]>{
         let mut out=[0;N];
@@ -125,29 +127,33 @@ fn gif(input:&mut BufReader<impl Read+Seek>,len:u64,ctx:&Context)->Result<bool>{
     }
     let header=get::<13>(input)?;
     table(input,header[10])?;
-    let mut have=false;
+    let mut frames=0;
     let mut blocks=0usize;
     loop {
-        match get::<1>(input)?[0]{
-            0x3b if have=>return Ok(false),
+        let block=get::<1>(input)?[0];
+        match block{
+            0x3b if frames!=0=>return Ok(frames>1),
             0x21=>{get::<1>(input)?;}
             0x2c=>{
                 let frame=get::<9>(input)?;
-                if have{return Ok(true);}
-                have=true;
+                if frame[4..6]==[0,0]||frame[6..8]==[0,0]{return Err(BAD.into());}
+                frames+=1;
                 table(input,frame[8])?;
-                get::<1>(input)?;
+                if !(1..=8).contains(&get::<1>(input)?[0]){return Err(BAD.into());}
             }
             _=>return Err(BAD.into()),
         }
+        let mut bytes=false;
         loop{
             if blocks.is_multiple_of(1024){ctx.checkpoint()?;}
             blocks+=1;
             if blocks>1_048_576 || blocks as u64>len{return Err(LIMIT.into());}
             let count=get::<1>(input)?[0];
             if count==0{break;}
+            bytes=true;
             input.seek_relative(i64::from(count)).map_err(err)?;
         }
+        if block==0x2c&&!bytes{return Err(BAD.into());}
     }
 }
 
@@ -162,6 +168,9 @@ fn other(input:&mut BufReader<impl Read+Seek>,tag:[u8;8],len:u64,ctx:&Context)->
     if &h[8..]!=b"WEBP"||end>len||end<20{return Err(BAD.into());}
     let mut at=12;
     let mut animated=false;
+    let mut started=false;
+    let mut have_frame=false;
+    let mut canvas=[0u32;2];
     let mut count=0usize;
     while at<end {
         if count.is_multiple_of(64){ctx.checkpoint()?;}
@@ -170,20 +179,32 @@ fn other(input:&mut BufReader<impl Read+Seek>,tag:[u8;8],len:u64,ctx:&Context)->
         let mut chunk=[0;8];
         input.read_exact(&mut chunk).map_err(err)?;
         let n=u64::from(u32::from_le_bytes(chunk[4..].try_into().map_err(|_|BAD)?));
+        let begin=at+8;
         at+=8+n+(n&1);
         if at>end{return Err(BAD.into());}
         match &chunk[..4]{
             b"VP8X"=>{
-                if n!=10{return Err(BAD.into());}
-                let mut flags=[0;1];input.read_exact(&mut flags).map_err(err)?;
-                animated|=flags[0]&2!=0;
+                if n!=10||count!=1{return Err(BAD.into());}
+                let mut flags=[0;10];input.read_exact(&mut flags).map_err(err)?;
+                animated=flags[0]&2!=0;
+                canvas=[1+frames::small(&flags,4),1+frames::small(&flags,7)];
+                safe_size(canvas)?;
             }
-            b"ANMF"|b"ANIM"=>animated=true,
+            b"ANIM"=>{
+                if !animated||started||n!=6{return Err(BAD.into());}
+                started=true;
+            }
+            b"ANMF"=>{
+                if !started{return Err(BAD.into());}
+                frames::webp(input,begin,n,canvas,ctx)?;
+                have_frame=true;
+            }
             b"ICCP"=>page.skip_icc|=n>PROFILE as u64,
             _=>{}
         }
         input.seek(SeekFrom::Start(at)).map_err(err)?;
     }
+    if animated&&!have_frame{return Err(BAD.into());}
     Ok((page,animated))
 }
 

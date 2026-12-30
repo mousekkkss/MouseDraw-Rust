@@ -2,6 +2,7 @@
 //! Call on a bounded workset job. No path embedded in a file is ever followed.
 #![forbid(unsafe_code)]
 mod bitmap;
+pub mod clipboard;
 mod container;
 mod ora;
 mod svg;

@@ -147,6 +147,10 @@ pub(super) fn decode<R:BufRead+Seek>(
     let tag=signature(&mut input)?;
     if tag==*b"\x89PNG\r\n\x1a\n"{
         if let Some(stats)=png_rows(&mut input,l,at,canvas,free,ctx,&mut animated)?{return Ok(stats);}
+        if animated{
+            let length=input.seek(SeekFrom::End(0)).map_err(err)?;
+            container::inspect_animation(&mut input,length,ctx)?;
+        }
     }
     let dpi=density(&mut input,tag);
     input.rewind().map_err(err)?;

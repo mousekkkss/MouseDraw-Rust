@@ -181,3 +181,40 @@ fn inactive_or_oversized_colour_profiles_never_become_rgb_working_spaces(){
     assert!(held.is_none()&&note.is_some());
     assert_eq!(low,working.len());
 }
+
+#[test]
+fn valid_poster_does_not_hide_broken_later_frame_directories(){
+    let ctx=Context::standalone();
+    let mut gif=gif_data(2);
+    gif.truncate(gif.len()-2);
+    assert!(from_bytes(&gif,CAP,&ctx).is_err());
+    let mut png=apng();
+    let offset=png.windows(4).rposition(|b|b==b"fdAT").unwrap()+4;
+    png[offset..offset+4].copy_from_slice(&0u32.to_be_bytes());
+    assert!(frames::png(&mut Cursor::new(&png),png.len() as u64,&ctx).is_err());
+    assert!(from_bytes(&png,CAP,&ctx).is_err());
+    let mut webp=webp();
+    let frame=webp.windows(4).rposition(|b|b==b"ANMF").unwrap();
+    // The second frame is outside the canvas even though the first is fine.
+    webp[frame+8]=1;
+    assert!(from_bytes(&webp,CAP,&ctx).is_err());
+    webp[frame+8]=0;
+    let nested_length=frame+8+16+4;
+    webp[nested_length..nested_length+4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(from_bytes(&webp,CAP,&ctx).is_err());
+}
+
+#[test]
+fn missing_raw_source_budget_never_silently_reports_successful_archiving(){
+    let ctx=Context::standalone();
+    let mut doc=Document::new(7,5,Depth::Eight).unwrap();
+    let mut warnings=vec![];
+    let mut dummy=Cursor::new([1u8,2,3]);
+    preserve(&mut dummy,3,5,&mut doc,&mut warnings,&ctx).unwrap();
+    assert_eq!(dummy.position(),0);
+    assert!(warnings.iter().any(|s|s.contains("请另行保留源文件")));
+    assert!(doc.assets.is_empty());
+    assert!(doc.layers.iter().all(|l|!l.metadata.contains_key("interchange.source")));
+    preserve(&mut dummy,3,6,&mut doc,&mut warnings,&ctx).unwrap();
+    assert_eq!(doc.assets[ORIGINAL_KEY].as_ref(),&[1u8,2,3]);
+}
