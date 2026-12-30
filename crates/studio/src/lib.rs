@@ -222,9 +222,11 @@ impl App {
     }
     pub fn event(&mut self, event: Event) {
         #[cfg(feature = "device-trial")]
-        if matches!(event, Event::Pointer(Pointer {phase:Phase::Down,..}) | Event::Back
-            | Event::Scroll{..} | Event::Close | Event::Pause | Event::MemoryPressure
-            | Event::MemoryBudget {low:true,..}) {
+        if matches!(event, Event::MemoryPressure | Event::MemoryBudget {low:true,..}) {
+            self.stop_trial("memory");
+        } else if matches!(event, Event::Pointer(Pointer {phase:Phase::Down,..}) | Event::Scroll{..}) {
+            self.stop_trial("input");
+        } else if matches!(event, Event::Back | Event::Close | Event::Pause) {
             self.stop_trial("interrupted");
         } else if matches!(event, Event::Focus(false) | Event::Interrupted)
             && self.trial.as_ref().is_some_and(trial::Trial::started)

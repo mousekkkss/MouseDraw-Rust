@@ -283,7 +283,7 @@ def main() -> None:
         run("ADB server", sdk / "platform-tools/adb", "start-server")
         args = [
             sdk / "emulator/emulator", "-avd", AVD, "-port", PORT, "-accel", "on",
-            "-cores", "2", "-memory", "3072", "-gpu", "swiftshader", "-no-window",
+            "-cores", "2", "-memory", "4096" if trial else "3072", "-gpu", "swiftshader", "-no-window",
             "-no-audio", "-no-boot-anim", "-no-snapshot", "-wipe-data", "-no-metrics",
             "-camera-back", "none", "-camera-front", "none",
         ]

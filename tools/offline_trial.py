@@ -104,6 +104,23 @@ def exercise(emulator, apk, report, failed):
         raise failed("The synthetic trial requires the disposable x86_64 emulator")
     if "Success" not in command("install", "-t", "--no-streaming", apk, timeout=70):
         raise failed("Trial installation failed")
+    # QEMU reports boot completion before rotation, launcher and early
+    # memory reclaim have settled. Do not arm a one-shot run during setup.
+    deadline = time.monotonic() + 75
+    consecutive = 0
+    while time.monotonic() < deadline:
+        memory = command("shell", "cat", "/proc/meminfo")
+        available = re.search(r"(?m)^MemAvailable:\s+(\d+)", memory)
+        state = command("shell", "dumpsys", "power")
+        focus = command("shell", "dumpsys window | grep mCurrentFocus", required=False)
+        stable = (available and int(available[1]) >= 786432 and "mWakefulness=Awake" in state
+                  and re.search(r"mCurrentFocus=.*(?:[Ll]auncher|[Hh]ome)", focus))
+        consecutive = consecutive + 1 if stable else 0
+        if consecutive >= 3:
+            break
+        time.sleep(1)
+    else:
+        raise failed("Emulator did not reach a stable launcher")
     private = f"run-as {PACKAGE} "
     command("shell", private + "mkdir -p files/bench")
     count = 64 if os.environ.get("MOUSEDRAW_ALL_PRESETS") == "1" else 2
