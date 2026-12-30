@@ -325,16 +325,43 @@ fn unpack(dir: &Path, name: &str, bytes: &[u8], copy: bool) -> Result<Vec<Item>>
         })
         .collect())
 }
-fn encode(preset: Preset) -> Result<Vec<u8>> {
-    let bytes = serde_json::to_vec(&LocalBrush {
-        format: CUSTOM.into(),
-        preset,
-    })
-    .map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err("笔刷纹理数据过大，请缩小后再保存".into());
+struct BoundedBrush {
+    data: Vec<u8>,
+    limit: usize,
+    full: bool,
+}
+
+impl std::io::Write for BoundedBrush {
+    fn write(&mut self, block: &[u8]) -> std::io::Result<usize> {
+        let room = self.limit - self.data.len();
+        if block.len() > room {
+            self.full = true;
+            return Err(std::io::Error::other("brush limit"));
+        }
+        if self.data.capacity() - self.data.len() < block.len() {
+            let more = self.data.len().max(16 * 1024).max(block.len()).min(room);
+            self.data.try_reserve_exact(more).map_err(|_| std::io::Error::other("笔刷保存内存不足"))?;
+        }
+        self.data.extend_from_slice(block);
+        Ok(block.len())
     }
-    Ok(bytes)
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+fn encode(preset: Preset) -> Result<Vec<u8>> {
+    encode_with_limit(preset,MAX_FILE_BYTES)
+}
+
+fn encode_with_limit(preset: Preset, limit: usize) -> Result<Vec<u8>> {
+    let mut out = BoundedBrush { data: Vec::new(), limit, full: false };
+    let model = LocalBrush { format: CUSTOM.into(), preset };
+    // Shared frames expand independently in JSON. Stop the serializer as
+    // soon as the next token cannot fit, before creating the output file.
+    if let Err(error) = serde_json::to_writer(&mut out,&model) {
+        if out.full { return Err("笔刷纹理数据过大，请缩小后再保存".into()); }
+        return Err(error.to_string());
+    }
+    Ok(out.data)
 }
 fn worker(data: PathBuf, job: Receiver<Job>, reply: SyncSender<Reply>) {
     let dir = data.join("brushes");

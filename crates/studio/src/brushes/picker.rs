@@ -513,6 +513,22 @@ mod tests {
         assert_eq!((p.brush.drag,p.smudge_drag),(0.15,Some(0.83)));
     }
     #[test]
+    fn serializing_shared_frames_stops_on_the_first_byte_over_the_limit() {
+        use mousedraw_ink::{Texture,TipSequence};
+        let tip = Texture::colored(24,11,vec![[12345,23546,60131,63819];24*11]).unwrap();
+        let brush = Brush {
+            sequence: Some(TipSequence { tips: vec![tip.clone();24], ..Default::default() }),
+            tip: Some(tip),
+            ..Brush::default()
+        };
+        let preset = raw_preset("测试",brush);
+        let expected = serde_json::to_vec(&LocalBrush {format:CUSTOM.into(),preset:preset.clone()}).unwrap();
+        for limit in [0,1,16384,expected.len()-1] {
+            assert!(encode_with_limit(preset.clone(),limit).unwrap_err().contains("过大"));
+        }
+        assert_eq!(encode_with_limit(preset,expected.len()).unwrap(),expected);
+    }
+    #[test]
     fn cached_original_is_verified_before_reuse_load_and_raw_export() {
         let dir = tempfile::tempdir().unwrap();
         let bytes = encode(raw_preset("A",Brush::default())).unwrap();
