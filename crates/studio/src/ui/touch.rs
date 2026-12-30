@@ -384,10 +384,15 @@ impl Desk {
                 island(ui, cell(r.left(), y, r.width(), track), 12.);
                 let cap = (track * 0.09).clamp(24., 36.);
                 let centre = (track * 0.107).clamp(25., 44.);
-                let length = (track - centre - 2. * cap) / 2.;
-                self.slider_value(ui, cell(x, y, w, cap), Size);
-                self.slider_touch(ui, cell(x, y + cap, w, length), Size, true);
-                let pipette = cell(x, y + cap + length, w, centre);
+                let size = self.adjust_enabled(Size);
+                let power = self.adjust_enabled(Power);
+                let slots = if size && power { 2. } else { 1. };
+                let length = (track - centre) / slots - cap;
+                if size {
+                    self.slider_value(ui, cell(x, y, w, cap), Size);
+                    self.slider_touch(ui, cell(x, y + cap, w, length), Size, true);
+                }
+                let pipette = cell(x, if size { y + cap + length } else { y }, w, centre);
                 if touch_button(ui, pipette, "吸管", Icon::Pipette, self.input.picker, 17.)
                     .clicked()
                 {
@@ -397,8 +402,10 @@ impl Desk {
                         self.run_command(261);
                     }
                 }
-                self.slider_touch(ui, cell(x, pipette.bottom(), w, length), Power, true);
-                self.slider_value(ui, cell(x, y + track - cap, w, cap), Power);
+                if power {
+                    self.slider_touch(ui, cell(x, pipette.bottom(), w, length), Power, true);
+                    self.slider_value(ui, cell(x, y + track - cap, w, cap), Power);
+                }
                 if part > 0. {
                     island(ui, cell(r.left(), r.bottom() - 88., r.width(), 88.), 12.);
                     self.undo_icon(ui, cell(x, r.bottom() - 84., w, 40.), false, 18.);

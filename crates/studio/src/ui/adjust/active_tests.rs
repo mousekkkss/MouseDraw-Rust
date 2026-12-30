@@ -32,10 +32,12 @@ fn patch_rail_and_numbers_change_only_the_patch_opacity() {
     let brushes = d.brushes.clone();
     let revision = d.editor.revision();
     let before = d.editor.doc().active_layer().opacity;
+    let paired_height = d.shell.adjust.hits[1].unwrap().area.height();
     assert!(d.run_command(281));
     settle(&mut d);
     assert!(d.shell.adjust.hits[0].is_none());
     let r = d.shell.adjust.hits[1].unwrap().area;
+    assert!(r.height() >= paired_height * 2.);
     let p = egui::pos2(r.center().x, r.bottom() - 13. - (r.height() - 26.) * 0.38);
     send(&mut d, p, Phase::Down);
     assert!(d.shell.adjust.dragging());
@@ -45,6 +47,8 @@ fn patch_rail_and_numbers_change_only_the_patch_opacity() {
     assert_eq!(power(&d), 60.);
     assert!(d.shortcut_key("Digit2", true, false, egui::Modifiers::default()));
     assert_eq!(power(&d), 62.);
+    assert!(d.adjust_special_amount(0, false));
+    assert_eq!(power(&d), 0.);
     for id in 306..=309 { assert!(d.run_command(id)); }
     assert!(d.adjust_special_wheel(-48.));
     assert_eq!(d.brushes, brushes);
@@ -101,6 +105,24 @@ fn stale_dials_and_number_pads_cannot_edit_the_next_tool() {
     d.select_tool(Tool::Brush);
     send(&mut d, p - vec2(90., 0.), Phase::Up);
     assert!(!d.shell.adjust.dragging());
+    assert_eq!(d.brush(), &b);
+
+    // A layout change and a return to the old tool cannot resurrect a
+    // gesture after a move from the old contact was already rejected.
+    assert!(d.run_command(279));
+    settle(&mut d);
+    let initial = power(&d);
+    let p = d.shell.adjust.hits[1].unwrap().area.center();
+    send(&mut d, p, Phase::Down);
+    send(&mut d, p - vec2(35., 0.), Phase::Move);
+    assert!(power(&d) < initial);
+    d.choose_layout(Mode::Tablet);
+    send(&mut d, p - vec2(45., 0.), Phase::Move);
+    assert!(d.shell.adjust.dragging());
+    d.choose_layout(Mode::Float);
+    send(&mut d, p - vec2(95., 0.), Phase::Up);
+    assert!(!d.shell.adjust.dragging());
+    assert_eq!(power(&d), initial);
     assert_eq!(d.brush(), &b);
 }
 

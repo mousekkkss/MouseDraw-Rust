@@ -2,6 +2,7 @@
 //! Bind to the document and tool on press. Never redirect an old release to
 //! the next tool or to the ink brush that remains selected in the background.
 use super::{Desk, Param, Param::*, Tool, to_word};
+use crate::shell::Mode;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Binding {
@@ -9,6 +10,7 @@ pub(super) struct Binding {
     pub(super) code: u16,
     project: u64,
     brush: Tool,
+    layout: Mode,
     shape: bool,
     pub(super) gradient_layer: Option<(u64, u64)>,
 }
@@ -16,11 +18,13 @@ pub(super) struct Binding {
 impl Binding {
     #[cfg(test)]
     pub(super) fn ordinary(kind: Param) -> Self {
-        Self { kind, code: 259, project: 0, brush: Tool::Brush, shape: false, gradient_layer: None }
+        Self { kind, code: 259, project: 0, brush: Tool::Brush, layout: Mode::Tablet,
+               shape: false, gradient_layer: None }
     }
 
     pub(super) fn current(self, d: &Desk) -> bool {
         self.project == d.projects.current.key && self.code == d.tool_id() && self.brush == d.tool
+            && self.layout == d.shell.options.layout
             && (self.code != 270 || self.gradient_layer == d.gradient_rail_target())
             && (self.code != 288 || self.shape == d.paths.shape_parameters(self.code))
     }
@@ -33,6 +37,9 @@ impl Binding {
     pub(super) fn special(self) -> bool {
         Desk::retouch_tool(self.code) || matches!(self.code, 269 | 270 | 333 | 335 | 336) || self.shape
     }
+
+    pub(super) fn numeric(self) -> bool { self.kind == Smooth || self.special() }
+    pub(super) fn is_size(self) -> bool { self.kind == Size }
 
     pub(super) fn quantize(self, value: f32) -> f32 {
         let (min, max) = self.bounds();
@@ -54,7 +61,7 @@ impl Binding {
         };
         let gradient_layer = if code == 270 { d.gradient_rail_target() } else { None };
         enabled.then_some(Self { kind, code, project: d.projects.current.key, brush: d.tool,
-                                 shape, gradient_layer })
+                                 layout: d.shell.options.layout, shape, gradient_layer })
     }
 
     pub(super) fn bounds(self) -> (f32, f32) {
@@ -123,7 +130,7 @@ impl Binding {
 
     pub(super) fn get(self, d: &Desk) -> f32 {
         if let Some(drag) = d.shell.adjust.active
-            && drag.target.kind == self && let Some(value) = drag.preview
+            && !drag.retired && drag.target.kind == self && let Some(value) = drag.preview
         {
             return value;
         }

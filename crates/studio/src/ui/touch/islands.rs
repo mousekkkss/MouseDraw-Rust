@@ -232,8 +232,18 @@ impl Desk {
                 row(4.).top() - 3.,
                 Stroke::new(1., c.edge),
             );
-            self.slider_touch(ui, row(4.), Size, false);
-            self.slider_touch(ui, row(5.), Power, false);
+            // Use a full-height dial for tools with one control. The
+            // colour, pen and eyedropper slots stay at their old positions.
+            let both = row(4.).union(row(5.));
+            match (self.adjust_enabled(Size), self.adjust_enabled(Power)) {
+                (true, true) => {
+                    self.slider_touch(ui, row(4.), Size, false);
+                    self.slider_touch(ui, row(5.), Power, false);
+                }
+                (true, false) => self.slider_touch(ui, both, Size, false),
+                (false, true) => self.slider_touch(ui, both, Power, false),
+                (false, false) => {}
+            }
             if touch_button(ui, row(6.), "吸管", Icon::Pipette, self.input.picker, 19.).clicked()
             {
                 if self.input.picker {

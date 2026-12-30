@@ -42,6 +42,7 @@ struct Drag {
     // Keep a tool adjustment provisional until release. Some setters
     // enable an outline or edit a live layer in a single undo step.
     preview: Option<f32>,
+    retired: bool,
 }
 impl Drag {
     fn update(&mut self, pt: Pos2, shift: bool) -> Option<f32> {
@@ -98,7 +99,7 @@ impl Adjust {
     pub(crate) fn gradient_preview(&self, desk: &Desk) -> Option<u16> {
         let drag = self.active?;
         let binding = drag.target.kind;
-        if binding.gradient_layer.is_none() || !binding.current(desk) { return None; }
+        if drag.retired || binding.gradient_layer.is_none() || !binding.current(desk) { return None; }
         Some(to_word(drag.preview?))
     }
     #[cfg(test)]
@@ -112,7 +113,7 @@ impl Adjust {
         self.active.is_some()
     }
     pub(crate) fn numeric_readout(&self) -> bool {
-        self.active.is_some_and(|drag| drag.fine || drag.target.kind.kind == Smooth || drag.target.kind.special())
+        self.active.is_some_and(|drag| !drag.retired && (drag.fine || drag.target.kind.numeric()))
     }
     pub fn modal(&self) -> bool {
         self.edit.is_some()
@@ -124,11 +125,15 @@ impl Adjust {
 }
 
 impl Desk {
+    pub(super) fn adjust_enabled(&self, param: Param) -> bool {
+        Binding::for_desk(self, param).is_some()
+    }
+
     pub fn cancel_adjust(&mut self) -> bool {
         let Some(d) = self.shell.adjust.active.take() else {
             return false;
         };
-        if !d.target.kind.special() { d.target.kind.set(self, d.origin); }
+        if !d.retired && !d.target.kind.special() { d.target.kind.set(self, d.origin); }
         self.context.request_repaint();
         true
     }
@@ -167,7 +172,7 @@ impl Desk {
             else {
                 return false;
             };
-            if !t.kind.current(self) { return false; }
+            if !t.kind.current(self) || !self.workbench_available(pt) { return false; }
             if self
                 .context
                 .layer_id_at(pt)
@@ -186,6 +191,7 @@ impl Desk {
                 horizontal: None,
                 fine: false,
                 preview: None,
+                retired: false,
             });
             self.input.hover = None;
             self.raw.events.push(egui::Event::PointerGone);
@@ -196,8 +202,12 @@ impl Desk {
         if drag.owner != owner {
             return true;
         }
-        if !drag.target.kind.current(self) {
-            self.shell.adjust.active = None;
+        if drag.retired || !drag.target.kind.current(self) {
+            // Keep ownership until lift even if the user switches back to
+            // the old tool. No moved or released sample may enter its UI.
+            drag.retired = true;
+            self.shell.adjust.active =
+                (!matches!(p.phase, Phase::Up | Phase::Cancel | Phase::Leave)).then_some(drag);
             return true;
         }
         if matches!(p.phase, Phase::Cancel | Phase::Leave) {
@@ -229,8 +239,8 @@ impl Desk {
     pub(super) fn slider_touch(&mut self, ui: &Ui, r: Rect, kind: Param, rail: bool) {
         let Some(kind) = Binding::for_desk(self, kind) else { return; };
         let c = color(ui);
-        let whole = kind.kind == Size && self.shell.active_layout == Mode::Sketch;
-        self.shell.adjust.hits[usize::from(kind.kind != Size)] = Some(Target {
+        let whole = kind.is_size() && self.shell.active_layout == Mode::Sketch;
+        self.shell.adjust.hits[usize::from(!kind.is_size())] = Some(Target {
             kind,
             area: r,
             rail,
@@ -243,8 +253,8 @@ impl Desk {
             .shell
             .adjust
             .active
-            .is_some_and(|a| a.target.kind == kind);
-        let h = ui.interact(r, ui.id().with(("instrument", kind.kind as u8, kind.code)), Sense::hover());
+            .is_some_and(|a| !a.retired && a.target.kind == kind);
+        let h = ui.interact(r, ui.id().with(("instrument", kind.is_size(), kind.code)), Sense::hover());
         let text = kind.label();
         if rail {
             let x = r.center().x;
@@ -311,7 +321,7 @@ impl Desk {
             } else {
                 format!("{value:.0}")
             };
-            let suffix = if kind.kind == Size { "" } else { "%" };
+            let suffix = if kind.is_size() { "" } else { "%" };
             center(
                 ui,
                 r,
@@ -340,11 +350,11 @@ impl Desk {
     pub(super) fn slider_value(&mut self, ui: &Ui, r: Rect, kind: Param) {
         let Some(kind) = Binding::for_desk(self, kind) else { return; };
         let c = color(ui);
-        let hit = ui.interact(r, ui.id().with(("count", kind.kind as u8, kind.code)), Sense::click());
+        let hit = ui.interact(r, ui.id().with(("count", kind.is_size(), kind.code)), Sense::click());
         if hit.hovered() {
             ui.painter().rect_filled(r, 4., c.hover);
         }
-        let units = if kind.kind == Size { "" } else { "%" };
+        let units = if kind.is_size() { "" } else { "%" };
         center(
             ui,
             r,
@@ -360,7 +370,7 @@ impl Desk {
     }
     pub fn adjust_panel(&mut self, ctx: &Context) {
         if let Some(drag) = self.shell.adjust.active
-            && drag.target.kind.current(self)
+            && !drag.retired && drag.target.kind.current(self)
             && (drag.target.rail || drag.horizontal.is_some())
             && !self.projection.shows_brush_trial(self.frame_count)
         {
@@ -624,6 +634,7 @@ mod tests {
             horizontal: None,
             fine: false,
             preview: None,
+            retired: false,
         };
         assert_eq!(d.update(pos2(5., 4.), false), None);
         assert_eq!(d.update(pos2(0., -270.), false), Some(100.));
