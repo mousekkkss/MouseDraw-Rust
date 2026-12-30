@@ -9,7 +9,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, jump, backdrop, hatch, quantize, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, ora, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
+        options: [ink, preparation, jump, backdrop, hatch, quantize, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, ora, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -454,3 +454,37 @@ jobs:
             ora-report.json
           if-no-files-found: error
           retention-days: 1
+  preparation:
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite == 'preparation'
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check each first impression and final surface on a native runner
+        shell: python
+        run: |
+          import os, subprocess, re
+          subprocess.run(["python", "tools/public_tree.py"], check=True)
+          subprocess.run(["rustc", "-vV"], check=True)
+          p = subprocess.run(["cargo", "test", "--locked", "--release", "-p", "mousedraw-ink",
+                              "--lib", "tests::recipes::paired_first_contact_materials", "--",
+                              "--ignored", "--exact", "--test-threads=1", "--nocapture"],
+                             stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+          print(p.stdout.encode("ascii", "replace").decode("ascii"))
+          p.check_returncode()
+          rows = re.findall(r"material name=[a-z]+ high=(?:true|false) setup_ns=\d+ cold_ns=\d+ ready_ns=\d+ pairs=11", p.stdout)
+          if len(rows) != 8 or "test result: ok. 1 passed" not in p.stdout:
+              raise SystemExit("Incomplete first-contact comparison")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print("CPU first impression only. Medians in nanoseconds. Setup runs on a separate worker.", file=summary)
+              for row in rows:
+                  print("- " + row, file=summary)

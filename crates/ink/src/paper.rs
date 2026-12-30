@@ -15,6 +15,8 @@ use std::{
 #[path = "tests/sheets.rs"]
 mod tests;
 mod recipe;
+#[cfg(test)]
+pub(crate) use recipe::clear_measurement_recipes;
 pub use recipe::{PaperBlend, PaperKind, PaperRecipe};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

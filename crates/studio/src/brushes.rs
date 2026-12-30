@@ -16,6 +16,7 @@ mod editor;
 mod feel;
 mod migration;
 mod picker;
+mod preparation;
 mod scratch;
 pub(crate) use scratch::{FLASH_MEMORY, flash_sample};
 use egui::{Color32, RichText, Sense, TextureHandle, Ui, pos2, vec2};
@@ -81,6 +82,7 @@ pub struct Catalogue {
     pub name: String,
     tab: usize,
     preview: scratch::Preview,
+    preparation: preparation::Selection,
     draft: Option<feel::Draft>,
     temporary: [Option<String>; 3],
     temporary_settings: [Option<Box<feel::Suspended>>; 3],
@@ -474,6 +476,7 @@ impl Catalogue {
             tx,
             rx,
             pending: load as usize,
+            preparation: Default::default(),
             import_next: false,
             save_next: None,
             migration_next: false,
@@ -572,6 +575,7 @@ impl Catalogue {
     fn choose(&mut self, id: &str, tool: Tool) -> Option<Brush> {
         let p = self.items.iter().find(|v| v.key == id)?;
         let index = slot(tool);
+        self.preparation = Default::default();
         self.status = p.preset.warnings.join(" · ");
         let old = std::mem::replace(&mut self.choices.active[index], id.into());
         let recent = &mut self.choices.recent[index];

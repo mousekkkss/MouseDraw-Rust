@@ -285,3 +285,8 @@ impl Brush {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) fn clear_measurement_recipes() {
+    CACHE.0.lock().unwrap().clear();
+}

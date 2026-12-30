@@ -338,6 +338,22 @@ impl Brush {
         let _ = self.programs(false);
     }
 
+    /// Populate the same bounded caches used on first contact. Consume a
+    /// disposable copy so preparing the selected brush can never replace an
+    /// editable image, record an impression, or advance a stroke's RNG.
+    pub fn warm_materials(mut self, proceed: impl Fn() -> bool) {
+        if self.has_ribbon() || self.controls.closed_fill { return; }
+        if self.controls.paper_recipe.is_some() && proceed() {
+            self.prepare_recipe();
+        }
+        if (self.has_procedural() || self.has_head_profile()) && proceed() {
+            self.prepare_procedural();
+        }
+        if self.controls.paper_surface.is_some() && proceed() {
+            self.prepare_surface();
+        }
+    }
+
     /// All-or-nothing, nonblocking preview lookup. A cache miss, including
     /// a contended lock, means the caller should use authoritative pixels.
     pub fn attach_prepared(&mut self) -> bool {
@@ -388,4 +404,11 @@ fn bounded_cache_retains_recent_immutable_masks_without_pinning_evicted_entries(
     }
     assert!(cache.get(key(33)).is_none());
     assert_eq!(first.coverage(), &[2073]);
+}
+
+#[cfg(test)]
+pub(crate) fn clear_measurement_heads() {
+    let mut cache = CACHE.lock().unwrap();
+    cache.heads.clear();
+    cache.pixels = 0;
 }

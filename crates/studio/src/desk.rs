@@ -605,6 +605,7 @@ impl Desk {
             }
             self.save_preferences(false);
         });
+        self.prepare_selected_brush();
         self.input.palette_packets.clear();
         let profile = self.controls.profile.platform_code();
         let palm = self.controls.palm_guard;

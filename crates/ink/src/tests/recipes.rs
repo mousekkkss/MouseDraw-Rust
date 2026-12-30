@@ -283,3 +283,95 @@ fn painter_materials_keep_lifted_charcoal_voids_marker_streaks_and_a_dilute_wash
     }}
     assert!(lower>1400);
 }
+
+
+fn selected_material(kind: Program, size: f32, sheet: Option<PaperKind>, high: bool) -> Brush {
+    let mut b = pen(kind, size);
+    b.opacity = 0.79;
+    b.flow = 0.68;
+    b.spacing = 0.09;
+    if let Some(source) = sheet {
+        b.texture_strength = 0.73;
+        b.paper = Some(Paper::default());
+        b.controls.paper_recipe = Some(PaperRecipe {
+            source: Some(source), noise: 0.13, ..Default::default()
+        });
+    }
+    b.normalized().for_precision(high)
+}
+
+fn first_and_last(b: Brush) -> (u128, Vec<Color>, Vec<Color>) {
+    let mut grid = Grid::blank(21);
+    let start = std::time::Instant::now();
+    let mut pen = Stroke::new(b, Tool::Brush, INK, 17);
+    pen.push(InkPoint::new(21.25, 17.5, 0.75, 1000), &mut grid);
+    let elapsed = start.elapsed().as_nanos();
+    let first = grid.pixels.clone();
+    for i in 1..7 {
+        pen.push(InkPoint::new(21.25 + i as f32 * 7., 17.5 + i as f32, 0.75, 1000 + 4167*i), &mut grid);
+    }
+    pen.finish_at(InkPoint::new(71.5, 24., 0., 30169), &mut grid);
+    assert!(grid.pixels.iter().any(|c| c[3] > 0));
+    (elapsed, first, grid.pixels)
+}
+
+#[test]
+fn preparing_an_immutable_copy_preserves_first_and_final_words_even_if_cancelled() {
+    for high in [false, true] {
+        let input = selected_material(Program::Pencil, 32., Some(PaperKind::Fibre), high);
+        let encoded = serde_json::to_vec(&input).unwrap();
+        let (_, first, last) = first_and_last(input.clone());
+        for active in [false, true] {
+            input.clone().warm_materials(|| active);
+            let (_, a, b) = first_and_last(input.clone());
+            assert_eq!(a, first);
+            assert_eq!(b, last);
+            assert_eq!(serde_json::to_vec(&input).unwrap(), encoded);
+        }
+    }
+}
+
+#[test]
+#[ignore = "isolated release process resets the two bounded preparation caches"]
+fn paired_first_contact_materials() {
+    fn median(mut values: [u128; 11]) -> u128 {
+        values.sort_unstable();
+        values[5]
+    }
+    for high in [false, true] {
+        for (name, kind, diameter, paper) in [
+            ("pencil", Program::Pencil, 58., Some(PaperKind::Graphite)),
+            ("marker", Program::StreakMarker, 126., Some(PaperKind::Fibre)),
+            ("charcoal", Program::CloudCharcoal, 256., None),
+            ("wash", Program::InkWash, 512., Some(PaperKind::Paper)),
+        ] {
+            let input = selected_material(kind, diameter, paper, high);
+            let mut prep = [0; 11];
+            let mut down = [[0; 11]; 2];
+            for i in 0..11 {
+                let mut prior = None;
+                for which in [i % 2, 1 - i % 2] {
+                    crate::program::clear_measurement_heads();
+                    crate::paper::clear_measurement_recipes();
+                    if which == 1 {
+                        let on_worker = input.clone();
+                        prep[i] = std::thread::spawn(move || {
+                            let start = std::time::Instant::now();
+                            on_worker.warm_materials(|| true);
+                            start.elapsed().as_nanos()
+                        }).join().unwrap();
+                    }
+                    let (ns, a, b) = first_and_last(input.clone());
+                    down[which][i] = ns;
+                    if let Some((before, after)) = &prior {
+                        assert_eq!(&a, before);
+                        assert_eq!(&b, after);
+                    }
+                    prior = Some((a, b));
+                }
+            }
+            println!("material name={name} high={high} setup_ns={} cold_ns={} ready_ns={} pairs=11",
+                median(prep), median(down[0]), median(down[1]));
+        }
+    }
+}
