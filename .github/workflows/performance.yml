@@ -9,7 +9,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
+        options: [ink, backdrop, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && contains(fromJSON('["ui","tryout","feather","descriptors","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && contains(fromJSON('["ui","tryout","backdrop","feather","descriptors","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -54,6 +54,12 @@ jobs:
             target/release
           key: ui-1.96-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: ui-1.96-
+      - name: Compare sampled lower-layer feedback at four strides
+        if: inputs.suite == 'backdrop'
+        run: |
+          set -euo pipefail
+          cargo test --locked --release -p mousedraw-preview --lib paired_backdrop_strides -- --ignored --nocapture --test-threads=1 | tee backdrop.log
+          grep -q 'test result: ok. 1 passed' backdrop.log
       - name: Measure resident soft mask planning and tile filtering
         if: inputs.suite == 'feather'
         run: |
@@ -75,7 +81,7 @@ jobs:
           grep -o 'measurement standby .*' descriptor.log > idle-pages.txt
           test "$(wc -l < idle-pages.txt)" -eq 3
       - name: Build the shared release test binary while installing test dependencies
-        if: inputs.suite != 'feather' && inputs.suite != 'descriptors'
+        if: inputs.suite != 'feather' && inputs.suite != 'descriptors' && inputs.suite != 'backdrop'
         run: |
           bash tools/runner-packages.sh "$MOUSEDRAW_CASE" &
           packages_pid=$!

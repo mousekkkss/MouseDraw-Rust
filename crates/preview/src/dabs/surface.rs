@@ -1,8 +1,10 @@
 //! Transient substrate for tools which can remove or transport opacity.
 use super::{Batch, Feedback, Grid, Head, Instance, Mapping, Material, Prepare, fade};
 use egui::{Painter, Pos2, Rect, pos2, vec2};
-use mousedraw_canvas::{Blend, Color, Document, StrokeSpec, Tiles, Tool, sample, sample_span};
+use mousedraw_canvas::{Blend, Color, Document, StrokeSpec, Tiles, Tool};
 use mousedraw_ink::{Dab, PreviewLiquid};
+
+mod backdrop;
 
 const MAX_PIXELS: u32 = 65_536;
 const MAX_SIDE: u32 = 512;
@@ -378,25 +380,21 @@ fn read_rows(
     tiles: &Tiles,
 ) -> Vec<Color> {
     let [w, h] = size;
-    let mut pixels = Vec::with_capacity((w * h) as usize);
     if tiles.is_empty() {
         return vec![[0; 4]; (w * h) as usize];
     }
+    if step>1 {
+        return backdrop::Samples::new(origin,size,step,doc).plane(tiles);
+    }
+    let mut pixels = Vec::with_capacity((w * h) as usize);
     for row in 0..h {
-        let y = (origin[1] + row * step + step / 2).min(doc.height - 1);
-        if step == 1 {
-            let end = origin[0] + w;
-            let mut x = origin[0];
-            while x < end {
-                let span = tiles.row(x, y, end);
-                pixels.extend_from_slice(span);
-                x += span.len() as u32;
-            }
-        } else {
-            for column in 0..w {
-                let x = (origin[0] + column * step + step / 2).min(doc.width - 1);
-                pixels.push(tiles.pixel(x, y));
-            }
+        let y = (origin[1] + row).min(doc.height - 1);
+        let end = origin[0] + w;
+        let mut x = origin[0];
+        while x < end {
+            let span = tiles.row(x, y, end);
+            pixels.extend_from_slice(span);
+            x += span.len() as u32;
         }
     }
     pixels
@@ -487,26 +485,7 @@ impl Backdrop {
             {
                 read_rows(origin, size, step, doc, &under.pixels)
             }
-            _ => {
-                // Clipping, layer masks, opacity and blend modes must agree
-                // with the document projection. Tiles remain Arc snapshots.
-                let lower = doc.below(doc.active);
-                let mut pixels = Vec::with_capacity((w * h) as usize);
-                for i in 0..h {
-                    let y = (origin[1] + i * step + step / 2).min(doc.height - 1);
-                    if step == 1 {
-                        let start = pixels.len();
-                        pixels.resize(start + w as usize, [0; 4]);
-                        sample_span(&lower, origin[0], y, false, &mut pixels[start..]);
-                    } else {
-                        for j in 0..w {
-                            let x = (origin[0] + j * step + step / 2).min(doc.width - 1);
-                            pixels.push(sample(&lower, x, y, false));
-                        }
-                    }
-                }
-                pixels
-            }
+            _ => backdrop::Samples::new(origin,size,step,doc).lower(doc,index),
         };
         let ink = if spec.tool == Tool::Brush {
             1 + spec.brush.ink_mode().index()
@@ -571,7 +550,7 @@ impl Backdrop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mousedraw_canvas::{Brush, Depth, InkPoint, Layer};
+    use mousedraw_canvas::{Brush, Depth, InkPoint, Layer, sample};
     use mousedraw_ink::PreviewSampler;
 
     #[test]
