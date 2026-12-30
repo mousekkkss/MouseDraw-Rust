@@ -126,6 +126,72 @@ fn a_translucent_head_accumulates_but_sheet_material_limits_repeated_contacts() 
 }
 
 #[test]
+fn rotated_low_flow_color_stamp_retraces_a_tile_seam_at_both_depths() {
+    use std::f32::consts::FRAC_PI_2;
+
+    // The 5x3 image is oriented vertically. Its three alpha rows become
+    // columns of 1/4, 1/2 and 3/4, and the two rows of the rotated repeat
+    // texture supply 1/2 at x=31 and 3/4 at x=32. All samples are centred.
+    let tip = Texture::colored(5, 3, [49151, 32768, 16384].into_iter().flat_map(|a| {
+        (0..5).map(move |x| [1001 + 3 * x, 20000 + 189 * x, 40000 + 57 * x, a])
+    }).collect()).unwrap();
+    let sheet = Texture::new(4, 2, vec![32768,32768,32768,32768,49151,49151,49151,49151]).unwrap();
+    let source = Brush {
+        size: 5.,
+        angle: FRAC_PI_2,
+        tip: Some(tip),
+        texture: Some(sheet),
+        texture_strength: 1.,
+        texture_angle: FRAC_PI_2,
+        flow: 1. / 128.,
+        opacity: 0.75,
+        // Stay on the near side of 1px at the exact boundary in binary32.
+        spacing: 0.2_f32.next_down(),
+        contact: Contact::Legacy,
+        sampling: Sampling::Legacy,
+        ..pen()
+    };
+    for high in [false, true] {
+        let b = source.clone().for_precision(high);
+        let mut reference = None;
+        for (span, scalar) in [(32, false), (3, false), (7, true)] {
+            let mut grid = Grid::blank(span);
+            let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, 31);
+            if scalar {
+                pen = pen.scalar_reference();
+            }
+            let mut preview = PreviewSampler::new(b.clone(), Tool::Brush, INK, 31, grid.size());
+            let (mut shown, mut saved) = (Vec::new(), Vec::new());
+            for (p, alpha) in [(at(31.5, 1., 1), [96, 216]), (at(32.5, 1., 500), [144, 359])] {
+                preview.push_into(p, &mut shown);
+                pen.push_into(p, &mut grid, &mut saved);
+                assert_eq!(shown, saved);
+                assert_eq!([grid.at(31, 20)[3], grid.at(32, 20)[3]], alpha);
+            }
+            let end = at(31.5, 1., 1001);
+            preview.finish_at_into(end, &mut shown);
+            pen.finish_at_into(end, &mut grid, &mut saved);
+            assert_eq!(shown, saved);
+            assert_eq!(saved.len(), 3);
+            // Before 75% opacity the centre columns accumulate
+            // 128 -> 192 -> 320 and 288 -> 479 -> 765, respectively.
+            for (x, alpha) in [(30, 144), (31, 240), (32, 574), (33, 144)] {
+                assert_eq!(grid.at(x, 20), [1007, 20378, 40114, alpha]);
+            }
+            assert_eq!(grid.at(31, 19), [1004, 20189, 40057, 240]);
+            assert_eq!(grid.at(31, 21), [1010, 20567, 40171, 240]);
+            assert_eq!(grid.at(29, 20), [0; 4]);
+            assert_eq!(grid.at(34, 20), [0; 4]);
+            if let Some(pixels) = &reference {
+                assert_eq!(pixels, &grid.pixels);
+            } else {
+                reference = Some(grid.pixels);
+            }
+        }
+    }
+}
+
+#[test]
 fn fractional_millisecond_timing_updates_speed_even_between_two_marks() {
     let mut b=Brush {spacing:0.125,speed_limit:2.,speed_damping:0.5,..pen()};
     b.dynamics.velocity_flow=Curve(vec![[0.,1.],[1.,0.]]);

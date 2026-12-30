@@ -1,6 +1,7 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba};
+use mousedraw_ink::{Color, InkPoint, PreviewLiquid, PreviewSampler, Stroke, Surface};
 use serde_json::json;
 use std::io::{Cursor, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
@@ -41,22 +42,22 @@ fn parameters() -> serde_json::Value {
     })
 }
 
+struct Field([[Color; 48]; 9]);
+
+impl Surface for Field {
+    fn size(&self) -> [u32; 2] {
+        [48, 9]
+    }
+    fn row(&self, x: u32, y: u32) -> &[Color] {
+        &self.0[y as usize][x as usize..]
+    }
+    fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
+        &mut self.0[y as usize][x as usize..]
+    }
+}
+
 #[test]
 fn prbr_zero_wet_pull_keeps_default_smudge_across_word_and_byte_sources() {
-    use mousedraw_ink::{Color, InkPoint, Stroke, Surface};
-
-    struct Field([[Color; 48]; 9]);
-    impl Surface for Field {
-        fn size(&self) -> [u32; 2] {
-            [48, 9]
-        }
-        fn row(&self, x: u32, y: u32) -> &[Color] {
-            &self.0[y as usize][x as usize..]
-        }
-        fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
-            &mut self.0[y as usize][x as usize..]
-        }
-    }
     let raw = json!({
         "display-name": "合成双色笔", "head-properties": {"softness":0.5,"spacing":0.03125},
         "dynamics-properties": {}, "source-properties": {},
@@ -87,6 +88,79 @@ fn prbr_zero_wet_pull_keeps_default_smudge_across_word_and_byte_sources() {
         assert_eq!(field.0[4][24..27], [moved; 3]);
         assert_eq!(field.0[4][27], right);
     }
+}
+
+#[test]
+fn bleed_and_dilution_mix_once_across_opaque_transparent_and_new_pigment() {
+    let raw = json!({
+        "display-name":"合成取色", "source-properties":{}, "dynamics-properties":{},
+        "stroke-properties":{"size-maximum":0.125,"paint-size":6.25},
+        "head-properties":{"spacing":1},
+        "bleed-properties":{"bleed-mix":0.5},
+        "blend-properties":{"mix-in dilution":0.25,"smudge-amount":1,"strength":0}
+    });
+    let origin = import("paint.json", &serde_json::to_vec(&raw).unwrap()).unwrap().remove(0);
+    let old = legacy_parameters(&json!({
+        "tip":"water", "size":8,"spacing":1,"smoothing":0,"pressureSize":false,"wet":0.125,
+        "painter":{"enabled":true,"bleedMix":0.375,"dilution":0.25,"pull":1,"blur":0}
+    })).unwrap();
+    for template in [origin.for_tool(Tool::Brush), old] {
+        assert_eq!((template.size, template.wetness, template.dilution), (8., 0.5, 0.25));
+        for high in [false, true] {
+            let brush = template.clone().for_precision(high);
+            let ink = [25700, 2570, 53970, 65535];
+            let mut before = [[0; 4]; 48];
+            before[8] = if high { [46003, 43611, 12927, 65535] } else { [46260, 43690, 12850, 65535] };
+            before[16] = [0, 65535, 0, 0];
+            before[24] = if high { [1031, 511, 64511, 65535] } else { [1028, 514, 64507, 65535] };
+            let mut field = Field([before; 9]);
+            let mut pen = Stroke::new(brush.clone(), Tool::Brush, ink, 9);
+            let mut preview = PreviewSampler::new(brush.clone(), Tool::Brush, ink, 9, field.size());
+            let mut wash = PreviewLiquid::new();
+            let mut live = Vec::new();
+            // One diameter per step with pull = 1. Opaque then transparent
+            // leaves e^(-1/1.7) of the first uptake. The next opaque pixel
+            // restores all but exp * (1-exp) of the carried coverage.
+            let keep = (-1.0_f64 / 1.7).exp();
+            for (index, x) in [8_usize, 16, 24].into_iter().enumerate() {
+                let p = InkPoint::new(x as f32 + 0.5, 4.5, 1., 1 + index as u64 * 8000);
+                pen.push(p, &mut field);
+                preview.push_into(p, &mut live);
+                assert_eq!(live.len(), index + 1);
+                let shown = wash.mix(&brush, live[index], |u, _| before[u as usize], field.size());
+                let mut expected = ink;
+                for channel in 0..3 {
+                    let first = f64::from(before[8][channel]);
+                    let last = f64::from(before[24][channel]);
+                    let base = f64::from(ink[channel]);
+                    let (color, alpha) = match index {
+                        0 => (first, 1.),
+                        1 => (first, keep),
+                        _ => (keep * first + (1. - keep) * last, 1. - keep * (1. - keep)),
+                    };
+                    expected[channel] = (base + (color - base) * (0.625 * alpha)).round() as u16;
+                }
+                assert_eq!(field.0[4][x], expected);
+                assert_eq!(shown.color, expected);
+            }
+            let up = InkPoint::new(24.5, 4.5, 1., 24001);
+            assert!(pen.finish_at(up, &mut field).is_empty());
+        }
+    }
+}
+
+#[test]
+fn bleed_alone_enables_pickup_and_respects_the_painter_toggle() {
+    let read = |wet: f32, enabled: bool| {
+        legacy_parameters(&json!({"tip":"water", "wet":wet,
+            "painter":{"enabled":enabled,"bleedMix":0.625}})).unwrap()
+    };
+    let plain = read(0., false);
+    assert!(!plain.uses_liquid());
+    let tinted = read(0., true);
+    assert!(tinted.uses_liquid());
+    assert_eq!(tinted.wetness, 0.625);
+    assert_eq!(read(0.875, true).wetness, 1.);
 }
 
 #[test]

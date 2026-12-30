@@ -294,6 +294,9 @@ pub(crate) fn painter(
             preset.warn("来源内置笔尖由本机形状参数近似");
         }
     }
+    // The transient pigment fraction in the old painter used the capped
+    // sum of these two controls before applying the dynamic dilution.
+    brush.wetness = (brush.wetness + unit(bleed, "bleed-mix", 0.0)).min(1.0);
     let paper_ref = if paper.is_empty() { paper_name } else { paper };
     let procedural_paper = paper.is_empty() && matches!(paper_name,
         "texture_4" | "texture_10" | "texture_11" | "brush_texture_rough_rock"
@@ -502,7 +505,11 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
             b.grain = 0.52;
             preset.warn("程序化笔头使用本机颗粒模型近似");
         }
-        "water" => b.wetness = b.wetness.max(0.5),
+        "water" => {
+            if raw.get("wet").is_none() {
+                b.wetness = 0.5;
+            }
+        }
         "spray" => {
             b.scatter = b.scatter.max(0.5);
             b.airbrush_hz = 24.0;
@@ -552,6 +559,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         b.dryout = unit(painter, "fade", 0.0);
         b.bleed_spread = unit(painter, "spread", 0.0);
         b.bleed_glaze = unit(painter, "bleedGlaze", 0.0);
+        b.wetness = (b.wetness + unit(painter, "bleedMix", 0.0)).min(1.0);
         b.head_depth = unit(painter, "depth", 0.0);
         b.color_pickup = unit(painter, "mix", 0.0);
         b.wet_alpha = flag(painter, "wet");
