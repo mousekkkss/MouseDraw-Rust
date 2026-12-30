@@ -59,9 +59,9 @@ pub(crate) fn read(doc:&Document,budget:usize,ctx:&Context)->Result<Project>{
     open(doc,&mut Work::new(budget,ctx)?)
 }
 
-struct Text{
-    raw:Vec<u8>,
-    cap:usize,
+pub(crate) struct Text{
+    pub raw:Vec<u8>,
+    pub cap:usize,
 }
 impl Write for Text{
     fn write(&mut self,bytes:&[u8])->io::Result<usize>{

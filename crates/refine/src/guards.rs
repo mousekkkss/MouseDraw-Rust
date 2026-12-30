@@ -20,25 +20,50 @@ impl<'a> Work<'a>{
         Ok(())
     }
     pub fn parse(&mut self,s:&str,limit:usize)->Result<Value>{
+        self.parse_bounded(s,limit,96,750_000,false)
+    }
+    pub fn exchange(&mut self,raw:&[u8],limit:usize)->Result<Value>{
+        if raw.len()>limit{return Err(BIG.into());}
+        let utf8=std::str::from_utf8(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw))
+            .map_err(|_|"精修配置需要 UTF-8 文本")?;
+        let value=self.parse_bounded(utf8,limit,26,300_000,true)?;
+        object(&value)?;
+        Ok(value)
+    }
+    fn parse_bounded(&mut self,s:&str,limit:usize,max_depth:i32,max_nodes:usize,wire:bool)->Result<Value>{
         if s.len()>limit{return Err(BUDGET.into());}
         let (mut string,mut escape,mut nodes,mut depth)=(false,false,1usize,0i32);
+        let (mut width,mut escaped,mut scratch)=(0usize,false,0usize);
         for chunk in s.as_bytes().chunks(128<<10){
             self.ctx.checkpoint()?;
             for &byte in chunk{
+                if string{width+=1;}
                 if escape{escape=false;continue;}
-                if byte==b'"'{string=!string;continue;}
-                if string{escape=byte==b'\\';continue;}
+                if byte==b'"'{
+                    if escaped{scratch=scratch.max(width);}
+                    width=0;escaped=false;string=!string;continue;
+                }
+                if string{escape=byte==b'\\';escaped|=escape;continue;}
                 match byte{
                     b'{'|b'['=>{depth+=1;nodes+=1;}
                     b'}'|b']'=>depth-=1,
                     b':'|b','=>nodes+=1,
                     _=>{}
                 }
-                if !(0..=96).contains(&depth)||nodes>750_000{return Err(BUDGET.into());}
+                if !(0..=max_depth).contains(&depth)||nodes>max_nodes{return Err(BUDGET.into());}
             }
         }
-        self.claim(s.len()*3+nodes*80)?;
-        serde_json::from_str(s).map_err(|_|BAD.into())
+        if string||depth!=0{return Err(BAD.into());}
+        if !wire{
+            self.claim(s.len()*3+nodes*80)?;
+            return serde_json::from_str(s).map_err(|_|BAD.into());
+        }
+        // Encoded pictures dominate the file. Unescaped JSON strings can
+        // be read directly from the input into the owned value.
+        self.claim(s.len()+nodes*128+scratch*2)?;
+        let value=serde_json::from_str(s).map_err(|_|"精修 JSON 文件内容不完整")?;
+        self.left+=scratch*2;
+        Ok(value)
     }
 }
 pub(crate) fn object(v:&Value)->Result<()>{

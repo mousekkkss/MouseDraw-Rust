@@ -188,7 +188,7 @@ impl Mixer {
                     if s.touched.insert(key){
                         s.before.cost=s.before.cost.checked_add(PAGE_COST).ok_or(BUDGET)?;
                         let used=self.history.saturating_add(s.before.working).saturating_add(s.before.cost);
-                        left(self.budget,used)?;
+                        crate::left(self.budget,used)?;
                         let shared=match (s.before.pixels.tile(key),self.original.tile(key)){
                             (None,_)=>true,
                             (Some(a),Some(b))=>Arc::ptr_eq(a,b),

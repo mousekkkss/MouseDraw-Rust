@@ -6,6 +6,7 @@ use guards::{bounds,dimension,object,valid_id,Work};
 mod decode;
 mod encode;
 pub(crate) mod repair;
+pub mod regions;
 pub(crate) use decode::{board,frames};
 pub(crate) use encode::{write_board,write_frames};
 const FRAME_FIELDS:&[&str]=&["x","y","w","h","id","name","color","fill","border","stroke",

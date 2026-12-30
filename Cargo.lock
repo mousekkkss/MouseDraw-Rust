@@ -1817,6 +1817,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-fusion"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "bytemuck",
+ "image",
+ "mousedraw-canvas",
+ "mousedraw-refine",
+ "mousedraw-workset",
+ "naga",
+ "png 0.18.1",
+ "pollster",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
 name = "mousedraw-gallery"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -2027,6 +2043,7 @@ dependencies = [
 name = "mousedraw-refine"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "base64",
  "crc32fast",
  "image",
  "mousedraw-canvas",
