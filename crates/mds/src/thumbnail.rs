@@ -95,9 +95,11 @@ fn styled(doc:&Document,[w,h]:[u32;2],ctx:&Context)->Result<Vec<u8>>{
 }
 
 pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
+    let mut neighbourhood=false;
     for layer in &doc.layers{
         ctx.checkpoint()?;
         if incomplete_mask(layer.id,&layer.metadata,&doc.planes){return Ok(None);}
+        neighbourhood|=layer.visible&&layer.opacity!=0&&layer.mask_halo()!=0;
     }
     // Keep work bounded for deep clipped hierarchies. No cover is safer
     // than a misleading flat preview of an unrendered subtree.
@@ -111,7 +113,7 @@ pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
         .dimensions()
         .map(|d| ((d * limit.min(span) + span / 2) / span).max(1));
     let [w, h] = size;
-    let pixels=if style::present(doc){
+    let pixels=if neighbourhood||style::present(doc){
         styled(doc,size,ctx)?
     }else{
         let mut pixels = Vec::with_capacity((w * h * 4) as usize);

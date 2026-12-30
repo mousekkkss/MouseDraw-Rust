@@ -68,6 +68,47 @@ fn global_gradient_alignment_uses_both_edges_and_a_bounded_workset(){
     for x in [0,1,2,127,128,309,599,710,807]{same_at(&d,size,&out,x,15);}
 }
 #[test]
+fn feather_without_a_style_reads_the_unsampled_neighbour_on_layers_and_groups(){
+    let ctx=Context::standalone();
+    for group in [false,true]{
+        for base in [0,65535]{
+            let mut d=Document::new(8192,129,Depth::Sixteen).unwrap();
+            d.paper=None;
+            let mut matte=Selection::new(d.dimensions(),base);
+            for y in 0..129{
+                for x in 122..128{matte.row_mut(x,y)[0]=!base;}
+                for x in 128..140{d.active_mut().pixels.row_mut(x,y,8192)[0]=[4251,20573,63497,65535];}
+            }
+            if group{
+                let mut folder=Layer::empty(2,"folder");
+                folder.group=true;
+                folder.passthrough=true;
+                d.active_mut().parent=Some(2);
+                d.layers.push(folder);
+            }
+            let target=d.layers.last_mut().unwrap();
+            matte.install_mask(target);
+            if group{target.metadata.insert("psd.feather".into(),"3.25".into());}
+            else{target.set_mask_feather(3.25).unwrap();}
+            assert!(target.mask.as_ref().unwrap().tile([1,0]).is_none());
+            assert!(!style::present(&d));
+            let alpha=sample(&d,128,64,true)[3];
+            assert!(alpha>0&&alpha<65535,"{alpha}, {base}, {group}");
+            let bytes=encode_embedded(&d,4<<20,&ctx).unwrap();
+            let mut reader=Reader::new(Cursor::new(bytes)).unwrap();
+            let (size,out)=reader.preview_pixels(32,10<<20,&ctx).unwrap();
+            assert_eq!(size,[32,1]);
+            for x in 0..32{same_at(&d,size,&out,x,0);}
+            let (size,out)=reader.preview_pixels(1024,10<<20,&ctx).unwrap();
+            for y in 0..size[1]{
+                for x in 15..19{same_at(&d,size,&out,x,y);}
+            }
+            assert_same(&d,&reader.document(10<<20,&ctx).unwrap());
+        }
+    }
+}
+
+#[test]
 fn skipped_source_columns_still_contribute_to_sampled_pixels(){
     let ctx=Context::standalone();
     let mut d=Document::new(8192,1,Depth::Sixteen).unwrap();

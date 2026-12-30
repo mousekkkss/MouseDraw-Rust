@@ -13,6 +13,7 @@ pub(super) struct View<'a>{
     pub free:usize,
     pub budget:usize,
     pub ctx:&'a Context,
+    pub halo:bool,
 }
 
 fn plane(d:&mut Document,i:usize,channel:Channel)->Result<&mut Tiles>{
@@ -34,6 +35,7 @@ struct Window<'a>{
     reads:usize,
     probes:usize,
     last:Option<(Block,Arc<Tile>)>,
+    mask_tiles:Option<Vec<u32>>,
 }
 impl Window<'_>{
     fn move_to(&mut self,input:&mut(impl Read+Seek),doc:&mut Document,c:Coord,ctx:&Context)->Result<()>{
@@ -50,9 +52,19 @@ impl Window<'_>{
             for row in c[1].saturating_sub(r)..(c[1]+r+1).min(ny){
                 let first=self.index.partition_point(|part|part.0<row*nx+left);
                 let end=self.index.partition_point(|part|part.0<row*nx+right);
-                if next.len()+end-first>self.capacity{return Err(BUDGET.into());}
                 self.probes=self.probes.checked_sub(1+end-first).ok_or(BUDGET)?;
-                next.extend(first..end);
+                if let Some(halos)=&self.mask_tiles{
+                    for at in first..end{
+                        let (key,i,kind,_)=self.index[at];
+                        let distance=(key%nx).abs_diff(c[0]).max(row.abs_diff(c[1]));
+                        if distance!=0&&(kind!=Channel::Mask||halos[i]<distance){continue;}
+                        if next.len()>=self.capacity{return Err(BUDGET.into());}
+                        next.insert(at);
+                    }
+                }else{
+                    if next.len()+end-first>self.capacity{return Err(BUDGET.into());}
+                    next.extend(first..end);
+                }
             }
         }
         for &at in self.active.difference(&next){
@@ -128,7 +140,10 @@ impl View<'_>{
         }
         let stride=grid[0]as usize+1;
         let free=self.free.checked_sub(stride*(grid[1]as usize+1)*4).ok_or(BUDGET)?;
-        let map=footprint(index,grid,radius,full,self.ctx)?;
+        // Feather changes coverage but cannot introduce new paint. Read the
+        // mask halo without expanding the visible paint footprint, retaining
+        // only neighbours of the particular mask that needs them.
+        let map=footprint(index,grid,if self.halo{0}else{radius},full,self.ctx)?;
         let affected=self.ys.iter().enumerate().filter(|(_,range)|range.start<range.end).map(|(y,_)|{
             self.xs.iter().enumerate().filter(|(x,r)|r.start<r.end&&map[y*stride+*x]>0).count()
         }).sum::<usize>();
@@ -137,13 +152,20 @@ impl View<'_>{
         let cost=affected.saturating_mul(PIXELS).saturating_mul((doc.layers.len()+passes).max(1));
         if cost>192_000_000{return Err(BUDGET.into());}
         let side=EDGE as usize+2*padding.min(640)as usize;
-        let scratch=side*side*16+(5+most*3+affected.min(48))*tiles::BYTES;
+        let kernel=if self.halo{
+            let span=(if padding>=EDGE{2*EDGE}else{EDGE})as usize;
+            // The separable kernel retains only the output columns, not
+            // the entire source rectangle. Include its contiguous lines.
+            (span+10)*(span+2*padding as usize)*size_of::<f64>()+2*tiles::BYTES
+        }else{side*side*16};
+        let scratch=kernel+(5+most*3+affected.min(48))*tiles::BYTES;
         let available=free.checked_sub(scratch).ok_or(BUDGET)?;
         let mut resident=Window{
             index,active:BTreeSet::new(),grid,radius,global,
             capacity:available/(tiles::BYTES+1024),
             reads:(self.budget.saturating_mul(24)/tiles::BYTES).min(32768),
             probes:4_194_304,last:None,
+            mask_tiles:self.halo.then(||doc.layers.iter().map(|l|l.mask_halo().div_ceil(EDGE)).collect()),
         };
         let [width,height]=self.size;
         let [w,h]=doc.dimensions();

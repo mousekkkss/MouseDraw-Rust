@@ -270,6 +270,9 @@ impl<R: Read + Seek> Reader<R> {
             }
         }
         let styled=mousedraw_canvas::style::present(&doc);
+        // Feather reads adjacent raw mask pixels even for plain paint. A
+        // narrow preview can skip every sample in such a neighbour.
+        let halo=!styled&&doc.layers.iter().any(|l|l.visible&&l.opacity!=0&&l.mask_halo()!=0);
         let [w, h] = doc.dimensions();
         let [nx, ny] = self.body.grid();
         let groups = doc.layers.iter().filter(|l| l.group && l.visible).count();
@@ -373,15 +376,15 @@ impl<R: Read + Seek> Reader<R> {
         for (i, mask, plane) in planes {
             ctx.checkpoint()?;
             for ([x, y], block) in plane.entries(&mut self.input, [nx, ny], RGBA)? {
-                if styled||!xs[x as usize].is_empty() && !ys[y as usize].is_empty() {
+                if styled||(halo&&mask==Mask)||!xs[x as usize].is_empty() && !ys[y as usize].is_empty() {
                     index.push((y * nx + x, i, mask, block));
                 }
             }
         }
         ctx.checkpoint()?;
         index.sort_unstable_by_key(|e| e.0);
-        if styled{
-            let view=styled::View{size,xs:&xs,ys:&ys,free,budget,ctx};
+        if styled||halo{
+            let view=styled::View{size,xs:&xs,ys:&ys,free,budget,ctx,halo};
             return view.paint(&mut self.input,&mut doc,&index).map(|pixels|(size,pixels));
         }
         let empty = rgba8(sample(&doc, 0, 0, true));
