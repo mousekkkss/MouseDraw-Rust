@@ -128,7 +128,7 @@ impl Desk {
         }
         if self.creative_filling()&&*key==Key::Enter&&!*repeat{return self.creative_fill_close(true);}
         if *key == Key::Escape && !*repeat {
-            if self.input.cancel_waiting_finger() { return true; }
+            if self.abort_finger_hold() { return true; }
             if self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return true;}
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
             if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
@@ -294,7 +294,8 @@ impl Desk {
                 self.redo();
             }
             Action::Tap(4) if self.controls.tap_focus => self.focus = !self.focus,
-            Action::Pick(at) => self.pick(at),
+            Action::Pick(at) if self.controls.profile == crate::gesture::Profile::Auto
+                || self.in_canvas(at) => self.pick(at),
             _ => {}
         }
         if !self.input.gesture.sampling() {
@@ -360,6 +361,10 @@ impl Desk {
         if !pos.is_finite() {
             if matches!(p.phase, Phase::Up | Phase::Cancel) {
                 self.abandon_invalid_finger(p);
+                if self.input.sampling == Some((p.source,p.id)) {
+                    self.input.sampling = None;
+                    self.input.pick_feedback = None;
+                }
             }
             if self.input.ruler_drag==Some((p.source,p.id))&&matches!(p.phase,Phase::Cancel|Phase::Up){
                 self.cancel_ruler_drag();
@@ -367,6 +372,11 @@ impl Desk {
             return;
         }
         if self.input.ruler_drag.is_some(){self.move_ruler(p,pos);return;}
+        // Android rejects these contacts in PointerBatch. Other platforms
+        // can dispatch overlapping finger packets during a barrel sample.
+        if p.source == Source::Finger && matches!(self.input.sampling,Some((Source::Pen | Source::Eraser,_))) {
+            return;
+        }
         if self.input.finger_hold.is_some() && self.track_finger(p, pos) { return; }
         if p.phase == Phase::Down && self.input.ui.is_none() && self.input.contact.is_none() {
             self.editor_press(pos);

@@ -148,6 +148,11 @@ fn pen_barrel_bypasses_pending_touch_and_never_creates_a_phantom_mark() {
     d.event(Event::Pointer(pen));
     assert!(d.input.finger_hold.is_none());
     assert_eq!(d.input.sampling, Some((Source::Pen, 7)));
+    touch(&mut d, 8, Phase::Down, 10., 1300);
+    touch(&mut d, 8, Phase::Move, 60., 1500);
+    touch(&mut d, 8, Phase::Up, 60., 1650);
+    assert!(!d.editor.drawing() && !d.input.gesture.active());
+    assert_eq!(d.input.sampling,Some((Source::Pen,7)));
     pen.phase = Phase::Up;
     d.event(Event::Pointer(pen));
     touch(&mut d, 4, Phase::Up, 0., 100_000);
@@ -159,6 +164,64 @@ fn pen_barrel_bypasses_pending_touch_and_never_creates_a_phantom_mark() {
     assert!(d.editor.drawing());
     pen.phase = Phase::Cancel;
     d.event(Event::Pointer(pen));
+}
+
+#[test]
+fn closing_or_leaving_the_document_only_retracts_provisional_ink() {
+    for profile in [Profile::Studio, Profile::Workbench] {
+        let mut d = desk(profile);
+        touch(&mut d, 1, Phase::Down, 0., 20);
+        d.event(Event::Close);
+        assert!(d.input.contact.is_none() && d.input.finger_hold.is_none());
+        assert!(!d.paint.busy() && !d.editor.can_undo());
+        assert_eq!(d.editor.doc().stored_tiles(), 0);
+
+        let mut d = desk(profile);
+        touch(&mut d, 2, Phase::Down, 0., 20);
+        d.new_project_dialog();
+        assert!(d.projects.modal());
+        touch(&mut d, 2, Phase::Up, 1., 22);
+        assert!(!d.paint.busy() && !d.editor.can_undo());
+        assert_eq!(d.editor.doc().stored_tiles(), 0);
+        d.event(Event::Back);
+
+        // A completed gesture (including a real movement) belongs to its
+        // original document. A late UP cannot start a mark in the new one.
+        touch(&mut d, 3, Phase::Down, 0., 1100);
+        touch(&mut d, 3, Phase::Move, 24., 1110);
+        d.finish_ink();
+        let previous = d.projects.current.key;
+        assert!(d.editor.can_undo());
+        d.open_generated(mousedraw_canvas::Document::new(
+            128, 96, mousedraw_canvas::Depth::Sixteen).unwrap(),"合成画布".into());
+        assert_ne!(previous,d.projects.current.key);
+        touch(&mut d, 3, Phase::Up, 24., 1120);
+        assert_eq!(d.editor.doc().stored_tiles(), 0);
+        assert!(!d.editor.drawing() && !d.editor.can_undo());
+        assert!(d.project_editor(previous).unwrap().can_undo());
+    }
+}
+
+#[test]
+fn sampled_drag_releases_outside_the_canvas_without_a_click_or_an_extra_pixel() {
+    for profile in [Profile::Workbench,Profile::Studio] {
+        let mut d=desk(profile);
+        touch(&mut d,3,Phase::Down,0.,0);
+        touch(&mut d,3,Phase::Move,0.,430_000);
+        assert_eq!(d.input.sampling,Some((Source::Finger,3)));
+        touch(&mut d,3,Phase::Move,22.,450_000);
+        let sampled = d.color;
+        d.raw.events.clear();
+        touch(&mut d,3,Phase::Move,1500.,462_000);
+        touch(&mut d,3,Phase::Up,1500.,470_000);
+        assert_eq!(d.color,sampled);
+        assert!(d.input.sampling.is_none() && d.input.finger_hold.is_none());
+        assert!(d.input.ui.is_none() && d.input.pick_feedback.is_none());
+        assert!(!d.raw.events.iter().any(|event|matches!(event,
+            egui::Event::PointerButton{..} | egui::Event::Touch{..})));
+        assert!(!d.editor.can_undo() && !d.paint.busy());
+        assert_eq!(d.editor.doc().stored_tiles(),0);
+    }
 }
 
 #[test]

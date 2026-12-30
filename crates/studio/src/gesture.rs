@@ -202,6 +202,12 @@ impl Gesture {
     pub fn sampling(&self) -> bool {
         self.sampling
     }
+    pub(crate) fn pending_pick(&self) -> Option<Pos2> {
+        if self.profile == Profile::Auto || self.hold.is_none() && !self.sampling {
+            return None;
+        }
+        self.touches.values().next().map(|t| t.start)
+    }
     pub fn active(&self) -> bool {
         !self.touches.is_empty()
     }
@@ -257,6 +263,16 @@ impl Gesture {
                 if distance > slop {
                     self.moved = true;
                     self.hold = None;
+                }
+                // UI batches can contain a complete hold before a frame
+                // gets to run the stationary timer. Use the event clock for
+                // that interval, never subtract it from a host Instant.
+                if self.profile != Profile::Auto && self.hold.is_some() && n == 1
+                    && Duration::from_micros(p.time_us.saturating_sub(self.started))
+                        >= self.profile.pick_delay()
+                {
+                    self.hold = None;
+                    self.sampling = true;
                 }
                 let pick = self.sampling && n == 1;
                 // The full workbench can continue a pinch as a one-finger
@@ -415,6 +431,28 @@ mod tests {
                     assert_eq!(matches!(result, Action::Tap(n) if n == count as usize),end<cutoff);
                 }
             }
+        }
+    }
+    #[test]
+    fn navigation_pick_can_finish_within_a_single_native_packet() {
+        let mut v=View::new([640,480]);
+        v.layout(Rect::from_min_size(Pos2::ZERO,vec2(640.,480.)));
+        let start=pos2(280.,210.);
+        for (profile,micros) in [(Profile::Workbench,420_000),(Profile::Studio,425_000)] {
+            for end in [micros-1,micros] {
+                let mut g=Gesture::default();
+                g.prepare(profile);
+                g.process(event(1,Phase::Down,0),start,&mut v,true);
+                assert_eq!(g.pending_pick(),Some(start));
+                let result=g.process(event(1,Phase::Up,end),start,&mut v,false);
+                assert_eq!(matches!(result,Action::Pick(at) if at==start),end==micros);
+                assert!(g.pending_pick().is_none() && !g.sampling() && !g.active());
+            }
+            let mut g=Gesture::default();
+            g.prepare(profile);
+            g.process(event(1,Phase::Down,0),start,&mut v,true);
+            g.process(event(1,Phase::Move,1000),start+vec2(30.,0.),&mut v,false);
+            assert!(matches!(g.process(event(1,Phase::Up,micros+100),start,&mut v,false),Action::None));
         }
     }
     #[test]

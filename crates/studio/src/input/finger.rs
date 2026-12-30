@@ -44,13 +44,6 @@ impl Input {
         }
     }
 
-    pub(crate) fn cancel_waiting_finger(&mut self) -> bool {
-        if self.finger_hold.is_some_and(|h| h.stage != Stage::Drawing) {
-            self.cancel_finger_hold();
-            return true;
-        }
-        false
-    }
 }
 
 impl Desk {
@@ -131,12 +124,20 @@ impl Desk {
         self.input.hover = None;
     }
 
+    /// Before UP, a tap still eligible for long-press is provisional. Once
+    /// motion disarms it the regular ink transaction owns the real stroke.
+    pub(crate) fn abort_finger_hold(&mut self) -> bool {
+        let Some(h) = self.input.finger_hold else { return false; };
+        self.rollback_finger(h);
+        self.input.cancel_finger_hold();
+        true
+    }
+
     pub(super) fn abandon_invalid_finger(&mut self, p: Pointer) {
         if let Some(h) = self.input.finger_hold
             && (p.source, p.id) == h.id()
         {
-            self.rollback_finger(h);
-            self.input.cancel_finger_hold();
+            self.abort_finger_hold();
         }
     }
 
@@ -152,9 +153,19 @@ impl Desk {
     }
 
     pub(crate) fn tick_finger_hold(&mut self, ctx: &egui::Context) {
+        if self.input.gesture.pending_pick().is_some_and(|at|
+            !self.controls.hold_pick || !self.touch_can_sample() || !self.in_canvas(at)
+        ) {
+            self.input.gesture = Default::default();
+            self.input.pick_feedback = None;
+        }
         let Some(h) = self.input.finger_hold else { return; };
+        if !self.valid_hold(h) {
+            self.abort_finger_hold();
+            return;
+        }
         let Some(delay) = h.delay else { return; };
-        if !self.controls.hold_pick || !self.valid_hold(h) {
+        if !self.controls.hold_pick {
             self.input.cancel_finger_hold();
             return;
         }
@@ -169,8 +180,8 @@ impl Desk {
     pub(super) fn track_finger(&mut self, p: Pointer, pos: Pos2) -> bool {
         let Some(mut h) = self.input.finger_hold else { return false; };
         if !self.valid_hold(h) {
-            self.input.cancel_finger_hold();
-            return h.stage != Stage::Drawing && (p.source, p.id) == h.id() && p.phase != Phase::Down;
+            self.abort_finger_hold();
+            return (p.source, p.id) == h.id() && p.phase != Phase::Down;
         }
         if (p.source, p.id) != h.id() {
             if p.phase != Phase::Down { return h.stage != Stage::Drawing; }
@@ -192,8 +203,7 @@ impl Desk {
         }
         match p.phase {
             Phase::Down | Phase::Cancel => {
-                self.rollback_finger(h);
-                self.input.cancel_finger_hold();
+                self.abort_finger_hold();
                 return p.phase == Phase::Cancel;
             }
             Phase::Hover | Phase::Leave => return true,
@@ -210,7 +220,11 @@ impl Desk {
             h.stage = Stage::Sampling;
         }
         if h.stage == Stage::Sampling {
-            self.pick(pos);
+            // Keep the last in-canvas sample when a drag ends over a
+            // toolbar. Never turn its UP into a toolbar interaction.
+            if self.in_canvas(pos) {
+                self.pick(pos);
+            }
             if p.phase == Phase::Up { self.input.cancel_finger_hold(); }
             return true;
         }
