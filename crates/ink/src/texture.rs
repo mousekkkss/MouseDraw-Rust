@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 const EDGE_LIMIT: u32 = 4096;
 const TEXEL_LIMIT: usize = EDGE_LIMIT as usize * EDGE_LIMIT as usize;
+const PROFILE_CACHE_LIMIT: usize = 512 * 512;
 
 /// A single immutable 16-bit coverage plane. Clones share both the source and
 /// the lazily prepared reduction levels. Caches never enter serialized data.
@@ -131,26 +132,37 @@ struct Response {
 }
 
 impl Response {
+    #[inline]
+    fn convert(&self, word: u16) -> u16 {
+        if word == 0 { return 0; }
+        (65535. * self.curve.sample(f32::from(word) / 65535.)).round_ties_even() as u16
+    }
+
+    fn bytes(&self) -> impl Fn(u16) -> u16 {
+        let table = crate::program::byte_response(&self.curve).map(|v| u16::from(v) * 257);
+        // Only selected if every word is an exact byte expansion.
+        move |v: u16| table[usize::from(v as u8)]
+    }
+
+    fn native(&self) -> impl FnMut(u16) -> u16 {
+        // Evaluate only occupied ordinates and distinguish a zero result
+        // from an absent entry. Never retain the table on the texture.
+        let mut table = vec![0_u32; 65536];
+        move |word: u16| {
+            let cell = &mut table[usize::from(word)];
+            if *cell == 0 { *cell = u32::from(self.convert(word)) + 1; }
+            (*cell - 1) as u16
+        }
+    }
+
     fn map(&self, source: &[u16]) -> Box<[u16]> {
         if source.iter().all(|v| v % 257 == 0) {
-            let table = crate::program::byte_response(&self.curve);
-            return source.iter().map(|v| u16::from(table[usize::from(v / 257)]) * 257).collect();
+            return source.iter().copied().map(self.bytes()).collect();
         }
-        let convert = |word: u16| {
-            if word == 0 { return 0; }
-            (65535. * self.curve.sample(f32::from(word) / 65535.)).round_ties_even() as u16
-        };
         if source.len() <= 4096 {
-            return source.iter().copied().map(convert).collect();
+            return source.iter().map(|&v| self.convert(v)).collect();
         }
-        // Evaluate only occupied ordinates on a native 16-bit source. The
-        // temporary lookup is released before starting the reduction chain.
-        let mut table = vec![0_u32; 65536];
-        source.iter().map(|&word| {
-            let cell = &mut table[usize::from(word)];
-            if *cell == 0 { *cell = u32::from(convert(word)) + 1; }
-            (*cell - 1) as u16
-        }).collect()
+        source.iter().copied().map(self.native()).collect()
     }
 }
 
@@ -167,6 +179,70 @@ fn footprint(i: u32, source: u32, target: u32) -> [(u32, u32); 3] {
         let high = low + target;
         (index, end.min(high).saturating_sub(start.max(low)))
     })
+}
+
+/// Monomorphized for the ordinary identity path and the two source
+/// transfers. Both color and coverage use the same rounded A16 sample.
+fn reduce(
+    width: u32, height: u32, data: &[u16], rgb: Option<&[[u16; 3]]>,
+    mut map: impl FnMut(u16) -> u16,
+) -> Level {
+    let (w, h) = (width.div_ceil(2), height.div_ceil(2));
+    let mut reduced = Vec::with_capacity((w * h) as usize);
+    let mut colors = rgb.map(|_| Vec::with_capacity((w * h) as usize));
+    if width == 2 * w && height == 2 * h && rgb.is_none() {
+        for y in 0..h {
+            let offset = (2 * y * width) as usize;
+            for x in 0..w {
+                let i = offset + (2 * x) as usize;
+                let j = i + width as usize;
+                let sum = u32::from(map(data[i]))
+                    + u32::from(map(data[i + 1]))
+                    + u32::from(map(data[j]))
+                    + u32::from(map(data[j + 1]));
+                reduced.push(((sum + 2) / 4) as u16);
+            }
+        }
+    } else {
+        let cols: Vec<_> = (0..w).map(|x| footprint(x, width, w)).collect();
+        let denominator = (width * height) as u64;
+        for y in 0..h {
+            let rows = footprint(y, height, h);
+            for col in &cols {
+                let mut sum = 0_u64;
+                let mut channels = [0_u64; 3];
+                for (row, dy) in rows {
+                    if dy == 0 {
+                        break;
+                    }
+                    for &(x, dx) in col {
+                        if dx == 0 {
+                            break;
+                        }
+                        let index = (row * width + x) as usize;
+                        let weight = (dx * dy) as u64 * u64::from(map(data[index]));
+                        sum += weight;
+                        if let Some(rgb) = rgb {
+                            for (total, channel) in channels.iter_mut().zip(rgb[index])
+                            {
+                                *total += weight * channel as u64;
+                            }
+                        }
+                    }
+                }
+                reduced.push(((sum + denominator / 2) / denominator) as u16);
+                if let Some(colors) = colors.as_mut() {
+                    colors.push(channels.map(|v| ((v + sum / 2) / sum.max(1)) as u16));
+                }
+            }
+        }
+    }
+    Level {
+        width: w,
+        height: h,
+        data: reduced.into_boxed_slice(),
+        rgb: colors.map(Vec::into_boxed_slice),
+    }
 }
 
 impl Texture {
@@ -275,7 +351,7 @@ impl Texture {
             let response = Arc::new(Response {
                 curve: curve.clone(), data: OnceLock::new(), levels: OnceLock::new(),
             });
-            if self.coverage.len() <= 512 * 512 && let Some(slot) = cache.as_deref_mut() {
+            if self.coverage.len() <= PROFILE_CACHE_LIMIT && let Some(slot) = cache.as_deref_mut() {
                 *slot = Some(response.clone());
             }
             next.response = Some(response);
@@ -331,12 +407,29 @@ impl Texture {
 
     /// Can be called on the import or prefetch worker before the first dab.
     pub fn prepare(&self) {
+        // Explicit prefetch also makes the full-resolution plane readable.
+        // A reduced view used by a stroke does not require this allocation.
+        self.active();
         self.levels();
     }
 
     fn levels(&self) -> &[Level] {
         self.pyramid().get_or_init(|| {
             let mut levels: Vec<Level> = Vec::new();
+            if self.coverage.len() > PROFILE_CACHE_LIMIT
+                && let Some(profile) = &self.response
+                && profile.data.get().is_none()
+            {
+                // Map the first reduction's individual source samples, not
+                // its averaged alpha. A 4096² source avoids a 32 MiB plane.
+                let data = self.coverage();
+                let first = if data.iter().all(|v| v % 257 == 0) {
+                    reduce(self.width, self.height, data, self.rgb(), profile.bytes())
+                } else {
+                    reduce(self.width, self.height, data, self.rgb(), profile.native())
+                };
+                levels.push(first);
+            }
             loop {
                 let (width, height, data, rgb) = match levels.last() {
                     None => (self.width, self.height, self.active(), self.rgb()),
@@ -350,62 +443,8 @@ impl Texture {
                 if width == 1 && height == 1 {
                     break;
                 }
-                let (w, h) = (width.div_ceil(2), height.div_ceil(2));
-                let mut reduced = Vec::with_capacity((w * h) as usize);
-                let mut colors = rgb.map(|_| Vec::with_capacity((w * h) as usize));
-                if width == 2 * w && height == 2 * h && rgb.is_none() {
-                    for y in 0..h {
-                        let offset = (2 * y * width) as usize;
-                        for x in 0..w {
-                            let i = offset + (2 * x) as usize;
-                            let j = i + width as usize;
-                            let sum = data[i] as u32
-                                + data[i + 1] as u32
-                                + data[j] as u32
-                                + data[j + 1] as u32;
-                            reduced.push(((sum + 2) / 4) as u16);
-                        }
-                    }
-                } else {
-                    let cols: Vec<_> = (0..w).map(|x| footprint(x, width, w)).collect();
-                    let denominator = (width * height) as u64;
-                    for y in 0..h {
-                        let rows = footprint(y, height, h);
-                        for col in &cols {
-                            let mut sum = 0_u64;
-                            let mut channels = [0_u64; 3];
-                            for (row, dy) in rows {
-                                if dy == 0 {
-                                    break;
-                                }
-                                for &(x, dx) in col {
-                                    if dx == 0 {
-                                        break;
-                                    }
-                                    let index = (row * width + x) as usize;
-                                    let weight = (dx * dy) as u64 * data[index] as u64;
-                                    sum += weight;
-                                    if let Some(rgb) = rgb {
-                                        for (total, channel) in channels.iter_mut().zip(rgb[index])
-                                        {
-                                            *total += weight * channel as u64;
-                                        }
-                                    }
-                                }
-                            }
-                            reduced.push(((sum + denominator / 2) / denominator) as u16);
-                            if let Some(colors) = colors.as_mut() {
-                                colors.push(channels.map(|v| ((v + sum / 2) / sum.max(1)) as u16));
-                            }
-                        }
-                    }
-                }
-                levels.push(Level {
-                    width: w,
-                    height: h,
-                    data: reduced.into_boxed_slice(),
-                    rgb: colors.map(Vec::into_boxed_slice),
-                });
+                let next = reduce(width, height, data, rgb, std::convert::identity);
+                levels.push(next);
             }
             levels
         })
@@ -413,7 +452,7 @@ impl Texture {
 
     /// Use the least minified axis so thin brushes retain elongated detail.
     pub(crate) fn view(&self, scale: f32) -> View<'_> {
-        if self.response.is_some() && self.coverage.len() <= 512 * 512 && scale > 0.5 {
+        if self.response.is_some() && self.coverage.len() <= PROFILE_CACHE_LIMIT && scale > 0.5 {
             // Prepare preview levels once, only for a head actually used
             // by a worker, never an entire sequence at pen down.
             self.levels();
@@ -529,6 +568,80 @@ impl View<'_> {
         let top = a + (self.texel(x1, y0) - a) * tx;
         let bottom = b + (self.texel(x1, y1) - b) * tx;
         top + (bottom - top) * ty
+    }
+}
+
+#[test]
+fn first_reduction_maps_each_ordinate_before_odd_edge_and_rgb_weighting() {
+    // Width 3 -> 2 uses 2:1 and 1:2 fractions. Hidden red must never
+    // contribute even when the curve has a positive intercept.
+    let curve = crate::Curve(vec![[0., 0.25], [1., 0.75]]);
+    let response = Response { curve, data: OnceLock::new(), levels: OnceLock::new() };
+    let raw = [0, 1, 65535];
+    let rgb = [[65535, 0, 0], [0, 65535, 0], [0, 0, 65535]];
+    for (w, h) in [(3, 1), (1, 3)] {
+        let small = reduce(w, h, &raw, Some(&rgb), response.native());
+        assert_eq!(&small.data[..], [5461, 38229]);
+        let weight = 16384_u64 + 2 * 49151;
+        let green = ((65535 * 16384 + weight / 2) / weight) as u16;
+        assert_eq!(&small.rgb.unwrap()[..], [[0, 65535, 0], [0, green, 65535 - green]]);
+    }
+    let invisible = reduce(3, 1, &raw, Some(&rgb), |_| 0);
+    assert_eq!(&invisible.data[..], [0; 2]);
+    assert_eq!(&invisible.rgb.unwrap()[..], [[0; 3]; 2]);
+}
+
+#[test]
+fn large_reduced_profiles_match_eager_planes_without_allocating_full_resolution() {
+    let curve = crate::Curve(vec![[0., 0.25], [1., 0.75]]);
+    for (w, h) in [(514_u32, 512_u32), (513, 513)] {
+        for byte in [false, true] {
+            for color in [false, true] {
+                let count = (w * h) as usize;
+                assert!(count > PROFILE_CACHE_LIMIT);
+                let source: Vec<u16> = (0..count).map(|i| {
+                    let code = (i as u16).wrapping_mul(4999);
+                    if i < 3 * w as usize || i == count - 1 { 0 }
+                    else if byte { (code & 255) * 257 } else { code }
+                }).collect();
+                // y=1/4+x/2 expressed only with integer arithmetic.
+                let mapped = source.iter().map(|&v| {
+                    if v == 0 { return 0; }
+                    let step = if byte { 257 } else { 1 };
+                    let q = (65535 / step + 2 * (u32::from(v) / step) + 2) / 4;
+                    (q * step) as u16
+                }).collect();
+                let mut raw = Texture::new(w, h, source).unwrap();
+                let mut eager = Texture::new(w, h, mapped).unwrap();
+                if color {
+                    raw.rgb = Some((0..count).map(|i| {
+                        let x = i as u16;
+                        [x, x.rotate_left(7), !x]
+                    }).collect());
+                    eager.rgb = raw.rgb.clone();
+                }
+                let deferred = raw.with_profile(&curve, false).unwrap();
+                let view = deferred.view(0.25);
+                let full = &deferred.response.as_ref().unwrap().data;
+                assert!(full.get().is_none());
+                assert!(view.data == eager.view(0.25).data);
+                let actual = deferred.levels();
+                let expected = eager.levels();
+                assert_eq!(actual.len(), expected.len());
+                for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+                    assert_eq!((a.width, a.height), (b.width, b.height));
+                    assert!(a.data == b.data, "alpha level {i}, {w}x{h}, byte {byte}, color {color}");
+                    assert!(a.rgb == b.rgb, "RGB level {i}, {w}x{h}, byte {byte}, color {color}");
+                }
+                assert!(full.get().is_none());
+                let first = actual[0].data.as_ptr();
+                // Zooming in materializes the source once. Cached reduction
+                // levels must remain alive for the texture upload already queued.
+                assert!(deferred.view(1.).data == eager.coverage());
+                assert!(full.get().is_some());
+                assert_eq!(first, deferred.mip(1).2.as_ptr());
+            }
+        }
     }
 }
 
