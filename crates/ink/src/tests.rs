@@ -11,6 +11,7 @@ mod ribbon;
 mod closed;
 mod profiles;
 mod paper_motion;
+mod paper_overlay;
 mod tip_grain;
 mod mirrored;
 mod sector;

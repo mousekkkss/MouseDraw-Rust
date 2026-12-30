@@ -933,6 +933,35 @@ fn external_texture_profile_and_inversion_keep_the_full_original_sample() {
 }
 
 #[test]
+fn old_page_textures_are_post_accumulation_masks_without_enabling_advanced_input() {
+    use mousedraw_ink::Sampling;
+    let base = json!({"tip":"round","name":"合成纸面","paper":"graphite","paperStrength":0.6});
+    let mut image = base.clone();
+    image["paper"] = json!("sample");
+    image["paperSample"] = json!(format!("data:image/png;base64,{}",STANDARD.encode(alpha_image(&[25,52002]))));
+    for raw in [base, image] {
+        let old = import("paper.json", &serde_json::to_vec(&raw).unwrap()).unwrap().remove(0).brush;
+        assert!(old.controls.paper_recipe.as_ref().unwrap().after_stroke);
+        assert_eq!(old.clone().for_precision(false).sampling,Sampling::Classic);
+        assert_eq!(old.clone().for_precision(true).sampling,Sampling::Native);
+        assert!(old.dynamic_ceiling() && !old.paper_enabled());
+        let saved = serde_json::to_vec(&old).unwrap();
+        assert_eq!(serde_json::from_slice::<Brush>(&saved).unwrap().normalized(),old);
+        for (name,settings) in [
+            ("painter",json!({"enabled":true,"version":1})),
+            ("advanced",json!({"enabled":true,"texture":{"enabled":true,"perTip":true}})),
+        ] {
+            let mut changed = raw.clone();
+            changed[name] = settings;
+            let b = import("paper.json", &serde_json::to_vec(&changed).unwrap()).unwrap().remove(0).brush;
+            assert!(b.controls.paper_recipe.as_ref().is_none_or(|p| !p.after_stroke));
+            assert_eq!(b.paper_enabled(),name=="painter");
+            assert_eq!(b.tip_grain(),name=="advanced");
+        }
+    }
+}
+
+#[test]
 fn paper_treatment_preserves_once_inverted_source_bytes_and_merges_with_motion() {
     use mousedraw_ink::PaperSurface;
     let paper = alpha_image(&[0, 12345, 65535]);

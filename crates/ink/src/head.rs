@@ -427,6 +427,9 @@ enum Transfer {
 impl Transfer {
     fn for_brush(brush: &Brush) -> Self {
         if brush.tip_grain() { return Self::PerTip; }
+        // The historical fixed paper is already tone-mapped. Limit the
+        // accumulated coverage without applying a material-depth curve.
+        if brush.fixed_overlay() { return Self::Filtered; }
         let Some(sheet) = brush.paper else { return Self::PerTip; };
         if let Some(style) = brush.controls.paper_surface && brush.prepared_paper_required() {
             if style.filters() {

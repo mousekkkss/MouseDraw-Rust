@@ -47,6 +47,10 @@ pub struct PaperRecipe {
     pub stretch: f32,
     /// Use coordinates relative to the current tip rather than the page.
     pub per_tip: bool,
+    /// Legacy page mask, applied after contacts have accumulated. Older
+    /// native recipes omitted this key and keep their per-contact transfer.
+    #[serde(skip_serializing_if = "disabled")]
+    pub after_stroke: bool,
     pub flip_x: bool,
     pub flip_y: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -58,10 +62,12 @@ impl Default for PaperRecipe {
         Self {
             source: None, profile: Curve::default(), mode: PaperBlend::default(),
             brightness: 0., contrast: 0., noise: 0., invert: false, stretch: 1.,
-            per_tip: false, flip_x: false, flip_y: false, depth: Vec::new(),
+            per_tip: false, after_stroke: false, flip_x: false, flip_y: false, depth: Vec::new(),
         }
     }
 }
+
+fn disabled(value: &bool) -> bool { !*value }
 
 impl PaperRecipe {
     pub(crate) fn normalized(mut self) -> Option<Self> {
@@ -240,6 +246,15 @@ impl Cache {
 }
 
 impl Brush {
+    /// Apply a fixed document-space texture once to the running ink
+    /// density. Material, tip-local and path-specific mappings take priority.
+    #[inline]
+    pub(crate) fn fixed_overlay(&self) -> bool {
+        self.controls.paper_recipe.as_ref().is_some_and(|r| r.after_stroke && !r.attached())
+            && self.paper.is_none() && self.has_paper_source() && self.texture_strength > 0.
+            && !self.controls.closed_fill && !self.has_ribbon()
+    }
+
     #[inline]
     pub fn tip_grain(&self) -> bool {
         self.controls.paper_recipe.as_ref().is_some_and(PaperRecipe::attached)

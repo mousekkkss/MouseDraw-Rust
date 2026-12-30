@@ -151,7 +151,7 @@ fn a_paper_recipe_uses_only_the_selected_local_source() {
         json!({"source":"Fibre","file":"bad"}), json!({"source":"Rock","profile":[[-1,1]]}),
         json!({"source":"TipNoise","depth":[{},{},{},{}]}),
         json!({"source":"TipNoise","depth":[{"curve":vec![[0.,1.];129]}]}),
-        json!({"source":"Paper","per_tip":"yes"})]
+        json!({"source":"Paper","per_tip":"yes"}),json!({"source":"Rock","after_stroke":1})]
     {
         let mut invalid = op.clone();
         invalid["native"]["brush"]["controls"]["paper_recipe"] = value;
@@ -160,6 +160,11 @@ fn a_paper_recipe_uses_only_the_selected_local_source() {
     assert_replays(b.clone());
     b.controls.paper_recipe.as_mut().unwrap().source = None;
     assert!(recorded(&b).1["localImages"]["texture"].is_string());
+    assert_replays(b.clone());
+    let p = b.controls.paper_recipe.as_mut().unwrap();
+    p.per_tip = false;
+    p.after_stroke = true;
+    b.dynamics.texture = Curve(vec![[0.,0.],[1.,0.7]]);
     assert_replays(b);
 }
 

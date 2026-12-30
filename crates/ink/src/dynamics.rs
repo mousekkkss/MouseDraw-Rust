@@ -529,6 +529,14 @@ impl Brush {
         } else {
             (-self.dryout * s.distance as f32 / (2.0 * self.size).max(10.0)).exp()
         };
+        let modulate = |pressure: &Curve, incline: &Curve, speed: &Curve| {
+            pressure.factor(p) * incline.factor(tilt) * speed.factor(s.speed)
+        };
+        let texture = modulate(&d.texture, &d.tilt_texture, &d.velocity_texture);
+        let fixed_overlay = self.fixed_overlay();
+        // A fixed mask is independent of the stroke. Pressure, speed and
+        // tilt instead vary how much pigment reaches it at each contact.
+        let paper_flow = if fixed_overlay { 0.45 + 0.55 * texture } else { 1. };
         let deposit = fraction(
             self.flow
                 * response
@@ -536,6 +544,7 @@ impl Brush {
                 * d.velocity_flow.factor(s.speed)
                 * self.profile(&d.stroke_flow, s)
                 * (self.taper_flow + (1.0 - self.taper_flow) * taper)
+                * paper_flow
                 * if s.spray { self.spray_flow } else { 1.0 }
                 * (1.0 - flow_variation),
         );
@@ -546,9 +555,6 @@ impl Brush {
             (1.,ceiling*deposit)
         } else {(deposit,ceiling)};
         let flow=flow*dry*(1.0-self.bleed_glaze*0.75);
-        let modulate = |pressure: &Curve, incline: &Curve, speed: &Curve| {
-            pressure.factor(p) * incline.factor(tilt) * speed.factor(s.speed)
-        };
         let count = ((self.count as f32
             * input.factor(&self.controls.count, || random.scatter.next()))
         .round() as u32)
@@ -590,12 +596,13 @@ impl Brush {
                 .fixed_angle
                 .unwrap_or(self.angle + random.start[3] + rotation),
             ratio: self.projected_ratio(inclination, t),
-            texture: {
-                let t=modulate(&d.texture, &d.tilt_texture, &d.velocity_texture);
+            texture: if fixed_overlay {
+                self.texture_strength
+            } else {
                 if let Some(paper)=self.paper && !self.tip_grain() {
-                    fraction(self.texture_strength*(0.08+0.85*(1.-t)+0.56*paper.depth))
+                    fraction(self.texture_strength*(0.08+0.85*(1.-texture)+0.56*paper.depth))
                 } else {
-                    self.texture_strength*t
+                    self.texture_strength*texture
                 }
             },
             depth: self.head_depth

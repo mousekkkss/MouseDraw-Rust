@@ -696,6 +696,9 @@ fn paper_recipe(ui: &mut Ui, b: &mut Brush, cat: &mut Catalogue) {
         ui.collapsing("笔尖纹理动态", |ui| {
             signal(ui,"纹理深度控制",&mut recipe.depth,&mut cat.curve_drag);
         });
+    } else if b.paper.is_none() && !b.controls.closed_fill && !b.has_ribbon() {
+        ui.checkbox(&mut recipe.after_stroke, "整笔叠加纸纹")
+            .on_hover_text("按整笔的覆盖量应用一次纸纹。纹理压感曲线控制落墨量，反复涂画不会填平纸纹。");
     }
     ui.collapsing("纸面明暗与混合", |ui| {
         let modes = [

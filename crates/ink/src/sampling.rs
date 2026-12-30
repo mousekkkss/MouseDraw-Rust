@@ -151,7 +151,16 @@ impl Brush {
     pub fn for_precision(mut self, sixteen: bool) -> Self {
         let painter = self.sampling.is_legacy_painter();
         if self.sampling == Sampling::Legacy || painter {
-            let advanced = !self.controls.plain()
+            // A plain desktop paper mask was applied after the classic
+            // stamp train. Its presence alone cannot enable interpolation
+            // on an 8-bit document. Explicit advanced settings still win.
+            let has_controls = if !painter && self.fixed_overlay() {
+                let sheet = self.controls.paper_recipe.take();
+                let active = !self.controls.plain();
+                self.controls.paper_recipe = sheet;
+                active
+            } else { !self.controls.plain() };
+            let advanced = has_controls
                 || self.flat_flow()
                 || self.paper_enabled()
                 || self.dual.is_some()
@@ -232,7 +241,7 @@ impl Brush {
 
     #[inline]
     pub fn dynamic_ceiling(&self)->bool {
-        !self.controls.opacity.is_empty() || self.flat_flow() || self.paper_enabled()
+        !self.controls.opacity.is_empty() || self.flat_flow() || self.paper_enabled() || self.fixed_overlay()
     }
 
     #[inline]

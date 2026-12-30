@@ -30,7 +30,7 @@ fn paper_recipe(v: &Value, image: &Value) -> bool {
         "brightness" | "contrast" => x.as_f64().is_some_and(|n| (-1. ..=1.).contains(&n)),
         "noise" => x.as_f64().is_some_and(|n| (0. ..=1.).contains(&n)),
         "stretch" => x.as_f64().is_some_and(|n| (0.1f32..=24.).contains(&(n as f32))),
-        "invert" | "per_tip" | "flip_x" | "flip_y" => x.is_boolean(),
+        "invert" | "per_tip" | "after_stroke" | "flip_x" | "flip_y" => x.is_boolean(),
         "depth" => channels(v,&["depth"]),
         _ => false,
     })

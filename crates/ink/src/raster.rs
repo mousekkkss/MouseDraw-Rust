@@ -302,7 +302,7 @@ impl Raster {
             return;
         }
         let dynamic = brush.dynamic_ceiling();
-        let material=brush.paper_enabled();
+        let material=brush.paper_enabled() || brush.fixed_overlay();
         let local_cap = unit(dab.ceiling);
         let cap = match tool {
             Tool::Brush => mul(unit(brush.opacity), dab.color[3]),

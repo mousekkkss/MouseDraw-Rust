@@ -690,6 +690,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         recipe.noise = unit(tex,"noise",0.);
     } else if recipe.source.is_some() || name == "sample" {
         recipe.profile = paper_profile(&raw["profile"], &mut preset);
+        recipe.after_stroke = !flag(painter, "enabled") && !per_tip;
         if !material { recipe.stretch = n(raw,"paperStretch",1.).clamp(0.1,24.); }
         if tex_on {
             recipe.mode = paper_blend(text(tex,"mode")).unwrap_or_else(|| {
@@ -708,6 +709,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         recipe.flip_y = flag(shape,"enabled") && flag(shape,"flipY");
         recipe.depth = depth;
     }
+    let fixed_overlay = recipe.after_stroke;
     let deferred = recipe != PaperRecipe::default();
     if deferred {
         recipe.invert = !tip_noise && (tex_invert ^ (!material && painter_invert));
@@ -717,7 +719,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         "sample" => {
             let baked = !deferred && (tex_invert ^ painter_invert);
             b.texture = Some(mask::inline(text(raw, "paperSample"), baked, budget)?);
-            b.texture_strength = unit(raw, "paperStrength", 0.65);
+            b.texture_strength = unit(raw, "paperStrength", if fixed_overlay {0.66} else {0.65});
         }
         "" | "none" if tip_noise => { b.texture_strength = 1.; }
         "" | "none" => {}
