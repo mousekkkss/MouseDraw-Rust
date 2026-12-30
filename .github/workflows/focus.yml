@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback]
+        options: [trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks]
 permissions:
   contents: read
 concurrency:
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   regression:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
+    if: inputs.group != 'leaks' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
@@ -103,3 +103,82 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           path: target/menus/*.png
+  leaks:
+    if: inputs.group == 'leaks' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
+    name: Lifetime / ${{ matrix.packages }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        packages:
+          - studio
+          - ink
+          - brushio materials
+          - canvas
+          - composite-gpu preview
+          - workset mds
+          - legacy delta vault
+          - psd
+          - interchange
+          - smart output gallery
+          - filters tone
+          - style fill ramp
+          - assist guides measure repeat rulers
+          - selection paths typography
+          - actions edits
+          - rat
+          - coop
+          - exchange wire
+          - detail fusion
+          - generation refine refine-output
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      PACKAGES: ${{ matrix.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify inputs and confirm that LeakSanitizer can detect a lost allocation
+        run: |
+          set -euo pipefail
+          python3 tools/public_tree.py
+          lib=$(gcc -print-file-name=liblsan.so)
+          test -f "$lib"
+          cat > "$RUNNER_TEMP/control.c" <<'C'
+          #include <stdlib.h>
+          int main(void) {
+              char *volatile value = (char *)malloc(173);
+              if (!value) return 2;
+              value[0] = 1;
+              value = NULL;
+              return 0;
+          }
+          C
+          gcc -O0 "$RUNNER_TEMP/control.c" -o "$RUNNER_TEMP/control"
+          status=0
+          LD_PRELOAD="$lib" LSAN_OPTIONS=exitcode=83 "$RUNNER_TEMP/control" 2> control.log || status=$?
+          if [[ "$status" != 83 ]] || ! grep -q '173 byte(s) leaked' control.log; then
+            cat control.log
+            exit 1
+          fi
+          echo 'LeakSanitizer control detected the expected 173 byte allocation'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/debug
+          key: linux-1.96-deps-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: linux-1.96-deps-
+      - name: Account for native allocations on test process exit
+        run: |
+          set -euo pipefail
+          selectors=()
+          for item in $PACKAGES; do selectors+=(-p "mousedraw-$item"); done
+          # Only the test executables receive a preload. Avoid measuring cargo, rustc and build scripts.
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env LD_PRELOAD=$(gcc -print-file-name=liblsan.so) LSAN_OPTIONS=exitcode=83:report_objects=0"
+          cargo test --locked --lib --no-fail-fast "${selectors[@]}" -- --test-threads=1 | tee results.log
+          grep -qE 'test result: ok\. [1-9][0-9]* passed' results.log
+          grep 'test result: ok' results.log >> "$GITHUB_STEP_SUMMARY"
