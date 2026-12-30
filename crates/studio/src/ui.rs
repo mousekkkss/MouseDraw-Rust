@@ -344,6 +344,7 @@ impl Desk {
         ui.menu_button("文件", |ui| self.menu_file(ui));
         ui.menu_button("编辑", |ui| {
             self.command_menu(ui,26..=35);
+            self.system_image_menu(ui);
             ui.menu_button("填充与描边",|ui|self.command_menu(ui,36..=44));
             ui.menu_button("变换",|ui|self.command_menu(ui,45..=57));
             self.command_menu(ui,[0,116,0,303,304,305])

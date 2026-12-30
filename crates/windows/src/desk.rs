@@ -252,6 +252,9 @@ impl Desk {
             window.window_handle().map_err(|e| e.to_string())?.as_raw()
         {
             let contact = self.contact.clone();
+            self.app.set_image_clipboard(std::sync::Arc::new(
+                crate::clipboard::Images::new(handle.hwnd.get())
+            ));
             self.native_input = native::install(handle.hwnd.get() as *mut _, move || {
                 let _ = contact.send_event(WorkReady::Contact);
             });

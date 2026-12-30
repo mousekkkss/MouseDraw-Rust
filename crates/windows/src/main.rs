@@ -7,6 +7,8 @@ mod desk;
 #[cfg(windows)]
 mod keys;
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
 mod metrics;
 #[cfg(windows)]
 mod native;

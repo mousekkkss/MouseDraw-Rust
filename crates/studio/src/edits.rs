@@ -8,6 +8,7 @@ use egui::Ui;
 mod fill;
 mod paper;
 mod clear;
+pub(crate) mod system;
 #[cfg(test)]mod tests;
 type Result<T>=std::result::Result<T,String>;
 
@@ -36,6 +37,7 @@ impl Target{
 }
 #[derive(Default)]
 pub(crate) struct Outcome{
+    pub(crate) publish:Option<system::Prepared>,
     pub transform:bool,
     pub doc:Option<Document>,
     pub clipboard:Option<Clipboard>,
@@ -49,6 +51,7 @@ struct Pending{label:String,target:Target,task:Ticket<Outcome>,start:f64,action:
 pub(crate) struct Edits{
     pending:Option<Pending>,
     clip:Option<Clipboard>,
+    system: Option<std::sync::Arc<dyn system::ImageClipboard>>,
     dialog:Option<(Target,fill::Dialog)>,
     paper:Option<paper::Dialog>,
     clear:Option<Target>,
@@ -120,6 +123,11 @@ impl Desk{
             Err(e)=>e,
             Ok(_) if !job.target.matches(self)=>"图层或选区已变化，保留当前内容".into(),
             Ok(out)=>{
+                if let Some(publish) = out.publish {
+                    self.message = match publish() { Ok(())=>out.message,Err(e)=>e };
+                    self.context.request_repaint();
+                    return;
+                }
                 if let Some(doc)=out.doc{
                     let old=if doc.selection.is_none(){self.editor.doc().selection.clone()}else{None};
                     if let Err(e)=self.editor.edit(&job.label,move|d|{*d=doc;Ok(())}){
@@ -175,12 +183,15 @@ impl Desk{
                     let mut work=Work::new(ctx,budget);
                     let clip=edit::copy(&doc,code==31,&mut work)?;
                     if code==29{edit::fill(&mut doc,Pass::clear(false),&mut work)?;}
-                    Ok(Outcome{transform:false,doc:(code==29).then_some(doc),clipboard:Some(clip),
+                    Ok(Outcome{publish:None,transform:false,doc:(code==29).then_some(doc),clipboard:Some(clip),
                         message:if code==29{"已剪切"}else{"已复制"}.into()})
                 });
             }
             32..=35=>{
                 let Some(clip)=self.edits.clip.clone()else{
+                    if code == 32 && self.edits.system.is_some() {
+                        return self.paste_system_image();
+                    }
                     self.message="请先复制图像或选区".into();
                     return true;
                 };

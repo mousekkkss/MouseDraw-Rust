@@ -13,6 +13,7 @@ pub(crate) struct ActionParam{
     candidate:Box<Candidate>,
 }
 enum Candidate{
+    SystemImage,
     Command(u16),
     Exact(Step),
     Deferred(Prepare),
@@ -111,6 +112,11 @@ impl Capture{
         self.undone.clear();
         let label=d.editor.history().next_back().unwrap_or("动作步骤").to_owned();
         let result=match candidate{
+            Some(Candidate::SystemImage) => {
+                // The operating system clipboard is external to the recipe.
+                self.skipped+=1;
+                Ok(())
+            }
             Some(Candidate::Filter(job))=>{
                 let before=self.before.clone();
                 self.prepare(d,move|ctx,bytes|serialize::filter(job,&label,&before,ctx,bytes))
@@ -236,6 +242,9 @@ impl Desk{
         let c=self.actions.recording.as_ref()?;
         if c.closing||c.project!=self.projects.current.key{return None;}
         Some(ActionParam{session:c.session.clone(),candidate:Box::new(build())})
+    }
+    pub(crate) fn external_image_action(&self) -> Option<ActionParam> {
+        self.parameter(||Candidate::SystemImage)
     }
     pub(crate) fn action_parameter(&self,label:&str,op:impl FnOnce()->Value)->Option<ActionParam>{
         self.parameter(||Candidate::Exact(Step::new(label,op())))

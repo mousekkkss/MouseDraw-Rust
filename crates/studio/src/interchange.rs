@@ -2,7 +2,7 @@
 //! File bytes, color conversion and encoding stay on the workset scheduler.
 mod panel;
 mod proof;
-mod placing;
+pub(crate) mod placing;
 mod roundtrip;
 mod smart;
 #[cfg(test)]
