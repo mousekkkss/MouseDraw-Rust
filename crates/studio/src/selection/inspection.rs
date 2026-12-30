@@ -170,7 +170,7 @@ impl Desk{
     pub(crate) fn inspecting_mask(&self)->bool{
         self.selections.inspection.valid(self.editor.doc(),self.projects.current.key)
     }
-    pub(super) fn mask_overlay(&mut self,ui:&Ui){
+    pub(crate) fn mask_overlay(&mut self,ui:&Ui){
         if self.selections.inspection.active.is_none(){return;}
         if !self.inspecting_mask(){self.selections.inspection=Mask::default();return;}
         if self.selections.special_view(){return;}
@@ -184,6 +184,40 @@ impl Desk{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn opaque_mask_is_drawn_below_the_symmetry_control_at_the_center_of_the_sheet(){
+        fn visit(shape:&egui::Shape,mask:&mut bool,anchor:&mut bool){
+            match shape{
+                egui::Shape::Vec(list)=>for part in list{visit(part,mask,anchor);},
+                egui::Shape::Mesh(mesh) if !mesh.vertices.is_empty()
+                    && mesh.vertices.iter().all(|v|v.color==C::from_gray(137))=>{
+                    *mask=true;
+                }
+                egui::Shape::Circle(circle) if circle.radius==5. &&
+                    circle.stroke.color==C::from_rgba_unmultiplied(39,140,247,174)=>{
+                    assert!(*mask,"mask would obscure the symmetry handle");
+                    *anchor=true;
+                }
+                _=>{}
+            }
+        }
+        let mut d=Desk::new(Default::default(),true,None);
+        d.size=[1280,800];
+        d.choose_layout(crate::shell::Mode::Tablet);
+        d.shell.options.symmetry=mousedraw_ink::Symmetry::X;
+        let _=d.run(Duration::from_millis(16));
+        d.editor.edit("合成灰度蒙版",|doc|{
+            let l=doc.active_mut();
+            l.mask=Some(Tiles::default());
+            l.mask_default=137*257;
+            Ok(())
+        }).unwrap();
+        d.mask_grayscale();
+        let (frame,_)=d.run(Duration::from_millis(32));
+        let (mut seen,mut anchor)=(false,false);
+        for shape in &frame.shapes{visit(&shape.shape,&mut seen,&mut anchor);}
+        assert!(seen && anchor);
+    }
     #[test]
     fn grayscale_uses_exact_coverage_and_an_opaque_background_without_rewriting_the_plane(){
         let values=[0,128,129,32_767,32_768,65_406,65_407,65_535];

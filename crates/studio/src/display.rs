@@ -427,6 +427,9 @@ impl Desk {
             self.refresh,
             lut.as_ref(),
         );
+        // Mask inspection replaces or tints the paper. Draw it before
+        // interactive guides, handles and cursors so targets stay visible.
+        if !self.geometry.active(){self.mask_overlay(ui);}
         self.bucket_overlay(ui);
         self.gradient_overlay(ui);
         self.region_overlay(ui);
