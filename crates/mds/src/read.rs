@@ -19,6 +19,39 @@ pub use sharing::{tile_charge,plane_charge,document_charge};
 enum Channel{Paint,Mask,Vector}
 type Part=(u32,usize,Channel,Block);
 
+/// Prefix needed for an attachment probe, including both commit headers.
+pub const ATTACHMENT_PREFIX:usize=STRIDE as usize+SLOT;
+
+/// A bounded routing hint for transfer checks. No branch authenticates a
+/// payload or authorizes opening it; the consumer still verifies its data.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum AttachmentProbe{Project,SecondaryOnly,Text,Binary}
+
+pub fn probe_attachment(name:&str,prefix:&[u8])->AttachmentProbe{
+    if prefix.starts_with(MAGIC)||prefix.starts_with(b"MDS\x1a0001")||prefix.starts_with(b"MDRAW001"){
+        return AttachmentProbe::Project;
+    }
+    // Metadata and compressed samples in an ordinary image may happen to
+    // contain an eight-byte marker. A real redundant header is stronger
+    // evidence, even if the first bytes also match a known image format.
+    let image=prefix.starts_with(b"\x89PNG\r\n\x1a\n")||prefix.starts_with(b"\xff\xd8\xff")
+        ||prefix.starts_with(b"II*\0")||prefix.starts_with(b"MM\0*")
+        ||prefix.starts_with(b"GIF87a")||prefix.starts_with(b"GIF89a")
+        ||prefix.starts_with(b"RIFF")&&prefix.get(8..12)==Some(b"WEBP".as_slice());
+    if prefix.get(STRIDE as usize..STRIDE as usize+8)==Some(MAGIC.as_slice())
+        &&(!image||Head::valid_backup(prefix)){
+        return AttachmentProbe::SecondaryOnly;
+    }
+    if image{return AttachmentProbe::Binary;}
+    let raw=prefix.strip_prefix(&[239,187,191]).unwrap_or(prefix);
+    let initial=raw.iter().take(512).find(|c|!c.is_ascii_whitespace()).copied();
+    let named=name.rsplit_once('.').is_some_and(|(_,s)|s.eq_ignore_ascii_case("json")||s.eq_ignore_ascii_case("txt"));
+    // Whitespace can take up a full block before the first JSON token.
+    if named||matches!(initial,None|Some(b'{'|b'['|b'"')){
+        AttachmentProbe::Text
+    }else{AttachmentProbe::Binary}
+}
+
 #[derive(Clone, Debug)]
 pub struct Summary {
     pub version: Version,
@@ -127,8 +160,9 @@ impl<R: Read + Seek> Reader<R> {
     /// Visit names, UTF-8 properties and nested projects of a compact
     /// single-revision snapshot without loading its drawing pages. The
     /// callback receives key, bytes, whether the value is binary, and the
-    /// remaining scratch budget. Non-project attachments supply only their
-    /// first verified block. No compressed block is decoded without a cap.
+    /// remaining scratch budget. Projects and possible text attachments
+    /// supply all bytes. Other binary data supply only the first verified
+    /// block. No compressed block is decoded without a cap.
     pub fn visit_embedded(
         &mut self,budget:usize,ctx:&Context,
         mut inspect:impl FnMut(&str,&[u8],bool,usize)->Result<()>,
@@ -170,12 +204,8 @@ impl<R: Read + Seek> Reader<R> {
             work=work.checked_sub(n).ok_or(BUDGET)?;
             if n.saturating_mul(2)>free{return Err(BUDGET.into());}
             let start=first.read(&mut self.input)?;
-            let nested=start.starts_with(MAGIC)||start.starts_with(b"MDS\x1a0001")
-                ||start.starts_with(b"MDRAW001")||start.get(4096..4104)==Some(MAGIC.as_slice());
-            let text=name.ends_with(".json")||name.ends_with(".txt")||matches!(
-                start.strip_prefix(&[239,187,191]).unwrap_or(&start).iter().take(512)
-                    .find(|c|!c.is_ascii_whitespace()).copied(),Some(b'{'|b'['|b'"'));
-            if !(nested||text)||asset.parts.len()==1{
+            let complete=matches!(probe_attachment(name,&start),AttachmentProbe::Project|AttachmentProbe::Text);
+            if !complete||asset.parts.len()==1{
                 inspect(name,&start,true,free-n)?;
                 continue;
             }

@@ -3,6 +3,7 @@
 //! Run on a file worker or collaboration actor, never in the UI.
 use super::*;
 use mousedraw_workset::Context;
+use mousedraw_mds::{AttachmentProbe,ATTACHMENT_PREFIX,probe_attachment};
 use std::{io::Cursor,sync::Arc};
 
 pub const PRIVATE:&str="检测到凭据或需要清理的工程记录，未另存或发送原件。请移除敏感内容并另存独立副本后再试。";
@@ -83,7 +84,8 @@ impl<'a> Guard<'a>{
 
     fn attachment(&mut self,name:&str,data:&[u8],depth:u8,cap:usize)->Result<()>{
         self.property(name,"",cap)?;
-        if data.starts_with(mousedraw_mds::MAGIC)||data.starts_with(MAGIC)||data.starts_with(MDRAW){
+        let kind=probe_attachment(name,data);
+        if kind==AttachmentProbe::Project{
             if depth>=DEPTH{return Err(LARGE.into());}
             self.projects=self.projects.checked_sub(1).ok_or(LARGE)?;
             self.charge(data.len())?;
@@ -97,9 +99,9 @@ impl<'a> Guard<'a>{
             }else{
                 self.legacy(data,depth+1,cap)?;
             }
-        }else if data.get(4096..4104)==Some(mousedraw_mds::MAGIC.as_slice()){
+        }else if kind==AttachmentProbe::SecondaryOnly{
             return Err(UNSAFE.into());
-        }else if looks_text(data,name)&&let Ok(s)=std::str::from_utf8(data){
+        }else if kind==AttachmentProbe::Text&&let Ok(s)=std::str::from_utf8(data){
             self.text(s,cap,0)?;
         }
         Ok(())
@@ -110,21 +112,29 @@ impl<'a> Guard<'a>{
         let dir=directory::open(&mut Cursor::new(data),data.len() as u64,false,&mut budget)?;
         let fields=directory::json_slice(data,dir.mdraw)?;
         self.text(fields,budget.0,0)?;
+        // Older archives can split a signature or a UTF-8 BOM after just
+        // two bytes. Probe across parts, including the redundant MDS 2 slot.
+        // Photos and other ordinary binary payloads stay unassembled.
+        let mut probe=[0u8;ATTACHMENT_PREFIX];
         for asset in &dir.assets{
             self.ctx.checkpoint()?;
             let piece=|n:usize|section(data,&dir,n);
-            // MDS 1 can split an archive after as few as two bytes.
-            let mut prefix=[0u8;8];
             let mut at=0;
-            for &id in &asset.parts{
+            for (i,&id) in asset.parts.iter().enumerate(){
+                if i%256==0{self.ctx.checkpoint()?;}
                 let bytes=piece(id)?;
-                let n=bytes.len().min(prefix.len()-at);
-                prefix[at..at+n].copy_from_slice(&bytes[..n]);
+                let n=bytes.len().min(probe.len()-at);
+                probe[at..at+n].copy_from_slice(&bytes[..n]);
                 at+=n;
-                if at==prefix.len(){break;}
+                if at==probe.len(){break;}
             }
-            if &prefix!=MAGIC && &prefix!=MDRAW && &prefix!=mousedraw_mds::MAGIC{continue;}
-            if depth>=DEPTH||asset.size>self.remaining{return Err(LARGE.into());}
+            match probe_attachment("",&probe[..at]){
+                AttachmentProbe::SecondaryOnly=>return Err(UNSAFE.into()),
+                AttachmentProbe::Project if depth>=DEPTH=>return Err(LARGE.into()),
+                AttachmentProbe::Binary=>continue,
+                _=>{}
+            }
+            if asset.size>self.remaining{return Err(LARGE.into());}
             if let [id]=asset.parts.as_slice(){
                 let bytes=piece(*id)?;
                 if hash(bytes)!=dir.blocks[*id].digest{return Err(UNSAFE.into());}
@@ -151,12 +161,6 @@ fn section<'a>(data:&'a[u8],dir:&directory::Directory,n:usize)->Result<&'a[u8]>{
     let start=usize::try_from(block.offset).map_err(|_|UNSAFE)?;
     data.get(start..start.checked_add(block.size).ok_or(UNSAFE)?).ok_or_else(||UNSAFE.into())
 }
-fn looks_text(data:&[u8],name:&str)->bool{
-    let start=data.strip_prefix(&[239,187,191]).unwrap_or(data);
-    matches!(start.iter().take(512).find(|c|!c.is_ascii_whitespace()).copied(),Some(b'{'|b'['|b'"'))
-        ||name.ends_with(".json")||name.ends_with(".txt")
-}
-
 fn protected(field:&str)->bool{
     if field.len()>512{return false;}
     let key=field.bytes().filter(u8::is_ascii_alphanumeric).map(|c|c.to_ascii_lowercase() as char).collect::<String>();

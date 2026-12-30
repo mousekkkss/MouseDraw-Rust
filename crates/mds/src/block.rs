@@ -158,6 +158,11 @@ pub(crate) struct Head {
 }
 
 impl Head {
+    pub(crate) fn valid_backup(prefix:&[u8])->bool{
+        prefix.get(STRIDE as usize..STRIDE as usize+SLOT)
+            .and_then(|raw|raw.try_into().ok())
+            .is_some_and(|slot|Self::parse(slot,1,u64::MAX).is_ok())
+    }
     pub fn wire(self) -> [u8; SLOT] {
         let mut bytes = [0; SLOT];
         bytes[..8].copy_from_slice(MAGIC);

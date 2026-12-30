@@ -18,6 +18,7 @@ mod thumbnail;
 mod write;
 
 pub use block::MAGIC;
+pub use read::{AttachmentProbe,ATTACHMENT_PREFIX,probe_attachment};
 pub use read::{Reader, Summary, decode, decode_with_limit,tile_charge,plane_charge,document_charge};
 pub use store::journal::JournalCache;
 pub use store::{
