@@ -103,7 +103,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
     }
 
     private void deliver(ByteBuffer packet) {
-        if (!ready) return;
+        if (!ready || !gate.acceptsCoordinates()) return;
         points(packet, packet.position(), System.nanoTime());
         schedule(0);
     }
@@ -141,7 +141,9 @@ final class RenderLoop implements Choreographer.FrameCallback {
     }
 
     void scroll(float x, float y, float dx, float dy) {
-        execute(() -> signal(SCROLL, x, y, dx, dy));
+        execute(() -> {
+            if (gate.acceptsCoordinates()) signal(SCROLL, x, y, dx, dy);
+        });
     }
 
     void memoryBudget(int available, int total, boolean low) {
@@ -171,7 +173,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
 
     void viewport(Surface surface, int width, int height, float scale) {
         if (width < 1 || height < 1) return;
-        long window = gate.windowChanged();
+        long window = gate.viewport(width, height, scale);
         execute(() -> {
             if (!gate.useWindow(window)) return;
             this.width = width;

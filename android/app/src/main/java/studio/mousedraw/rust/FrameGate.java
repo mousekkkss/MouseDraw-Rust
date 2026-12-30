@@ -7,17 +7,41 @@ import java.util.concurrent.TimeUnit;
  * generations. The render thread acknowledges each change in message order. */
 final class FrameGate {
     private volatile long requestedWindow, requestedSession;
+    // Only the UI thread compares requested sizes. A duplicate
+    // configuration notification has no new coordinate system.
+    private int requestedWidth, requestedHeight;
+    private float requestedScale;
     private long currentWindow, currentSession;
+    private boolean inputLayout;
     private float intervalMs = 1000f / 60;
 
-    long windowChanged() { return ++requestedWindow; }
+    long windowChanged() {
+        requestedWidth = requestedHeight = 0;
+        return ++requestedWindow;
+    }
+
+    long viewport(int width, int height, float scale) {
+        if (requestedWidth == width && requestedHeight == height && requestedScale == scale) {
+            return requestedWindow;
+        }
+        requestedWidth = width;
+        requestedHeight = height;
+        requestedScale = scale;
+        return ++requestedWindow;
+    }
     long activityChanged() { return ++requestedSession; }
 
     boolean useWindow(long token) {
+        // Only change this at an ordered viewport barrier. A UI resize
+        // request must never invalidate samples before that barrier, but
+        // a skipped intermediate geometry must not paint on its neighbors.
+        inputLayout = token != 0 && (token == requestedWindow || token == currentWindow);
         if (token != requestedWindow) return false;
         currentWindow = token;
         return true;
     }
+
+    boolean acceptsCoordinates() { return inputLayout; }
 
     void resume(long token) { currentSession = token; }
 

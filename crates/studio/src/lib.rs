@@ -15,6 +15,7 @@ mod gpu;
 mod guides;
 mod ime;
 mod input;
+mod layout_input;
 mod interchange;
 mod lan;
 mod materials;
@@ -61,6 +62,7 @@ pub use view::View;
 pub struct App {
     display: Option<gpu::Display>,
     recovering: Option<([u32; 2], f32)>,
+    layout_input: layout_input::Pending,
     desk: Desk,
     start: Instant,
 }
@@ -87,6 +89,7 @@ impl App {
         Self {
             display: None,
             recovering: None,
+            layout_input: Default::default(),
             desk: Desk::new(data, android, font),
             start: Instant::now(),
         }
@@ -144,6 +147,7 @@ impl App {
     }
     pub fn detach(&mut self) {
         self.recovering = None;
+        self.layout_input.invalidate(self.desk.frame_count);
         self.desk.suspend_editor();
         self.desk.interrupt();
         self.display = None;
@@ -155,6 +159,7 @@ impl App {
             // A monitor/density change can leave exactly the same number of
             // physical pixels but change every pointer-to-document mapping.
             self.recovering = None;
+            self.layout_input.invalidate(self.desk.frame_count);
             self.desk.interrupt();
         }
         if pixels_changed && let Some(d) = self.display.as_mut() {
@@ -167,18 +172,31 @@ impl App {
     /// Native platforms with a comparable monotonic sample clock can
     /// backdate the preview without changing any recorded point or pressure.
     pub fn pointer_at(&mut self, p: Pointer, sampled: Instant) {
+        self.route_pointer(p,Some(sampled));
+    }
+    fn deliver_pointer(&mut self,p:Pointer,sampled:Option<Instant>) {
         #[cfg(feature="diagnostics")]
-        self.desk.paint.diagnostics.clock(Some(sampled));
-        self.event(Event::Pointer(p));
+        self.desk.paint.diagnostics.clock(sampled);
+        self.desk.event(Event::Pointer(p));
         #[cfg(feature="diagnostics")]
         self.desk.paint.diagnostics.clock(None);
         if matches!(p.phase, Phase::Down | Phase::Move)
             && self.desk.input.contact == Some((p.source, p.id))
+            && let Some(sampled)=sampled
         {
             self.desk.paint.date_sample(p.time_us, sampled);
         }
     }
     pub fn event(&mut self, event: Event) {
+        match event {
+            Event::Pointer(p)=>return self.route_pointer(p,None),
+            Event::Scroll{x,y,dx,dy}=>return self.route_scroll(x,y,dx,dy),
+            Event::Pause|Event::Focus(false)|Event::Interrupted|Event::Close=>{
+                self.layout_input.discard();
+            }
+            Event::Back if self.layout_input.cancel_press()=>return,
+            _=>{}
+        }
         if (matches!(event, Event::MemoryPressure)
             || matches!(event, Event::MemoryBudget { low: true, .. })
                 && !self.desk.memory.is_some_and(|m| m.2))
@@ -257,6 +275,9 @@ impl App {
         }
         self.desk.resources.gpu = mousedraw_composite_gpu::stats(&target.gpu.renderer);
         self.desk.timing.present(start, self.desk.editor.drawing());
+        if self.publish_layout() {
+            return Ok(Some(Duration::ZERO));
+        }
         let now = Instant::now();
         let next = next.map(|d| d.saturating_sub(now.duration_since(acquired)));
         Ok(self.desk.paint.next_frame(now, next))

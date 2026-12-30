@@ -8,6 +8,36 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.*;
 
 public class FrameGateTest {
+    @Test public void aSkippedRotationDoesNotInjectItsContactsIntoTheFinalScreen() {
+        FrameGate gate = new FrameGate();
+        long first = gate.viewport(1200, 800, 1.75f);
+        assertFalse(gate.acceptsCoordinates());
+        assertTrue(gate.useWindow(first));
+        long portrait = gate.viewport(800, 1200, 1.75f);
+        long restored = gate.viewport(1200, 800, 1.75f);
+        assertNotEquals(first, restored);
+        // Input before the rotation barrier is in the displayed space.
+        assertTrue(gate.acceptsCoordinates());
+        assertFalse(gate.useWindow(portrait));
+        assertFalse(gate.acceptsCoordinates());
+        assertTrue(gate.useWindow(restored));
+        assertTrue(gate.acceptsCoordinates());
+    }
+
+    @Test public void redundantNotificationsKeepClicksButDensityAndSurfaceLifetimesAreDistinct() {
+        FrameGate gate = new FrameGate();
+        long first = gate.viewport(900, 600, 1);
+        assertEquals(first, gate.viewport(900, 600, 1));
+        assertTrue(gate.useWindow(first));
+        long next = gate.viewport(900, 600, 1.5f);
+        assertNotEquals(first, next);
+        assertFalse(gate.useWindow(first)); // Old repeated configuration.
+        assertTrue(gate.acceptsCoordinates());
+        assertTrue(gate.useWindow(next));
+        gate.windowChanged();
+        assertNotEquals(next, gate.viewport(900, 600, 1.5f));
+    }
+
     @Test public void anOldSurfaceCannotBeOpenedByARetryOrLateFrame() {
         FrameGate gate = new FrameGate();
         long first = gate.windowChanged();
