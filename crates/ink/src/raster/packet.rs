@@ -25,6 +25,11 @@ struct Run<'a> {
 }
 
 impl Raster {
+    #[cfg(test)]
+    pub(crate) fn deposit_pages(&self) -> usize {
+        self.pages.len()
+    }
+
     pub(crate) fn can_batch(&self, b: &Brush, ink: Color) -> bool {
         // Closed paths, live pickups, asymmetry and all replay checkpoints
         // retain their normal order and surface access.
@@ -51,13 +56,16 @@ impl Raster {
     }
 
     pub(crate) fn packet(&mut self, surface: &mut impl Surface, b: &Brush, ink: Color,
-        seed: u64, dabs: &[Dab])
+        seed: u64, dabs: &[Dab], terminal: bool)
     {
         let [w,h] = surface.size();
         let make = |dab| Mark { dab, seed, secondary: false };
         let prepare = |dab| Head::new(b, make(dab), false, Arm::Original, [w,h]);
         let cap = mul(unit(b.opacity), ink[3]);
-        for group in dabs.chunks(LIMIT) {
+        for (index, group) in dabs.chunks(LIMIT).enumerate() {
+            // Only the last group of a consumed stroke can omit persistence.
+            // Dense, long segments may need several groups for one release.
+            let last = terminal && index + 1 == dabs.len().div_ceil(LIMIT);
             let mut discs = Vec::new();
             let mut bounds = [w, h, 0, 0];
             let mut visits = 0u64;
@@ -117,7 +125,18 @@ impl Raster {
                 line.fill(0);
                 if prior { self.load(x, y, line); }
                 if let Some(texture) = paper {
-                    self.project(texture, x, y, &mut factors[..line.len()]);
+                    let projected = &mut factors[..line.len()];
+                    if last && !prior {
+                        // No previously projected tiles and no future reader.
+                        // Sample the exact covered span directly, once per pixel.
+                        let py = y as f32 + 0.5;
+                        for (i, dst) in projected.iter_mut().enumerate() {
+                            let px = (x + i as u32) as f32 + 0.5;
+                            *dst = texture.modulate(texture.sample(px, py));
+                        }
+                    } else {
+                        self.project(texture, x, y, projected);
+                    }
                 }
                 if fine {
                     accumulate(&runs, x, line, &factors, |r, p, f, a| {
@@ -129,7 +148,11 @@ impl Raster {
                         a + mul(u16::MAX-a, r.textured(p, f))
                     });
                 }
-                self.present(surface, ink, cap, x, y, line);
+                if last {
+                    self.seal_row(surface, ink, cap, x, y, line, prior);
+                } else {
+                    self.present(surface, ink, cap, x, y, line);
+                }
             }
         }
     }
@@ -163,6 +186,61 @@ impl Raster {
             }
             x += n as u32;
             factors = &mut factors[n..];
+        }
+    }
+
+    /// A confirmed prefix already occupies the visible pixels. At those
+    /// positions the final density must still be applied to its saved
+    /// original, even across a tile or chunk boundary. With no prefix the
+    /// layer itself is the original and this is one pass per surface span.
+    fn seal_row(&mut self, surface: &mut impl Surface, ink: Color, cap: u16,
+        mut x: u32, y: u32, mut line: &[u16], prior: bool)
+    {
+        while !line.is_empty() {
+            let pixels = surface.row(x, y);
+            let mask = surface.mask(x, y);
+            let mut n = pixels.len().min(line.len());
+            if let Some(m) = mask { n = n.min(m.len()); }
+            assert!(n > 0, "empty terminal row");
+            self.changes.clear();
+            self.changes.extend_from_slice(&pixels[..n]);
+            let (mut first, mut end) = (n, 0);
+            let mut start = 0;
+            while start < n {
+                let (stop, prefix) = if prior {
+                    let at = x + start as u32;
+                    let key = (at / SIDE as u32, y / SIDE as u32);
+                    let col = at as usize % SIDE;
+                    let stop = (start + SIDE - col).min(n);
+                    let pos = (y as usize % SIDE) * SIDE + col;
+                    let saved = self.pages.get(&key).map(|p| &p.data[pos..pos + stop - start]);
+                    (stop, saved)
+                } else {
+                    (n, None)
+                };
+                for i in start..stop {
+                    let alpha = line[i];
+                    if alpha == 0 { continue; }
+                    let mut original = pixels[i];
+                    if let Some(saved) = prefix {
+                        let d = &saved[i - start];
+                        if alpha == d.paint[3] { continue; }
+                        if d.paint[3] != 0 { original = d.original; }
+                    }
+                    let limit = mask.map_or(cap, |values| mul(cap, values[i]));
+                    if limit == 0 { continue; }
+                    let target = over_span(original, ink, mul(limit, alpha));
+                    if target != pixels[i] {
+                        self.changes[i] = target;
+                        first = first.min(i);
+                        end = i + 1;
+                    }
+                }
+                start = stop;
+            }
+            self.flush(surface, x, y, first, end);
+            line = &line[n..];
+            x += n as u32;
         }
     }
 

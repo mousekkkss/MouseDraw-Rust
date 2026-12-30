@@ -362,6 +362,127 @@ fn batch_gate_keeps_geometric_live_and_dynamic_paths_unmodified() {
     }
 }
 
+fn terminal_paint(s: &mut impl Surface, brush: &Brush, pts: &[InkPoint]) -> Vec<Dab> {
+    let pen = Stroke::new(brush.clone(), Tool::Brush, INK, 17);
+    assert!(pen.can_batch());
+    let (&up, points) = pts.split_last().unwrap();
+    let mut dabs = Vec::new();
+    pen.finish_batch_at_into(points, up, s, &mut dabs);
+    dabs
+}
+
+#[test]
+fn a_whole_terminal_run_needs_no_deposit_pages() {
+    let pts = [
+        InkPoint::new(-10., 13., 1., 100),
+        InkPoint::new(24., 18., 0.65, 4300),
+        InkPoint::new(72., 17., 0.85, 8500),
+        InkPoint::new(94., 18., 0., 12700),
+    ];
+    for high in [false, true] {
+        let mut b = brush(192., true);
+        b.pressure_size = false;
+        b.spacing = 0.15;
+        b.stabilization = 0.;
+        let b = b.for_precision(high);
+        let mut expected = Grid::blank(19);
+        let dabs = packet_paint(&mut expected, &b, &pts);
+        assert!((2..=64).contains(&dabs.len()));
+        assert!(expected.pixels.iter().any(|p| p[3] > 0));
+        let mut consumed = Grid::blank(31);
+        assert_eq!(terminal_paint(&mut consumed, &b, &pts), dabs);
+        assert_eq!(consumed.pixels, expected.pixels);
+        for terminal in [false, true] {
+            let mut actual = Grid::blank(37);
+            let mut raster = crate::raster::Raster::default();
+            raster.packet(&mut actual, &b, INK, 17, &dabs, terminal);
+            assert_eq!(raster.deposit_pages() == 0, terminal);
+            assert_eq!(actual.pixels, expected.pixels);
+        }
+    }
+}
+
+#[test]
+fn terminal_packets_preserve_prefixes_real_and_synthetic_release_and_low_flow() {
+    let mut pts: Vec<_> = (0..38).map(|i| {
+        let x = if i % 2 == 0 { -8.25 } else { 89.5 };
+        InkPoint::new(x, 10.37 + (i % 9) as f32, 0.21 + (i%5) as f32 * 0.181, i*4167)
+    }).collect();
+    pts[5] = pts[4];
+    pts[12].x = f32::NAN;
+    let up = InkPoint::new(2.23, 20.42, 0., 173000);
+    for high in [false, true] {
+        for (prefix, texture, lift) in [
+            (0, false, up),
+            (0, true, InkPoint { pressure: 0.73, ..up }),
+            (1, true, *pts.last().unwrap()),
+            (10, false, up),
+            (31, true, up),
+            (31, false, InkPoint { x: f32::NAN, ..up }),
+        ] {
+            let mut b = brush(176., texture);
+            b.flow = if texture { 0.0004 } else { 0.28 };
+            b.pressure_opacity = true;
+            b.spacing = 0.19;
+            b.stabilization = 0.;
+            b.document_per_pixel = 1.;
+            let b = b.for_precision(high);
+            let mut prior = Grid::blank(17);
+            prior.pixels = (0..W*H).map(pigment).collect();
+            if prefix != 1 {
+                prior.mask = Some((0..W*H).map(|i|pigment(i)[3]).collect());
+            }
+            let mut fast = prior.clone();
+            fast.span = 36;
+            let mut a = Stroke::new(b.clone(), Tool::Brush, INK, 17);
+            let mut z = Stroke::new(b, Tool::Brush, INK, 17);
+            assert!(z.can_batch());
+            let (mut first, mut second) = (Vec::new(), Vec::new());
+            for &p in &pts[..prefix] {
+                a.push_into(p, &mut prior, &mut first);
+                z.push_into(p, &mut fast, &mut second);
+            }
+            a.push_batch_into(&pts[prefix..], &mut prior, &mut first);
+            let tail = a.finish_at_into(lift, &mut prior, &mut first);
+            assert_eq!(z.finish_batch_at_into(&pts[prefix..], lift, &mut fast, &mut second), tail);
+            if prefix == 0 { assert!(second.len() > 64); }
+            assert_eq!(first, second);
+            assert!(prior.pixels == fast.pixels, "high={high} paper={texture} prefix={prefix}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "paired sealed stroke timing, release only, synthetic fields"]
+fn paired_terminal_packet_benchmark() {
+    let pts = packet_fixture();
+    let base: Vec<_> = (0..WIDTH * HEIGHT).map(pigment).collect();
+    let mut g = Field { pixels: base.clone(), writes: 0 };
+    for (size, texture) in [(512., false), (640., true)] {
+        for high in [false, true] {
+            let b = brush(size, texture).for_precision(high);
+            let mut gold = Field { pixels: base.clone(), writes: 0 };
+            let expected = packet_paint(&mut gold, &b, &pts);
+            let mut series = [Vec::new(), Vec::new()];
+            for cycle in 0..13 {
+                for index in [cycle%2, 1-cycle%2] {
+                    g.pixels.copy_from_slice(&base);
+                    let clock = Instant::now();
+                    let dabs = if index == 0 { packet_paint(&mut g, &b, &pts) }
+                        else { terminal_paint(&mut g, &b, &pts) };
+                    let ns = clock.elapsed().as_nanos();
+                    assert_eq!(dabs, expected);
+                    assert!(g.pixels == gold.pixels);
+                    if cycle > 1 { series[index].push(ns); }
+                }
+            }
+            for ns in &mut series { ns.sort_unstable(); }
+            println!("terminal size={size} high={high} packet_p50_ns={} terminal_p50_ns={} packet_p95_ns={} terminal_p95_ns={}",
+                series[0][5],series[1][5],series[0][10],series[1][10]);
+        }
+    }
+}
+
 #[test]
 #[ignore = "paired packet timing, release only, synthetic fields"]
 fn paired_packet_raster_benchmark() {

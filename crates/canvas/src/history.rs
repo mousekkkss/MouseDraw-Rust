@@ -438,15 +438,28 @@ impl Editor {
     pub fn start_segment(&mut self){
         if let Some(live)=&mut self.live{live.stroke.start_segment();}
     }
+    fn batchable(&self, points: &[InkPoint]) -> bool {
+        if points.len() < 3 || self.doc.edit_mask { return false; }
+        let Some(live) = self.live.as_ref() else { return false; };
+        live.restore.is_none() && live.lower.is_none() && live.before.selection.is_none()
+            && live.stroke.can_batch() && !self.doc.active_layer().alpha_lock
+    }
+
+    /// Seal the final worker run together with a supplied hardware release.
+    /// None consumes nothing. Some(false) is a completed empty transaction.
+    pub fn try_end_batch_at(
+        &mut self, points: &[InkPoint], raw: InkPoint, dabs: &mut Vec<Dab>,
+    ) -> Option<bool> {
+        if !self.batchable(points) { return None; }
+        Some(self.end_inner(Some(raw), Some((points, dabs))))
+    }
+
     /// Worker-only batching for a consecutive packet of ordinary pigment.
     /// False means nothing was consumed. The caller keeps its original
     /// one-event loop in that case (including restore and lower sampling).
     pub fn try_push_batch_into(&mut self, points: &[InkPoint], dabs: &mut Vec<Dab>) -> bool {
-        if points.len() < 3 || self.doc.edit_mask { return false; }
+        if !self.batchable(points) { return false; }
         let Some(live) = self.live.as_mut() else { return false; };
-        if live.restore.is_some() || live.lower.is_some() || live.before.selection.is_some()
-            || !live.stroke.can_batch() || self.doc.active_layer().alpha_lock
-        { return false; }
         let size = self.doc.dimensions();
         let mut target = Target {
             pixels: self.doc.active_mut().plane_mut(false),
@@ -498,12 +511,12 @@ impl Editor {
         }
     }
     pub fn end(&mut self) -> bool {
-        self.end_inner(None)
+        self.end_inner(None, None)
     }
     pub fn end_at(&mut self, raw: InkPoint) -> bool {
-        self.end_inner(Some(raw))
+        self.end_inner(Some(raw), None)
     }
-    fn end_inner(&mut self, raw: Option<InkPoint>) -> bool {
+    fn end_inner(&mut self, raw: Option<InkPoint>, pending: Option<(&[InkPoint], &mut Vec<Dab>)>) -> bool {
         let Some(mut live) = self.live.take() else {
             return false;
         };
@@ -528,7 +541,11 @@ impl Editor {
         if let Some(restore)=&mut live.restore{
             restore.end(live.stroke,raw,&mut target);
         }else if let Some(raw) = raw {
-            live.stroke.finish_at(raw, &mut target);
+            if let Some((points, dabs)) = pending {
+                live.stroke.finish_batch_at_into(points, raw, &mut target, dabs);
+            } else {
+                live.stroke.finish_at(raw, &mut target);
+            }
         } else {
             live.stroke.finish(&mut target);
         }
@@ -855,6 +872,54 @@ mod tests {
                         grouped.doc().active_layer().pixels.pixel(x,y));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn terminal_worker_consumes_the_up_once_with_or_without_a_confirmed_prefix() {
+        let spec = StrokeSpec {
+            brush: Brush { size: 173., spacing: 0.127, opacity: 0.51, hardness: 0.61,
+                flow: 0.217, contact: mousedraw_ink::Contact::Legacy, ..Default::default() },
+            tool: Tool::Brush, color: [301, 2193, 65331, 50129], seed: 94,
+        };
+        let points: Vec<_> = (0..29).map(|i| {
+            let x = 17.95 + 15.4 * (i as i32 - 14).unsigned_abs() as f32;
+            InkPoint::new(x, 57.89, 0.71 + (i%3) as f32*0.11, i*4167)
+        }).collect();
+        let up = InkPoint::new(217.2, 83.4, 0., 126000);
+        for depth in [Depth::Eight, Depth::Sixteen] {
+            let doc = Document::new(257, 137, depth).unwrap();
+            let mut expected = Editor::new(doc.clone());
+            assert!(expected.begin(spec.clone()));
+            let mut scratch = Vec::new();
+            assert!(expected.try_push_batch_into(&points, &mut scratch));
+            assert!(expected.end_at(up));
+            for split in [0, 1, 19] {
+                let mut actual = Editor::new(doc.clone());
+                let mut dabs = Vec::new();
+                assert!(actual.begin(spec.clone()));
+                assert_eq!(actual.try_end_batch_at(&points[..2], up, &mut dabs), None);
+                assert!(actual.drawing() && dabs.is_empty());
+                for &point in &points[..split] { actual.push_into(point, &mut dabs); }
+                assert_eq!(actual.try_end_batch_at(&points[split..], up, &mut dabs), Some(true));
+                assert!(!actual.drawing() && !actual.end_at(up));
+                assert!(actual.undo() && !actual.can_undo());
+                assert_eq!(actual.doc().stored_tiles(), 0);
+                assert!(actual.redo());
+                for y in 0..137 {
+                    for x in 0..257 {
+                        assert_eq!(actual.doc().active_layer().pixels.pixel(x, y),
+                            expected.doc().active_layer().pixels.pixel(x, y));
+                    }
+                }
+            }
+            let mut empty = Editor::new(doc);
+            let outside = [InkPoint::new(-512., -600., 1., 1); 3];
+            assert!(empty.begin(spec.clone()));
+            scratch.clear();
+            assert_eq!(empty.try_end_batch_at(&outside, outside[0], &mut scratch), Some(false));
+            assert!(!empty.drawing() && !empty.can_undo());
+            assert_eq!(empty.doc().stored_tiles(), 0);
         }
     }
 

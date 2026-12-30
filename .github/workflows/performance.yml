@@ -136,6 +136,9 @@ jobs:
           cargo test --locked --release -p mousedraw-ink --lib paired_packet_raster_benchmark -- --ignored --nocapture | tee packet.log
           grep '^packet ' packet.log > target/ink-bench/packet.txt
           test "$(wc -l < target/ink-bench/packet.txt)" -eq 4
+          cargo test --locked --release -p mousedraw-ink --lib paired_terminal_packet_benchmark -- --ignored --nocapture | tee terminal.log
+          grep '^terminal ' terminal.log > target/ink-bench/terminal.txt
+          test "$(wc -l < target/ink-bench/terminal.txt)" -eq 4
           cp environment.txt target/ink-bench/
       - name: Compare soft-head and lower-layer smudge on byte-identical input
         if: inputs.suite == 'smudge'

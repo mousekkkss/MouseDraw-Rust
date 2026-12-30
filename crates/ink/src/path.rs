@@ -204,8 +204,37 @@ impl Stroke {
             for &point in points { self.push_into(point, surface, out); }
             return;
         }
+        let start = out.len();
+        self.trace_packet(points, surface.size(), out);
+        self.raster.packet(surface, &self.brush, self.color, self.seed, &out[start..], false);
+    }
+
+    /// Consume the last uninterrupted run and a real hardware release. The
+    /// final coverage can go straight to the layer since no later packet can
+    /// need it. Invalid up samples retain the ordinary synthetic-cap policy.
+    pub fn finish_batch_at_into(
+        mut self, points: &[InkPoint], raw: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>,
+    ) -> Option<InkPoint> {
+        let Some(up) = raw.checked().filter(|_| {
+            points.len() >= 3 && self.can_batch() && !surface.mask_paint() && !surface.alpha_lock()
+        }) else {
+            self.push_batch_into(points, surface, out);
+            return self.finish_at_into(raw, surface, out);
+        };
         let size = surface.size();
         let start = out.len();
+        self.trace_packet(points, size, out);
+        let at = self.cursor.point?;
+        let end = Motion::sensors(&self.brush, up);
+        if at != end {
+            preview(&self.brush, self.tool, self.color, self.seed, size, &mut self.cursor, out)
+                .trace(end);
+        }
+        self.raster.packet(surface, &self.brush, self.color, self.seed, &out[start..], true);
+        self.cursor.point
+    }
+
+    fn trace_packet(&mut self, points: &[InkPoint], size: [u32; 2], out: &mut Vec<Dab>) {
         for &raw in points {
             let Some(raw) = raw.checked() else { continue; };
             if self.motion.duplicate(&self.brush, raw) { continue; }
@@ -213,7 +242,6 @@ impl Stroke {
             preview(&self.brush, self.tool, self.color, self.seed, size, &mut self.cursor, out)
                 .trace(accepted);
         }
-        self.raster.packet(surface, &self.brush, self.color, self.seed, &out[start..]);
     }
 
     /// Append into reusable storage for a batch of historical samples. The
