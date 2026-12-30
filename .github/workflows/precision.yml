@@ -4,13 +4,13 @@ on:
     inputs:
       suite:
         type: choice
-        options: [image, lanes, dispatch]
+        options: [image, lanes, dispatch, spans]
         default: image
 permissions:
   contents: read
 jobs:
   compare:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite != 'spans'
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     env:
@@ -48,3 +48,42 @@ jobs:
           cargo test --locked --release --lib -p "mousedraw-$package" "${features[@]}" --no-run
           /usr/bin/time -v cargo test --locked --release --lib -p "mousedraw-$package" "${features[@]}" "$test" -- --ignored --nocapture --test-threads=1 2>&1 | tee paired.log
           grep -q 'test result: ok. 1 passed' paired.log
+  arithmetic:
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite == 'spans'
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 16
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native span comparison and packed instruction inspection
+        run: |
+          set -euo pipefail
+          python3 tools/public_tree.py
+          rustc -Vv
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name):'
+          cargo test --locked --release -p mousedraw-ink packet_core -- --include-ignored --nocapture --test-threads=1 2>&1 | tee spans.log
+          test "$(grep -c 'measurement packet_core ' spans.log)" -eq 12
+          grep -q 'test result: ok. 3 passed' spans.log
+          cargo rustc --locked --release -p mousedraw-ink --tests -- --emit=asm
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          for src in Path("target/release/deps").glob("mousedraw_ink-*.s"):
+              body = src.read_text()
+              for name in ("solid_words", "textured_words", "solid_fine", "textured_fine"):
+                  match = re.search(r"^_\w*uniform\w*" + name + r"\w*:\s*$(.+?)(?=^\.Lfunc_end)", body, re.M | re.S)
+                  if match:
+                      packed = re.findall(r"^\s*(?:v?p(?:mul|srl|add)\w+|v?(?:add|mul|sub)p[sd]|\w+\s+v\d+\.\d+[shd])\b.*$", match[1], re.M)
+                      print(name, "packed instructions", len(packed), packed[:6])
+                  else:
+                      print(name, "no isolated symbol, inspect separately")
+          PY

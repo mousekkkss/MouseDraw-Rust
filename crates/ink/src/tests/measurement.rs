@@ -15,6 +15,7 @@ enum Kernel {
     OriginalImage,
     UncachedDirectImage,
     SplitImageSpans,
+    PacketCore,
 }
 
 thread_local! {
@@ -43,6 +44,10 @@ pub(crate) fn original_image() -> bool {
 
 pub(crate) fn split_image_spans() -> bool {
     PREVIOUS.get() == Kernel::SplitImageSpans
+}
+
+pub(crate) fn trial_packet_core() -> bool {
+    PREVIOUS.get() == Kernel::PacketCore
 }
 
 fn with_kernel<T>(mode: Kernel, run: impl FnOnce() -> T) -> T {
@@ -954,6 +959,85 @@ fn paired_layered_image_spans() {
                     let clock = Instant::now();
                     let marks = paint_sheet(g, &b, &points, 0);
                     (marks, clock.elapsed().as_nanos())
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn packet_core_keeps_soft_fringe_mask_prefix_and_reversed_direction() {
+    let points: Vec<_> = (0..44).map(|i| {
+        let t = i as f32 * 0.24;
+        InkPoint::new(36.5 + 53.3 * t.cos(), 21.5 + 37.2 * t.sin(),
+            0.54 + 0.42 * t.sin(), i * 4167)
+    }).collect();
+    let up = InkPoint::new(26.13, 13.881, 0., 189780);
+    for high in [false, true] {
+        for (paper, hardness, flow) in [
+            (false, 0.28, 0.45), (false, 0.91, 0.00097),
+            (true, 0.75, 0.0051), (true, 1., 0.97),
+        ] {
+            let mut b = brush(179.29, paper);
+            b.hardness = hardness;
+            b.flow = flow;
+            b.spacing = 0.14;
+            b.opacity = 0.79;
+            b.minimum_size = 0.41;
+            b.document_per_pixel = 1.;
+            b.stabilization = 0.;
+            let b = b.for_precision(high);
+            assert_eq!(b.contact == Contact::Fine, high);
+            for prefix in [0, 16] {
+                let evaluate = |span| {
+                    let mut grid = Grid::blank(span);
+                    grid.pixels = (0..W * H).map(pigment).collect();
+                    grid.mask = Some((0..W * H).map(|i| pigment(i + 7)[3]).collect());
+                    let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, 17);
+                    assert!(pen.can_batch());
+                    let mut marks = Vec::new();
+                    pen.push_batch_into(&points[..prefix], &mut grid, &mut marks);
+                    let intermediate = grid.pixels.clone();
+                    let tail = pen.finish_batch_at_into(&points[prefix..], up, &mut grid, &mut marks);
+                    assert!(marks.len() > 2);
+                    (marks, tail, intermediate, grid.pixels)
+                };
+                let known = evaluate(23);
+                let trial = with_kernel(Kernel::PacketCore, || evaluate(31));
+                assert_eq!(known.0, trial.0);
+                assert_eq!(known.1, trial.1);
+                assert!(known.2 == trial.2 && known.3 == trial.3,
+                    "high={high} paper={paper} hardness={hardness} prefix={prefix}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "native CPU comparison of trial uniform cores, release only"]
+fn paired_packet_core() {
+    let points = packet_fixture();
+    let (&up, samples) = points.split_last().unwrap();
+    let base: Vec<_> = (0..WIDTH * HEIGHT).map(pigment).collect();
+    for high in [false, true] {
+        for (size, paper, hardness) in [
+            (256., false, 0.91), (512., false, 0.55), (640., true, 1.),
+        ] {
+            let mut b = brush(size, paper);
+            b.hardness = hardness;
+            b.flow = 0.79;
+            let b = b.for_precision(high);
+            assert_eq!(b.contact == Contact::Fine, high);
+            for prefix in [0, 18] {
+                let label = format!("packet_core size={size} high={high} paper={paper} prefix={prefix}");
+                pair(&label, [Kernel::Current, Kernel::PacketCore], &base, |grid| {
+                    let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, 17);
+                    assert!(pen.can_batch());
+                    let mut dabs = Vec::new();
+                    pen.push_batch_into(&samples[..prefix], grid, &mut dabs);
+                    let clock = Instant::now();
+                    pen.finish_batch_at_into(&samples[prefix..], up, grid, &mut dabs);
+                    (dabs, clock.elapsed().as_nanos())
                 });
             }
         }

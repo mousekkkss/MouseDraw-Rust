@@ -13,6 +13,9 @@ use crate::{Brush, Color, Contact, Dab, Surface, Symmetry, TipShape, Tool};
 const LIMIT: usize = 64;
 const SPAN: u32 = 4096;
 
+#[cfg(test)]
+mod uniform;
+
 struct Disc {
     circle: Circle,
     bounds: [u32; 4],
@@ -171,12 +174,12 @@ impl Raster {
                     }
                 }
                 if fine {
-                    accumulate(&runs, x, line, &factors, |r, p, f, a| {
+                    accumulate::<true>(&runs, x, line, &factors, |r, p, f, a| {
                         let amount = r.density(p, f);
                         (f64::from(a) + f64::from(u16::MAX-a) * amount + 0.5) as u16
                     });
                 } else {
-                    accumulate(&runs, x, line, &factors, |r, p, f, a| {
+                    accumulate::<false>(&runs, x, line, &factors, |r, p, f, a| {
                         a + mul(u16::MAX-a, r.textured(p, f))
                     });
                 }
@@ -344,15 +347,28 @@ impl Raster {
 }
 
 #[inline]
-fn accumulate(runs: &[Run<'_>], left: u32, line: &mut [u16], factors: &[f32],
+fn accumulate<const FINE: bool>(runs: &[Run<'_>], left: u32, line: &mut [u16], factors: &[f32],
     add: impl Fn(&CircleRow<'_>, f32, f32, u16) -> u16)
 {
+    #[cfg(test)]
+    let trial = crate::tests::measurement::trial_packet_core();
     for run in runs {
         let start = run.x.max(left);
         let end = run.stop.min(left + line.len() as u32);
         if start >= end { continue; }
         let range = (start - left) as usize..(end - left) as usize;
         let density = &mut line[range.clone()];
+        #[cfg(test)]
+        if trial && let Some((first, stop, area, flow)) = run.row.uniform_core(start, density.len()) {
+            let texture = if factors.is_empty() { &[][..] } else { &factors[range] };
+            for i in (0..first).chain(stop..density.len()) {
+                let f = texture.get(i).copied().unwrap_or(1.);
+                density[i] = add(&run.row, start as f32 + i as f32 + 0.5, f, density[i]);
+            }
+            let sheet = if texture.is_empty() { texture } else { &texture[first..stop] };
+            uniform::fill::<FINE>(&mut density[first..stop], sheet, area, flow);
+            continue;
+        }
         if factors.is_empty() {
             for (i, a) in density.iter_mut().enumerate() {
                 *a = add(&run.row, start as f32 + i as f32 + 0.5, 1., *a);
