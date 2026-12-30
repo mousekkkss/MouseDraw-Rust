@@ -6,6 +6,7 @@ use mousedraw_canvas::{Brush, Depth, Document, Editor, Tool, rgba16};
 use std::{path::PathBuf, time::Duration};
 
 pub struct Desk {
+    pub vault: mousedraw_vault::Vault,
     pub wake: crate::wake::Wake,
     pub context: Context,
     pub fonts: FontDefinitions,
@@ -115,6 +116,7 @@ impl Desk {
         let mut gallery = crate::gallery::Gallery::default();
         gallery.open = data.is_absolute();
         let mut desk = Self {
+            vault: Default::default(),
             gallery,
             filters: Default::default(),
             selections:Default::default(),

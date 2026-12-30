@@ -1,0 +1,18 @@
+[package]
+name = "mousedraw-vault"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+zeroize = "1"
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.59.0", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "=0.21.1", default-features = false }

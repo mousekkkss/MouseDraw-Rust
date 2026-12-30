@@ -9,6 +9,7 @@ name = "MouseDraw-Rust"
 path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
+mousedraw-vault = { path = "../vault" }
 mousedraw-studio = { path = "../studio" }
 egui = "=0.31.1"
 winit = { version = "=0.30.12", default-features = false, features = ["rwh_06"] }

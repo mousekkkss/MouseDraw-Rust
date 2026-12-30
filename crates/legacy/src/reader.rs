@@ -85,6 +85,8 @@ pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<I
             reader.budget.spend(value.len())?;
             result.doc.metadata.insert(mousedraw_fill::archive::INDEX.into(),value.into());
         }
+        let notes=mousedraw_refine::sanitize_with_limit(&mut result.doc,reader.budget.0,ctx)?;
+        result.warnings.extend(notes);
     }
     ctx.checkpoint()?;
     Ok(result)

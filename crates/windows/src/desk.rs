@@ -117,7 +117,10 @@ pub fn run() -> Result<(), String> {
     });
     let wake = Arc::new(Wake::default());
     let producer = Arc::clone(&wake);
-    let mut app = App::new(data_dir()?, false, system_font());
+    let root = data_dir()?;
+    let private = root.with_file_name("MouseDraw-Rust-Device");
+    let mut app = App::new(root, false, system_font());
+    app.set_vault(mousedraw_vault::Vault::windows(private));
     app.set_waker(Arc::new(move || {
         if producer.notify() {
             // The event loop may already have exited during shutdown.

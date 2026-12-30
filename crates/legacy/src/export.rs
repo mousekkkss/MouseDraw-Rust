@@ -249,7 +249,7 @@ fn part_sizes(doc: &Document) -> Result<Vec<Vec<usize>>> {
     for (i, parts) in lengths.iter().enumerate() {
         let bytes = doc.assets.get(&assets::key(i)).ok_or(MISSING)?;
         refs += parts.len();
-        if parts.is_empty()
+        if parts.is_empty()!=bytes.is_empty()
             || refs > MAX_REFS*4
             || bytes.len() > ASSET_LIMIT
             || parts.iter().any(|n| !(2..=MAX_BLOCK).contains(n))

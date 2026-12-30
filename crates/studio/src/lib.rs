@@ -61,6 +61,12 @@ pub struct App {
     start: Instant,
 }
 impl App {
+    /// Platform code supplies the device-local vault before the window
+    /// starts. Database and credential operations only run on workers.
+    pub fn set_vault(&mut self, vault: mousedraw_vault::Vault) {
+        self.desk.vault = vault;
+    }
+
     pub fn shortcut_key(
         &mut self,
         key: &str,

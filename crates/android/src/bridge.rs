@@ -114,6 +114,8 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_create(
     env: JNIEnv<'_>,
     _host: JObject<'_>,
     directory: JString<'_>,
+    vault_root: JString<'_>,
+    vault_provider: JObject<'_>,
 ) -> jint {
     checked(env, |env| {
         let root = PathBuf::from(string(env, &directory)?);
@@ -127,6 +129,16 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_create(
         .find_map(|path| std::fs::read(path).ok());
         let wake = Wake::new().map_err(|_| "无法创建绘画通知通道")?;
         let mut app = App::new(root, true, font);
+        // Failure to bind secure storage must not prevent offline drawing.
+        if let Ok(path) = string(env, &vault_root)
+            && !path.is_empty()
+            && let Ok(vm) = env.get_java_vm()
+            && let Ok(global) = env.new_global_ref(&vault_provider)
+        {
+            app.set_vault(mousedraw_vault::Vault::android(path.into(),vm,global));
+        } else if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
         app.set_waker(wake.callback());
         let reader = wake.reader();
         SESSION.with(|slot| {

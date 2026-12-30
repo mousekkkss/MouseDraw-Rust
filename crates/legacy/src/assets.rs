@@ -17,6 +17,7 @@ pub fn key(index: usize) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Blob,
+    Refine,
     Object,
     Pattern(archive::Size),
     Crop(usize, usize),
@@ -117,10 +118,13 @@ pub fn uses(dir: &Directory) -> Result<Vec<Kind>> {
     if let Some(project) = nonnull(&root["extra"], "nai") {
         for field in ["source", "matte"] {
             if let Some(value) = nonnull(project, field) {
-                mark(value, Kind::Blob, 64 << 20)?;
+                mark(value, Kind::Refine, mousedraw_refine::MAX_IMAGE)?;
             }
         }
-        for frame in project["boxes"].as_array().ok_or(INVALID)? {
+        let boxes=project["boxes"].as_array().ok_or(INVALID)?;
+        if boxes.len()>mousedraw_refine::MAX_BOXES{return Err(RANGE.into());}
+        let mut count=0;
+        for frame in boxes {
             for field in [
                 "/link",
                 "/link/paint",
@@ -130,11 +134,14 @@ pub fn uses(dir: &Directory) -> Result<Vec<Kind>> {
                 "/lockImage",
             ] {
                 if let Some(link) = frame.pointer(field).filter(|v| !v.is_null()) {
-                    mark(&link["data"], Kind::Blob, 64 << 20)?;
+                    mark(&link["data"], Kind::Refine, mousedraw_refine::MAX_IMAGE)?;
                 }
             }
-            for candidate in frame["candidates"].as_array().ok_or(INVALID)? {
-                mark(&candidate["data"], Kind::Blob, 64 << 20)?;
+            let candidates=frame["candidates"].as_array().ok_or(INVALID)?;
+            count+=candidates.len();
+            if candidates.len()>mousedraw_refine::MAX_CANDIDATES||count>mousedraw_refine::MAX_TOTAL{return Err(RANGE.into());}
+            for candidate in candidates {
+                mark(&candidate["data"], Kind::Refine, mousedraw_refine::MAX_IMAGE)?;
             }
         }
     }

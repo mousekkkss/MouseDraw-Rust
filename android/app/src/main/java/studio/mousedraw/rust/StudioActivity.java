@@ -42,7 +42,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        render = new RenderLoop(getFilesDir().getAbsolutePath(), this);
+        render = new RenderLoop(getFilesDir().getAbsolutePath(), getApplicationContext(), this);
         documents = new Documents(this, render, saved);
         surface = new StudioSurface(this, render);
         FrameLayout wrapper = new FrameLayout(this);

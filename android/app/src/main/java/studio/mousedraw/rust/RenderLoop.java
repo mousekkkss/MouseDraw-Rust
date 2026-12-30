@@ -54,7 +54,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
     };
     private final Runnable retry = this::openWindow;
 
-    RenderLoop(String directory, Host host) {
+    RenderLoop(String directory, android.content.Context application, Host host) {
         this.host = host;
         thread.start();
         worker = new Handler(thread.getLooper());
@@ -63,7 +63,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
                 System.loadLibrary("mousedraw_android");
                 PenSamples.install();
                 clock = Choreographer.getInstance();
-                int reader = create(directory);
+                int reader = create(directory, DeviceVault.directory(application), new DeviceVault());
                 try {
                     // Duplicate the borrowed Rust fd. No Java reference or
                     // attachment to the VM is needed on a background worker.
@@ -375,7 +375,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
         });
     }
 
-    private native int create(String directory);
+    private native int create(String directory, String vaultRoot, DeviceVault vault);
     private native int consumeWake();
     private native void attach(Surface window, int width, int height, float scale);
     private native void resize(int width, int height, float scale);

@@ -225,6 +225,15 @@ pub fn write_with_limit(path:&Path,doc:&Document,cover:&[u8],budget:usize,ctx:&C
     }
     if budget<8<<20{return Err(BUDGET.into());}
     let limit=budget.saturating_sub(4<<20);
+    // Screen injected settings and optional image metadata before any
+    // compatibility snapshot or temporary file is published.
+    let mut copy;
+    let doc=if doc.metadata.get("mds1.root").is_some_and(|value|
+        value.contains("\"nai\"")||value.contains("\"boxes\"")||value.contains("\\u")){
+        copy=doc.clone();
+        mousedraw_refine::sanitize_with_limit(&mut copy,limit,ctx)?;
+        &copy
+    }else{doc};
     let mut plan = export::plan(doc,limit,ctx)?;
     let cover = cover::make(doc, cover, limit,ctx)?;
     let mut store = Store::new(path)?;

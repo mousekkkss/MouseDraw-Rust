@@ -59,6 +59,12 @@ pub(crate) fn project<'a>(
     for (i,sizes) in lengths.into_iter().enumerate(){
         ctx.checkpoint()?;
         let bytes=doc.assets.get(&key(i)).ok_or(MISSING)?.as_ref();
+        // A released candidate leaves an empty, unreferenced slot so
+        // that unrelated attachments keep their stable indices in MDS 2.
+        if sizes.is_empty()&&bytes.is_empty(){
+            if live[i]||tracked.contains_key(&i){return Err(MISSING.into());}
+            continue;
+        }
         if !live[i]{
             // Only data with a known pattern origin and a valid matching
             // stream can be omitted. Unknown attachments remain an error.

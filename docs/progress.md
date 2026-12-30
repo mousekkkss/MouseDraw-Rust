@@ -12,7 +12,7 @@
 |5 协作|共享画布工作台和目录联测，设备互连待验|[传输](transport.md) · [像素合并](delta.md) · [协作](collaboration.md) · [目录](exchange.md) · [云端环回](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52576930001)|
 |6 工作台与库|云端工作台与库检查通过，实机手感和后续专业面板待验|[工程库](gallery.md)、[素材库](materials.md)、[快捷键](shortcuts.md)、[调色](colors.md)、[多工程](tabs.md)、[界面耗时](performance.md)|
 |7 专业工具|三批回退点已验证，继续接入剩余工作台与专项优化|[阶段记录](stage7.md) · [命令](commands.tsv) · [滤镜](filters.tsv)|
-|8 AI|待开发|NovelAI、Rat Image、后台生成与融合，离线接口测试|
+|8 AI|已开始|工程附件与设备凭据分别建模。[本机保护边界](vault.md)。接入 NovelAI、Rat Image、后台处理、融合与离线接口测试|
 |9 验收|待验证|全功能核对、真机性能和长期稳定性、用户本地资源兼容|
 |10 发布|未放行|统一版本、正式签名与发布，另行授权后覆盖安装|
 
@@ -21,6 +21,8 @@
 本轮执行环境不使用个人电脑构建、安装依赖、回放或跑分。无法复测目标机旧版和新版的原始延迟、真实 S Pen 以及热降频。历史表有独立标记。云端不接收个人笔刷、素材、样本、原项目和凭据。
 
 ## 里程碑
+
+- [1,222 次合成测试通过，105 张合成画面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659341154)和[双端检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659343814)验证了旧画笔设置按位深分派、协作笔迹的实际采样约定、敏感字段及输入法的编辑隔离。通过并不表示所有旧版纹理、纸张和湿边混合都已相同。
 
 - [工作区与输入检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52629908354)共 1,216 次测试通过，另有[双端原生检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52629911131)。实测合成窗口中的分栏、调高选项栏、方向键微调、转屏、自定义分区的独立高度与取消手势，核查输入法组合文字、返回和实体键。参见 [ARM64 和 x64 单核结果](cpu.md)。
 
