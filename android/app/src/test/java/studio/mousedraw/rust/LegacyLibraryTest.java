@@ -17,7 +17,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.CRC32;
 
@@ -242,6 +241,32 @@ public class LegacyLibraryTest {
         LegacyLibrary.Catalog<LegacyLibrary.Edition> catalog = library.editions(first());
         assertTrue(catalog.items.isEmpty());
         assertEquals(3, catalog.rejected);
+    }
+
+    @Test public void inPlaceDirectoryLookupComparesEveryDigestByteAndKeepsOriginalOrder() throws Exception {
+        byte[] data = header(7, true);
+        int at = data.length - 3 * 36 + 4;
+        for (int i = 0; i < 3; i++) Arrays.fill(data, at + i * 36, at + i * 36 + 32, (byte) 0);
+        data[at + 31] = (byte) 255;
+        data[at + 36 + 31] = 1;
+        data[at + 72 + 31] = 42;
+        crc(data);
+        Path file = Files.write(book.resolve("pending.mdh"), data);
+        LegacyMds parsed = current().reopen(library);
+        assertArrayEquals(data, parsed.header);
+        for (int i = 0; i < 3; i++) {
+            int offset = at + 36 * i;
+            assertEquals(i, parsed.lookup(data, offset));
+            byte[] digest = Arrays.copyOfRange(data, offset, offset + 32);
+            assertTrue(parsed.matches(i, digest));
+            digest[0] = 1;
+            assertEquals(-1, parsed.lookup(digest, 0));
+        }
+        assertEquals(-1, parsed.lookup(data, data.length - 31));
+        data[at + 31] = 42;
+        crc(data);
+        Files.write(file, data);
+        assertEquals(1, library.editions(first()).rejected);
     }
 
     @Test public void aMissingSelectedBlockNeverRollsBackToTheOlderCompleteRevision() throws Exception {

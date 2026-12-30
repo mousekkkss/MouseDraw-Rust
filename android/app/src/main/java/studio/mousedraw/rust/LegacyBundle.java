@@ -142,7 +142,7 @@ final class LegacyBundle {
                 int n = m.size(i);
                 input.readFully(block, 0, n);
                 digest.update(block, 0, n);
-                check(LegacyMds.hex(digest.digest(), 0).equals(m.hash(i)));
+                check(m.matches(i, digest.digest()));
             }
             check(file.position() == file.size());
         }

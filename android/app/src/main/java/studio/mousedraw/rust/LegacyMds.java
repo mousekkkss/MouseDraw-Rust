@@ -15,6 +15,7 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -41,6 +42,7 @@ final class LegacyMds {
     long revision;
     private final int table;
     private final ByteBuffer fields;
+    private final Integer[] byDigest;
 
     static MessageDigest digest() {
         try { return MessageDigest.getInstance("SHA-256"); }
@@ -117,7 +119,37 @@ final class LegacyMds {
     }
 
     int size(int i) { return fields.getInt(table + ENTRY * i); }
-    String hash(int i) { return hex(header, table + ENTRY * i + 4); }
+    int digestOffset(int i) { return table + ENTRY * i + 4; }
+    String hash(int i) { return hex(header, digestOffset(i)); }
+
+    // Compare the stored bytes in place. An order vector replaces up to
+    // 65,536 hex strings, hash buckets and a second large lookup map.
+    private int compare(int i, byte[] digest, int at) {
+        int start = digestOffset(i);
+        for (int b = 0; b < 32; b++) {
+            int delta = (header[start + b] & 255) - (digest[at + b] & 255);
+            if (delta != 0) return delta;
+        }
+        return 0;
+    }
+
+    boolean matches(int index, byte[] digest) {
+        return digest.length == 32 && compare(index, digest, 0) == 0;
+    }
+
+    int lookup(byte[] digest, int at) {
+        if (at < 0 || at > digest.length - 32) return -1;
+        int left = 0, right = count;
+        while (left < right) {
+            int mid = (left + right) >>> 1;
+            int i = byDigest[mid];
+            int delta = compare(i, digest, at);
+            if (delta == 0) return i;
+            if (delta < 0) left = mid + 1;
+            else right = mid;
+        }
+        return -1;
+    }
 
     private int word(int at) { return fields.getShort(at) & 65535; }
 
@@ -151,13 +183,18 @@ final class LegacyMds {
             seen[index] = true;
         }
         long total = raw.length;
-        Set<String> unique = new HashSet<>();
+        byDigest = new Integer[count];
         for (int i = 0; i < count; i++) {
             int n = size(i);
-            check(n >= 2 && n <= MAX_BLOCK && unique.add(hash(i)));
+            check(n >= 2 && n <= MAX_BLOCK);
+            byDigest[i] = i;
             total += n;
         }
         check(total <= DOCUMENT_LIMIT);
+        Arrays.sort(byDigest, (a, b) -> compare(a, raw, digestOffset(b)));
+        for (int i = 1; i < count; i++) {
+            check(compare(byDigest[i - 1], raw, digestOffset(byDigest[i])) != 0);
+        }
         bytes = total;
         try (JsonReader in = json(raw, FIXED + cover, metadata)) {
             int w = 0, h = 0, depth = 8, n = 0;

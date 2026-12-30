@@ -10,9 +10,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -31,17 +29,9 @@ final class LegacyBlocks implements AutoCloseable {
     private final LegacyMds plan;
     private final byte[] scratch = new byte[LegacyMds.MAX_BLOCK];
     private final MessageDigest sha = LegacyMds.digest();
-    private final Map<String, Location> alternatives = new HashMap<>();
+    private Slice[] packs, documents;
     private FileChannel source;
     private Path sourcePath;
-    private boolean indexed;
-
-    private static final class Location {
-        final int size;
-        int count;
-        Slice first;
-        Location(int size) { this.size = size; }
-    }
 
     private static final class Slice {
         final Path path;
@@ -101,9 +91,8 @@ final class LegacyBlocks implements AutoCloseable {
         long position = plan.header.length;
         for (int i = 0; i < plan.count; i++) {
             library.poll();
-            String key = plan.hash(i);
             int length = plan.size(i);
-            if (!fetch(key, position, length)) throw new IOException("旧版工程缺少校验通过的数据块");
+            if (!fetch(i, position, length)) throw new IOException("旧版工程缺少校验通过的数据块");
             out.write(scratch, 0, length);
             if (whole != null) whole.update(scratch, 0, length);
             position += length;
@@ -112,20 +101,34 @@ final class LegacyBlocks implements AutoCloseable {
         if (whole != null) check(LegacyMds.hex(whole.digest(), 0).equals(edition.revisionHash));
     }
 
-    private boolean fetch(String key, long offset, int length) throws IOException {
+    private boolean fetch(int i, long offset, int length) throws IOException {
         Path dir = edition.project.dir;
         if (edition.kind == Kind.RESCUE) {
-            return verify(dir.resolve(key), 0, length, key, true)
-                    || verify(dir.resolve(key + ".bak"), 0, length, key, true);
+            String key = plan.hash(i);
+            return verify(dir.resolve(key), 0, length, i, true)
+                    || verify(dir.resolve(key + ".bak"), 0, length, i, true);
         }
-        if (edition.kind == Kind.DOCUMENT && verify(edition.file, offset, length, key, false)) return true;
-        // Avoid rescanning .mdp files for every block. Keep only references
-        // needed by the selected revision, with a bounded duplicate count.
-        if (!indexed) buildIndex();
-        for (Slice s = alternatives.get(key).first; s != null; s = s.next) {
-            if (verify(s.path, s.offset, length, key, false)) return true;
+        if (edition.kind == Kind.DOCUMENT && verify(edition.file, offset, length, i, false)) return true;
+        // A healthy standalone file never needs a fallback index. A healthy
+        // journal can be recovered without parsing another large MDS header.
+        if (packs == null) indexPacks();
+        for (Slice s = packs[i]; s != null; s = s.next) {
+            if (verify(s.path, s.offset, length, i, false)) return true;
         }
-        return verify(dir.resolve("objects").resolve(key), 0, length, key, true);
+        if (documents != null && fromDocument(i, length)) return true;
+        if (verify(dir.resolve("objects").resolve(plan.hash(i)), 0, length, i, true)) return true;
+        if (documents == null) {
+            indexDocuments();
+            return fromDocument(i, length);
+        }
+        return false;
+    }
+
+    private boolean fromDocument(int i, int length) throws IOException {
+        for (Slice s = documents[i]; s != null; s = s.next) {
+            if (verify(s.path, s.offset, length, i, false)) return true;
+        }
+        return false;
     }
 
     private static void read(FileChannel input, long at, ByteBuffer buffer) throws IOException {
@@ -136,7 +139,7 @@ final class LegacyBlocks implements AutoCloseable {
         }
     }
 
-    private boolean verify(Path path, long offset, int length, String expected, boolean exact)
+    private boolean verify(Path path, long offset, int length, int index, boolean exact)
             throws IOException {
         try {
             if (!path.equals(sourcePath)) {
@@ -147,7 +150,7 @@ final class LegacyBlocks implements AutoCloseable {
             if (exact && source.size() != length) return false;
             read(source, offset, ByteBuffer.wrap(scratch, 0, length));
             sha.update(scratch, 0, length);
-            return LegacyMds.hex(sha.digest(), 0).equals(expected);
+            return plan.matches(index, sha.digest());
         } catch (IOException unreadable) {
             library.poll();
             return false;
@@ -163,16 +166,17 @@ final class LegacyBlocks implements AutoCloseable {
         }
     }
 
-    private void register(Path path, String hash, long offset, int length) {
-        Location loc = alternatives.get(hash);
-        if (loc != null && loc.size == length && loc.count < 4) {
-            loc.first = new Slice(path, offset, loc.first);
-            loc.count++;
-        }
+    private void register(Slice[] slots, Path path, byte[] directory, int digest, long offset, int length) {
+        int i = plan.lookup(directory, digest);
+        if (i < 0 || plan.size(i) != length) return;
+        Slice head = slots[i];
+        // Two complete documents and up to two copies in packs may supply
+        // the same digest. No path or digest text is allocated per lookup.
+        if (head == null || head.next == null) slots[i] = new Slice(path, offset, head);
     }
 
-    private void buildIndex() throws IOException {
-        for (int i = 0; i < plan.count; i++) alternatives.put(plan.hash(i), new Location(plan.size(i)));
+    private void indexDocuments() throws IOException {
+        documents = new Slice[plan.count];
         Path dir = edition.project.dir;
         for (String name : new String[]{"canvas.mds.bak", "canvas.mds"}) {
             Path path = dir.resolve(name);
@@ -181,14 +185,19 @@ final class LegacyBlocks implements AutoCloseable {
                 LegacyMds saved = LegacyMds.read(in, Kind.DOCUMENT, edition.project.id());
                 long pos = saved.header.length;
                 for (int i = 0; i < saved.count; i++) {
-                    register(path, saved.hash(i), pos, saved.size(i));
+                    if ((i & 511) == 0) library.poll();
+                    register(documents, path, saved.header, saved.digestOffset(i), pos, saved.size(i));
                     pos += saved.size(i);
                 }
             } catch (IOException invalid) {
                 library.poll();
             }
         }
-        library.scan(dir.resolve("packs"), 8192, path -> {
+    }
+
+    private void indexPacks() throws IOException {
+        packs = new Slice[plan.count];
+        library.scan(edition.project.dir.resolve("packs"), 8192, path -> {
             if (!PACK.matcher(path.getFileName().toString()).matches()) return;
             try (FileChannel in = library.open(path)) {
                 indexPack(path, in);
@@ -197,7 +206,6 @@ final class LegacyBlocks implements AutoCloseable {
                 library.poll();
             }
         });
-        indexed = true;
     }
 
     private void indexPack(Path path, FileChannel in) throws IOException {
@@ -215,20 +223,19 @@ final class LegacyBlocks implements AutoCloseable {
         read(in, limit, table);
         check(table.getInt(36 * n) == n
                 && path.getFileName().toString().equals(LegacyMds.sha(table.array()) + ".mdp"));
-        Set<String> keys = new HashSet<>();
-        String[] hashes = new String[n];
+        Set<ByteBuffer> keys = new HashSet<>();
         int total = 0;
         for (int i = 0; i < n; i++) {
-            hashes[i] = LegacyMds.hex(table.array(), i * 36);
             int size = table.getInt(i * 36 + 32);
-            check(keys.add(hashes[i]) && size >= 2 && size <= LegacyMds.MAX_BLOCK);
+            check(keys.add(ByteBuffer.wrap(table.array(), i * 36, 32))
+                    && size >= 2 && size <= LegacyMds.MAX_BLOCK);
             total += size;
         }
         check(total == limit);
         long pos = 0;
         for (int i = 0; i < n; i++) {
             int size = table.getInt(i * 36 + 32);
-            register(path, hashes[i], pos, size);
+            register(packs, path, table.array(), i * 36, pos, size);
             pos += size;
         }
     }
