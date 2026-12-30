@@ -211,6 +211,36 @@ public class PointerBatchTest {
         assertTrue(broadTouch(300, 200, 2));
     }
 
+    @Test public void hoverDoesNotKeepPostponingOrdinaryPanAndPinch() {
+        long second = id(7, FINGER, 1);
+        sample(HOVER, PEN, PEN_ID, 100);
+        sample(DOWN, FINGER, FINGER_ID, 101);
+        assertTrue(batch.active(FINGER_ID));
+        sample(DOWN, PEN, PEN_ID, 102);
+        assertFalse(batch.active(FINGER_ID));
+        sample(DOWN, FINGER, FINGER_ID, 180_000);
+        assertFalse(batch.active(FINGER_ID));
+        sample(UP, PEN, PEN_ID, 200_000);
+        for (int t = 208_000; t < 340_000; t += 8_000) sample(HOVER, PEN, PEN_ID, t);
+        sample(DOWN, FINGER, FINGER_ID, 339_999);
+        assertFalse(batch.active(FINGER_ID));
+        sample(DOWN, FINGER, FINGER_ID, 340_000);
+        sample(LEAVE, PEN, PEN_ID, 340_001);
+        sample(DOWN, FINGER, second, 340_002);
+        assertTrue(batch.active(FINGER_ID));
+        assertTrue(batch.active(second));
+        // The larger contact-area check continues to use proximity.
+        assertTrue(batch.recentPen(1_040_000));
+        assertFalse(batch.recentPen(1_040_001));
+        sample(DOWN, ERASER, PEN_ID, 1_040_002);
+        assertTrue(batch.active(PEN_ID));
+        assertFalse(batch.active(FINGER_ID));
+        assertFalse(batch.active(second));
+        batch.reset();
+        sample(DOWN, FINGER, FINGER_ID, 1_040_003);
+        assertTrue(batch.active(FINGER_ID));
+    }
+
     @Test public void aLateHoverCannotRewindTheLastReliableAzimuth() {
         batch.sample(DOWN, PEN, 1, PEN_ID, 1000, 11, 12, 0.2f, 0.5f, 0);
         assertFalse(batch.lostPen(2_500_999));

@@ -14,6 +14,7 @@ use windows_sys::Win32::{
         SystemInformation::GetTickCount64,
     },
     UI::{
+        HiDpi::GetDpiForWindow,
         Input::{
             GetCurrentInputMessageSource, IMDT_PEN, IMDT_TOUCH, INPUT_MESSAGE_SOURCE,
             KeyboardAndMouse::{GMMP_USE_DISPLAY_POINTS, GetMouseMovePointsEx, MOUSEMOVEPOINT},
@@ -447,6 +448,13 @@ impl Input {
             mapping: Mapping::new(hwnd, &current),
             clock: Clock::capture(&mut self.anchor),
             msg,
+            // SAFETY: the subclass dispatches on this window's owning thread.
+            dpi: if current.pointerType == PT_TOUCH {
+                match unsafe { GetDpiForWindow(hwnd) } {
+                    0 => 96,
+                    dpi => dpi,
+                }
+            } else { 96 },
         };
         let count = if matches!(msg, WM_POINTERUPDATE | WM_POINTERUP)
             && self.contacts.contains_key(&u64::from(id))

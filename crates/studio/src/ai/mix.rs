@@ -48,7 +48,7 @@ fn patch(m:&Mixer,guard:bool,peek:bool,a:Area,size:[usize;2],work:Option<&Work>)
     let right=(((a[0]+a[2]-x).max(0)as usize*tw).div_ceil(w as usize)).min(tw);
     let bottom=(((a[1]+a[3]-y).max(0)as usize*th).div_ceil(h as usize)).min(th);
     if right<=left||bottom<=top{return Err("混合笔迹范围无效".into());}
-    let mut data=egui::ColorImage::filled([right-left,bottom-top],Color32::TRANSPARENT);
+    let mut data=egui::ColorImage::new([right-left,bottom-top],Color32::TRANSPARENT);
     for j in top..bottom{
         if j%16==0&&let Some(ctx)=work{ctx.checkpoint()?;}
         let py=y+(((2*j+1)*h as usize)/(2*th))as i32;

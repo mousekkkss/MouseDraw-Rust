@@ -147,10 +147,11 @@ impl Textures{
         let mut mesh=Mesh::with_texture(self.subject.id());
         let mut a=Vec::with_capacity(10);let mut b=Vec::with_capacity(10);
         let size=self.backdrop.dimensions().map(f64::from);
+        let source=frame.source_rect();
         for [l,r,u,v] in grid.cells(){
             for tri in [[l,r,u],[l,u,v]]{
                 a.clear();
-                for i in tri{a.push(Texel{p:grid.destination[i],uv:unit(grid.source[i],frame.rect)});}
+                for i in tri{a.push(Texel{p:grid.destination[i],uv:unit(grid.source[i],source)});}
                 if !a.iter().all(|t|t.p[0]>=0.&&t.p[1]>=0.&&t.p[0]<=size[0]&&t.p[1]<=size[1]){
                     // Clip in document space. A screen-space scissor cuts
                     // the wrong edge in rotated or reflected views.

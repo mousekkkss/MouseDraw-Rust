@@ -28,7 +28,10 @@ final class PointerBatch {
     private final Contact hovering = new Contact();
     private final Sink sink;
     private ByteBuffer current;
+    // Proximity gates broad touches only. A hovering pen must not keep
+    // postponing ordinary two-finger navigation after the tip has lifted.
     private long lastPen = -1_000_000;
+    private long lastContact = -1_000_000;
     private int lastDevice;
     private float lastAzimuth;
     private int azimuthDevice;
@@ -43,6 +46,7 @@ final class PointerBatch {
     void reset() {
         interrupt();
         lastPen = -1_000_000;
+        lastContact = -1_000_000;
         lastAzimuth = 0;
         hovering.time = -1;
         hovering.pressure = 0;
@@ -177,7 +181,7 @@ final class PointerBatch {
         Contact p = contact(id);
         int device = (int) (id >> 32);
         if (phase == DOWN) {
-            if (source == FINGER && (hasPen() || time - lastPen < PALM_GUARD_US)) return;
+            if (source == FINGER && (hasPen() || time - lastContact < PALM_GUARD_US)) return;
             if (source <= ERASER) cancelFingers(time);
             if (p != null) {
                 append(p, time, CANCEL, 0);
@@ -217,6 +221,7 @@ final class PointerBatch {
             p.y = y;
         }
         if (source <= ERASER) {
+            if (phase != HOVER && phase != LEAVE) lastContact = Math.max(lastContact, time);
             if (time >= lastPen) {
                 lastPen = time;
                 lastDevice = device;

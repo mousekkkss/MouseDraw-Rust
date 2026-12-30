@@ -112,8 +112,8 @@ impl Room{
         for (kind,value,default)in [("model",&mut p.model,&t.model),("clip",&mut p.clip,&t.clip),("vae",&mut p.vae,&t.vae)]{
             if kind!="model"&&default.is_empty()&&value.is_empty(){continue;}
             let name=if value.is_empty(){default.as_str()}else{value.as_str()};
+            let text=format!("{}   {}",title(kind),name);
             ui.horizontal(|ui|{
-                let text=format!("{}   {}",title(kind),name);
                 if ui.add_sized([(ui.available_width()-46.).max(40.),30.],egui::Button::new(&text).truncate()).on_hover_text(&text).clicked(){
                     self.catalog.show(kind,&p.flow);
                 }

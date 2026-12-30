@@ -14,7 +14,7 @@ pub(super) const MUTED:Color32=Color32::from_rgb(185,184,192);
 pub(super) const ERROR:Color32=Color32::from_rgb(255,163,127);
 
 pub(super) fn theme(ui:&mut Ui){
-    if !ui.visuals().dark_mode{ui.set_visuals(egui::Visuals::dark());}
+    if !ui.visuals().dark_mode{*ui.visuals_mut()=egui::Visuals::dark();}
     let v=ui.visuals_mut();
     v.window_fill=PANEL;v.panel_fill=PANEL;
     v.extreme_bg_color=BACK;

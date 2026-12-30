@@ -155,6 +155,27 @@ fn pen_pressure_survives_zero_packets_and_barrel_does_not_switch_tools() {
     assert_eq!(d.tool, mousedraw_canvas::Tool::Brush);
 }
 #[test]
+fn disabling_pressure_includes_zero_down_and_lift_on_both_pen_ends(){
+    let mut d=desk(false,[1280,800]);
+    settle(&mut d);
+    d.controls.pressure_enabled=false;
+    for source in [Source::Pen,Source::Eraser]{
+        for (i,(phase,pressure)) in [
+            (Phase::Down,0.),(Phase::Move,0.34),(Phase::Move,f32::NAN),(Phase::Up,0.)
+        ].into_iter().enumerate(){
+            let p=Pointer{id:123,source,phase,x:410.+i as f32*9.,y:350.,time_us:5000*i as u64,
+                pressure,buttons:u32::from(phase!=Phase::Up),tilt_x:0.1,tilt_y:-0.2,azimuth:0.3};
+            let point=d.point(p,pos2(p.x,p.y));
+            assert_eq!(point.pressure,1.);
+            assert_eq!(point.time_us,p.time_us);
+        }
+    }
+    d.controls.pressure_enabled=true;
+    let p=Pointer{id:123,source:Source::Pen,phase:Phase::Down,x:410.,y:350.,time_us:22000,
+        pressure:0.,buttons:1,tilt_x:0.1,tilt_y:-0.2,azimuth:0.3};
+    assert_eq!(d.point(p,pos2(p.x,p.y)).pressure,0.005);
+}
+#[test]
 fn second_finger_cancels_transient_ink_before_pinch() {
     let mut d = desk(true, [1280, 800]);
     settle(&mut d);

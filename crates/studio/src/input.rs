@@ -294,7 +294,7 @@ impl Desk {
             tilt.x = -tilt.x;
             azimuth = std::f32::consts::PI - azimuth;
         }
-        let pressure = if matches!(p.source, Source::Mouse | Source::Finger) {
+        let pressure = if !self.controls.pressure_enabled || matches!(p.source, Source::Mouse | Source::Finger) {
             1.
         } else if p.pressure <= 0. || !p.pressure.is_finite() {
             self.input.trace.as_ref().map(|t|t.latest_pressure())

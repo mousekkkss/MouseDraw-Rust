@@ -844,6 +844,8 @@ impl Desk {
         if matches!(p.phase, Phase::Down | Phase::Move | Phase::Up) {
             if matches!(p.source, Source::Mouse | Source::Finger) {
                 pad.pressure = pad.trial.pressure;
+            } else if !self.controls.pressure_enabled {
+                pad.pressure = 1.;
             } else if p.pressure.is_finite() && p.pressure > 0. {
                 pad.pressure = self.controls.pressure(p.pressure);
             }
@@ -1048,6 +1050,20 @@ mod tests {
         assert_eq!(samples[2].pressure, desk.controls.pressure(0.8));
         assert_eq!(samples[2].tilt_x, 0.35);
         assert_eq!(samples[2].time_us, 17000);
+        desk.controls.pressure_enabled=false;
+        for (i,phase) in [Phase::Down,Phase::Move,Phase::Up].into_iter().enumerate(){
+            let pos=center+vec2(i as f32*8.,-14.);
+            desk.pointer(Pointer{
+                phase,source:Source::Pen,id:32,x:pos.x*2.,y:pos.y*2.,
+                time_us:24000+8000*i as u64,pressure:0.,buttons:u32::from(phase!=Phase::Up),
+                tilt_x:0.,tilt_y:0.,azimuth:0.,
+            });
+        }
+        let sheet=desk.catalogue.preview.sheet.as_ref().unwrap();
+        assert_eq!(sheet.cursor,2);
+        let samples=&sheet.history[2].trace.as_ref().unwrap().samples;
+        assert_eq!(samples.len(),3);
+        assert!(samples.iter().all(|s|s.pressure==1.));
         assert!(!desk.editor.unsaved());
         desk.event(crate::Event::Back);
         let _ = desk.run(Duration::from_millis(90));

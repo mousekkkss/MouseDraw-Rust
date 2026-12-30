@@ -184,7 +184,8 @@ impl Desk{
             let turn=layout.cell(4);
             if tile(ui,turn,Icon::RotateCw,"顺时针旋转 45°",false,k){action=Some(Action::Turn);}
             ui.painter().text(turn.center(),Align2::CENTER_CENTER,"45",FontId::proportional(5.5*k),TEXT);
-            if tile(ui,layout.cell(5),Icon::Stamp,"图章 · 保留原图层，应用时创建副本",s.options.copy,k){action=Some(Action::Stamp);}
+            let tip=if self.editor.doc().selection.is_some(){"图章 · 保留原选区内容，在本层复制"}else{"图章 · 保留原图层，应用时创建副本"};
+            if tile(ui,layout.cell(5),Icon::Stamp,tip,s.options.copy,k){action=Some(Action::Stamp);}
             if tile(ui,layout.cell(6),Icon::Check,"应用变换",false,k){action=Some(Action::Apply);}
         });
         if menu&&!s.committing{
@@ -210,7 +211,7 @@ impl Desk{
             Action::Close=>{self.geometry_cancel();return true}
             Action::Chooser=>s.strip.more=!menu,
             Action::Lock=>{let (value,_)=s.strip.control(mode,set);*value=!*value;}
-            Action::Switch(next)=>{s.frame.switch(next);s.selected=None;}
+            Action::Switch(next)=>s.choose_mode(next,true),
             Action::Flip=>s.frame.orient(true),
             Action::Turn=>s.frame.orient(false),
             Action::Stamp=>if let Err(e)=s.stamp(self.editor.doc()){s.error=e;},

@@ -206,6 +206,48 @@ fn committed_filter_records_the_suffix_or_replacement_with_16_bit_maps(){
     assert!((replace["chain"][0]["opacity"].as_f64().unwrap()*65535.-14321.).abs()<1e-6);
 }
 #[test]
+fn playing_a_composed_mesh_uses_original_bounds_and_matches_every_channel(){
+    use crate::geometry::frame::{Frame,Mode};
+    use mousedraw_edits::transform as tx;
+    let mut d=desk();
+    let mut doc=d.editor.doc().clone();
+    for y in 2..17{
+        for x in 4..24{
+            doc.active_mut().pixels.row_mut(x,y,31)[0]=[(x*1409)as u16,(y*2751)as u16,23519,54521];
+        }
+    }
+    d.editor=Editor::new(doc);
+    capture(&mut d);
+    let source=[4.,2.,24.,17.];
+    let mut frame=Frame::new(Mode::Grid,source);
+    frame.grid.destination[5][1]+=2.;
+    frame.translate([1.25,-0.5]);
+    frame.switch_creative(Mode::Distort).unwrap();
+    frame.corners[2][0]-=1.75;
+    frame.switch_creative(Mode::Free).unwrap();
+    frame.affine.turn=8.;
+    assert_ne!(frame.rect,source);
+    let opt=tx::Options::default();
+    let action=d.action_transform("组合变形",&frame,opt);
+    let field=frame.field().unwrap();
+    d.edit_recorded("组合变形",action,move|doc,w|tx::apply(doc,&[],&field,opt,w));
+    wait_edits(&mut d);
+    d.actions_command(403);wait(&mut d);
+    let steps=&d.actions.book.selected().unwrap().steps;
+    assert_eq!(steps.len(),1,"{}",d.message);
+    assert_eq!(steps[0].op["kind"],"matrix");
+    assert_eq!(steps[0].op["bounds"],json!(source));
+    assert_eq!(steps[0].op["mesh"]["points"].as_array().unwrap().len(),37*37);
+    let expected=d.editor.doc().active_layer().pixels.clone();
+    assert!(d.editor.undo());
+    assert!(d.actions_command(404));wait(&mut d);
+    assert!(d.editor.can_undo(),"{}",d.message);
+    let actual=&d.editor.doc().active_layer().pixels;
+    for y in 0..19{for x in 0..31{assert_eq!(actual.pixel(x,y),expected.pixel(x,y),"{x}, {y}");}}
+    assert!(d.editor.undo());
+    assert!(!d.editor.can_undo());
+}
+#[test]
 fn affine_crop_and_selection_parameters_require_their_own_session(){
     use crate::geometry::{frame::{Frame,Mode},page::model::{Model,Kind}};
     use mousedraw_selection::{Mode as Combine,Shape};

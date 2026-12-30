@@ -51,9 +51,10 @@ struct Session{
     target:Target,ids:Vec<u64>,options:Options,frame:Frame,drag:Option<Drag>,
     move_tool:bool,selected:Option<usize>,past:Vec<(Frame,bool)>,future:Vec<(Frame,bool)>,
     strip:creative::Strip,
-    // Both the projected preview and control overlay read exactly the same
-    // lattice until a change to the transform. No pixel tiles are held here.
+    // The control overlay uses the projection lattice unless a prior warp
+    // has already been incorporated. Both are reused across pointer hovers.
     lattice:std::sync::OnceLock<Result<tx::Mesh>>,
+    controls:std::sync::OnceLock<Result<tx::Mesh>>,
     preparing:Option<Ticket<draft::Images>>,draft:Option<draft::Textures>,
     precise:Option<Ticket<Document>>,result:Option<Document>,projection:Projection,
     due:Option<f64>,error:String,relative:bool,comparison:bool,drag_change:Option<Frame>,
@@ -71,13 +72,23 @@ impl Session{
             move_tool:begin.movement.is_some(),selected:None,past:vec![],future:vec![],
             preparing:None,draft:None,precise:None,result:None,projection:Default::default(),
             due:None,error:String::new(),relative:false,comparison:false,drag_change:None,
-            last_click:None,committing:false,strip:Default::default(),lattice:Default::default()}
+            last_click:None,committing:false,strip:Default::default(),lattice:Default::default(),controls:Default::default()}
     }
     fn mesh(&self)->Option<&tx::Mesh>{
+        if self.frame.carried(){return self.controls.get_or_init(||self.frame.control_mesh()).as_ref().ok();}
         self.lattice.get_or_init(||self.frame.mesh()).as_ref().ok()
+    }
+    fn choose_mode(&mut self,mode:Mode,creative:bool){
+        if self.frame.mode==mode||self.committing||self.drag.is_some(){return;}
+        if creative||self.frame.carried(){
+            if let Err(e)=self.frame.switch_creative(mode){self.error=e;return;}
+        }else{self.frame.switch(mode);}
+        self.selected=None;
+        self.last_click=None;
     }
     fn changed(&mut self,now:f64){
         self.lattice.take();
+        self.controls.take();
         if self.result.take().is_some(){self.projection=Default::default();}
         self.precise=None;
         self.due=((self.frame.modified()||self.options.copy)&&!self.move_tool&&self.options.scope!=Scope::Selection)
@@ -112,7 +123,7 @@ impl Session{
         if self.draft.is_none()&&self.preparing.is_none()&&self.error.is_empty()&&!self.committing{
             let edge=d.max_texture.min(if d.android||d.low_memory(){1440}else{2304}) as u32;
             let doc=d.editor.doc().clone();
-            let ids=self.ids.clone();let options=self.options;let rect=self.frame.rect;
+            let ids=self.ids.clone();let options=self.options;let rect=self.frame.source_rect();
             let lut=d.filters.display_lut(&doc);
             match d.resources.queue().and_then(|pool|pool.submit(Priority::Interactive,budget.min(128<<20),move|ctx|
                 draft::prepare(doc,&ids,options,rect,edge,budget.min(128<<20),ctx,lut.as_ref()))){
@@ -305,7 +316,7 @@ impl Desk{
         let field=match s.frame.field(){
             Ok(v)=>v,Err(e)=>{s.error=e;self.geometry.session=Some(s);return true;}
         };
-        if s.frame.mode==Mode::Free{self.geometry.last=Some(s.frame.affine);}
+        if s.frame.mode==Mode::Free&&!s.frame.carried(){self.geometry.last=Some(s.frame.affine);}
         let action=self.action_transform(name,&s.frame,s.options);
         if let Some(doc)=s.result.take(){
             if let Err(e)=self.editor.edit(name,move|d|{*d=doc;Ok(())}){self.message=e;}
@@ -325,9 +336,13 @@ impl Desk{
         if code==55{return self.transform_accept()||self.paths_enter()||self.selection_enter();}
         if !Self::geometry_supports(code)&&code!=203{return false;}
         if self.geometry.active(){
+            let compact=self.creative_active();
             if matches!(code,45|47..=51)&&let Some(s)=&mut self.geometry.session{
                 let before=s.frame.clone();
-                s.frame.switch(Mode::from_code(code));s.remember(before);s.changed(self.now);
+                let carry=compact&&!s.move_tool&&creative::supported(s.frame.mode,s.options.scope);
+                s.choose_mode(Mode::from_code(code),carry);
+                if s.frame!=before{s.remember(before);s.changed(self.now);}
+                self.context.request_repaint();
                 return true;
             }
             return false;

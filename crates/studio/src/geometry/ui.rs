@@ -129,18 +129,18 @@ fn active_bar(ui:&mut Ui,s:&mut Session,settings:&mut Settings,side:f32,now:f64)
                     }
                     for mode in Mode::MODES{
                         if ui.selectable_label(s.frame.mode==mode,mode.title()).clicked(){
-                            s.frame.switch(mode);s.selected=None;ui.close_menu();
+                            s.choose_mode(mode,false);ui.close_menu();
                         }
                     }
                     ui.separator();
-                    if ui.button("还原变换").clicked(){s.frame=Frame::new(s.frame.mode,s.frame.rect);s.selected=None;ui.close_menu();}
+                    if ui.button("还原变换").clicked(){s.frame=Frame::new(s.frame.mode,s.frame.source_rect());s.selected=None;ui.close_menu();}
                     if ui.button("取消变换    Esc").clicked(){action=Some(false);ui.close_menu();}
                     if ui.button("应用变换    Enter").clicked(){action=Some(true);ui.close_menu();}
                 });
                 if s.frame.mode==Mode::Free{affine(ui,s,settings,side);}else{warp(ui,s);}
                 interpolation(ui,&mut s.options.kernel,false);
                 if icon(ui,Icon::RotateCcw,"还原变换",false,side).clicked(){
-                    s.frame=Frame::new(s.frame.mode,s.frame.rect);s.selected=None;
+                    s.frame=Frame::new(s.frame.mode,s.frame.source_rect());s.selected=None;
                 }
                 if icon(ui,Icon::Eye,"查看原始图层",s.comparison,side).clicked(){s.comparison=!s.comparison;}
                 if s.precise.is_some()||s.preparing.is_some(){ui.spinner();}

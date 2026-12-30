@@ -41,6 +41,25 @@ fn reflection_respects_shifted_axis_and_a_single_soft_selection(){
     assert_eq!(pixel(&d,4,4),CLEAR);
 }
 #[test]
+fn subquantum_soft_selection_keeps_hidden_colour_and_the_original_page(){
+    let ctx=Context::standalone();
+    for (depth,alpha) in [(Depth::Eight,257),(Depth::Sixteen,1)]{
+        let tint=[65535,0,0,alpha];
+        let hidden=[0,65535,0,0];
+        let mut d=scene(17,17,&[(1,4,tint),(1,9,hidden)]);
+        d.depth=depth;
+        let (original,mut spec)=start(&d,Kind::Symmetry);
+        spec.center=[3.,7.];spec.planes=1;spec.reflect=true;
+        d.selection=Some(Selection::new(d.dimensions(),alpha));
+        assert!(!apply(&mut d,&original,&spec,CAP,&ctx).unwrap());
+        assert!(original.matches(&d));
+        assert_eq!(pixel(&d,1,9),hidden);
+        d.selection=None;
+        assert!(apply(&mut d,&original,&spec,CAP,&ctx).unwrap());
+        assert_eq!(pixel(&d,1,9),tint);
+    }
+}
+#[test]
 fn path_sampling_uses_distance_and_preserves_transparency_at_fractional_centres(){
     let path=[[1.,1.],[1.,1.],[1.,2.],[1.,7.],[5.,7.]];
     assert_eq!(paths(&path,3).unwrap(),vec![[1.,1.],[1.,6.],[5.,7.]]);

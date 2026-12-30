@@ -2,15 +2,19 @@
 //! device space. Canvas transforms and user stabilization live in the studio.
 
 use super::*;
+use std::collections::VecDeque;
+
+const BROAD_GUARD_US:u64=700_000;
 
 #[derive(Default)]
 pub(super) struct PenState {
     /// The handle is used only for equality here, never dereferenced or saved.
     direction: Option<(usize, f32)>,
+    // Distinguish proximity from tip contact. Hover cannot indefinitely
+    // extend the rejection window for an ordinary navigation finger.
     last_pen: Option<u64>,
-    // Only the last unmodified device sample for each live contact. The
-    // brush's nondecreasing timestamps alone cannot identify an overlap.
-    last_sample: HashMap<u64, Sample>,
+    last_contact: Option<u64>,
+    last_sample: HashMap<u64, Tail>,
 }
 
 #[derive(Clone, Copy)]
@@ -18,6 +22,7 @@ pub(super) struct Batch {
     pub mapping: Mapping,
     pub clock: Clock,
     pub msg: u32,
+    pub dpi: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,6 +32,7 @@ pub(super) struct Axes {
     barrel: bool,
     tx: Option<i32>,
     ty: Option<i32>,
+    contact_size: [u32;2],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,6 +43,33 @@ struct Sample {
     raw: [i32; 4],
     secondary: bool,
     axes: Axes,
+}
+
+/// A shared tick can contain A→B→A. Keeping only the final A would lose
+/// B if the next history omits its starting anchor. Keep a small exact
+/// suffix only on shared ticks. Normal high-resolution packets allocate
+/// no history storage, and a repeated batch remains idempotent.
+struct Tail{
+    head:Sample,
+    prior:VecDeque<Sample>,
+}
+impl Tail{
+    fn new(head:Sample)->Self{Self{head,prior:VecDeque::new()}}
+    fn append(&mut self,next:Sample){
+        let shared=if next.ticks!=0&&self.head.ticks!=0{next.ticks==self.head.ticks}
+            else{next.ms==self.head.ms};
+        if shared{
+            if self.prior.len()==64{self.prior.pop_back();}
+            self.prior.push_front(self.head);
+        }else{
+            self.prior.clear();
+        }
+        self.head=next;
+    }
+    fn repeated(&self,rows:&[impl Packet])->bool{
+        rows.len()<=self.prior.len()&&rows.iter().zip(&self.prior)
+            .all(|(r,&last)|Sample::new(r.info(),r.axes())==last)
+    }
 }
 
 impl Sample {
@@ -77,6 +110,7 @@ impl Axes {
             barrel: false,
             tx: None,
             ty: None,
+            contact_size:[0;2],
         }
     }
 
@@ -91,14 +125,25 @@ impl Axes {
             barrel: pen.penFlags & PEN_FLAG_BARREL != 0,
             tx: (pen.penMask & PEN_MASK_TILT_X != 0).then_some(pen.tiltX),
             ty: (pen.penMask & PEN_MASK_TILT_Y != 0).then_some(pen.tiltY),
+            contact_size:[0;2],
         }
     }
 
     pub fn touch(touch: &POINTER_TOUCH_INFO) -> Self {
+        let r=touch.rcContactRaw;
+        let contact_size=if touch.touchMask&TOUCH_MASK_CONTACTAREA!=0&&r.right>r.left&&r.bottom>r.top{
+            [r.right.abs_diff(r.left),r.bottom.abs_diff(r.top)]
+        }else{[0;2]};
         Self {
             pressure: (touch.touchMask & TOUCH_MASK_PRESSURE != 0).then_some(touch.pressure),
+            contact_size,
             ..Self::basic(Source::Finger)
         }
+    }
+    fn broad(self,dpi:u32)->bool{
+        // Match the two-axis Android test, measured in logical pixels.
+        let [w,h]=self.contact_size;
+        u64::from(w.max(h))*96>=144*u64::from(dpi)&&u64::from(w.min(h))*96>=96*u64::from(dpi)
     }
 }
 
@@ -134,6 +179,7 @@ impl PenState {
         contacts: &mut HashMap<u64, Pointer>,
     ) {
         let id = u64::from(current.pointerId);
+        if batch.msg==WM_POINTERDOWN{self.last_sample.remove(&id);}
         let Some(first) = rows
             .first()
             .filter(|row| row.info().pointerId == current.pointerId)
@@ -151,8 +197,9 @@ impl PenState {
         };
         let mut count = 1;
         if matches!(batch.msg, WM_POINTERUPDATE | WM_POINTERUP)
-            && let Some(last) = self.last_sample.get(&id).copied()
+            && let Some(tail) = self.last_sample.get(&id)
         {
+            let last=tail.head;
             let terminal = batch.msg == WM_POINTERUP
                 || first.info().pointerFlags & (POINTER_FLAG_UP | POINTER_FLAG_CANCELED) != 0;
             // The head owns the message transition. A lift may have exactly
@@ -160,7 +207,6 @@ impl PenState {
             if !terminal && first.info().pointerFlags & POINTER_FLAG_DOWN != 0 {
                 return;
             }
-            let mut returns_to_previous = false;
             for row in &rows[1..] {
                 let info = row.info();
                 if info.pointerId != current.pointerId
@@ -172,14 +218,14 @@ impl PenState {
                     break;
                 }
                 if last.already_seen(row) {
-                    returns_to_previous = count > 1 && last == Sample::new(info, row.axes());
                     break;
                 }
                 count += 1;
             }
             // A high-rate path may return to the previous point in the same
             // coarse tick. Keep both ends when real samples were between them.
-            if !terminal && !returns_to_previous && last.already_seen(first) {
+            if !terminal && last.already_seen(first)
+                && (last!=Sample::new(first.info(),first.axes())||tail.repeated(&rows[1..count])) {
                 return;
             }
         }
@@ -189,6 +235,7 @@ impl PenState {
         };
         for row in rows[1..count].iter().rev() {
             self.record(movement, row.info(), row.axes(), pending, contacts);
+            self.remember(row.info(),row.axes(),contacts);
         }
         self.record(batch, first.info(), first.axes(), pending, contacts);
         self.remember(first.info(), first.axes(), contacts);
@@ -197,7 +244,9 @@ impl PenState {
     fn remember(&mut self, info: &POINTER_INFO, axes: Axes, contacts: &HashMap<u64, Pointer>) {
         let id = u64::from(info.pointerId);
         if contacts.contains_key(&id) {
-            self.last_sample.insert(id, Sample::new(info, axes));
+            let next=Sample::new(info,axes);
+            self.last_sample.entry(id).and_modify(|tail|tail.append(next))
+                .or_insert_with(||Tail::new(next));
         } else {
             self.last_sample.remove(&id);
         }
@@ -213,8 +262,7 @@ impl PenState {
     ) {
         let id = u64::from(info.pointerId);
         let flags = info.pointerFlags;
-        let phase = phase(batch.msg, flags);
-        let contact = matches!(phase, Phase::Down | Phase::Move);
+        let mut phase = phase(batch.msg, flags);
         let pen = matches!(axes.source, Source::Pen | Source::Eraser);
         let previous = contacts.get(&id).copied();
         let time_us = batch.clock.sample(info);
@@ -231,6 +279,13 @@ impl PenState {
         if !pen && matches!(phase, Phase::Hover | Phase::Leave) {
             return;
         }
+        if !pen&&matches!(phase,Phase::Down|Phase::Move)
+            &&self.last_pen.is_some_and(|last|time_us.saturating_sub(last)<BROAD_GUARD_US)
+            &&axes.broad(batch.dpi){
+            if phase==Phase::Down{return;}
+            phase=Phase::Cancel;
+        }
+        let contact = matches!(phase, Phase::Down | Phase::Move);
         if phase == Phase::Down {
             if pen {
                 // Match the Android policy: clear any speculative finger
@@ -250,7 +305,7 @@ impl PenState {
                     false
                 });
             } else if self
-                .last_pen
+                .last_contact
                 .is_some_and(|last| time_us.saturating_sub(last) < PALM_GUARD_US)
                 || contacts
                     .values()
@@ -261,6 +316,9 @@ impl PenState {
         }
         if pen {
             self.last_pen = Some(time_us.max(self.last_pen.unwrap_or(0)));
+            if !matches!(phase,Phase::Hover|Phase::Leave){
+                self.last_contact=Some(time_us.max(self.last_contact.unwrap_or(0)));
+            }
         }
         let prev = previous.filter(|_| phase != Phase::Down);
         let tilt = |value: Option<i32>, fallback| {
@@ -330,6 +388,7 @@ mod tests {
                 x: None,
                 y: None,
             },
+            dpi:96,
             msg,
         };
         input.pen.record(
@@ -372,6 +431,7 @@ mod tests {
                 x: None,
                 y: None,
             },
+            dpi:96,
             msg,
         };
         input.pen.history(
@@ -487,6 +547,31 @@ mod tests {
     }
 
     #[test]
+    fn same_tick_return_without_an_anchor_keeps_motion_and_pressure_once(){
+        let mut input=Input::default();
+        let a=pressure(312,240);
+        let mut b=a;
+        b.pointerInfo.ptHimetricLocationRaw.x+=1;
+        let c=pressure(312,672);
+        history(&mut input,WM_POINTERDOWN,&[a]);
+        history(&mut input,WM_POINTERUPDATE,&[a,b]);
+        assert_eq!(input.pending.len(),3);
+        history(&mut input,WM_POINTERUPDATE,&[a,b]);
+        history(&mut input,WM_POINTERUPDATE,&[a,b,a]);
+        assert_eq!(input.pending.len(),3);
+        history(&mut input,WM_POINTERUPDATE,&[a,c]);
+        history(&mut input,WM_POINTERUPDATE,&[a,c]);
+        assert_eq!(input.pending.len(),5);
+        let Record::Pointer(p,_)=&input.pending[3]else{panic!("missing pressure")};
+        assert_eq!(p.pressure,672./1024.);
+        assert_eq!(last(&input).pressure,240./1024.);
+        history(&mut input,WM_POINTERUP,&[a]);
+        assert_eq!(input.pending.len(),6);
+        assert_eq!(last(&input).phase,Phase::Up);
+        assert!(input.pen.last_sample.is_empty());
+    }
+
+    #[test]
     fn barrel_masks_pressure_dropouts_and_upright_heading() {
         let mut input = Input::default();
         let mut pen = packet(4, 123);
@@ -536,6 +621,49 @@ mod tests {
         assert!(input.contacts.is_empty());
         record(&mut input, WM_POINTERDOWN, &packet(8, 200), Source::Finger);
         assert!(input.contacts.contains_key(&8));
+    }
+
+    #[test]
+    fn pen_hover_keeps_normal_navigation_available_without_accepting_broad_contacts(){
+        let mut input=Input::default();
+        record(&mut input,WM_POINTERENTER,&packet(4,10),Source::Pen);
+        record(&mut input,WM_POINTERDOWN,&packet(7,11),Source::Finger);
+        assert!(input.contacts.contains_key(&7));
+        record(&mut input,WM_POINTERDOWN,&packet(4,12),Source::Pen);
+        assert!(!input.contacts.contains_key(&7));
+        record(&mut input,WM_POINTERUP,&packet(4,20),Source::Pen);
+        let mut hover=packet(4,158);
+        hover.pointerInfo.pointerFlags=0;
+        record(&mut input,WM_POINTERUPDATE,&hover,Source::Pen);
+        record(&mut input,WM_POINTERDOWN,&packet(7,159),Source::Finger);
+        assert!(!input.contacts.contains_key(&7));
+        record(&mut input,WM_POINTERDOWN,&packet(7,160),Source::Finger);
+        record(&mut input,WM_POINTERLEAVE,&packet(4,161),Source::Pen);
+        record(&mut input,WM_POINTERDOWN,&packet(8,162),Source::Finger);
+        assert!(input.contacts.contains_key(&7)&&input.contacts.contains_key(&8));
+        let mut touch=POINTER_TOUCH_INFO::empty();
+        touch.touchMask=TOUCH_MASK_CONTACTAREA;
+        touch.rcContactRaw=RECT{left:0,top:0,right:196,bottom:144};
+        let broad=Axes::touch(&touch);
+        assert!(broad.broad(96));
+        assert!(!broad.broad(192));
+        touch.touchMask=0;
+        assert!(!Axes::touch(&touch).broad(96));
+        let mut batch=Batch{
+            clock:Clock{now_us:1_000_000,now_ms:1000},
+            mapping:Mapping{origin:POINT{x:0,y:0},x:None,y:None},
+            dpi:96,msg:WM_POINTERDOWN,
+        };
+        input.pen.record(batch,&packet(9,163).pointerInfo,broad,&mut input.pending,&mut input.contacts);
+        assert!(!input.contacts.contains_key(&9));
+        batch.msg=WM_POINTERUPDATE;
+        input.pen.record(batch,&packet(8,164).pointerInfo,broad,&mut input.pending,&mut input.contacts);
+        assert_eq!(last(&input).phase,Phase::Cancel);
+        assert!(!input.contacts.contains_key(&8));
+        assert!(input.contacts.contains_key(&7));
+        batch.msg=WM_POINTERDOWN;
+        input.pen.record(batch,&packet(9,861).pointerInfo,broad,&mut input.pending,&mut input.contacts);
+        assert!(input.contacts.contains_key(&9));
     }
 
     #[test]

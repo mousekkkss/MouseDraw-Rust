@@ -61,6 +61,15 @@ impl Mode{
         Self::Grid=>"网格变形",Self::Puppet=>"操控变形",Self::Planes=>"透视变形",
     }}
 }
+// Only the last composed coordinate field is kept by a frame. An input
+// gesture and its local undo entries share it without retaining pixel copies.
+#[derive(Clone,Debug)]
+struct Prior(std::sync::Arc<Mesh>);
+impl PartialEq for Prior{
+    fn eq(&self,other:&Self)->bool{
+        std::sync::Arc::ptr_eq(&self.0,&other.0)||self.0==other.0
+    }
+}
 #[derive(Clone,Debug,PartialEq)]
 pub struct Frame{
     pub mode:Mode,pub rect:Bounds,pub affine:Affine,pub corners:Quad,
@@ -68,6 +77,7 @@ pub struct Frame{
     // Coordinates before applying the moving least-squares displacement.
     // The similarity solver itself cannot represent a reflection.
     pub basis:Matrix,
+    prior:Option<Prior>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Handle{Translate,Scale(usize),Rotate,Pivot,Corner(usize),Edge(usize),Node(usize),Pin(usize)}
@@ -80,9 +90,19 @@ impl Frame{
     pub fn new(mode:Mode,rect:Bounds)->Self{
         let steps=if mode==Mode::Planes{2}else{3};
         Self{mode,rect,affine:Default::default(),corners:rectangle(rect),
-            grid:Mesh::uniform(rect,steps,steps).expect("valid grid"),pins:vec![],stiffness:0.5,smooth:true,basis:Matrix::IDENTITY}
+            grid:Mesh::uniform(rect,steps,steps).expect("valid grid"),pins:vec![],stiffness:0.5,smooth:true,basis:Matrix::IDENTITY,prior:None}
     }
     pub fn modified(&self)->bool{
+        self.carried()||self.local_modified()
+    }
+    pub fn carried(&self)->bool{self.prior.is_some()}
+    pub fn source_rect(&self)->Bounds{
+        let Some(Prior(g))=&self.prior else{return self.rect;};
+        let [l,t]=g.source[0];
+        let [r,b]=g.source[g.source.len()-1];
+        [l,t,r,b]
+    }
+    fn local_modified(&self)->bool{
         match self.mode{
             Mode::Free=>self.quad().into_iter().zip(rectangle(self.rect)).any(|(a,b)|len(sub(a,b))>1e-7),
             Mode::Corner|Mode::Distort=>self.corners!=rectangle(self.rect),
@@ -98,6 +118,44 @@ impl Frame{
             Mode::Grid|Mode::Planes=>{
                 let g=&self.grid;let n=g.source.len()-1;[0,g.columns,n,n-g.columns].map(|i|g.destination[i])
             }
+        }
+    }
+    /// A mode switch must not silently replace an interior warp by its
+    /// four corners. Keep affine shapes on the exact matrix path so that
+    /// switching controls alone does not force editable content to rasterize.
+    pub fn switch_creative(&mut self,mode:Mode)->Result<()>{
+        if self.mode==mode{return Ok(());}
+        if !self.local_modified(){
+            let prior=self.prior.clone();
+            *self=Self::new(mode,self.rect);
+            self.prior=prior;
+            return Ok(());
+        }
+        if !self.carried()&&self.affine_outline(){
+            self.switch(mode);
+            return Ok(());
+        }
+        let grid=self.mesh()?;
+        if !grid.destination.iter().copied().all(tx::valid){
+            return Err("变形范围超出限制，请先调整控制点".into());
+        }
+        let rect=tx::bbox(grid.destination.iter().copied());
+        if !tx::convex(rectangle(rect)){
+            return Err("变形已折叠，请先调整控制点".into());
+        }
+        *self=Self::new(mode,rect);
+        self.prior=Some(Prior(std::sync::Arc::new(grid)));
+        Ok(())
+    }
+    fn affine_outline(&self)->bool{
+        if self.mode==Mode::Free{return true;}
+        let q=self.quad();
+        if !tx::convex(q)||len(sub(add(q[0],q[2]),add(q[1],q[3])))>1e-7{return false;}
+        match self.mode{
+            Mode::Puppet=>self.pins.len()<=2,
+            Mode::Grid|Mode::Planes=>self.grid.source.iter().zip(&self.grid.destination)
+                .all(|(&p,&v)|len(sub(tx::bilinear(q,unit(p,self.rect)),v))<=1e-7),
+            _=>true,
         }
     }
     pub fn switch(&mut self,mode:Mode){
@@ -156,7 +214,31 @@ impl Frame{
         for p in &mut grid.destination{*p=self.grid_point(unit(*p,self.rect));}
         self.grid=grid;
     }
+    /// Compose on the original uniform source lattice. The temporary
+    /// handles use the previous output bounds, while preview, commit and
+    /// action capture all address the same unmodified source pixels.
     pub fn mesh(&self)->Result<Mesh>{
+        let Some(Prior(previous))=&self.prior else{return self.control_mesh();};
+        let mut out=previous.as_ref().clone();
+        if !self.local_modified(){return Ok(out);}
+        let dest=&mut out.destination;
+        match self.mode{
+            Mode::Free|Mode::Corner=>{
+                let m=if self.mode==Mode::Free{self.affine.matrix(self.rect)}
+                    else{Matrix::projection(rectangle(self.rect),self.corners)?};
+                for p in dest{*p=m.map(*p);}
+            }
+            Mode::Grid=>for p in dest{*p=self.grid_point(unit(*p,self.rect));},
+            Mode::Puppet=>for p in dest{*p=tx::deform(self.basis.map(*p),&self.pins,self.stiffness);},
+            Mode::Distort=>for p in dest{*p=tx::bilinear(self.corners,unit(*p,self.rect));},
+            Mode::Planes=>{
+                let local=self.control_field()?;
+                for p in dest{*p=local.map_point(*p);}
+            }
+        }
+        Ok(out)
+    }
+    pub(super) fn control_mesh(&self)->Result<Mesh>{
         let q=self.quad();
         match self.mode{
             Mode::Free=>Mesh::distort(self.rect,q,1),
@@ -205,10 +287,14 @@ impl Frame{
         }
     }
     pub fn field(&self)->Result<tx::Field>{
+        if self.carried(){return tx::Field::mesh(&self.mesh()?);}
+        self.control_field()
+    }
+    fn control_field(&self)->Result<tx::Field>{
         match self.mode{
             Mode::Free=>tx::Field::mapped(self.rect,self.affine.matrix(self.rect)),
             Mode::Corner=>tx::Field::projection(rectangle(self.rect),self.corners),
-            _=>tx::Field::mesh(&self.mesh()?),
+            _=>tx::Field::mesh(&self.control_mesh()?),
         }
     }
     pub fn hit(&mut self,p:Pt,radius:f64,mods:Modifiers)->Handle{
@@ -228,7 +314,7 @@ impl Frame{
             Mode::Puppet=>{
                 if let Some(i)=nearest(self.pins.iter().map(|v|v.target),p,radius){return Handle::Pin(i);}
                 if self.pins.len()>=256||mods.compact&&mods.lock{return Handle::Translate;}
-                let q=self.field().ok().and_then(|f|f.source_at(p)).map_or(p,|at|self.basis.map(at));
+                let q=self.control_field().ok().and_then(|f|f.source_at(p)).map_or(p,|at|self.basis.map(at));
                 self.pins.push(Pin{origin:q,target:p});
                 Handle::Pin(self.pins.len()-1)
             }

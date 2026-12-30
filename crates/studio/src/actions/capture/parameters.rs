@@ -94,13 +94,13 @@ impl Desk{
                 let mut v=json!({"kind":"matrix","copy":opt.copy,"method":method(opt.kernel),
                     "targetMask":opt.scope==Scope::Mask,"selectionOnly":opt.scope==Scope::Selection});
                 match frame.mode{
-                    Mode::Free=>{
+                    Mode::Free if !frame.carried()=>{
                         let a=frame.affine;
                         v["kind"]="transform".into();
                         v["params"]=json!({"x":a.shift[0],"y":a.shift[1],"angle":a.turn,"shear":a.shear,
                             "sx":a.size[0],"sy":a.size[1],"pivotX":a.pivot[0],"pivotY":a.pivot[1]});
                     }
-                    Mode::Corner=>{
+                    Mode::Corner if !frame.carried()=>{
                         v["bounds"]=json!(frame.rect);
                         v["quad"]=json!(frame.corners);
                     }
@@ -108,7 +108,7 @@ impl Desk{
                         let mesh=frame.mesh()?;
                         if mesh.destination.len().saturating_mul(192)>bytes{return Err("变形网格超过录制预算".into());}
                         ctx.checkpoint()?;
-                        v["bounds"]=json!(frame.rect);
+                        v["bounds"]=json!(frame.source_rect());
                         v["mesh"]=json!({"columns":mesh.columns,"rows":mesh.rows,"points":mesh.destination});
                     }
                 }

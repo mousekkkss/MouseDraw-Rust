@@ -75,7 +75,11 @@ fn publish(old:Color,front:Color,amount:u16,locked:bool,depth:Depth)->Color{
     if locked{base[3]=FULL;}
     let mut result=if amount==FULL{combine(base,front)}else{blend(base,front,amount,Blend::Normal)};
     if locked{result[3]=old[3];}
-    quantize(result,depth)
+    let result=quantize(result,depth);
+    // A tiny source/selection product may round to no coverage at the
+    // working depth. Never replace the hidden colour or allocate a new
+    // destination page when this copy deposited nothing.
+    if old[3]==0&&result[3]==0{old}else{result}
 }
 
 struct Job<'a>{
@@ -151,11 +155,15 @@ impl Job<'_>{
         let mut index=BTreeMap::<Coord,Vec<usize>>::new();
         let src=&self.doc.active_layer().pixels;
         let sparse=area(source.bounds)>4*src.len()as u64*PIXELS as u64;
+        let ctx=self.ctx;
+        let mut visits=0usize;
         for (i,stamp) in stamps.iter().enumerate(){
             self.ctx.checkpoint()?;
             let mut append=|bounds:Rect|->Result<()>{
                 let Some(part)=intersect(bounds,self.clip)else{return Ok(());};
                 for key in keys(part){
+                    visits+=1;
+                    if visits.is_multiple_of(1024){ctx.checkpoint()?;}
                     let bucket=index.entry(key).or_default();
                     if bucket.last()==Some(&i){continue;}
                     if bucket.is_empty(){self.cap.take(160)?;}
@@ -165,7 +173,8 @@ impl Job<'_>{
                 Ok(())
             };
             if sparse{
-                for (key,_) in src.iter(){
+                for (slot,(key,_)) in src.iter().enumerate(){
+                    if slot.is_multiple_of(1024){ctx.checkpoint()?;}
                     if let Some(bounds)=intersect(source.bounds,page(key)){append(stamp.cover(bounds))?;}
                 }
             }else{append(stamp.region())?;}

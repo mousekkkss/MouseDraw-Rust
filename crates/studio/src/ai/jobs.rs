@@ -37,6 +37,7 @@ enum SourceImage{
 }
 /// A row carries no access token. It cannot start by itself on queue
 /// advancement, launch, undo, import or reconnection.
+#[derive(Clone)]
 pub(super) struct Row{
     pub target:Target,
     pub plan:Plan,
