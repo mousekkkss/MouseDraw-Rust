@@ -32,6 +32,12 @@ impl App {
             return None;
         }
         let pool = desk.resources.queue().ok()?;
+        if !desk.raw.focused {
+            // A Pause can arrive before the next frame's poll_resources.
+            // The active-contact and paint checks above still protect ink
+            // while a transient surface change runs in the foreground.
+            pool.set_drawing(false);
+        }
         // Leave the user-facing requests in the desk queue for the next
         // ordinary foreground dispatch. In particular do not open a picker.
         desk.tick_writes(&pool);
@@ -123,6 +129,95 @@ mod tests {
             }
             assert!(app.service_paused_writes(Duration::ZERO).is_none());
         }
+    }
+
+    #[test]
+    fn a_saturated_queue_preserves_the_last_save_without_retrying_discarded_edits() {
+        use mousedraw_workset::{Load, Scheduler};
+
+        for (android, discard) in [(true, false), (false, false), (true, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let mut app = preview(root.path(), android);
+            // Isolate the queue from asynchronous initial indexing. Hold the
+            // worker budget, then freeze ordinary jobs even after pen-up.
+            app.desk.resources = crate::resources::Resources::new(android);
+            let pool = app.desk.resources.queue().unwrap();
+            let (ready, started) = mpsc::channel();
+            let (release, wait) = mpsc::channel();
+            let _block = pool.submit(Priority::Interactive, pool.stats().memory_limit, move |_| {
+                ready.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                Ok(())
+            }).unwrap();
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            pool.set_drawing(true);
+            pool.adapt(Load { thermal: 5, ..Load::default() });
+            let mut idle = Vec::new();
+            loop {
+                match pool.submit(Priority::Idle, 1, |_| Ok(())) {
+                    Ok(t) => idle.push(t),
+                    Err(e) => {
+                        assert!(Scheduler::queue_full(&e));
+                        break;
+                    }
+                }
+                assert!(idle.len() <= 4096);
+            }
+            // Both admission orders must leave room for the other reserve.
+            let order = if android {
+                [Priority::Save, Priority::Interactive]
+            } else {
+                [Priority::Interactive, Priority::Save]
+            };
+            let _reserved = order.map(|p| pool.submit(p, 1, |_| Ok(())).unwrap());
+            assert_eq!(pool.stats().queued, idle.len() + 2);
+            assert!(!pool.save_slot_available());
+            for p in order {
+                assert!(pool.submit(p, 1, |_| Ok(())).is_err());
+            }
+
+            edit(&mut app, 0x7979);
+            let frame = app.desk.frame_count;
+            app.event(Event::Pause);
+            app.event(Event::Pause);
+            assert!(app.desk.projects.current.io.writing());
+            assert!(app.desk.projects.current.io.warning().is_none());
+            assert!(app.service_paused_writes(Duration::ZERO).is_some());
+            assert!(!pool.stats().drawing);
+            if discard {
+                app.desk.projects.current.io.discard = true;
+            }
+            release.send(()).unwrap();
+            settle(&mut app);
+            let file = &app.desk.projects.current;
+            assert_eq!(frame, app.desk.frame_count);
+            assert_eq!(pool.stats().queued_by_priority[Priority::Idle as usize], idle.len());
+            assert!(!file.io.log_path.exists());
+            if discard {
+                assert!(file.path.is_none());
+            } else {
+                let (doc, stamp) = mousedraw_mds::load(file.path.as_ref().unwrap(), &Context::standalone()).unwrap();
+                assert_eq!(doc.active_layer().pixels.pixel(0, 0), [0x7979, 0, 0, 65535]);
+                assert_eq!(stamp.generation, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_real_write_failure_is_never_mistaken_for_a_waiting_job() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = preview(root.path(), true);
+        let blocker = root.path().join("not-a-directory");
+        std::fs::write(&blocker, b"keep").unwrap();
+        app.desk.projects.current.directory = blocker.clone();
+        edit(&mut app, 0x6060);
+        app.event(Event::Pause);
+        settle(&mut app);
+        assert!(app.desk.projects.current.io.failed.is_some());
+        assert!(app.desk.projects.current.path.is_none());
+        assert!(app.desk.editor.committed_unsaved());
+        assert_eq!(std::fs::read(&blocker).unwrap(), b"keep");
+        assert!(app.service_paused_writes(Duration::ZERO).is_none());
     }
 
     #[test]

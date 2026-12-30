@@ -46,6 +46,7 @@ pub struct Writes {
     pub log_path: PathBuf,
     log_base: Option<mds::Stamp>,
     log: Option<LogJob>,
+    waiting_log: bool,
     log_retry: f64,
     // Only a hint, never used as a commit stamp. The cached file may
     // expire or be displaced by another document at any time.
@@ -75,6 +76,7 @@ impl Writes {
             log_path,
             log_base: None,
             log: None,
+            waiting_log: false,
             log_retry: 0.,
             parked: None,
             #[cfg(test)]
@@ -115,7 +117,8 @@ impl Writes {
         self.active.is_some() || !self.queued.is_empty()
     }
     pub fn busy(&self) -> bool {
-        self.writing() || self.log.is_some() || (self.discard && (self.log_base.is_some()||self.parked.is_some()))
+        self.writing() || self.log.is_some() || self.waiting_log
+            || (self.discard && (self.log_base.is_some()||self.parked.is_some()))
     }
     pub fn next_wake(&self, now: f64, delay: u32) -> f64 {
         if self.embedded{return (delay as f64*0.001).clamp(0.25,2.);}
@@ -230,10 +233,22 @@ impl Writes {
         saved:Option<u64>,
         now: f64,
     ) -> Result<(), String> {
+        self.waiting_log = false;
         if self.log.is_some() || now < self.log_retry || !self.log_path.is_absolute() {
             return Ok(());
         }
         if self.log_base.is_none()&&!editor.committed_unsaved()&&!(self.discard&&self.parked.is_some()){
+            return Ok(());
+        }
+        if self.log_base.as_ref().is_some_and(|s| s.revision == editor.revision())
+            && editor.committed_unsaved() && !self.discard
+        {
+            return Ok(());
+        }
+        if !pool.save_slot_available() {
+            // Keep cleanup as well as new writes visible to pause/exit.
+            // No snapshot or ticket has been created yet.
+            self.waiting_log = true;
             return Ok(());
         }
         let path = self.log_path.clone();
@@ -266,12 +281,6 @@ impl Writes {
                 return Ok(());
             }
             self.parked=None;
-        }
-        if base
-            .as_ref()
-            .is_some_and(|s| s.revision == editor.revision())
-        {
-            return Ok(());
         }
         let (revision, mut doc) = editor.snapshot();
         let label = serde_json::to_string(&safe_name(title)).map_err(|e| e.to_string())?;
@@ -482,8 +491,12 @@ impl Project {
         }
         let start = Instant::now();
         if enabled && let Err(e) = self.io.update_log(editor, &self.title, pool,cache,self.base.as_ref().map(|b|b.revision),now) {
-            self.io.log_retry = now + 5.;
-            self.io.log_warning = Some(e);
+            if Scheduler::queue_full(&e) {
+                self.io.waiting_log = true;
+            } else {
+                self.io.log_retry = now + 5.;
+                self.io.log_warning = Some(e);
+            }
         }
         let dirty = editor.committed_unsaved() && !self.io.discard;
         if !dirty {
@@ -509,11 +522,27 @@ impl Project {
             };
             #[cfg(feature="diagnostics")]
             {out.automatic=request.is_none();}
+            let requested = request.is_some();
             if let Some(kind) = request.or_else(|| due.then_some(Destination::Library)) {
+                let library = matches!(kind, Destination::Library);
+                // Preserve order relative to a later Save As. Automatic
+                // deadlines remain due without adding a duplicate request.
+                if library && !pool.save_slot_available() {
+                    if requested {
+                        self.io.queued.push_front(Destination::Library);
+                    }
+                    return out;
+                }
                 match self.schedule(editor, pool, kind) {
                     Ok(job) => {
                         self.io.active = Some(job);
                         self.io.first = now;
+                    }
+                    Err(e) if library && Scheduler::queue_full(&e) => {
+                        if requested {
+                            self.io.queued.push_front(Destination::Library);
+                        }
+                        return out;
                     }
                     Err(e) => {
                         #[cfg(feature="diagnostics")]

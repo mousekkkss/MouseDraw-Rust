@@ -155,6 +155,26 @@ impl Queue {
         self.jobs.iter().map(VecDeque::len).sum()
     }
 
+    fn admits(&self, priority: Priority) -> bool {
+        let queued = self.len();
+        if queued < self.capacity {
+            return true;
+        }
+        if queued >= self.capacity + 2 {
+            return false;
+        }
+        // All ordinary slots can belong to thumbnails paused for ink or
+        // thermal pressure. Keep one path to disk without stealing the
+        // interactive reserve. A waiting save already guarantees progress.
+        match priority {
+            Priority::Save => self.jobs[Priority::Save as usize].is_empty(),
+            Priority::Interactive => {
+                queued == self.capacity || self.jobs[Priority::Interactive as usize].is_empty()
+            }
+            Priority::Background | Priority::Idle => false,
+        }
+    }
+
     fn lanes(&self, now: Instant) -> Lanes {
         // Keep one worker free for a newly requested interactive restore.
         let full = self.workers.saturating_sub(1).max(1);
@@ -473,9 +493,9 @@ impl Drop for Owner {
 pub struct Scheduler(Arc<Owner>);
 
 impl Scheduler {
-    /// Capacity limits waiting jobs. One additional waiting slot is reserved
-    /// exclusively for an interactive request. The byte limit bounds the sum
-    /// of active job reservations, excluding the caller-owned input snapshots.
+    /// Capacity limits waiting jobs, with at most one additional slot each
+    /// for interaction and saving. The byte limit bounds active reservations
+    /// independently of those slots, excluding caller-owned snapshots.
     pub fn new(workers: usize, capacity: usize, memory_bytes: usize) -> Result<Self, String> {
         if !(1..=32).contains(&workers) || !(1..=4096).contains(&capacity) || memory_bytes == 0 {
             return Err("后台线程数、队列容量或内存预算无效".into());
@@ -563,6 +583,17 @@ impl Scheduler {
         }
     }
 
+    /// Advisory only. Avoid building a document snapshot when no save could
+    /// enter the queue. Submission rechecks under the scheduler mutex.
+    pub fn save_slot_available(&self) -> bool {
+        self.shared().lock().admits(Priority::Save)
+    }
+
+    /// Only for errors returned directly by submit, never a task's result.
+    pub fn queue_full(error: &str) -> bool {
+        error == FULL
+    }
+
     pub fn submit<T, F>(
         &self,
         priority: Priority,
@@ -607,8 +638,7 @@ impl Scheduler {
                 state.rejected += 1;
                 return Err(OVER_BUDGET.into());
             }
-            let slots = state.capacity + usize::from(priority == Priority::Interactive);
-            if state.len() >= slots {
+            if !state.admits(priority) {
                 state.rejected += 1;
                 return Err(FULL.into());
             }
