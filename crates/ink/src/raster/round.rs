@@ -34,6 +34,20 @@ pub(super) struct Samples {
 }
 
 impl Samples {
+    /// A terminal run cannot reuse new samples. Look up confirmed rows
+    /// without evicting another tile or allocating on a miss.
+    pub(super) fn cached_row(&self, key: Key, y: u32) -> Option<&[f32; SIDE]> {
+        let slot = key.0 as usize % TILES + TILES * (key.1 as usize % TILES);
+        let tile = self.table.get(slot)?.as_ref()?;
+        let iy = y as usize % SIDE;
+        (tile.key == key && tile.ready & (1 << iy) != 0).then(|| &tile.rows[iy])
+    }
+
+    #[cfg(test)]
+    pub(super) fn ready_rows(&self) -> usize {
+        self.table.iter().flatten().map(|t| t.ready.count_ones() as usize).sum()
+    }
+
     pub(super) fn row(&mut self, paper: &Paper<'_>, key: Key, y: u32) -> &[f32; SIDE] {
         if self.table.is_empty() {
             self.table.resize_with(TILES * TILES, || None);

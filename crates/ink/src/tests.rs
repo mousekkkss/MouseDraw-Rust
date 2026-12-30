@@ -13,6 +13,7 @@ mod mirrored;
 mod sector;
 mod gaps;
 mod round;
+pub(crate) mod measurement;
 mod transport;
 mod modes;
 mod replay;

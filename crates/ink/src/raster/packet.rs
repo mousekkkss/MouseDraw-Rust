@@ -30,6 +30,11 @@ impl Raster {
         self.pages.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn paper_rows(&self) -> usize {
+        self.paper.ready_rows()
+    }
+
     pub(crate) fn can_batch(&self, b: &Brush, ink: Color) -> bool {
         // Closed paths, live pickups, asymmetry and all replay checkpoints
         // retain their normal order and surface access.
@@ -104,6 +109,9 @@ impl Raster {
             let paper = first.texture();
             let fine = b.contact == Contact::Fine;
             let prior = !self.pages.is_empty();
+            let read_only = last && prior;
+            #[cfg(test)]
+            let read_only = read_only && !crate::tests::measurement::fill_terminal_cache();
             let mut alpha = vec![0_u16; width as usize];
             let mut factors = if paper.is_some() { vec![1.; width as usize] } else { Vec::new() };
             let mut runs = Vec::with_capacity(discs.len());
@@ -134,6 +142,8 @@ impl Raster {
                             let px = (x + i as u32) as f32 + 0.5;
                             *dst = texture.modulate(texture.sample(px, py));
                         }
+                    } else if read_only {
+                        self.project_tail(texture, x, y, projected);
                     } else {
                         self.project(texture, x, y, projected);
                     }
@@ -172,6 +182,27 @@ impl Raster {
             }
             x += n as u32;
             line = &mut line[n..];
+        }
+    }
+
+    fn project_tail(&self, texture: &Paper<'_>, mut x: u32, y: u32, mut factors: &mut [f32]) {
+        while !factors.is_empty() {
+            let key = (x / SIDE as u32, y / SIDE as u32);
+            let column = x as usize % SIDE;
+            let n = factors.len().min(SIDE-column);
+            if let Some(samples) = self.paper.cached_row(key, y) {
+                for (dst, &src) in factors[..n].iter_mut().zip(&samples[column..column+n]) {
+                    *dst = texture.modulate(src);
+                }
+            } else {
+                let py = y as f32 + 0.5;
+                for (i, dst) in factors[..n].iter_mut().enumerate() {
+                    let px = (x + i as u32) as f32 + 0.5;
+                    *dst = texture.modulate(texture.sample(px, py));
+                }
+            }
+            x += n as u32;
+            factors = &mut factors[n..];
         }
     }
 

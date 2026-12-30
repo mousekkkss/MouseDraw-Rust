@@ -1,7 +1,7 @@
 use super::*;
 use std::time::Instant;
 
-fn brush(size: f32, paper: bool) -> Brush {
+pub(super) fn brush(size: f32, paper: bool) -> Brush {
     let mut b = Brush {
         size,
         hardness: 0.55,
@@ -40,7 +40,7 @@ fn paint(s: &mut impl Surface, brush: &Brush, pts: &[InkPoint], mode: usize) -> 
     dabs
 }
 
-fn pigment(i: usize) -> Color {
+pub(super) fn pigment(i: usize) -> Color {
     let i = i as u32;
     let alpha = match i % 7 {
         0 => 0,
@@ -208,11 +208,11 @@ fn oval_crop_preserves_pressure_tilt_mask_and_smudge_diffusion() {
     }
 }
 
-const WIDTH: usize = 1536;
-const HEIGHT: usize = 768;
-struct Field {
-    pixels: Vec<Color>,
-    writes: usize,
+pub(super) const WIDTH: usize = 1536;
+pub(super) const HEIGHT: usize = 768;
+pub(super) struct Field {
+    pub(super) pixels: Vec<Color>,
+    pub(super) writes: usize,
 }
 impl Field {
     fn span(x: u32, y: u32) -> std::ops::Range<usize> {
@@ -253,7 +253,7 @@ fn paper_cache_wraps_without_reusing_another_world_position() {
     }
 }
 
-fn packet_fixture() -> Vec<InkPoint> {
+pub(super) fn packet_fixture() -> Vec<InkPoint> {
     (0..50).map(|i| {
         let t = i as f32 / 49.;
         let a = t * std::f32::consts::TAU;
