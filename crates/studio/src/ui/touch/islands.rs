@@ -1,7 +1,11 @@
 use super::*;
 
 pub(super) fn sketch_size(s: Rect, win: f32) -> Vec2 {
-    let w = (s.width() - win - 78.).clamp(168., 292.);
+    let available = s.width() - win;
+    // Between the compact menu and a full-size header, shrink the three
+    // brush slots and dials together. Leave at least 36 points per action.
+    let reserved = if available < 465. { 78. } else { 208. };
+    let w = (available - reserved).clamp(168., 292.);
     vec2(w, if w >= 258. { 51. } else { 45. })
 }
 fn sketch_command(ui:&Ui,r:Rect,tip:&str,icon:Icon,active:bool,sz:f32)->egui::Response {
@@ -443,31 +447,17 @@ impl Desk {
         });
     }
     pub(super) fn sketch_bodies(&mut self, ctx: &Context, s: Rect) {
-        let win = self.shell.window_width();
-        let size = sketch_size(s, win);
-        let available = s.width() - win;
-        let narrow = available < size.x + 278.;
-        let tiny = available < size.x + 173.;
-        let commands = if tiny {
-            36.
-        } else if narrow {
-            168.
-        } else {
-            188.
-        };
-        let home = if tiny { 36. } else { 48. };
-        let start = pos2(
-            (s.center().x - size.x / 2.)
-                .min(s.left() + available - commands - size.x - 6.)
-                .max(s.left() + home + 2.),
-            s.top(),
-        );
-        let at = position(self.shell.options.header, start, s, size);
+        let layout = self.sketch_geometry(s);
+        let size = layout.size;
+        let tiny = layout.tiny;
+        let commands = layout.menu.width();
+        let start = pos2(s.center().x - size.x / 2., s.top());
+        let at = layout.place(position(self.shell.options.header, start, s, size));
         surface(
             ctx,
             "sketch-home",
-            s.min + vec2(if tiny { 0. } else { 7. }, 2.),
-            vec2(home, 48.),
+            layout.home.min,
+            layout.home.size(),
             |ui, r| {
                 let resp = ui.interact(r, ui.id().with("home"), Sense::click());
                 let c = color(ui);
@@ -499,11 +489,8 @@ impl Desk {
         surface(
             ctx,
             "sketch-menubar",
-            pos2(
-                s.left() + available - commands - if tiny { 1. } else { 5. },
-                s.top() + 2.,
-            ),
-            vec2(commands, 48.),
+            layout.menu.min,
+            layout.menu.size(),
             |ui, r| {
                 let entry = |i| {
                     cell(
@@ -592,18 +579,11 @@ impl Desk {
             });
         }
         let show = self.shell.tool_window;
-        let width = if show { 208. } else { 28. };
-        let left = if self.controls.left_handed {
-            s.right() - width
-        } else {
-            s.left()
-        };
-        let top = (s.height() * 0.64 - 17.).max(57.);
         surface(
             ctx,
             "sketch-quick",
-            pos2(left, top),
-            vec2(width, if show { 46. } else { 85. }),
+            layout.quick.min,
+            layout.quick.size(),
             |ui, r| {
                 let c = color(ui);
                 if show {
@@ -627,7 +607,7 @@ impl Desk {
                     let res = ui.interact(r, ui.id().with("sketch-quick"), Sense::click());
                     glyph(
                         ui,
-                        cell(left, top, 28., 34.),
+                        cell(r.left(), r.top(), 28., 34.),
                         Icon::Pencil,
                         15.,
                         if res.hovered() { c.text } else { c.grip },
@@ -638,7 +618,7 @@ impl Desk {
                         r.left()
                     };
                     ui.painter()
-                        .rect_filled(cell(edge, top + 38., 4., 46.), 3., c.grip);
+                        .rect_filled(cell(edge, r.top() + 38., 4., 46.), 3., c.grip);
                     if res.on_hover_text("快捷操作").clicked() {
                         self.shell.tool_window = true;
                     }

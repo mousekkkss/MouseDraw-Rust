@@ -78,6 +78,7 @@ struct Room{
 impl Workspace{
     pub fn full(&self)->bool{self.room.as_ref().is_some_and(|s|s.open&&s.full)}
     pub fn visible(&self)->bool{self.room.as_ref().is_some_and(|s|s.open)}
+    pub(crate) fn dock_bounds(&self)->Option<egui::Rect>{self.room.as_ref().filter(|s|s.open&&!s.full).and_then(|s|s.bounds)}
     pub fn modal(&self)->bool{self.room.as_ref().is_some_and(|s|s.open&&(s.full||s.blocked()))}
     pub fn blocks(&self,p:Pos2)->bool{self.modal()||self.room.as_ref().is_some_and(|r|r.open&&r.bounds.is_some_and(|a|a.contains(p)))}
     pub fn reset_graphics(&mut self){

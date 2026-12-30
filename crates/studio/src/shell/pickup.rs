@@ -312,8 +312,12 @@ impl Desk {
             }
             Intent::Pick => tracker.pending = true,
             Intent::Move => {
+                let desired = t.toolbar.min + delta;
+                let at = if tracker.moving_header() {
+                    self.sketch_drop(t.screen, t.toolbar.size(), desired, done)
+                } else { desired };
                 *cluster_anchor(&mut self.shell.options, t.mode, tracker.creative) =
-                    Some(anchor(t.toolbar.min + delta, t.screen, t.toolbar.size()));
+                    Some(anchor(at, t.screen, t.toolbar.size()));
             }
             _ => {}
         }
