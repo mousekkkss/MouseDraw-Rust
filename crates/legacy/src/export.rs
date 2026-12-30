@@ -102,7 +102,7 @@ pub struct Plan<'a> {
 struct Builder<'a> {
     doc: &'a Document,
     planes: Vec<Plane<'a>>,
-    remap: HashMap<usize, usize>,
+    remap: HashMap<usize, Vec<usize>>,
     used_extra: HashSet<usize>,
 }
 
@@ -113,7 +113,7 @@ impl<'a> Builder<'a> {
             return Err(RANGE.into());
         }
         if !old.is_null() {
-            self.remap.entry(count(old)?).or_insert(id);
+            self.remap.entry(count(old)?).or_default().push(id);
         }
         self.planes.push(plane);
         Ok(id)
@@ -415,9 +415,15 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
     for key in ["assets", "preview", "planes"] {
         remove(&mut root, key);
     }
-    assets::move_margins(&mut root, &builder.remap)?;
-    let parts = assets::project(&mut root,doc,part_sizes(doc)?,limit,ctx)?;
     let physical = builder.planes.len() * if doc.depth == Depth::Sixteen { 2 } else { 1 };
+    // The old desktop decoder charges both byte planes even for a sparse
+    // 16-bit drawing. It also checks logical surfaces plus their margins.
+    let area = u64::from(doc.width) * u64::from(doc.height);
+    if area * physical as u64 > assets::DESKTOP_PIXELS {
+        return Err("图层及通道超过旧版桌面工程的像素总量上限，请保留 MDS 2 原稿".into());
+    }
+    assets::move_margins(&mut root, &builder.remap, area * builder.planes.len() as u64, &mut budget)?;
+    let parts = assets::project(&mut root,doc,part_sizes(doc)?,limit,ctx)?;
     if grid(doc.width as usize, doc.height as usize) * physical
         + parts.iter().map(|(_,v)|v.len()).sum::<usize>()
         > MAX_REFS

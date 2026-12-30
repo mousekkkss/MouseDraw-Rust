@@ -237,17 +237,47 @@ pub fn nested(
     Ok(())
 }
 
+pub const DESKTOP_PIXELS: u64 = 320_000_000;
+
 /// An edited layer order changes logical plane numbers. Move the off-canvas
 /// strip directory with its original plane, never with its old stack index.
-pub fn move_margins(root: &mut Value, remap: &HashMap<usize, usize>) -> Result<()> {
+pub fn move_margins(
+    root: &mut Value,
+    remap: &HashMap<usize, Vec<usize>>,
+    mut pixels: u64,
+    budget: &mut Budget,
+) -> Result<()> {
     let Some(margins) = root.get_mut("margins").filter(|v| !v.is_null()) else {
         return Ok(());
     };
     let map = margins.as_object_mut().ok_or(INVALID)?;
     for (name, items) in std::mem::take(map) {
         let old = name.parse::<usize>().map_err(|_| INVALID)?;
-        let new = remap.get(&old).ok_or(MISSING)?;
-        if map.insert(new.to_string(), items).is_some() {
+        let (first, copies) = remap.get(&old).and_then(|v| v.split_first()).ok_or(MISSING)?;
+        for piece in items.as_array().ok_or(INVALID)? {
+            let (w,h) = (count(&piece["w"])?, count(&piece["h"])?);
+            dims(w,h)?;
+            pixels += (w*h) as u64 * (copies.len()+1) as u64;
+            if pixels > DESKTOP_PIXELS {
+                return Err("画布外条带和图层总量超过旧版桌面限制，请改存 MDS 2".into());
+            }
+        }
+        // Every duplicate owns a logical plane. Its original strip data
+        // can remain shared, but each needs a directory reference. Count
+        // JSON allocations even for unknown fields inside a strip record.
+        if !copies.is_empty() {
+            let data = serde_json::to_vec(&items).map_err(|_| INVALID)?;
+            if data.len().saturating_mul(copies.len()) > HEAD_LIMIT {
+                return Err(RANGE.into());
+            }
+            for new in copies {
+                let copy = directory::parse_json(&data,budget)?;
+                if map.insert(new.to_string(),copy).is_some() {
+                    return Err(MISSING.into());
+                }
+            }
+        }
+        if map.insert(first.to_string(), items).is_some() {
             return Err(MISSING.into());
         }
     }
