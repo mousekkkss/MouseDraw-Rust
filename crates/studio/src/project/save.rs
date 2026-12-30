@@ -233,7 +233,6 @@ impl Writes {
         saved:Option<u64>,
         now: f64,
     ) -> Result<(), String> {
-        self.waiting_log = false;
         if self.log.is_some() || now < self.log_retry || !self.log_path.is_absolute() {
             return Ok(());
         }
@@ -490,6 +489,9 @@ impl Project {
             }
         }
         let start = Instant::now();
+        // Waiting describes only this pass. A disabled store, a discarded
+        // edit or an already clean document must not keep a tab busy.
+        self.io.waiting_log = false;
         if enabled && let Err(e) = self.io.update_log(editor, &self.title, pool,cache,self.base.as_ref().map(|b|b.revision),now) {
             if Scheduler::queue_full(&e) {
                 self.io.waiting_log = true;
@@ -515,6 +517,9 @@ impl Project {
                 && self.io.failed.is_none()
                 && (now - self.io.first >= 9.
                     || !controlled && now - self.io.last >= delay as f64 / 1000.);
+            if (due || !controlled && !self.io.queued.is_empty()) && !pool.save_slot_available() {
+                return out;
+            }
             let request = if !controlled {
                 self.io.queued.pop_front()
             } else {
@@ -524,23 +529,19 @@ impl Project {
             {out.automatic=request.is_none();}
             let requested = request.is_some();
             if let Some(kind) = request.or_else(|| due.then_some(Destination::Library)) {
-                let library = matches!(kind, Destination::Library);
-                // Preserve order relative to a later Save As. Automatic
-                // deadlines remain due without adding a duplicate request.
-                if library && !pool.save_slot_available() {
-                    if requested {
-                        self.io.queued.push_front(Destination::Library);
-                    }
-                    return out;
-                }
-                match self.schedule(editor, pool, kind) {
+                let retry_room = self.io.compact_retry_room;
+                match self.schedule(editor, pool, kind.clone()) {
                     Ok(job) => {
                         self.io.active = Some(job);
                         self.io.first = now;
                     }
-                    Err(e) if library && Scheduler::queue_full(&e) => {
+                    Err(e) if Scheduler::queue_full(&e) => {
+                        // The slot was taken after the advisory check. No
+                        // worker started. Keep this tab's exact destination
+                        // and ordering, including a user-selected copy.
+                        self.io.compact_retry_room = retry_room;
                         if requested {
-                            self.io.queued.push_front(Destination::Library);
+                            self.io.queued.push_front(kind);
                         }
                         return out;
                     }

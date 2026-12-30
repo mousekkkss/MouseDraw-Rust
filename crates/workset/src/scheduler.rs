@@ -122,6 +122,7 @@ struct Queue {
     hard_limit: usize,
     jobs: [VecDeque<Job>; 4],
     active: [usize; 4],
+    signals: Vec<(Weak<Flag>, Weak<AtomicBool>)>,
     running_bytes: usize,
     drawing: bool,
     cooling: Option<Instant>,
@@ -140,6 +141,7 @@ impl Queue {
             hard_limit,
             jobs: array::from_fn(|_| VecDeque::new()),
             active: [0; 4],
+            signals: Vec::new(),
             running_bytes: 0,
             drawing: false,
             cooling: None,
@@ -153,6 +155,21 @@ impl Queue {
 
     fn len(&self) -> usize {
         self.jobs.iter().map(VecDeque::len).sum()
+    }
+
+    fn notify_cancelled(&mut self) {
+        let closed = self.closed;
+        self.signals.retain(|(owner, listener)| {
+            let (Some(owner), Some(listener)) = (owner.upgrade(), listener.upgrade()) else {
+                return false;
+            };
+            let finished = owner.finished.load(Ordering::Acquire);
+            if owner.cancelled() || (closed && !finished) {
+                listener.store(true, Ordering::Release);
+                return false;
+            }
+            !finished
+        });
     }
 
     fn admits(&self, priority: Priority) -> bool {
@@ -328,6 +345,7 @@ impl Shared {
         let abandoned = {
             let mut state = self.lock();
             state.closed = true;
+            state.notify_cancelled();
             std::mem::take(&mut state.jobs)
         };
         self.wake.notify_all();
@@ -357,6 +375,25 @@ impl Context {
 
     pub fn cancelled(&self) -> bool {
         self.flag.cancelled() || self.shared.as_ref().is_some_and(|s| s.lock().closed)
+    }
+
+    /// One-way notification for decoders that poll an atomic flag. Each
+    /// subscriber owns a separate flag. Changing it cannot cancel or revive
+    /// the task, nor change what another decoder sees.
+    pub fn cancel_signal(&self) -> Arc<AtomicBool> {
+        let Some(shared) = &self.shared else {
+            return Arc::new(AtomicBool::new(self.flag.cancelled()));
+        };
+        // Registration and notification use the same mutex. A concurrent
+        // cancellation either finds our entry or precedes the check below.
+        let mut state = shared.lock();
+        state.notify_cancelled();
+        let cancelled = state.closed || self.flag.cancelled();
+        let listener = Arc::new(AtomicBool::new(cancelled));
+        if !cancelled {
+            state.signals.push((Arc::downgrade(&self.flag), Arc::downgrade(&listener)));
+        }
+        listener
     }
 
     pub fn checkpoint(&self) -> Result<(), String> {
@@ -422,6 +459,7 @@ impl<T> Ticket<T> {
         };
         let removed = {
             let mut state = shared.lock();
+            state.notify_cancelled();
             let removed = state.jobs.iter_mut().find_map(|queue| {
                 let pos = queue
                     .iter()
@@ -651,3 +689,42 @@ impl Scheduler {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn decoder_signals_are_independent_and_cover_racing_and_late_subscribers() {
+        let timeout = Duration::from_secs(5);
+        for shutdown in [false, true] {
+            let pool = Scheduler::new(1, 2, 8).unwrap();
+            let (ready, started) = channel();
+            let (release, wait) = channel();
+            let ticket = pool.submit(Priority::Interactive, 1, move |ctx| {
+                let first = ctx.cancel_signal();
+                first.store(true, Ordering::Release);
+                assert!(!ctx.cancelled());
+                let other = ctx.cancel_signal();
+                assert!(!other.load(Ordering::Acquire));
+                first.store(false, Ordering::Release);
+                ready.send(other.clone()).unwrap();
+                let racing = ctx.cancel_signal();
+                wait.recv_timeout(timeout).unwrap();
+                assert!(first.load(Ordering::Acquire));
+                assert!(racing.load(Ordering::Acquire));
+                first.store(false, Ordering::Release);
+                assert!(other.load(Ordering::Acquire));
+                assert!(ctx.cancelled());
+                assert!(ctx.cancel_signal().load(Ordering::Acquire));
+                Ok(())
+            }).unwrap();
+            let observed = started.recv_timeout(timeout).unwrap();
+            if shutdown { drop(pool); } else { ticket.cancel(); }
+            assert!(observed.load(Ordering::Acquire));
+            release.send(()).unwrap();
+            ticket.join().unwrap();
+        }
+    }
+}

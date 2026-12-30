@@ -178,6 +178,17 @@ mod tests {
 
             edit(&mut app, 0x7979);
             let frame = app.desk.frame_count;
+            // An ephemeral session with storage disabled cannot have a
+            // pending journal solely because of the previous queue state.
+            app.desk.tick_writes(&pool);
+            assert!(app.desk.projects.current.io.busy());
+            let data = std::mem::take(&mut app.desk.data);
+            app.desk.tick_writes(&pool);
+            assert!(!app.desk.projects.current.io.busy());
+            app.desk.data = data;
+            let copy = root.path().join("named.mds");
+            app.desk.project_copy(false, false);
+            app.desk.project_destination(Some(copy.clone()));
             app.event(Event::Pause);
             app.event(Event::Pause);
             assert!(app.desk.projects.current.io.writing());
@@ -195,10 +206,15 @@ mod tests {
             assert!(!file.io.log_path.exists());
             if discard {
                 assert!(file.path.is_none());
+                assert!(!copy.exists());
             } else {
                 let (doc, stamp) = mousedraw_mds::load(file.path.as_ref().unwrap(), &Context::standalone()).unwrap();
                 assert_eq!(doc.active_layer().pixels.pixel(0, 0), [0x7979, 0, 0, 65535]);
                 assert_eq!(stamp.generation, 1);
+                assert_ne!(file.path.as_ref(), Some(&copy));
+                let (saved, version) = mousedraw_mds::load(&copy, &Context::standalone()).unwrap();
+                assert_eq!(saved.active_layer().pixels.pixel(0, 0), [0x7979, 0, 0, 65535]);
+                assert_eq!(version.generation, 1);
             }
         }
     }
