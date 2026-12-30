@@ -40,6 +40,9 @@ impl InkPoint {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step { Input, Subdivision, Cap }
+
 #[derive(Clone, Copy, Default)]
 struct Cursor {
     point: Option<InkPoint>,
@@ -496,7 +499,7 @@ impl Stroke {
         // impression. At low flow a second dab on a short interval visibly
         // darkens the tail. Continuous pens already reach the up position.
         if synthetic || self.tool == Tool::Smudge {
-            self.walk(end, surface, out, true);
+            self.walk(end, surface, out, Step::Cap);
         }
         self.cursor.point
     }
@@ -515,14 +518,16 @@ impl Stroke {
             // Each short pickup consumes only impressions since the last
             // transfer. Never interpolate between two measured segments.
             for pickup in crate::pull::pickups(start, point, self.brush.size) {
-                self.walk(pickup, surface, out, false);
+                let step = if pickup == point { Step::Input } else { Step::Subdivision };
+                self.walk(pickup, surface, out, step);
             }
             return;
         }
-        self.walk(point, surface, out, false);
+        self.walk(point, surface, out, Step::Input);
     }
 
-    fn walk(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>, cap: bool) {
+    fn walk(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>, step: Step) {
+        let cap = step == Step::Cap;
         let raster = &mut self.raster;
         let brush = &self.brush;
         let symmetry = &self.symmetry;
@@ -541,6 +546,7 @@ impl Stroke {
             return;
         }
         let before = self.cursor.point;
+        let first = out.len();
         let mut walk = Walker {
             cursor: &mut self.cursor,
             brush,
@@ -580,7 +586,14 @@ impl Stroke {
         let second = brush.second().map(|v| v.0);
         if second.is_some() || tool == Tool::Smudge {
             let movement = before.map_or([0.; 2], |p| [p.x - point.x, p.y - point.y]);
-            raster.resolve_masks(surface, brush, second, tool, self.color[3], movement);
+            // A synthetic midpoint before the next stamp must not consume
+            // the down mask and round the transport in two smaller moves.
+            // Real reports still delimit pickups, even at a sharp corner.
+            if step == Step::Subdivision && first == out.len() && second.is_none() {
+                raster.defer_mask(movement);
+            } else {
+                raster.resolve_masks(surface, brush, second, tool, self.color[3], movement);
+            }
         }
         if brush.has_wet_edges(tool) {
             raster.resolve_wet(surface, brush, tool, self.color[3]);

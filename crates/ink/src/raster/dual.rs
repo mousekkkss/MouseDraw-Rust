@@ -142,6 +142,13 @@ impl Raster {
         self.dual = None;
     }
 
+    pub(crate) fn defer_mask(&mut self, movement: [f32; 2]) {
+        if let Some(layers) = &mut self.dual {
+            layers.pending[0] += movement[0];
+            layers.pending[1] += movement[1];
+        }
+    }
+
     pub(crate) fn resolve_masks(
         &mut self, surface: &mut impl Surface, brush: &Brush, tip: Option<&DualTip>,
         tool: Tool, alpha: u16, movement: [f32; 2],
