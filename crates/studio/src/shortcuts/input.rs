@@ -88,6 +88,10 @@ fn decimal(key: &str) -> Option<u8> {
 
 impl Desk {
     pub(super) fn other_shortcut_modal(&self) -> bool {
+        (self.gallery.open && !self.shortcuts.modal()) || self.overlay_blocks_shortcuts()
+    }
+
+    fn overlay_blocks_shortcuts(&self) -> bool {
         self.lan.open
             || self.filters.modal()
             || self.edits.modal()
@@ -112,7 +116,6 @@ impl Desk {
             || self.close
             || self.catalogue.studio
             || self.catalogue.pen_open
-            || (self.gallery.open && !self.shortcuts.modal())
             || self.materials.modal()
             || self.shell.settings
             || self.shell.action_dialog.is_some()
@@ -207,6 +210,16 @@ impl Desk {
                 let name = format!("{:?}", physical_key.unwrap_or(*key));
                 if self.shortcut_key(&name, *pressed, *repeat, *modifiers) {
                     return true;
+                }
+                // The gallery blocks painting shortcuts, but has its own
+                // keyboard handler in Desk::shortcut. Do not strand its
+                // navigation keys in the widget queue. A focused field,
+                // composition or an overlay still owns its input.
+                if self.gallery.open && !self.shortcuts.modal()
+                    && !self.shortcuts.keys.composing && !self.ime.active()
+                    && !self.context.wants_keyboard_input() && !self.overlay_blocks_shortcuts()
+                {
+                    return false;
                 }
                 if self.shortcuts.modal()
                     || self.shortcuts.keys.composing

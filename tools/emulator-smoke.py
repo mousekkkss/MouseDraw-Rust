@@ -30,7 +30,7 @@ SAVE_CHECKS = (
 )
 READ_CHECKS = ("started", "gallery", "reopen", "latest", "alive")
 CONTINUE_CHECKS = (*READ_CHECKS[:-1], "fourth", "library", "settled", "alive")
-VERIFY_CHECKS = (*READ_CHECKS[:-1], "allfour", "settled", "alive")
+VERIFY_CHECKS = (*READ_CHECKS[:-1], "allfour", "fullscreen", "windowed", "settled", "alive")
 OUT = Path("out/emulator-smoke")
 SUMMARY: list[str] = []
 METRICS = {
@@ -187,7 +187,7 @@ class Emulator:
             "save": (SAVE_CHECKS, "Creating a synthetic document"),
             "read": (READ_CHECKS, "Reopening the synthetic document in a different process"),
             "continue": (CONTINUE_CHECKS, "Reopening, drawing a fourth stroke and returning to the gallery"),
-            "verify": (VERIFY_CHECKS, "Reloading the same project and checking four separate strokes"),
+            "verify": (VERIFY_CHECKS, "Reopening by keyboard, checking four strokes and switching fullscreen"),
         }[phase]
         report(description)
         output = self.command("shell", "am", "instrument", "-w", "-r", "--no-window-animation",

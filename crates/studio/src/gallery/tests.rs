@@ -1,5 +1,44 @@
 use super::*;
 
+#[test]
+fn gallery_keyboard_navigation_yields_to_search_and_overlays_on_both_platforms() {
+    fn press(d: &mut Desk, key: Key) {
+        d.event(crate::Event::Ui(egui::Event::Key {
+            key, physical_key: Some(key), pressed: true, repeat: false,
+            modifiers: Modifiers::default(),
+        }));
+    }
+    for android in [true, false] {
+        let mut d = Desk::new(PathBuf::new(), android, None);
+        d.gallery.open = true;
+        d.gallery.query.mode = Mode::Samples;
+        d.gallery.page = Arc::new(Page {
+            items: (0..3).map(Card::study).collect(),
+            counts: [0, 0, 0, 0, 0, 3],
+            eligible: 0,
+        });
+        press(&mut d, Key::ArrowRight);
+        assert_eq!(d.gallery.choose.focus, 1);
+        d.shell.settings = true;
+        press(&mut d, Key::ArrowRight);
+        press(&mut d, Key::Enter);
+        assert_eq!(d.gallery.choose.focus, 1);
+        assert!(d.gallery.work.study.is_none());
+        d.shell.settings = false;
+        let search = egui::Id::new("synthetic gallery search");
+        d.context.memory_mut(|m| m.request_focus(search));
+        d.raw.events.clear();
+        press(&mut d, Key::Home);
+        press(&mut d, Key::Enter);
+        assert!(d.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Enter, .. })));
+        assert_eq!(d.gallery.choose.focus, 1);
+        assert!(d.gallery.work.study.is_none());
+        d.context.memory_mut(|m| m.surrender_focus(search));
+        press(&mut d, Key::Enter);
+        assert_eq!(d.gallery.work.study, Some(1));
+    }
+}
+
 fn point(id: u64, phase: Phase, x: f32, y: f32, source: Source) -> Pointer {
     Pointer {
         id,

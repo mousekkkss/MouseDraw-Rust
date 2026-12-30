@@ -157,6 +157,7 @@ public final class PreviewSmoke extends Instrumentation {
                 stage = "allfour";
                 check(loaded.fourStrokes());
                 progress(stage, loaded.added);
+                verifyFullscreen(loaded);
                 ensureSettled();
             }
             return;
@@ -269,7 +270,11 @@ public final class PreviewSmoke extends Instrumentation {
         // keyboard event to an asynchronous, possibly still empty gallery.
         stage = "reopen";
         Frame card = gallery.projectCard() ? gallery : await(true, Frame::projectCard);
-        tap(card.openX, card.openY);
+        // The optional third process uses the gallery's physical keyboard
+        // route. Never substitute a tap for a failed keyboard activation.
+        boolean keyboard = "verify".equals(phase);
+        if (keyboard) sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
+        else tap(card.openX, card.openY);
         long retryAt = SystemClock.uptimeMillis() + 2500;
         boolean[] retried = {false};
         Frame loaded = await(true, f -> {
@@ -278,7 +283,8 @@ public final class PreviewSmoke extends Instrumentation {
             if (!retried[0] && SystemClock.uptimeMillis() >= retryAt
                     && f.projectCard() && !f.differsFrom(card)) {
                 retried[0] = true;
-                tap(f.openX, f.openY);
+                if (keyboard) sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
+                else tap(f.openX, f.openY);
             }
             return false;
         });
@@ -287,6 +293,21 @@ public final class PreviewSmoke extends Instrumentation {
         check(loaded.upper >= 150 && loaded.upperBands >= 6);
         progress(stage, loaded.upper);
         return loaded;
+    }
+
+    private void verifyFullscreen(Frame original) throws Exception {
+        // The AVD starts with visible bars. Hiding just the app's toolbar
+        // does not change SurfaceView bounds and must fail this check.
+        stage = "fullscreen";
+        sendKeyDownUpSync(KeyEvent.KEYCODE_F11);
+        Frame larger = await(true, f -> f.width >= original.width && f.height > original.height
+                && f.paper > 75 && f.lines >= 4 && f.bands >= 6);
+        progress(stage, larger.height - original.height);
+        stage = "windowed";
+        sendKeyDownUpSync(KeyEvent.KEYCODE_F11);
+        Frame back = await(true, f -> f.width == original.width && f.height == original.height
+                && f.fourStrokes());
+        progress(stage, back.height);
     }
 
     private void continueDrawing(Frame loaded) throws Exception {
