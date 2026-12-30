@@ -301,6 +301,15 @@ fn diameter_drag_commits_only_the_visible_preview_on_a_matching_release() {
     mouse(&mut d, Phase::Down, 0., 0.);
     mouse(&mut d, Phase::Up, 0., 0.);
     assert_eq!(base, (d.brush().size, d.brush().hardness));
+    mouse(&mut d, Phase::Down, 0., 0.);
+    mouse(&mut d, Phase::Up, 1800., 120.);
+    assert_eq!(base, (d.brush().size, d.brush().hardness));
+    mouse(&mut d, Phase::Down, 0., 0.);
+    mouse(&mut d, Phase::Move, 0., 0.);
+    mouse(&mut d, Phase::Up, 0., 30.);
+    assert_eq!(d.brush().size, base.0);
+    assert!((d.brush().hardness - (base.1 + 0.2)).abs() < 0.00001);
+    d.brush_mut().hardness = base.1;
     for cause in 0..6 {
         d.raw.modifiers.alt = true;
         mouse(&mut d, Phase::Down, 0., 0.);

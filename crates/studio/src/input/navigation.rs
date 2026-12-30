@@ -9,6 +9,7 @@ pub(crate) struct BrushResize {
     tool: Tool,
     preset: String,
     initial: (f32, f32),
+    moved: bool,
     pub(crate) at: Pos2,
     pub(crate) size: f32,
     pub(crate) hardness: f32,
@@ -31,6 +32,7 @@ impl Desk {
             tool: self.tool,
             preset: self.catalogue.choices.active[slot(self.tool)].clone(),
             initial: (size, hardness),
+            moved: false,
             at, size, hardness,
         });
     }
@@ -82,14 +84,20 @@ impl Desk {
             }
         } else if let Some(mut drag) = self.input.resize.take() {
             self.timing.control();
-            if p.phase == Phase::Move {
+            // Fast drags can arrive as a down/up pair with no intermediate
+            // motion. Trust a release-only displacement inside the viewport.
+            // Never replace an actual preview with a late release position.
+            if p.phase == Phase::Move || (!drag.moved && self.view.rect.contains(pos)) {
                 let adjust = pos - drag.at;
+                drag.moved |= pos != drag.at;
                 drag.size = if adjust.x == 0. {
                     drag.initial.0
                 } else {
                     (drag.initial.0 + adjust.x * 2. / self.view.zoom).round().clamp(1., 1200.)
                 };
                 drag.hardness = (drag.initial.1 + adjust.y / 150.).clamp(0., 1.);
+            }
+            if p.phase == Phase::Move {
                 self.input.resize = Some(drag);
             } else if drag.valid_for(self) {
                 // Commit exactly the preview. Some devices release with a
