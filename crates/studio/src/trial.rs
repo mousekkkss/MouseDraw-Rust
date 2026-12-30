@@ -14,6 +14,7 @@ use std::{
 };
 
 mod source;
+mod navigation;
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +31,8 @@ enum Step {
     Settle,
     Saved,
     Verify(Receiver<Outcome<usize>>),
+    Navigate(u64),
+    CheckNavigation,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -46,6 +49,7 @@ struct Counts {
     pages: usize,
     undo_redo: usize,
     max_thermal_status: Option<u8>,
+    gesture_pairs: usize,
 }
 
 pub(super) struct Trial {
@@ -60,6 +64,8 @@ pub(super) struct Trial {
     prior: (u64, u64),
     counts: Counts,
     reports: Vec<Value>,
+    controls: Vec<Value>,
+    navigation: Vec<Value>,
 }
 
 impl Trial {
@@ -78,6 +84,8 @@ impl Trial {
             prior: (0, 0),
             counts: Counts::default(),
             reports: vec![],
+            controls: vec![],
+            navigation: vec![],
         })
     }
 
@@ -114,6 +122,7 @@ impl Trial {
                         return Err("import");
                     }
                     if self.sheet != 2 || self.reports.len() != 2 || self.counts.undo_redo != 2
+                        || self.navigation.len() != 2 || self.controls.len() != 2
                         || self.counts.commits != expected as u64
                         || self.counts.samples != (LAST + 1) * expected as u64
                     {
@@ -131,6 +140,10 @@ impl Trial {
                 }
                 Ok(Item::Rejected) => self.counts.rejected += 1,
                 Ok(Item::Stroke { tool, brush, imported, warnings }) => {
+                    if imported && self.controls.len() < self.sheet {
+                        self.controls.push(d.paint.diagnostics.end_trial().ok_or("control")?);
+                        d.paint.diagnostics.begin_trial();
+                    }
                     self.imported = imported;
                     if imported {
                         self.counts.imported += 1;
@@ -219,10 +232,38 @@ impl Trial {
             Step::Verify(rx) => match rx.try_recv() {
                 Ok(result) => {
                     self.counts.pages += result?;
-                    self.step = Step::Await;
+                    d.view.fitted = false;
+                    d.view.zoom = navigation::ZOOM;
+                    d.view.radians = 0.;
+                    d.view.pan = egui::Vec2::ZERO;
+                    d.message = "离线验收 · 双指缩放、旋转和移动".into();
+                    self.prior = (d.paint.committed, d.editor.revision());
+                    self.step = Step::Navigate(0);
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => return Err("verify"),
+            },
+            Step::Navigate(frame) => {
+                let frame = *frame;
+                if frame == 0 {
+                    d.paint.diagnostics.begin_trial();
+                }
+                navigation::pair(app, frame, self.started_at);
+                self.counts.gesture_pairs += 1;
+                self.step = if frame == navigation::END {
+                    Step::CheckNavigation
+                } else {
+                    Step::Navigate(frame + 1)
+                };
+            }
+            Step::CheckNavigation => {
+                if !navigation::finished(d) || self.prior != (d.paint.committed, d.editor.revision())
+                    || d.editor.unsaved() || d.input.contact.is_some()
+                {
+                    return Err("gesture");
+                }
+                self.navigation.push(d.paint.diagnostics.end_trial().ok_or("gesture")?);
+                self.step = Step::Await;
             }
         }
         if let Step::Drawing { origin, mut next } = self.step {
@@ -255,8 +296,8 @@ impl Trial {
             d.interrupt();
         }
         let report = json!({
-            "schema": 1, "status": status, "counts": self.counts,
-            "sheets": self.reports, "elapsed_ms": self.started_at.elapsed().as_millis() as u64,
+            "schema": 2, "status": status, "counts": self.counts,
+            "navigation": self.navigation, "controls": self.controls, "imports": self.reports, "elapsed_ms": self.started_at.elapsed().as_millis() as u64,
             "step_us": STEP, "depth_order": [8,16], "zoom_percent": [5,10,15,25,50,100,200],
             "input": "synthetic_pressure_and_tilt", "origin": "app_present_return",
             "optical_latency": false, "physical_pen": false,

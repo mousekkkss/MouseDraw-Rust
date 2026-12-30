@@ -101,20 +101,24 @@ def exercise(emulator, apk, report, failed):
     if not re.fullmatch("[a-z]{1,18}", status):
         raise failed("Invalid trial status")
     report(f"Trial {status}, {int(counts['commits'])} commits, {int(counts['pages'])} verified pages")
-    if (status != "ok" or len(data["sheets"]) != 2 or counts["imported"] != 4
+    if (data["schema"] != 2 or status != "ok" or counts["imported"] != 4
+            or any(len(data[k]) != 2 for k in ("imports", "controls", "navigation"))
+            or counts["gesture_pairs"] != 100
             or counts["changed_imported"] != 4 or counts["rejected"] != 0
             or counts["controls"] != 16 or counts["commits"] != 20
             or counts["samples"] != 820 or counts["undo_redo"] != 2 or counts["pages"] <= 0
             or data["physical_pen"] or data["optical_latency"]):
         raise failed("Trial outcome mismatch")
-    for sheet in data["sheets"]:
+    for sheet, expected in ([(s, 8) for s in data["controls"]] + [(s, 2) for s in data["imports"]]
+                            + [(s, 0) for s in data["navigation"]]):
         agg = sheet["aggregate"]
         pen = agg["lanes"][0]
-        if (sheet["origin"] != "synthetic_pen_in_application" or pen["strokes"] != 10
-                or pen["lifts"] != 10 or pen["cancelled"] or agg["operations"]["schedule_error"]
+        if (sheet["origin"] != "synthetic_pen_in_application" or pen["strokes"] != expected
+                or pen["lifts"] != expected or pen["cancelled"] or agg["operations"]["schedule_error"]
                 or agg["frames"]["all"]["n"] == 0):
             raise failed("Foreground observations incomplete")
     report("Both 6K depths passed generated imports, pen contacts, undo, redo and exact MDS reload")
+    report("Two-finger pan, rotation and scaling passed without adding a stroke or changing revision")
 
 
 if __name__ == "__main__":

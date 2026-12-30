@@ -105,7 +105,10 @@ fn synthetic_import_uses_native_contacts_and_reopens_both_sheets() {
     let report: Value = serde_json::from_str(&raw).unwrap();
     let counts = &report["counts"];
     assert_eq!(report["status"], "ok", "{counts}");
-    assert_eq!(report["sheets"].as_array().unwrap().len(), 2);
+    for section in ["imports", "controls", "navigation"] {
+        assert_eq!(report[section].as_array().unwrap().len(), 2);
+    }
+    assert_eq!(counts["gesture_pairs"], 2 * (navigation::END + 1));
     assert_eq!(counts["imported"], 2);
     assert_eq!(counts["rejected"], 0);
     assert_eq!(counts["changed_imported"], 2);
