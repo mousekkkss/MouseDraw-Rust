@@ -14,13 +14,16 @@
 |7 专业工具|四批回退点已验证，功能逐项核对与实机表现待验|[阶段记录](stage7.md) · [命令](commands.tsv) · [滤镜](filters.tsv)|
 |8 AI 与精修|双端已接入，离线模拟与云端编译通过，外部服务未验|[阶段检查](stage8.md)、[生成](generation.md)、[设备凭据](vault.md)、[Rat Image](rat.md)、[平板工具](creative.md)|
 |9 验收|已开始合成回归。真机和本地资源待验|[合成验收](acceptance.md)、[本机诊断](diagnostics.md)、全功能核对、真机性能和长期稳定性|
-|10 发布|未放行|统一版本、正式签名与发布，另行授权后覆盖安装|
+|10 发布|预览构建和离线发布检查已接入，正式发布未放行|[构建与签名](release.md) · [更新回退](update.md)。真实验收、凭据及发布待授权，覆盖安装另行确认|
 
 ### 验证限制
 
 本轮执行环境不使用个人电脑构建、安装依赖、回放或跑分。无法复测目标机旧版和新版的原始延迟、真实 S Pen 以及热降频。历史表有独立标记。云端不接收个人笔刷、素材、样本、原项目和凭据。
 
 ## 里程碑
+
+- [工作台 1,581 项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52700246606)和[安卓预览](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52700264856)通过。覆盖手指长按取色、触绘和侧键切换、16 位工程复制图层后保留画布外内容。另有[181 项更新检查、67 项 Windows 发布检查和 9 组双端发布演练](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52700246551)。
+- [双笔尖相关回归 1,493 项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52699191923)通过。包括联动与独立间距、双蒙版、倾角与压力控制、撤销重开、旧消息字节布局、以完整像素同步扩展笔迹。合成数据未包含个人笔刷。
 
 - `stage-9b-feedback` [Windows 全部测试和双端独立预览](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52694918170)通过。逐笔诊断可手动开启，默认关闭。临时构建留存五天，未作为原位更新发布。
 
