@@ -390,6 +390,8 @@ struct Frame {
     output_cache: OutputCache,
     uniform: Buffer,
     instances: Buffer,
+    quads: Vec<Quad>,
+    parameters: Vec<[u32; 4]>,
     metadata: Texture,
     grid: Texture,
     source_bind: Option<BindGroup>,
@@ -435,6 +437,8 @@ impl Frame {
             lut:None,
             uniform,
             instances,
+            quads: Vec::new(),
+            parameters: Vec::new(),
             metadata,
             grid,
             scratch: None,
@@ -558,25 +562,28 @@ impl Frame {
     ) {
         let capacity = self.sources.pages * RAW_PER_PAGE;
         let mut uploads = 0;
-        let soft = self.raw_cache.prepare(jobs, capacity, |slot, tile| {
-            write(
-                queue,
-                &self.sources.data,
-                address(slot, EDGE),
-                [EDGE, EDGE],
-                EDGE * 8,
-                bytemuck::cast_slice(tile.read_pixels().as_ref()),
-            );
+        let mut bytes = 0u64;
+        let soft = self.raw_cache.prepare(jobs, capacity, |slot, tile, rows| {
+            let height = rows.end - rows.start;
+            let mut origin = address(slot, EDGE);
+            origin[1] += rows.start;
+            let data = tile.read_pixels();
+            let rows = rows.start as usize * tiles::SIDE..rows.end as usize * tiles::SIDE;
+            let pixels = bytemuck::cast_slice(&data[rows]);
+            write(queue, &self.sources.data, origin, [EDGE, height], EDGE * 8, pixels);
+            bytes += pixels.len() as u64;
             uploads += 1;
         });
         let mut soft = soft.iter();
         self.stats.uploaded_tiles += uploads;
-        self.stats.upload_bytes += u64::from(uploads) * tiles::BYTES as u64;
+        self.stats.upload_bytes += bytes;
         self.stats.batches += 1;
         let block = 1 << scene.level;
         let side = EDGE / block;
-        let mut instances = Vec::with_capacity(jobs.len());
-        let mut records: Vec<[u32; 4]> = Vec::with_capacity(jobs.len());
+        let instances = &mut self.quads;
+        let records = &mut self.parameters;
+        instances.clear();
+        records.clear();
         for job in jobs {
             let start = records.len() as u32;
             for leaf in &job.stack.leaves {
@@ -622,9 +629,9 @@ impl Frame {
             [0; 3],
             [count, 1],
             count * 16,
-            bytemuck::cast_slice(&records),
+            bytemuck::cast_slice(records),
         );
-        queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
+        queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(instances));
 
         // Consecutive output slots belonging to one page share a draw.
         let mut first = 0;

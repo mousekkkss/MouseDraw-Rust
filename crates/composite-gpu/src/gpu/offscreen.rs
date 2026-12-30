@@ -368,10 +368,12 @@ fn compare_all_modes_masks_and_clipping_before_and_after_display_quantization() 
     assert_eq!(same.stats.reused_tiles, 2);
     assert_eq!(same.stats.batches, 0);
     assert_eq!(same.stats.upload_bytes, 0);
+    let saved = doc.active_layer().pixels.clone();
     doc.active_mut().pixels.row_mut(128, 41, WIDTH)[0] = [60000, 1, 5555, 54033];
     let edit = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
     assert_eq!(edit.stats.composited_tiles, 1);
-    assert_eq!(edit.stats.upload_bytes, tiles::BYTES as u64);
+    assert_eq!(edit.stats.upload_bytes, u64::from(EDGE) * 8);
+    assert_ne!(saved.tile([1, 0]).unwrap().row(41)[0], [60000, 1, 5555, 54033]);
     check_words(&edit, &doc, doc.active_layer().blend);
     doc.active_mut()
         .mask

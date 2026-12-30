@@ -91,6 +91,8 @@ impl<K: Hash + Eq + Copy, T> Pool<K, T> {
 
 pub(crate) struct Job<'a> {
     pub stack: &'a Stack,
+    // Move the old weak identities here. Do not keep undo pages alive.
+    previous: Vec<Identity>,
     pub slot: u32,
 }
 
@@ -131,8 +133,8 @@ impl OutputCache {
             let capture = || stack.leaves.iter().map(|l| l.identity(coord)).collect();
             let slot = if let Some(entry) = self.pool.entries.get_mut(&coord) {
                 if !stack.matches(&entry.value) {
-                    entry.value = capture();
                     dirty.push(Job {
+                        previous: std::mem::replace(&mut entry.value, capture()),
                         stack,
                         slot: entry.slot,
                     });
@@ -140,7 +142,7 @@ impl OutputCache {
                 entry.slot
             } else {
                 let slot = self.pool.insert(coord, capture());
-                dirty.push(Job { stack, slot });
+                dirty.push(Job { previous: Vec::new(), stack, slot });
                 slot
             };
             addresses[(coord[1] * scene.grid[0] + coord[0]) as usize] = slot + 1;
@@ -188,8 +190,17 @@ fn key(tile: &Arc<Tile>) -> usize {
     Arc::as_ptr(tile) as usize
 }
 
+// Scan from both ends and issue at most one contiguous upload. Tile::row
+// also reads compact history pages without materializing a cold pixel buffer.
+fn changed_rows(before: &Tile, after: &Tile) -> std::ops::Range<u32> {
+    let differs = |&y: &u32| before.row(y as usize) != after.row(y as usize);
+    let Some(first) = (0..EDGE).find(differs) else { return 0..0 };
+    let last = (first+1..EDGE).rfind(differs).unwrap_or(first);
+    first..last + 1
+}
+
 impl SourceCache {
-    pub fn prepare(&mut self, jobs: &[Job<'_>], capacity: u32, mut upload: impl FnMut(u32, &Tile)) -> Vec<Option<Arc<Tile>>> {
+    pub fn prepare(&mut self, jobs: &[Job<'_>], capacity: u32, mut upload: impl FnMut(u32, &Tile, std::ops::Range<u32>)) -> Vec<Option<Arc<Tile>>> {
         // Resolve only this dirty batch, after output residency checks.
         // A scaled-down view can cover many times the CPU mask cache.
         let soft:Vec<_> = jobs.iter().flat_map(|job| job.stack.leaves.iter()
@@ -216,11 +227,35 @@ impl SourceCache {
             }
         }
         for tile in soft.iter().flatten() { unique.insert(key(tile),tile); }
+        // Only retire a slot if no colour, mask, vector or LUT in this
+        // batch still uses it. An index is just a hint: use the actual
+        // resident page for the exact comparison even after layer reorder.
+        if capacity >= self.pool.allocated {
+            for job in jobs {
+                for (leaf, prior) in job.stack.leaves.iter().zip(&job.previous) {
+                    let (Some(next), Some(old)) = (&leaf.color, &prior.color) else { continue };
+                    let id = key(next);
+                    let prior_id = old.as_ptr() as usize;
+                    if self.pool.entries.contains_key(&id) || unique.contains_key(&prior_id) {
+                        continue;
+                    }
+                    let Some(before) = self.pool.entries.get(&prior_id)
+                        .and_then(|entry| entry.value.upgrade()) else { continue };
+                    let rows = changed_rows(&before, next);
+                    let mut entry = self.pool.entries.remove(&prior_id).unwrap();
+                    if !rows.is_empty() {
+                        upload(entry.slot, next, rows);
+                    }
+                    entry.value = Arc::downgrade(next);
+                    self.pool.entries.insert(id, entry);
+                }
+            }
+        }
         self.pool.reserve(capacity, unique.keys().copied());
         for (id, plane) in unique {
             if !self.pool.entries.contains_key(&id) {
                 let slot = self.pool.insert(id, Arc::downgrade(plane));
-                upload(slot, plane);
+                upload(slot, plane, 0..EDGE);
             }
         }
         soft
@@ -257,7 +292,7 @@ mod tests {
             let scene = view(&d);
             let first = output.update(&scene, 2);
             assert_eq!(first.dirty.len(), 2);
-            source.prepare(&first.dirty, 2, |_, _| uploads += 1);
+            source.prepare(&first.dirty, 2, |_, _, _| uploads += 1);
             assert!(output.update(&scene, 2).dirty.is_empty());
         }
         d.active_mut().pixels.row_mut(128, 0, 256)[0] = [2; 4];
@@ -266,7 +301,7 @@ mod tests {
             let update = output.update(&scene, 2);
             assert_eq!(update.dirty.len(), 1);
             assert_eq!(update.dirty[0].stack.coord, [1, 0]);
-            source.prepare(&update.dirty, 2, |_, _| uploads += 1);
+            source.prepare(&update.dirty, 2, |_, _, _| uploads += 1);
             assert_eq!(uploads, 3);
         }
         d.active_mut().opacity = 30000;
@@ -274,8 +309,47 @@ mod tests {
         let update = output.update(&scene, 2);
         assert_eq!(update.dirty.len(), 2);
         // The two-slot source cache may have evicted either previous source.
-        source.prepare(&update.dirty, 2, |_, _| uploads += 1);
+        source.prepare(&update.dirty, 2, |_, _, _| uploads += 1);
         assert!(uploads <= 4);
+    }
+
+    #[test]
+    fn resident_slot_update_is_lossless_across_undo_and_duplicate_planes() {
+        for depth in [Depth::Eight, Depth::Sixteen] {
+            let mut d = Document::new(256, 128, depth).unwrap();
+            let mut source = SourceCache::default();
+            let mut output = OutputCache::default();
+            let mut sync = |d: &Document, expected: &[std::ops::Range<u32>]| {
+                let scene = view(d);
+                let changes = output.update(&scene, 2);
+                let mut sent = Vec::new();
+                source.prepare(&changes.dirty, 2, |_, _, rows| sent.push(rows));
+                assert_eq!(sent, expected);
+                for stack in &scene.tiles {
+                    for leaf in &stack.leaves {
+                        if let Some(page) = &leaf.color { assert!(source.slot(page) < 2); }
+                    }
+                }
+            };
+            d.active_mut().pixels.row_mut(0, 0, 256)[0] = [257; 4];
+            sync(&d, &[0..EDGE]);
+            let original = d.active_layer().pixels.clone();
+            d.active_mut().pixels.row_mut(127, 17, 256)[0] = [514; 4];
+            d.active_mut().pixels.row_mut(1, 45, 256)[0] = [771; 4];
+            sync(&d, &[17..46]);
+            let changed = d.active_layer().pixels.clone();
+            d.active_mut().pixels = original.clone();
+            sync(&d, &[17..46]);
+            // An identical copy on write needs no transfer.
+            d.active_mut().pixels.row_mut(0, 0, 256)[0] = [257; 4];
+            sync(&d, &[]);
+            let page = d.active_layer().pixels.tile([0,0]).unwrap().clone();
+            d.active_mut().pixels.set([1,0], Some(page.clone()));
+            d.active_mut().pixels.row_mut(0, 127, 256)[0] = [1028; 4];
+            sync(&d, &[0..EDGE]); // the old slot is needed by the neighbour
+            assert_ne!(page.row(127)[0], [1028; 4]);
+            drop(changed);
+        }
     }
 
     #[test]
@@ -305,7 +379,7 @@ mod tests {
             }));
             let mut raw=SourceCache::default();
             let mut uploaded=0;
-            let resolved=raw.prepare(&update.dirty[..2],4,|_,_|uploaded+=1);
+            let resolved=raw.prepare(&update.dirty[..2],4,|_,_,_|uploaded+=1);
             assert_eq!(resolved.len(),2);
             assert!(resolved.iter().any(Option::is_some));
             assert!(uploaded<=3);
