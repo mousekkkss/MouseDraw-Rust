@@ -9,6 +9,7 @@ use std::{
 };
 use tempfile::tempdir;
 mod extended;
+mod protection;
 mod styled;
 
 fn scene() -> Document {

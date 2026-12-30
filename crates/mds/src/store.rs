@@ -61,15 +61,22 @@ fn check_path(path: &Path, file: &File) -> Result<()> {
     Ok(())
 }
 
-fn current(path: &Path, file: &mut File, expected: &Stamp) -> Result<()> {
-    if fs::symlink_metadata(path)
-        .map_err(|_| CONFLICT)?
-        .file_type()
-        .is_symlink()
-    {
+fn writable_path(path: &Path, file: &File) -> Result<()> {
+    let meta = fs::symlink_metadata(path).map_err(|_| CONFLICT)?;
+    if !meta.is_file() {
         return Err("请使用工程原始路径或另存到新文件".into());
     }
-    check_path(path, file)?;
+    // Directory rename permission can outlive write permission on the
+    // original file. Respect an explicit read-only flag during repacking
+    // and after the lock even for a privileged process.
+    if meta.permissions().readonly() {
+        return Err("工程已设为只读，请另存到新文件".into());
+    }
+    check_path(path, file)
+}
+
+fn current(path: &Path, file: &mut File, expected: &Stamp) -> Result<()> {
+    writable_path(path, file)?;
     if info(file)? != expected.file
         || Head::read(file)? != expected.head
         || expected.generation != expected.head.version.generation
@@ -158,10 +165,12 @@ pub fn recover_with_limit(
     ctx: &Context,
 ) -> Result<Recovery> {
     ctx.checkpoint()?;
+    let path = path.as_ref();
     let mut file = File::open(path).map_err(io)?;
-    let len = info(&file)?.len;
+    let before = info(&file)?;
     let mut last = INVALID.to_owned();
-    for (i, head) in Head::candidates(&mut file)?.into_iter().enumerate() {
+    let candidates = Head::candidates(&mut file)?;
+    for (i, &head) in candidates.iter().enumerate() {
         let mut reader = match Reader::at(&mut file, head, budget) {
             Ok(reader) => reader,
             Err(error) if error == BUDGET => return Err(error),
@@ -171,7 +180,14 @@ pub fn recover_with_limit(
             }
         };
         let (doc, _, mut warnings) = reader.materialize(budget, true, ctx)?;
-        if i > 0 || head.root.end()? != len {
+        // A replacement or append during salvage is not evidence of damage.
+        // Avoid handing the user a mixed snapshot or an outdated loss report.
+        ctx.checkpoint()?;
+        check_path(path, &file)?;
+        if info(&file)? != before || Head::candidates(&mut file)? != candidates {
+            return Err(CONFLICT.into());
+        }
+        if i > 0 || head.root.end()? != before.len {
             warnings.insert(
                 0,
                 format!(
@@ -375,7 +391,7 @@ fn append(
         }
         file.sync_data().map_err(io)?;
         staged.verify(&mut file, 0, ctx)?;
-        check_path(path, &file)?;
+        writable_path(path, &file)?;
         if file.metadata().map_err(io)?.len() != staged.head.root.end()?
             || Head::read(&mut file)? != base.head
         {

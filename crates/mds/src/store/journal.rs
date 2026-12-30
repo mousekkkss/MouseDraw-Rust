@@ -43,8 +43,7 @@ impl Drop for Idle{
     fn drop(&mut self){
         // This optional name is never the recovery or project name. If
         // someone has replaced or edited it, leave their file alone.
-        if fs::symlink_metadata(&self.name).is_ok_and(|s|s.is_file())
-            &&check_path(&self.name,&self.held).is_ok()
+        if writable_path(&self.name,&self.held).is_ok()
             &&info(&self.held).ok().as_ref()==Some(&self.stamp.file){
             let _=fs::remove_file(&self.name);
         }
