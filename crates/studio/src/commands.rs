@@ -76,7 +76,9 @@ impl Desk {
         }
         if matches!(code,318|347){return self.ai_command(code);}
         if Self::actions_supports(code){return self.actions_command(code);}
-        self.action_invoked(code);
+        // Saving an original is an explicit file operation. Never capture
+        // the source bytes or a destination in a reusable drawing action.
+        if code != 142 { self.action_invoked(code); }
         if code==52&&!self.geometry.active(){return self.scale_command();}
         if Self::geometry_supports(code)||code==203{return self.geometry_command(code);}
         if self.geometry.active()&&!matches!(code,26..=28|209..=217|235..=238){return false;}

@@ -25,6 +25,10 @@ impl Desk {
             if ui.button(format!("快速导出为 {}",self.interchange.quick_name())).clicked(){
                 self.delivery("quick");ui.close_menu();
             }
+            if self.has_embedded_source() && ui.button("另存内嵌原件…").clicked() {
+                self.delivery("sourceOriginal");
+                ui.close_menu();
+            }
             for (label,id) in [("导出为…","export"),("存储为 Web 所用格式…","exportWeb"),
                 ("导出图层…","exportLayers"),("批量导出…","batchExport"),("导出设置…","exportSettings")]{
                 if ui.button(label).clicked(){self.delivery(id);ui.close_menu();}
@@ -94,7 +98,7 @@ impl Desk {
         match name {
             "文件" => self.menu_file(ui),
             "编辑" => {
-                self.command_menu(ui, 26..=55);
+                self.edit_menu(ui);
                 ui.separator();
                 self.command_menu(ui, [116, 0, 303, 304, 305, 0, 313, 24, 23]);
             }
@@ -102,7 +106,7 @@ impl Desk {
                 self.command_menu(ui, 56..=73);
                 ui.menu_button("调整",|ui|self.command_menu(ui,78..=95));
                 self.command_menu(ui,74..=77);
-                self.command_menu(ui, [97, 381]);
+                self.command_menu(ui, [97, 381, 287]);
                 if ui.button("工程设置…").clicked() {
                     self.projects.preferences_open = true;
                     ui.close_menu();
@@ -110,7 +114,7 @@ impl Desk {
             }
             "图层" => self.layer_menu(ui),
             "选择" => self.selection_menu(ui),
-            "滤镜" => self.command_menu(ui, [319, 320, 321]),
+            "滤镜" => self.command_menu(ui, [319, 320, 321, 0, 287, 284, 286]),
             "视图" => {
                 self.command_menu(ui, 209..=238);
                 ui.separator();

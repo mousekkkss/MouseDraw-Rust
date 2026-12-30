@@ -208,3 +208,68 @@ fn invalid_or_late_external_paste_cannot_change_a_different_project() {
     assert_eq!(row.pixel(0,1),CLEAR);
     assert_eq!(row.pixel(69,6),[65535,0,0,65535]);
 }
+
+
+/// Hit test the labels actually laid out in the desktop menubar. Entering
+/// the compact tool menu through a helper would miss the full-width route.
+#[test]
+fn desktop_edit_menu_pastes_once_without_reading_during_hover() {
+    use crate::{Event, Phase, Pointer, Source};
+    use mousedraw_interchange::clipboard::{Format, encode};
+    use std::sync::{Arc, atomic::Ordering};
+
+    fn frame(d: &mut Desk) -> egui::FullOutput {
+        d.run(Duration::from_secs_f64(d.now + 0.02)).0
+    }
+    fn find(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Vec(group) => group.iter().find_map(|s| find(s, text)),
+            egui::Shape::Text(t) if t.galley.text().trim() == text => {
+                Some(t.pos + t.galley.size() * 0.5)
+            }
+            _ => None,
+        }
+    }
+    fn label(out: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
+        out.shapes.iter().find_map(|s| find(&s.shape, text).filter(|p| s.clip_rect.contains(*p)))
+    }
+    fn click(d: &mut Desk, pos: egui::Pos2) -> egui::FullOutput {
+        for phase in [Phase::Hover, Phase::Down, Phase::Up] {
+            d.event(Event::Pointer(Pointer {
+                id: 91, phase, source: Source::Mouse, x: pos.x * d.ppp, y: pos.y * d.ppp,
+                pressure: 1., tilt_x: 0., tilt_y: 0., azimuth: 0.,
+                time_us: (d.now * 1e6) as u64 + 1000, buttons: u32::from(phase == Phase::Down),
+            }));
+            frame(d);
+        }
+        frame(d)
+    }
+
+    let mut d = desk();
+    d.size = [1024, 720];
+    d.gallery.open = false;
+    d.shell.options.layout = crate::shell::Mode::Desktop;
+    let mut doc = Document::new(140, 13, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels.row_mut(7, 10, 140)[0] = V;
+    let original = encode(Format::Png, doc.dimensions(), doc.depth,
+        &doc.active_layer().pixels, 32 << 20, &Context::standalone()).unwrap();
+    let images = Arc::new(SimulatedImages { original, ..Default::default() });
+    frame(&mut d);
+    let pos = label(&frame(&mut d), "编辑").expect("top-level Edit");
+    let menu = click(&mut d, pos);
+    assert!(label(&menu, "撤销").is_some());
+    assert!(label(&menu, "以新图层粘贴系统图片").is_none());
+    d.edits.system = Some(images.clone());
+    frame(&mut d);
+    let menu = frame(&mut d);
+    let paste = label(&menu, "以新图层粘贴系统图片").expect("paste visible");
+    assert!(label(&menu, "复制到系统剪贴板").is_some());
+    assert_eq!(images.reads.load(Ordering::SeqCst), 0);
+    click(&mut d, paste);
+    complete(&mut d);
+    assert_eq!(images.reads.load(Ordering::SeqCst), 1, "{}", d.message);
+    assert_eq!(d.editor.doc().layers.len(), 2);
+    assert_eq!(d.editor.doc().active_layer().pixels.pixel(7, 10), V);
+    assert!(d.editor.undo());
+    assert_eq!(d.editor.revision(), 0);
+}

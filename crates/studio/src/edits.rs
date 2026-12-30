@@ -9,6 +9,9 @@ mod fill;
 mod paper;
 mod clear;
 pub(crate) mod system;
+
+#[derive(Clone, Copy)]
+pub(crate) enum SystemImage { Paste, Copy, Merged }
 #[cfg(test)]mod tests;
 type Result<T>=std::result::Result<T,String>;
 

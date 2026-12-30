@@ -42,7 +42,7 @@ impl Trays{
 enum Action{
     Command(u16),Page(Page),Rule(Kind),Symmetry(Symmetry),Transform,
     Materials,Reference,Versions,Export(&'static str),Layout,Reset,
-    Manage,HistoryStrip,Shortcuts,TraySide,ToggleFooter,Creative,
+    Manage,HistoryStrip,Shortcuts,TraySide,ToggleFooter,Creative,System(crate::edits::SystemImage),
 }
 
 #[derive(Clone,Copy)]
@@ -73,6 +73,7 @@ impl Entry{
                     _=>true,
                 }
             }
+            Action::System(_)=>d.system_image_ready(),
             Action::Rule(_)=>!d.aids.busy()&&!d.geometry.active(),
             _=>true,
         }
@@ -168,6 +169,7 @@ impl Desk{
             Reference=>self.reference_from_file(),
             Versions=>self.file_history(),
             Export(id)=>self.delivery(id),
+            System(action)=>self.exchange_image(action),
             Layout=>self.shell.chooser=true,
             Manage=>self.projects.manage=true,
             Reset=>self.shell.options.header=None,

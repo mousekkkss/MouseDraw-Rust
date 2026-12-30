@@ -57,7 +57,9 @@ fn insert(mut doc:Document, input:image::Bitmap, budget:usize, ctx:&Context) -> 
 }
 
 impl Desk {
-    fn system_image_ready(&self) -> bool {
+    pub(crate) fn has_system_images(&self) -> bool { self.edits.system.is_some() }
+
+    pub(crate) fn system_image_ready(&self) -> bool {
         self.edits.system.is_some() && !self.gallery.open && !self.edits.modal()
             && !self.geometry.active() && !self.actions.modal() && !self.repeat.active()
             && !self.paths.busy() && !self.paths.modal() && !self.paths.editing()
@@ -69,18 +71,27 @@ impl Desk {
         let enabled = self.system_image_ready();
         if ui.add_enabled(enabled,egui::Button::new("以新图层粘贴系统图片")).clicked() {
             ui.close_menu();
-            if self.selection_finish() { self.paste_system_image(); }
+            self.exchange_image(SystemImage::Paste);
         }
         ui.add_enabled_ui(enabled,|ui| {
             ui.menu_button("复制到系统剪贴板", |ui| {
                 for (merged,label) in [(false,"复制当前图层或选区"),(true,"合并复制可见图层")] {
                     if ui.button(label).clicked() {
                         ui.close_menu();
-                        if self.selection_finish() { self.copy_system_image(merged); }
+                        self.exchange_image(if merged { SystemImage::Merged } else { SystemImage::Copy });
                     }
                 }
             });
         });
+    }
+
+    pub(crate) fn exchange_image(&mut self, action: crate::edits::SystemImage) {
+        if !self.system_image_ready() || !self.selection_finish() { return; }
+        match action {
+            crate::edits::SystemImage::Paste => { self.paste_system_image(); }
+            crate::edits::SystemImage::Copy => self.copy_system_image(false),
+            crate::edits::SystemImage::Merged => self.copy_system_image(true),
+        }
     }
 
     pub(super) fn paste_system_image(&mut self) -> bool {

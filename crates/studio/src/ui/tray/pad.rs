@@ -78,6 +78,11 @@ impl Desk{
         });
     }
 
+    fn source_action(&mut self,ui:&mut Ui){
+        if self.has_embedded_source(){
+            self.action_cards(ui,&[E::new("另存内嵌原件",Icon::Download,Action::Export("sourceOriginal"))]);
+        }
+    }
     fn pad_actions(&mut self,ui:&mut Ui){
         use Icon as I;
         match self.shell.tray.category{
@@ -89,10 +94,20 @@ impl Desk{
                     E::new("导出首选项",I::Settings2,Action::Export("exportSettings")),
                     E::new("历史版本",I::History,Action::Versions),
                 ]);
+                self.source_action(ui);
                 self.tray_list(ui,11..=25);
             }
             2=>{
-                self.tray_list(ui,26..=57);
+                self.tray_list(ui,26..=35);
+                if self.has_system_images(){
+                    use crate::edits::SystemImage as S;
+                    self.action_cards(ui,&[
+                        E::new("粘贴系统图片",I::ImagePlus,Action::System(S::Paste)),
+                        E::new("复制到系统",I::Copy,Action::System(S::Copy)),
+                        E::new("合并复制到系统",I::Layers,Action::System(S::Merged)),
+                    ]);
+                }
+                self.tray_list(ui,36..=57);
                 self.tray_list(ui,[116,303,304,305]);
             }
             3=>{
@@ -126,6 +141,7 @@ impl Desk{
                     E::cmd("导出作品",I::Download,9),E::new("批量导出",I::Images,Action::Export("batchExport")),
                     E::new("导出首选项",I::Settings2,Action::Export("exportSettings")),E::cmd("切片与导出",I::Grid,66),
                 ]);
+                self.source_action(ui);
                 ui.separator();
                 self.action_cards(ui,&[
                     E::new("历史版本",I::History,Action::Versions),E::cmd("PSD 往返编辑",I::ArrowLeftRight,10),

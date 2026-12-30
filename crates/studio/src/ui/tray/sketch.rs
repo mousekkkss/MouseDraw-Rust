@@ -96,6 +96,12 @@ impl Desk {
             E::cmd("新建",I::FilePlus2,1),E::cmd("置入",I::ImagePlus,3),E::cmd("保存",I::Save,6),E::cmd("导出",I::Download,9),
             E::new("批量导出",I::Download,Action::Export("batchExport")),E::new("历史版本",I::History,Action::Versions),
         ]);
+        if self.has_embedded_source(){
+            self.section_row(ui,"原件",&[
+                E::new("另存原件",I::Download,Action::Export("sourceOriginal")),
+                E::cmd("显影",I::SlidersHorizontal,287),
+            ]);
+        }
         self.section_row(ui,"工作台",&[
             E::new("参考图",I::Image,Action::Reference),E::new("素材库",I::LibraryBig,Action::Materials),
             E::cmd("NovelAI",I::Sparkles,318),E::cmd("历史记录",I::History,317),

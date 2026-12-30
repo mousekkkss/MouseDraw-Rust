@@ -339,19 +339,22 @@ impl Desk {
             ui.menu_button("编辑通道",|ui|self.command_menu(ui,361..=372));
         });
     }
+    fn edit_menu(&mut self, ui:&mut Ui) {
+        self.command_menu(ui,26..=35);
+        self.system_image_menu(ui);
+        ui.menu_button("填充与描边",|ui|self.command_menu(ui,36..=44));
+        ui.menu_button("变换",|ui|self.command_menu(ui,45..=57));
+    }
     pub(crate) fn tool_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(182.);
         ui.menu_button("文件", |ui| self.menu_file(ui));
         ui.menu_button("编辑", |ui| {
-            self.command_menu(ui,26..=35);
-            self.system_image_menu(ui);
-            ui.menu_button("填充与描边",|ui|self.command_menu(ui,36..=44));
-            ui.menu_button("变换",|ui|self.command_menu(ui,45..=57));
+            self.edit_menu(ui);
             self.command_menu(ui,[0,116,0,303,304,305])
         });
         ui.menu_button("图层", |ui| self.layer_menu(ui));
         ui.menu_button("图像", |ui| self.command_menu(ui, 56..=95));
-        ui.menu_button("滤镜", |ui| self.command_menu(ui, 319..=321));
+        ui.menu_button("滤镜", |ui| self.command_menu(ui, [319,320,321,0,287,284,286]));
         ui.menu_button("选择", |ui| self.selection_menu(ui));
         ui.menu_button("视图", |ui| {
             self.command_menu(ui, [209, 210, 211, 212, 213, 214, 215, 217, 235, 238])
