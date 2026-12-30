@@ -8,6 +8,7 @@ impl Editor {
         let l = doc.active_layer();
         if doc.edit_mask || l.alpha_lock || l.locked || doc.selection.is_some()
             || spec.tool != Tool::Brush
+            || (spec.brush.tip.is_none() && !spec.brush.supports_round_packets(spec.color))
             || doc.width <= tiles::EDGE && doc.height <= tiles::EDGE {
             return None;
         }

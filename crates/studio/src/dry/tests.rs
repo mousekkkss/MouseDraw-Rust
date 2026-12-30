@@ -223,3 +223,28 @@ fn paired_round_packets_match_individual_dabs_including_real_lift_and_gaps() {
         }
     }
 }
+
+#[test]
+fn automatic_policy_keeps_small_and_wet_contacts_on_one_lane() {
+    let doc = Document::new(5760, 3240, Depth::Sixteen).unwrap();
+    let mut pair = Pair::default();
+    // Model both outcomes of the host capability check without forcing the
+    // eligibility path or depending on the CPU count of the test machine.
+    let mut spec = example();
+    spec.brush.tip = None;
+    pair.enabled = Some(false);
+    assert!(!pair.begin(&doc, &spec));
+    pair.enabled = Some(true);
+    assert!(pair.begin(&doc, &spec));
+    spec.brush.size = 126.;
+    assert!(!pair.begin(&doc, &spec));
+    spec.brush.size = 512.;
+    spec.brush.opacity = 1.;
+    assert!(!pair.begin(&doc, &spec));
+    spec.brush.opacity = 0.79;
+    spec.brush.sample_lower = true;
+    assert!(!pair.begin(&doc, &spec));
+    spec.brush.sample_lower = false;
+    spec.tool = Tool::Smudge;
+    assert!(!pair.begin(&doc, &spec));
+}

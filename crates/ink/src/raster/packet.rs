@@ -24,22 +24,12 @@ struct Run<'a> {
     stop: u32,
 }
 
-impl Raster {
-    #[cfg(test)]
-    pub(crate) fn deposit_pages(&self) -> usize {
-        self.pages.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn paper_rows(&self) -> usize {
-        self.paper.ready_rows()
-    }
-
-    pub(crate) fn can_batch(&self, b: &Brush, ink: Color) -> bool {
-        // Closed paths, live pickups, asymmetry and all replay checkpoints
-        // retain their normal order and surface access.
+impl Brush {
+    /// Cheap preflight before allocating any worker editors. Eligibility is
+    /// verified again on the normalized stroke with its real replay state.
+    pub fn supports_round_packets(&self, ink: Color) -> bool {
+        let b = self;
         if !(128.0..=960.).contains(&b.size) || b.spacing > 0.35
-            || self.scalar || self.capture || !self.epochs.is_empty()
             || b.shape != TipShape::Round || b.ratio != 1. || b.angle != 0.
             || b.symmetry != Symmetry::None || b.paint_mode != Default::default()
             || b.tip.is_some() || b.dual.is_some() || b.sequence.is_some() || b.paper.is_some()
@@ -58,6 +48,22 @@ impl Raster {
         }
         let cap = mul(unit(b.opacity), ink[3]);
         cap != 0 && cap != u16::MAX
+    }
+}
+
+impl Raster {
+    #[cfg(test)]
+    pub(crate) fn deposit_pages(&self) -> usize {
+        self.pages.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paper_rows(&self) -> usize {
+        self.paper.ready_rows()
+    }
+
+    pub(crate) fn can_batch(&self, b: &Brush, ink: Color) -> bool {
+        !self.scalar && !self.capture && self.epochs.is_empty() && b.supports_round_packets(ink)
     }
 
     pub(crate) fn packet(&mut self, surface: &mut impl Surface, b: &Brush, ink: Color,

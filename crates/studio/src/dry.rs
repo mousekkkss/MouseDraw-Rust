@@ -1,4 +1,4 @@
-//! A second raster lane for heavy, independent bitmap contacts. Only
+//! A second raster lane for heavy, independent bitmap and round contacts. Only
 //! background workers enter here. No editor state lives on the helper
 //! between packets, so cancel, close and an idle app release every page.
 use mousedraw_canvas::{Change, Coord, Document, Editor, InkPoint, StrokeSpec, Tiles};
@@ -146,14 +146,12 @@ pub(crate) struct Pair {
     active: Option<Active>,
     peer: Option<Peer>,
     enabled: Option<bool>,
-    #[cfg(test)]
-    forced: bool,
 }
 
 impl Pair {
     pub fn begin(&mut self, doc: &Document, spec: &StrokeSpec) -> bool {
         self.reset();
-        if spec.brush.size < 224. || (spec.brush.tip.is_none() && !self.test_rounds()) {
+        if spec.brush.size < 224. {
             return false;
         }
         // Leave capacity for input, presentation and the system on mobile.
@@ -188,17 +186,10 @@ impl Pair {
         self.active = None;
     }
 
-    fn test_rounds(&self) -> bool {
-        #[cfg(test)]
-        if self.forced { return true; }
-        false
-    }
-
     #[cfg(test)]
     pub(crate) fn switch(&mut self, on: bool) {
         assert!(!self.active());
         self.enabled = Some(on);
-        self.forced = true;
     }
 
     /// Both halves must acknowledge the same prefix before a frame escapes.
