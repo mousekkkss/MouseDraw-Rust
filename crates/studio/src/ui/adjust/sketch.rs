@@ -1,7 +1,8 @@
 //! The two sketch dials have independent pages. A popover follows its
 //! original dial, including after the user docks the strip at the bottom.
 use super::*;
-use std::f32::consts::PI;
+pub(super) mod range;
+use range::Range;
 
 struct Flyout {
     at: Pos2,
@@ -73,31 +74,27 @@ impl Desk {
                     .auto_shrink([false, true]).max_height((fly.height - 45.).max(40.));
                 controls.show(ui, |ui| {
                     if brush {
-                        let sample = row(ui, "试画", 58.);
+                        let sample = row(ui, "试画", (ctx.screen_rect().height() * 0.11).clamp(62., 86.));
                         self.sketch_sample(ui, sample);
                     }
                     let name = if size && selected.shape { "线宽" }
                         else if !size && selected.code == 259 { "笔触不透明度" }
                         else { selected.label() };
-                    let r = row(ui, name, 44.);
-                    let fx = if size { 1. } else { 100. };
-                    let mut value = selected.get(self) / fx;
-                    let (a, b) = selected.bounds();
-                    let track = cell(r.left(), r.top(), r.width() - 42., r.height());
-                    if control(ui, track, name, &mut value, (a / fx, b / fx), selected.unit(), size).changed() {
-                        selected.set(self, value * fx);
-                    }
-                    let numeric = cell(r.right() - 39., r.top() + 2., 39., 40.);
-                    if c.icon(ui, numeric, "精确数值", Icon::Calculator, 17., false).clicked() {
-                        self.shell.adjust.number = Some(decimal(selected.get(self)));
-                        self.shell.adjust.fresh = true;
+                    let (min, max) = target.kind.dial_range();
+                    let scale = if size && !selected.shape { 1. } else { 0.1 };
+                    let primary = Range::new(name, selected.unit(), min, max, scale);
+                    let current = selected.get(self);
+                    if let Some(value) = primary.show(ui, &mut self.shell.adjust, current, true, selected.special()) {
+                        selected.set(self, value);
                     }
                     if !brush { return; }
                     if size {
-                        let angle = row(ui, "角度", 42.);
-                        let mut value = self.brush().angle;
-                        if control(ui, angle, "角度", &mut value, (-PI, PI), "°", false).changed() {
-                            self.brush_mut().angle = value;
+                        let angle = self.brush().angle.to_degrees();
+                        let current = if angle.abs() <= 180. { angle } else { (angle + 180.).rem_euclid(360.) - 180. };
+                        if let Some(value) = Range::new("角度", "°", -180., 180., 1.)
+                            .show(ui, &mut self.shell.adjust, current, false, false)
+                        {
+                            self.brush_mut().angle = value.to_radians();
                         }
                         if self.tool == Tool::Brush {
                             let editable = !self.editor.doc().edit_mask && !self.selections.painting();
@@ -122,12 +119,17 @@ impl Desk {
                         let width = ui.available_width();
                         mix::rows(ui, self.brush_mut(), width, 42.);
                     } else {
-                        let r = row(ui, "流量", 42.);
-                        control(ui, r, "流量", &mut self.brush_mut().flow, (0.001, 1.), "%", false);
-                        let r = row(ui, "柔软度", 42.);
-                        let mut softness = 1. - self.brush().hardness;
-                        if control(ui, r, "柔软度", &mut softness, (0., 1.), "%", false).changed() {
-                            self.brush_mut().hardness = (1. - softness).clamp(0., 1.);
+                        let flow = self.brush().flow * 100.;
+                        if let Some(value) = Range::new("流量", "%", 0.1, 100., 0.1)
+                            .show(ui, &mut self.shell.adjust, flow, false, false)
+                        {
+                            self.brush_mut().flow = value / 100.;
+                        }
+                        let softness = (1. - self.brush().hardness) * 100.;
+                        if let Some(value) = Range::new("柔软度", "%", 0., 100., 1.)
+                            .show(ui, &mut self.shell.adjust, softness, false, false)
+                        {
+                            self.brush_mut().hardness = (1. - value / 100.).clamp(0., 1.);
                         }
                         if self.tool == Tool::Brush {
                             self.sketch_stabilizer(ui);
@@ -179,7 +181,11 @@ impl Desk {
     }
 
     fn sketch_stabilizer(&mut self, ui: &mut Ui) {
-        let r = row(ui, "防抖", 42.);
-        control(ui, r, "防抖", &mut self.brush_mut().stabilization, (0., 1.), "%", false);
+        let current = self.brush().stabilization * 100.;
+        if let Some(value) = Range::new("防抖", "%", 0., 100., 1.)
+            .show(ui, &mut self.shell.adjust, current, false, false)
+        {
+            self.brush_mut().stabilization = value / 100.;
+        }
     }
 }

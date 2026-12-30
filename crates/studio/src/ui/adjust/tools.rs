@@ -145,7 +145,7 @@ impl Binding {
     }
     pub(super) fn unit(self) -> &'static str { if self.kind == Size { "px" } else { "%" } }
 
-    fn dial_range(self) -> (f32, f32) {
+    pub(super) fn dial_range(self) -> (f32, f32) {
         if self.shape && self.kind == Size { (0.1, self.shape_max) } else { self.bounds() }
     }
     pub(super) fn ratio(self, value: f32, rail: bool) -> f32 {

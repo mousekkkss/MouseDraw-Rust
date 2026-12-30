@@ -93,6 +93,7 @@ impl Drag {
 pub(crate) struct Adjust {
     hits: [Option<Target>; 2],
     active: Option<Drag>,
+    slide: Option<sketch::range::Slide>,
     edit: Option<Binding>,
     number: Option<String>,
     fresh: bool,
@@ -132,6 +133,7 @@ impl Adjust {
     }
     pub fn close(&mut self) -> bool {
         self.number = None;
+        self.slide = None;
         self.edit.take().is_some()
     }
 }

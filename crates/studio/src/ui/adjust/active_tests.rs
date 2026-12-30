@@ -83,6 +83,50 @@ fn sketch_dials_follow_the_strip_and_expose_distinct_live_controls() {
 }
 
 #[test]
+fn sketch_tracks_lock_the_first_axis_and_cancel_a_finger_adjustment() {
+    let mut d = tablet(Mode::Sketch);
+    d.brush_mut().size = 22.;
+    sketch_panel(&mut d, 0, false);
+    let line = sketch_row(&d, "笔尖大小").unwrap();
+    let start = pos2(line.center().x, line.bottom() - 16.);
+    let before = d.brushes.clone();
+    send(&mut d, start, Phase::Down);
+    settle(&mut d);
+    assert!(d.shell.adjust.slide.is_some());
+    assert_eq!(d.brushes, before);
+    send(&mut d, start + vec2(2., -9.), Phase::Move);
+    send(&mut d, start + vec2(35., -19.), Phase::Move);
+    settle(&mut d);
+    assert_eq!(d.brushes, before);
+    send(&mut d, start + vec2(43., -19.), Phase::Up);
+    settle(&mut d);
+    assert!(d.shell.adjust.slide.is_none());
+    assert_eq!(d.brushes, before);
+    send(&mut d, start, Phase::Down);
+    send(&mut d, start + vec2(8., -1.), Phase::Move);
+    send(&mut d, start + vec2(26., -31.), Phase::Move);
+    settle(&mut d);
+    assert!(d.brush().size > 22.);
+    send(&mut d, start, Phase::Cancel);
+    settle(&mut d);
+    assert!(d.shell.adjust.slide.is_none());
+    assert_eq!(d.brushes, before);
+    tap(&mut d, start);
+    // The diameter curve uses t³, including on a single quick tap.
+    assert!((d.brush().size - 151.).abs() <= 1.);
+    assert!(!d.editor.can_undo());
+}
+
+#[test]
+fn opening_a_sketch_slider_preserves_a_tip_larger_than_the_quick_range() {
+    let mut d = tablet(Mode::Sketch);
+    d.brush_mut().size = 1729.;
+    let original = d.brushes.clone();
+    sketch_panel(&mut d, 0, false);
+    assert_eq!(d.brushes, original);
+}
+
+#[test]
 fn sketch_sheet_hands_a_single_tap_to_the_adjacent_dial_tool_and_colour() {
     let mut d = tablet(Mode::Sketch);
     let brushes = d.brushes.clone();
