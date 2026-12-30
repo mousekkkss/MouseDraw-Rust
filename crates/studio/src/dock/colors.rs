@@ -275,18 +275,18 @@ impl Colors {
         if c.icon(
             ui,
             pick,
-            "吸取画布前景色",
+            if self.background { "吸取画布背景色" } else { "吸取画布前景色" },
             Icon::Pipette,
             14.0,
-            desk.input.picker,
+            desk.input.palette_pick.is_some(),
         )
         .clicked()
         {
-            self.background = false;
-            let enabled = !desk.input.picker || desk.input.pick_background;
-            desk.selection_tool_reset();
-            desk.input.clear_tools();
-            desk.input.picker = enabled;
+            if desk.input.palette_pick.is_some() {
+                desk.cancel_pick();
+            } else {
+                desk.arm_palette_pick(self.background);
+            }
         }
     }
 

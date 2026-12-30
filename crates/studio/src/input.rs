@@ -22,6 +22,7 @@ pub struct Input {
     pub palette_packets: Vec<Pointer>,
     pub pick_feedback: Option<(Pos2, [u8; 3], [u8; 3])>,
     pub(crate) pick: Option<pick::Preview>,
+    pub(crate) palette_pick: Option<pick::PalettePick>,
     pub swatch: Option<crate::shell::pickup::Capture>,
     pub(crate) brush_buttons: crate::ui::BrushButtons,
     pub hovering_pen: bool,
@@ -53,6 +54,7 @@ impl Input {
     pub fn clear_tools(&mut self) {
         self.brush_buttons.cancel();
         self.resize = None;
+        self.palette_pick = None;
         if let Some(t) = &mut self.pick { t.invalid = true; }
         self.nib = self.nib.filter(|(p, _)| p.phase == Phase::Hover);
         self.cancel_finger_hold();
@@ -551,6 +553,9 @@ impl Desk {
         }
         if p.source == Source::Finger && self.input.gesture.contains(p.id) {
             self.gesture(p, pos);
+            return;
+        }
+        if down && self.input.palette_pick.is_some() && self.begin_palette_pick(p, pos) {
             return;
         }
         // A press to dismiss a transient sketch panel never starts a

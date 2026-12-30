@@ -3,6 +3,24 @@
 use super::{Desk, Phase, Pointer, Pos2, Source};
 use crate::View;
 
+/// Temporary palette action, independent of both the permanent eyedropper
+/// and dragging a colour disc off a toolbar.
+#[derive(Clone, Copy)]
+pub(crate) struct PalettePick {
+    project: u64,
+    layer: u64,
+    tool: u16,
+    background: bool,
+    first: Option<(Pointer, Pos2)>,
+}
+
+impl PalettePick {
+    fn current(&self, d: &Desk) -> bool {
+        d.projects.current.key == self.project && d.editor.doc().active == self.layer
+            && d.tool_id() == self.tool && !d.gallery.open && !d.close
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Preview {
     project: u64,
@@ -20,7 +38,8 @@ pub(crate) struct Preview {
 
 impl Preview {
     fn new(d: &Desk) -> Self {
-        let background = d.input.picker && d.input.pick_background;
+        let background = d.input.palette_pick
+            .map_or(d.input.picker && d.input.pick_background, |t| t.background);
         Self {
             project: d.projects.current.key,
             layer: d.editor.doc().active,
@@ -46,6 +65,37 @@ impl Preview {
 }
 
 impl Desk {
+    pub(crate) fn arm_palette_pick(&mut self, background: bool) {
+        self.cancel_pick();
+        self.input.palette_pick = Some(PalettePick {
+            project: self.projects.current.key,
+            layer: self.editor.doc().active,
+            tool: self.tool_id(),
+            background,
+            first: None,
+        });
+        self.context.request_repaint();
+    }
+
+    pub(super) fn begin_palette_pick(&mut self, p: Pointer, pos: Pos2) -> bool {
+        let Some(request) = self.input.palette_pick else { return false; };
+        if !request.current(self) {
+            self.cancel_pick();
+            return false;
+        }
+        if self.input.ui.is_some() || self.input.gesture.active() || self.input.space
+            || p.buttons & 4 != 0 || !self.in_canvas(pos)
+        {
+            return false;
+        }
+        if let Some(request) = &mut self.input.palette_pick {
+            request.first = Some((p, pos));
+        }
+        self.input.sampling = Some((p.source, p.id));
+        self.pick(pos);
+        true
+    }
+
     /// Palette history and preference saves can run before a native lift.
     /// A preview may be visible for many frames without becoming a choice.
     pub(crate) fn committed_ink(&self) -> (mousedraw_canvas::Tool, [u8; 3], [u8; 3]) {
@@ -62,7 +112,9 @@ impl Desk {
     /// A held finger uses its own handoff logic for a second finger or pen.
     pub(super) fn pick_pointer(&mut self, p: Pointer, pos: Pos2) -> bool {
         let id = (p.source, p.id);
-        if self.input.pick.is_some_and(|v| !v.current(self)) {
+        if self.input.pick.is_some_and(|v| !v.current(self))
+            || self.input.palette_pick.is_some_and(|v| !v.current(self))
+        {
             self.cancel_pick();
             return p.phase != Phase::Down;
         }
@@ -83,19 +135,39 @@ impl Desk {
         }
         let Some(owner) = self.input.sampling else { return false; };
         if id != owner {
+            if owner.0 == Source::Finger && p.source == Source::Finger && p.phase == Phase::Down
+                && let Some((first, current)) = self.input.palette_pick.and_then(|t| t.first)
+                && self.in_canvas(pos)
+            {
+                self.cancel_pick();
+                self.join_pinch(first, current, true);
+                self.gesture(p, pos);
+                return true;
+            }
             if p.phase == Phase::Down && owner.0 == Source::Finger
                 && matches!(p.source, Source::Pen | Source::Eraser)
             {
+                let once = self.input.palette_pick;
                 self.cancel_pick();
+                // A rejected finger must not turn the intended pen pick
+                // into a stroke, even if the pen arrived in the same batch.
+                self.input.palette_pick = once;
                 return false;
             }
             return true;
         }
         match p.phase {
-            Phase::Move => self.move_pick(pos),
+            Phase::Move => {
+                if let Some((_, current)) = self.input.palette_pick.as_mut().and_then(|t| t.first.as_mut()) {
+                    *current = pos;
+                }
+                self.move_pick(pos);
+            }
             Phase::Up => self.accept_pick(pos),
             Phase::Down | Phase::Cancel | Phase::Leave | Phase::Hover => {
+                let once = self.input.palette_pick;
                 self.cancel_pick();
+                if p.phase == Phase::Down { self.input.palette_pick = once; }
                 return p.phase != Phase::Down;
             }
         }
@@ -140,6 +212,10 @@ impl Desk {
     }
 
     pub(crate) fn flush_pick(&mut self) {
+        if self.input.palette_pick.is_some_and(|t| !t.current(self)) {
+            self.cancel_pick();
+            return;
+        }
         let Some(t) = self.input.pick else { return; };
         if !t.current(self) {
             self.cancel_pick();
@@ -162,12 +238,14 @@ impl Desk {
             self.apply_pick(previous);
         }
         self.input.pick = None;
+        self.input.palette_pick = None;
         self.input.sampling = None;
         self.input.pick_feedback = None;
     }
 
     pub(crate) fn cancel_pick(&mut self) -> bool {
-        let Some(t) = self.input.pick.take() else { return false; };
+        let once = self.input.palette_pick.take().is_some();
+        let Some(t) = self.input.pick.take() else { return once; };
         // A separate command or document switch may already have supplied
         // a new colour. Never overwrite that change with stale UI state.
         if let Some(rgb) = t.applied {

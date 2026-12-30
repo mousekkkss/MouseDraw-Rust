@@ -56,6 +56,93 @@ fn pen(d: &mut Desk, phase: Phase, pos: Pos2, t: u64) {
 }
 
 #[test]
+fn single_palette_sample_overrides_pen_only_for_one_contact_and_keeps_the_previous_tool() {
+    for source in [Source::Finger, Source::Pen, Source::Mouse] {
+        let (mut d, [a,b,c]) = setup();
+        d.select_tool(Tool::Eraser);
+        d.finger_paint = false;
+        let pan = d.view.pan;
+        let rev = d.editor.revision();
+        let original_background = d.background;
+        for background in [true, false] {
+            d.arm_palette_pick(background);
+            send(&mut d, source, 7, Phase::Down, a, 1);
+            assert!(d.input.sampling == Some((source, 7)));
+            assert_eq!(d.committed_ink().1, OLD);
+            send(&mut d, source, 7, Phase::Move, b, 2);
+            send(&mut d, source, 7, Phase::Up, c, 3);
+            assert_eq!(d.background, GREEN);
+            assert_ne!(d.background, original_background);
+            assert_eq!(d.color, if background { OLD } else { GREEN });
+            assert_eq!(d.shell.transparent, background);
+            assert_eq!(d.tool_id(), 260);
+            assert!(d.input.palette_pick.is_none() && d.input.sampling.is_none());
+            assert!(!d.input.gesture.active() && !d.editor.drawing());
+            assert_eq!(d.editor.revision(), rev);
+            assert_eq!(d.view.pan, pan);
+        }
+        // Ordinary navigation must work again immediately after a valid pick.
+        send(&mut d, Source::Finger, 8, Phase::Down, a, 10);
+        assert!(d.input.gesture.active() && d.input.sampling.is_none());
+        send(&mut d, Source::Finger, 8, Phase::Cancel, a, 15);
+    }
+}
+
+#[test]
+fn a_transparent_sample_preserves_the_last_valid_colour_or_the_original() {
+    let (mut d, [a,b,_]) = setup();
+    d.shell.options.sample_all = false;
+    let blank = a + (b - a) * 0.5;
+    assert!(d.in_canvas(blank) && d.sample_color(blank).is_none());
+    d.arm_palette_pick(false);
+    send(&mut d, Source::Finger, 9, Phase::Down, blank, 1);
+    send(&mut d, Source::Finger, 9, Phase::Up, blank, 2);
+    assert_eq!(d.color, OLD);
+    assert!(d.shell.transparent && d.input.palette_pick.is_none());
+    d.arm_palette_pick(false);
+    send(&mut d, Source::Finger, 9, Phase::Down, a, 10);
+    send(&mut d, Source::Finger, 9, Phase::Move, b, 11);
+    send(&mut d, Source::Finger, 9, Phase::Up, blank, 12);
+    assert_eq!(d.color, BLUE);
+    assert!(!d.shell.transparent && d.input.palette_pick.is_none());
+    d.input.picker = true;
+    d.input.pick_background = true;
+    d.arm_palette_pick(false);
+    pen(&mut d, Phase::Down, a, 15);
+    pen(&mut d, Phase::Up, a, 16);
+    assert!(d.input.picker && d.input.pick_background);
+    assert_eq!(d.color, RED);
+}
+
+#[test]
+fn a_palette_pick_cancels_on_back_pinch_or_focus_loss_without_an_undo() {
+    let (mut d, [a,b,_]) = setup();
+    let revision = d.editor.revision();
+    d.arm_palette_pick(false);
+    d.event(Event::Back);
+    assert!(d.input.palette_pick.is_none() && !d.gallery.open);
+    d.arm_palette_pick(false);
+    send(&mut d, Source::Finger, 1, Phase::Down, a, 10);
+    send(&mut d, Source::Finger, 2, Phase::Down, b, 20);
+    assert!(d.input.gesture.active() && d.input.palette_pick.is_none());
+    send(&mut d, Source::Finger, 1, Phase::Up, a, 30);
+    send(&mut d, Source::Finger, 2, Phase::Up, b, 40);
+    assert!(!d.input.gesture.active());
+    assert_eq!(d.editor.revision(), revision);
+    assert_eq!(d.color, OLD);
+    d.arm_palette_pick(false);
+    send(&mut d, Source::Finger, 1, Phase::Down, a, 60);
+    assert_eq!(d.color, RED);
+    pen(&mut d, Phase::Down, b, 70);
+    assert_eq!(d.color, BLUE);
+    assert!(d.input.sampling == Some((Source::Pen,4)) && !d.editor.drawing());
+    d.event(Event::Focus(false));
+    assert!(d.input.palette_pick.is_none() && d.input.pick.is_none() && d.shell.transparent);
+    assert_eq!(d.color, OLD);
+    assert_eq!(d.editor.revision(), revision);
+}
+
+#[test]
 fn historical_moves_coalesce_but_the_barrel_lift_is_exact() {
     let (mut d, [a,b,c]) = setup();
     let revision = d.editor.revision();

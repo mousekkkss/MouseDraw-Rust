@@ -130,6 +130,44 @@ fn colour_replaces_only_transient_brush_shelves() {
 }
 
 #[test]
+fn a_palette_tap_can_be_cancelled_or_pick_once_with_a_finger_in_pen_only_mode() {
+    let mut d = desk();
+    d.finger_paint = false;
+    d.shell.options.sample_all = true;
+    d.shell.options.sample_side = 1;
+    let original = [12, 127, 186];
+    d.color = original;
+    d.editor.edit("合成纸色", |doc| {
+        doc.paper = Some(mousedraw_canvas::rgba16([91, 23, 165, 255]));
+        Ok(())
+    }).unwrap();
+    let before = d.editor.revision();
+    let screen = d.context.screen_rect();
+    let bar = d.shell.hot.unwrap().toolbar;
+    for cancel in [true, false] {
+        let color = d.shell.hot.unwrap().button.center();
+        tap(&mut d, color);
+        assert!(d.shell.palette);
+        let button = d.context.data_mut(|m|
+            m.get_temp::<Rect>(egui::Id::new("palette-pipette"))).unwrap();
+        tap(&mut d, button.center());
+        assert!(!d.shell.palette && d.input.palette_pick.is_some());
+        let hint = d.context.data_mut(|m|
+            m.get_temp::<Rect>(egui::Id::new("palette-pick-hint"))).unwrap();
+        assert!(screen.contains_rect(hint) && !bar.intersects(hint));
+        let paper = d.view.rect.center();
+        let expected = d.sample_color(paper).unwrap();
+        assert_ne!(expected, original);
+        tap(&mut d, if cancel { hint.center() } else { paper });
+        assert_eq!(d.color, if cancel { original } else { expected });
+        assert!(d.input.palette_pick.is_none() && !d.input.picker);
+        assert_eq!(d.tool_id(), 259);
+        assert_eq!(d.editor.revision(), before);
+        assert_eq!(d.shell.hot.unwrap().toolbar, bar);
+    }
+}
+
+#[test]
 fn palette_pipette_uses_the_release_even_when_hover_and_lift_share_a_frame() {
     let mut d = desk();
     d.shell.options.sample_all = true;

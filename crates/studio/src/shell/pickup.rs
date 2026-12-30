@@ -290,6 +290,9 @@ impl Desk {
             {
                 return false;
             }
+            if self.input.palette_pick.is_some() {
+                self.cancel_pick();
+            }
             self.capture_cluster(p, pos, target, Intent::Tap);
             self.timing.control();
             self.raw.events.push(egui::Event::PointerGone);

@@ -152,6 +152,9 @@ impl Colors {
         if self.panel.visible && allowed {
             self.overlay(ctx, desk, swatches, opening);
         }
+        if allowed && desk.input.palette_pick.is_some() && desk.input.sampling.is_none() {
+            palette_hint(ctx, desk);
+        }
         if !desk.shell.palette || !allowed || self.settings.page != Page::Mix {
             self.mix.end();
         }
@@ -464,10 +467,7 @@ impl Colors {
         }
         glyph(ui, pip, Icon::Pipette, 17., c.sub);
         if response.clicked() {
-            desk.selection_tool_reset();
-            desk.input.clear_tools();
-            desk.input.picker = true;
-            desk.input.pick_background = self.background;
+            desk.arm_palette_pick(self.background);
             if !self.panel.pin {
                 *close = true;
             }
@@ -790,6 +790,41 @@ impl Colors {
             }
         });
     }
+}
+
+fn palette_hint(ctx: &Context, desk: &mut Desk) {
+    let s = ctx.screen_rect();
+    if s.width() < 150. || s.height() < 72. { return; }
+    let size = vec2(172_f32.min(s.width() - 12.), 40.);
+    let bar = desk.shell.hot.filter(|hot| hot.mode == Mode::Sketch)
+        .map_or(desk.view.rect, |hot| hot.toolbar);
+    let x = (bar.center().x - size.x * 0.5).clamp(s.left() + 5., s.right() - size.x - 5.);
+    let y = if desk.shell.active_layout != Mode::Sketch || desk.creative_active() {
+        desk.view.rect.top() + 9.
+    } else if bar.bottom() + 7. + size.y <= s.bottom() {
+        (bar.bottom() + 7.).max(if desk.projects.tabs.is_empty() { 0. } else { s.top() + 102. })
+    } else {
+        bar.top() - 7. - size.y
+    };
+    let at = pos2(x, y.clamp(s.top() + 5., s.bottom() - size.y - 5.));
+    egui::Area::new(Id::new("palette-pick-once"))
+        .movable(false).fade_in(false).fixed_pos(at).constrain(false)
+        .default_size(size)
+        .show(ctx, |ui| {
+            let (r, hit) = ui.allocate_exact_size(size, Sense::click());
+            #[cfg(test)]
+            ui.data_mut(|m| m.insert_temp(Id::new("palette-pick-hint"), r));
+            let c = Chrome::from_visuals(ui.visuals());
+            ui.painter().rect(r, 20., if hit.hovered() { c.hover } else { c.sheet },
+                Stroke::new(1., c.edge), StrokeKind::Inside);
+            glyph(ui, cell(r.left() + 4., r.top(), 29., r.height()), Icon::Pipette, 16., c.text);
+            center(ui, r, "轻点画布取色", 13., c.text);
+            glyph(ui, cell(r.right() - 33., r.top(), 29., r.height()), Icon::X, 15., c.text);
+            if hit.on_hover_text("取消画布取色").clicked() {
+                desk.cancel_pick();
+                ctx.request_repaint();
+            }
+        });
 }
 
 #[test]
