@@ -52,12 +52,13 @@ jobs:
     env:
       MOUSEDRAW_OFFICIAL: ${{ inputs.mode == 'candidate' && '1' || '0' }}
       CHANNEL: ${{ inputs.mode }}
-    # The package and the full release tests reuse the same dependency
-    # cache. Keep their link steps independent and require both to pass.
+    # Keep the installer and all test groups independent. Native input,
+    # storage and the studio each link a large optimized test executable.
+    # The candidate still requires every job to succeed.
     strategy:
       fail-fast: false
       matrix:
-        task: ${{ fromJSON(inputs.mode != 'check' && '["tests","package"]' || '["tests"]') }}
+        task: ${{ fromJSON(inputs.mode != 'check' && '["tests","studio","documents","package"]' || '["tests","studio","documents"]') }}
     runs-on: windows-2025
     timeout-minutes: 50
     steps:
@@ -74,14 +75,25 @@ jobs:
             target/debug
           key: win-x64-1.96-${{ inputs.mode }}-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: win-x64-1.96-${{ inputs.mode }}-
-      - name: Test Win32 input, native shell, project locks and file recovery
-        if: matrix.task == 'tests'
+      - name: Run the assigned Windows test packages
+        if: matrix.task != 'package'
+        shell: pwsh
+        env:
+          TEST_GROUP: ${{ matrix.task }}
         run: |
-          if ($env:CHANNEL -ne "check") {
-            cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} --release -p mousedraw-windows -p mousedraw-vault -p mousedraw-refine -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
-          } else {
-            cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} -p mousedraw-windows -p mousedraw-vault -p mousedraw-refine -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
+          $ErrorActionPreference = 'Stop'
+          $packages = switch ($env:TEST_GROUP) {
+            'tests' { 'windows' }
+            'studio' { 'studio' }
+            'documents' { 'vault','refine','mds','legacy','workset','exchange','wire','coop' }
+            default { throw 'Unknown Windows test group' }
           }
+          $options = @('test', '--locked', '--no-fail-fast')
+          if ($env:CHANNEL -ne 'check') { $options += '--release' }
+          if ($env:DIAGNOSTIC_FLAGS) { $options += @('--features', 'diagnostics') }
+          foreach ($package in $packages) { $options += @('-p', "mousedraw-$package") }
+          cargo @options
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify synthetic image exchange on an isolated Windows runner
         if: matrix.task == 'tests' && runner.environment == 'github-hosted'
         env:
