@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks]
+        options: [trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   regression:
-    if: inputs.group != 'leaks' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
+    if: inputs.group != 'leaks' && inputs.group != 'brush-leaks' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
@@ -104,38 +104,19 @@ jobs:
           if-no-files-found: error
           path: target/menus/*.png
   leaks:
-    if: inputs.group == 'leaks' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
+    if: (inputs.group == 'leaks' || inputs.group == 'brush-leaks') && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
     name: Lifetime / ${{ matrix.packages }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        packages:
-          - studio
-          - ink
-          - brushio materials
-          - canvas
-          - composite-gpu preview
-          - workset mds
-          - legacy delta vault
-          - psd
-          - interchange
-          - smart output gallery
-          - filters tone
-          - style fill ramp
-          - assist guides measure repeat rulers
-          - selection paths typography
-          - actions edits
-          - rat
-          - coop
-          - exchange wire
-          - detail fusion
-          - generation refine refine-output
+        packages: ${{ fromJSON(inputs.group == 'brush-leaks' && '["studio","ink","brushio materials","workset mds"]' || '["studio","ink","brushio materials","canvas","composite-gpu preview","workset mds","legacy delta vault","psd","interchange","smart output gallery","filters tone","style fill ramp","assist guides measure repeat rulers","selection paths typography","actions edits","rat","coop","exchange wire","detail fusion","generation refine refine-output"]') }}
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       PACKAGES: ${{ matrix.packages }}
+      LEAK_SUITE: ${{ inputs.group }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -177,6 +158,9 @@ jobs:
           set -euo pipefail
           selectors=()
           for item in $PACKAGES; do selectors+=(-p "mousedraw-$item"); done
+          if [[ "$PACKAGES" == studio && "$LEAK_SUITE" == brush-leaks ]]; then
+            selectors+=(--features device-trial)
+          fi
           # Only the test executables receive a preload. Avoid measuring cargo, rustc and build scripts.
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env LD_PRELOAD=$(gcc -print-file-name=liblsan.so) LSAN_OPTIONS=exitcode=83:report_objects=0"
           cargo test --locked --lib --no-fail-fast "${selectors[@]}" -- --test-threads=1 | tee results.log
