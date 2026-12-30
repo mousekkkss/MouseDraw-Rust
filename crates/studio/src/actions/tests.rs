@@ -302,3 +302,33 @@ fn affine_crop_and_selection_parameters_require_their_own_session(){
     assert_eq!(steps[2].op["mode"],"add");
     assert_eq!(steps[2].op["antialias"],false);
 }
+
+#[test]
+fn image_turn_records_only_completed_requests_with_replayable_ids() {
+    use mousedraw_edits::geometry::Basis;
+    let mut d = desk();
+    d.editor.edit("原稿", |doc| {
+        doc.active_mut().pixels.row_mut(2, 1, 31)[0] = [2, 4, 6, 32103];
+        Ok(())
+    }).unwrap();
+    capture(&mut d);
+    assert!(d.turn_image(Basis::Half));
+    assert!(d.cancel_edit());
+    for basis in [Basis::FlipY, Basis::Half] {
+        assert!(d.turn_image(basis));
+        let end = Instant::now() + Duration::from_secs(10);
+        while d.edits.busy() {
+            d.tick_edits();
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        d.tick_actions();
+    }
+    d.actions_command(403);
+    let steps = &d.actions.book.selected().unwrap().steps;
+    assert_eq!(steps.len(), 2);
+    for (step, name) in steps.iter().zip(["flipY", "half"]) {
+        assert!(step.available());
+        assert_eq!(step.op, json!({"kind":"command","id":name}));
+    }
+}

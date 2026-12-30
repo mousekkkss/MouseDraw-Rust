@@ -249,3 +249,37 @@ fn measurement_rotation_expands_canvas_and_can_be_undone(){
     assert_eq!(d.editor.doc().active_layer().pixels.pixel(111,76),INK);
     assert!(d.editor.undo());assert!(old.same(&d.editor.doc().active_layer().pixels));
 }
+
+#[test]
+fn whole_page_turns_keep_hidden_layers_selection_and_low_bits_in_one_undo() {
+    for (basis, xy, hidden, bounds) in [
+        (Basis::FlipY, [4, 131], [202, 139], [2, 133, 6, 139]),
+        (Basis::Half, [259, 131], [61, 139], [258, 133, 262, 139]),
+    ] {
+        let mut d = desk();
+        let mut doc = Document::new(264, 142, Depth::Sixteen).unwrap();
+        let mut second = Layer::empty(doc.next_id(), "背面");
+        second.visible = false;
+        second.locked = true;
+        second.pixels.row_mut(202, 2, 264)[0] = INK;
+        doc.layers.push(second);
+        doc.active_mut().pixels.row_mut(4, 10, 264)[0] = INK;
+        doc.selection = Some(Selection::rectangle([264, 142], [2, 3], [6, 9]));
+        d.editor = Editor::new(doc);
+        assert!(d.turn_image(basis));
+        assert!(!d.turn_image(basis));
+        settle(&mut d);
+        let page = d.editor.doc();
+        assert_eq!(page.active_layer().pixels.pixel(xy[0], xy[1]), INK, "{}", d.message);
+        assert_eq!(page.layers[1].pixels.pixel(hidden[0], hidden[1]), INK);
+        assert!(!page.layers[1].visible && page.layers[1].locked);
+        assert_eq!(page.selection.as_ref().unwrap().bounds(), Some(bounds));
+        assert!(d.editor.undo());
+        assert_eq!(d.editor.doc().active_layer().pixels.pixel(4, 10), INK);
+        assert_eq!(d.editor.doc().layers[1].pixels.pixel(202, 2), INK);
+        assert_eq!(d.editor.doc().selection.as_ref().unwrap().bounds(), Some([2, 3, 6, 9]));
+        assert!(!d.editor.can_undo());
+        assert!(d.editor.redo());
+        assert_eq!(d.editor.doc().active_layer().pixels.pixel(xy[0], xy[1]), INK);
+    }
+}

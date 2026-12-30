@@ -334,6 +334,28 @@ impl Desk{
         }
         true
     }
+    // These whole-image operations are menu items in the original interface.
+    // They share the same transaction and availability as horizontal flip.
+    pub(crate) fn turn_image(&mut self, basis: Basis) -> bool {
+        if self.geometry.active() || !self.command_available(71) || !self.selection_finish() {
+            return false;
+        }
+        let (title, id) = match basis {
+            Basis::FlipX => ("水平翻转图像", "flipX"),
+            Basis::FlipY => ("垂直翻转图像", "flipY"),
+            Basis::Clockwise => ("顺时针旋转 90°", "right"),
+            Basis::Counterclockwise => ("逆时针旋转 90°", "left"),
+            Basis::Half => ("旋转 180°", "half"),
+            Basis::Upright => return false,
+        };
+        self.finish_ink();
+        let action = self.action_parameter(title, || serde_json::json!({"kind":"command", "id":id}));
+        self.edit_recorded(title, action, move |doc, work| {
+            if crop::can_reveal(doc) { crop::preserve_for_warp(doc, work)?; }
+            Layout::turn(doc.dimensions(), basis).apply(doc, work)
+        });
+        true
+    }
     pub fn geometry_command(&mut self,code:u16)->bool{
         if code==55{return self.transform_accept()||self.paths_enter()||self.selection_enter();}
         if !Self::geometry_supports(code)&&code!=203{return false;}
@@ -348,6 +370,12 @@ impl Desk{
                 return true;
             }
             return false;
+        }
+        match code {
+            71 => return self.turn_image(Basis::FlipX),
+            72 => return self.turn_image(Basis::Counterclockwise),
+            73 => return self.turn_image(Basis::Clockwise),
+            _ => {}
         }
         if !self.selection_finish(){return true;}
         self.finish_ink();
@@ -373,11 +401,6 @@ impl Desk{
             70=>self.edit_pixels(title,|d,w|{
                 let [l,t,r,b]=d.selection.as_ref().and_then(|s|s.bounds()).ok_or("请先建立选区")?;
                 crop::reframe(d,[r-l,b-t],[-(l as i32),-(t as i32)],true,w)
-            }),
-            71..=73=>self.edit_pixels(title,move|d,w|{
-                let basis=match code{71=>Basis::FlipX,72=>Basis::Counterclockwise,_=>Basis::Clockwise};
-                if crop::can_reveal(d){crop::preserve_for_warp(d,w)?;}
-                Layout::turn(d.dimensions(),basis).apply(d,w)
             }),
             152=>self.geometry.options=Some(self.geometry.settings),
             264=>{

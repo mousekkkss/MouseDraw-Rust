@@ -43,6 +43,7 @@ enum Action{
     Command(u16),Page(Page),Rule(Kind),Symmetry(Symmetry),Transform,
     Materials,Reference,Versions,Export(&'static str),Layout,Reset,
     Manage,HistoryStrip,Shortcuts,TraySide,ToggleFooter,Creative,System(crate::edits::SystemImage),
+    Turn(mousedraw_edits::geometry::Basis),
 }
 
 #[derive(Clone,Copy)]
@@ -73,6 +74,7 @@ impl Entry{
                     _=>true,
                 }
             }
+            Action::Turn(_)=>d.command_available(71)&&!d.geometry.active(),
             Action::System(_)=>d.system_image_ready(),
             Action::Rule(_)=>!d.aids.busy()&&!d.geometry.active(),
             _=>true,
@@ -170,6 +172,7 @@ impl Desk{
             Versions=>self.file_history(),
             Export(id)=>self.delivery(id),
             System(action)=>self.exchange_image(action),
+            Turn(basis)=>{self.turn_image(basis);}
             Layout=>self.shell.chooser=true,
             Manage=>self.projects.manage=true,
             Reset=>self.shell.options.header=None,

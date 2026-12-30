@@ -64,7 +64,7 @@ impl Desk {
             |176..=183|190|209..=214|235..=242|259..=263|266|276|298|303..=309|311..=317
             |322..=327|373..=379|381|441..=469)
     }
-    pub(crate) fn run_command(&mut self, code: u16) -> bool {
+    pub(crate) fn command_available(&self, code: u16) -> bool {
         if self.ai.modal()||self.repeat.active()||self.edits.modal()||self.actions.modal(){return false;}
         if self.retouch.editing()||self.retouch.modal()||self.history_tools.modal()||self.scaling.modal()||self.patterns.modal()||self.gradient.modal()||self.styles.modal()||self.bucket.modal(){return false;}
         if !self.supports_command(code) || self.input.contact.is_some() && !matches!(code, 26..=28)
@@ -74,6 +74,10 @@ impl Desk {
         if self.gallery.open && !matches!(code,1|2|11..=14|22..=25|237..=242) {
             return false;
         }
+        true
+    }
+    pub(crate) fn run_command(&mut self, code: u16) -> bool {
+        if !self.command_available(code) {return false;}
         if matches!(code,318|347){return self.ai_command(code);}
         if Self::actions_supports(code){return self.actions_command(code);}
         // Saving an original is an explicit file operation. Never capture

@@ -111,7 +111,13 @@ impl Desk{
                 self.tray_list(ui,[116,303,304,305]);
             }
             3=>{
-                self.tray_list(ui,58..=95);
+                use mousedraw_edits::geometry::Basis;
+                self.tray_list(ui,58..=73);
+                self.action_cards(ui,&[
+                    E::new("旋转 180°",I::RotateCw,Action::Turn(Basis::Half)),
+                    E::new("垂直翻转图像",I::FlipVertical2,Action::Turn(Basis::FlipY)),
+                ]);
+                self.tray_list(ui,74..=95);
                 self.tray_list(ui,395..=400);
             }
             4=>{
