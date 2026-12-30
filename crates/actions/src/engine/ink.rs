@@ -35,6 +35,7 @@ pub(super) fn supports(v: &Value) -> bool {
         && (seq.is_null() || (seq.is_object() && (seq["tips"].is_null()
             || seq["tips"].as_array().is_some_and(Vec::is_empty))))
         && (profiles.is_null() || profiles.as_object().is_some_and(|p|p.values().all(curve)))
+        && curve(&inputs["head_profile"])
         && channels(inputs, &["count","scatter","background","spacing","roundness","size","flow","opacity"])
 }
 
