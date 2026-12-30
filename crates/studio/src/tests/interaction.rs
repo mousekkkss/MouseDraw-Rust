@@ -202,6 +202,8 @@ fn touch_palettes(d:&mut Desk,mode:Mode,count:usize)->Run{
     frames
 }
 
+mod large;
+
 #[test]
 #[ignore = "synthetic interactive benchmark on a clean release runner"]
 fn synthetic_workbench_latency() {
@@ -319,6 +321,7 @@ fn synthetic_workbench_latency() {
             });
         }));
     }
+    large::workbench(&mut runs, N);
     let report = serde_json::json!({
         "units":"microseconds", "scope":"Simulated in-process input, layout, CPU draw preparation and tessellation only. No GPU execution or display latency.",
         "pacing":"unpaced burst, virtual event intervals", "canvas":[3840,2160,16], "frames":N,
