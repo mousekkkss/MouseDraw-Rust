@@ -9,6 +9,7 @@ mod rulers;
 mod finger;
 mod edge;
 mod pick;
+mod hover;
 
 #[derive(Default)]
 pub struct Input {
@@ -19,6 +20,7 @@ pub struct Input {
     pub(crate) pick: Option<pick::Preview>,
     pub swatch: Option<crate::shell::pickup::Capture>,
     pub hovering_pen: bool,
+    pub(crate) nib: Option<(Pointer, Tool)>,
     pub hover: Option<Pos2>,
     pub last_pressure: f32,
     pub contact: Option<(Source, u64)>,
@@ -45,6 +47,7 @@ pub struct Input {
 impl Input {
     pub fn clear_tools(&mut self) {
         if let Some(t) = &mut self.pick { t.invalid = true; }
+        self.nib = self.nib.filter(|(p, _)| p.phase == Phase::Hover);
         self.cancel_finger_hold();
         self.edge = None;
         self.extra=None;
@@ -342,6 +345,13 @@ impl Desk {
         if matches!(p.source, Source::Pen | Source::Eraser) {
             self.input.last_pressure = if matches!(p.phase, Phase::Down | Phase::Move)
                 && p.pressure.is_finite() { p.pressure.clamp(0., 1.) } else { 0. };
+            if matches!(p.phase, Phase::Leave | Phase::Cancel)
+                && self.input.nib.is_some_and(|(owner, _)| owner.id == p.id)
+            {
+                self.input.nib = None;
+                self.input.hover = None;
+                self.input.hovering_pen = false;
+            }
         }
         let pos = pos2(p.x, p.y) / self.ppp;
         if self.input.swatch.is_some() && self.swatch_pointer(p, pos) { return; }
@@ -408,10 +418,7 @@ impl Desk {
         if self.swatch_pointer(p, pos) || self.adjust_pointer(p, pos) {
             return;
         }
-        if self.input.contact.is_none() || self.input.contact == Some((p.source, p.id)) {
-            self.input.hovering_pen =
-                matches!(p.source, Source::Pen | Source::Eraser) && p.phase == Phase::Hover;
-        }
+        self.track_nib(p);
         if self.input.contact.is_none()
             && self.input.ui.is_none()
             && !self.shortcuts.modal()
@@ -694,16 +701,7 @@ impl Desk {
             return;
         }
         self.message.clear();
-        let tool = if p.source == Source::Eraser
-            || p.buttons & 8 != 0
-            || (side && self.controls.barrel == Barrel::Erase)
-        {
-            Tool::Eraser
-        } else if side && self.controls.barrel == Barrel::Smudge {
-            Tool::Smudge
-        } else {
-            self.tool
-        };
+        let tool = self.tool_for_pointer(p);
         if p.source == Source::Finger && self.begin_finger_hold(p, pos, tool, received) {
             return;
         }

@@ -482,6 +482,8 @@ impl Desk {
         }
         if let Some(p) = self.input.hover
             && self.show_outline()
+            && !self.input.gesture.active() && self.input.pan.is_none()
+            && !self.input.space && self.input.resize.is_none()
             && !self.repeat.active() && !self.geometry.active()
             && self.view.hit(p)
             && self.input.ink_tool()
@@ -497,15 +499,46 @@ impl Desk {
                 }
                 return;
             }
-            let radius = (self.brush().size * self.view.zoom * 0.5).max(2.);
-            painter.circle_stroke(
-                p,
-                radius + 0.6,
-                Stroke::new(1., Color32::from_black_alpha(155)),
-            );
-            painter.circle_stroke(p, radius, Stroke::new(0.8, Color32::from_white_alpha(225)));
+            let (axes, angle, shape) = self.screen_tip(p);
+            paint_tip(&painter, p, axes, angle, shape);
         }
     }
+}
+
+fn paint_tip(painter: &egui::Painter, center: Pos2, [x, y]: [f32; 2],
+             angle: f32, shape: mousedraw_ink::DabShape) {
+    use mousedraw_ink::DabShape;
+    if !angle.is_finite() || !x.is_finite() || !y.is_finite() { return; }
+    let dark = Color32::from_black_alpha(155);
+    let light = Stroke::new(0.8, Color32::from_white_alpha(225));
+    if matches!(shape, DabShape::Round | DabShape::Procedural) && (x - y).abs() < 0.25 {
+        painter.circle_stroke(center, x + 0.6, Stroke::new(1., dark));
+        painter.circle_stroke(center, x, light);
+        return;
+    }
+    // Every outline, including the diamond, contains a circle with this
+    // radius. At extreme zoom its whole border can be outside the viewport.
+    let clip = painter.clip_rect();
+    if clip.contains(center) && x.min(y) > (clip.size().length() + 3.) * std::f32::consts::SQRT_2 {
+        return;
+    }
+    let turn = egui::emath::Rot2::from_angle(angle);
+    let project = |v: Vec2| center + turn * v;
+    let points = match shape {
+        DabShape::Rectangle | DabShape::Pixel =>
+            [vec2(-x,-y), vec2(x,-y), vec2(x,y), vec2(-x,y)].map(project).to_vec(),
+        DabShape::Diamond =>
+            [vec2(0.,-y), vec2(x,0.), vec2(0.,y), vec2(-x,0.)].map(project).to_vec(),
+        DabShape::Round | DabShape::Procedural => {
+            let n = (4.5 * x.max(y).sqrt()).ceil().clamp(16., 256.) as usize;
+            (0..n).map(|step| {
+                let (s, c) = (std::f32::consts::TAU * step as f32 / n as f32).sin_cos();
+                project(vec2(x * c, y * s))
+            }).collect()
+        }
+    };
+    painter.add(Shape::closed_line(points.clone(), Stroke::new(2.3, dark)));
+    painter.add(Shape::closed_line(points, light));
 }
 
 #[cfg(test)]
