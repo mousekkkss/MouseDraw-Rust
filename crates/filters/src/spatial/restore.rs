@@ -104,7 +104,8 @@ fn disk(src:Input<'_>,radius:i64,high:bool,ctx:&Context)->Result<Tiles,String>{
             let v=(y as i64+dy).clamp(0,i64::from(src.size[1])-1) as u32;
             let mut i=x.saturating_sub(w as u32);let end=(x+w as u32+1).min(src.size[0]);
             while i<end{
-                let row=src.tex.row(i,v,end);
+                let mut scratch=[[0;4];mousedraw_canvas::SIDE];
+                let row=src.tex.scan_row(i,v,end,&mut scratch);
                 for q in row{if q[3]!=0{for k in 0..3{p[k]=if high{p[k].max(q[k])}else{p[k].min(q[k])}}}}
                 i+=row.len() as u32
             }

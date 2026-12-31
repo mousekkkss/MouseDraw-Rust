@@ -13,12 +13,30 @@ pub(super) struct Reader<'a>{
     pub bounds_hint:Option<&'a dyn Fn()->Rect>,
 }
 pub(super) struct Mask<'a>{
+    row:Option<usize>, weights:[u16;SIDE],
     layer:&'a Layer,raster:Option<Option<Arc<crate::Tile>>>,vector:Option<(Option<&'a crate::Tile>,u16)>,
 }
 impl Mask<'_>{
-    pub fn at(&self,i:usize)->u16{
-        let a=self.raster.as_ref().map_or(65535,|row|self.layer.mask_strength(row.as_deref().map_or(self.layer.mask_default,|p|p.span(i, 1)[0][3])));
-        self.vector.map_or(a,|(row,base)|mul(a,row.map_or(base,|p|p.span(i,1)[0][3])))
+    // A masked adjustment can visit the same row multiple times. Unpack
+    // alpha once, without ever creating a permanent RGBA16 mask copy.
+    pub fn at(&mut self,i:usize)->u16{
+        if self.empty(){return u16::MAX;}
+        let y=i/SIDE;
+        if self.row!=Some(y){
+            if let Some(raw)=&self.raster{
+                if let Some(page)=raw{
+                    page.copy_alpha_span(y*SIDE,&mut self.weights);
+                    for v in &mut self.weights{*v=self.layer.mask_strength(*v);}
+                }else{self.weights.fill(self.layer.mask_strength(self.layer.mask_default));}
+            }else{self.weights.fill(u16::MAX);}
+            if let Some((vector,base))=self.vector{
+                let mut alpha=[base;SIDE];
+                if let Some(page)=vector{page.copy_alpha_span(y*SIDE,&mut alpha);}
+                for (v,&a) in self.weights.iter_mut().zip(&alpha){*v=mul(*v,a);}
+            }
+            self.row=Some(y);
+        }
+        self.weights[i%SIDE]
     }
     pub fn empty(&self)->bool{self.raster.is_none()&&self.vector.is_none()}
 }
@@ -35,7 +53,7 @@ impl<'a> Reader<'a>{
     pub fn mask(&self,key:Coord,before:bool)->Mask<'_>{
         let raster=self.raster.filter(|_|self.before[0]==before).map(|_|self.layer.mask_tile(self.doc.dimensions(),key));
         let vector=self.vector.filter(|_|self.before[1]==before).map(|(m,b)|(m.tile(key).map(Arc::as_ref),b));
-        Mask{layer:self.layer,raster,vector}
+        Mask{layer:self.layer,raster,vector,row:None,weights:[0;SIDE]}
     }
     pub fn empty_near(&self,r:Rect,pad:u32)->bool{
         if self.group.is_some(){return false}
@@ -51,12 +69,13 @@ impl<'a> Reader<'a>{
             let x=key[0]*EDGE;let y=key[1]*EDGE;
             let [w,h]=self.doc.tile_size(key);
             if w==0||h==0||left<=x&&top<=y&&right>=x+w&&bottom>=y+h{continue}
-            let mask=self.mask(key,true);
+            let mut mask=self.mask(key,true);
             for j in 0..h{
                 let start=j as usize*SIDE;
-                let row=t.span(start, w as usize);
-                let occupied=|(k,p):(usize,&Color)|p[3]>0&&(mask.empty()||mul(p[3],mask.at(start+k))!=0);
-                let Some(first)=row.iter().enumerate().position(occupied)else{continue};
+                let mut scratch=[CLEAR;SIDE];
+                let row=t.scan(start,&mut scratch[..w as usize]);
+                let mut occupied=|(k,p):(usize,&Color)|p[3]>0&&(mask.empty()||mul(p[3],mask.at(start+k))!=0);
+                let Some(first)=row.iter().enumerate().position(&mut occupied)else{continue};
                 let last=row.iter().enumerate().rposition(occupied).unwrap();
                 left=left.min(x+first as u32);right=right.max(x+last as u32+1);
                 top=top.min(y+j);bottom=bottom.max(y+j+1);
@@ -76,8 +95,8 @@ impl Pixels for Reader<'_>{
             let key=tiles::coord(x,y);let offset=tiles::offset(x,y);
             if let Some(read)=self.group{
                 let input=read(key);head.copy_from_slice(&input.colors[offset..offset+n]);
-            }else{head.copy_from_slice(&self.layer.pixels.row(x,y,self.doc.width)[..n]);}
-            let mask=self.mask(key,true);
+            }else{self.layer.pixels.copy_row_into(x,y,head);}
+            let mut mask=self.mask(key,true);
             if !mask.empty(){
                 for (i,p)in head.iter_mut().enumerate(){p[3]=mul(p[3],mask.at(offset+i));}
             }

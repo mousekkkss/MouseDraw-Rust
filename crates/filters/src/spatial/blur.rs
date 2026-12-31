@@ -101,7 +101,8 @@ fn convolve(src:Input<'_>,kernel:[Shape;2],clamp:bool,ctx:&Context)->Result<Tile
             for (j,y) in (y0..y1).enumerate(){
                 let mut x=x0;
                 while x<x1{
-                    let srcrow=src.tex.row(x as u32,y as u32,x1 as u32);
+                    let mut scratch=[[0;4];mousedraw_canvas::SIDE];
+                    let srcrow=src.tex.scan_row(x as u32,y as u32,x1 as u32,&mut scratch);
                     let k=j*w+x-x0;
                     for (v,p) in plane[k..k+srcrow.len()].iter_mut().zip(srcrow){
                         *v=if channel==3{p[3] as f64}else{p[channel] as f64*p[3] as f64}
@@ -170,7 +171,8 @@ pub(super) fn fields<const N:usize>(
                 if j&63==0{ctx.checkpoint()?}
                 let mut start=left;
                 while start<right{
-                    let strip=src.tex.row(start as u32,j as u32,right as u32);
+                    let mut scratch=[[0;4];mousedraw_canvas::SIDE];
+                    let strip=src.tex.scan_row(start as u32,j as u32,right as u32,&mut scratch);
                     let offset=(j-top)*stride+start-left;
                     for (k,&p) in strip.iter().enumerate(){
                         let a=p[3] as f64;
@@ -193,7 +195,8 @@ pub(super) fn fields<const N:usize>(
         for j in 0..h{
             let mut start=x;
             while start<x+w{
-                let strip=src.tex.row(start as u32,(y+j) as u32,(x+w) as u32);
+                let mut scratch=[[0;4];mousedraw_canvas::SIDE];
+                let strip=src.tex.scan_row(start as u32,(y+j) as u32,(x+w) as u32,&mut scratch);
                 for (i,&p) in strip.iter().enumerate(){
                     if p[3]!=0{emit((start+i) as u32,(y+j) as u32,p,result[j*w+start+i-x].1)}
                 }

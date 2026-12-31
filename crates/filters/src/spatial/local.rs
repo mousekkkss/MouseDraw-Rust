@@ -49,7 +49,8 @@ pub(super) fn mosaic(src:Input<'_>,length:u32,ctx:&Context)->Result<Tiles,String
         for j in top..(top+n).min(src.size[1]){
             let mut i=left;
             while i<(left+n).min(src.size[0]){
-                let line=src.tex.row(i,j,(left+n).min(src.size[0]));
+                let mut scratch=[[0;4];mousedraw_canvas::SIDE];
+                let line=src.tex.scan_row(i,j,(left+n).min(src.size[0]),&mut scratch);
                 for &p in line{sum.add(p,1.)}
                 i+=line.len() as u32;
             }

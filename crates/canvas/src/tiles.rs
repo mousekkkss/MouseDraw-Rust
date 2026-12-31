@@ -125,6 +125,15 @@ impl Tiles {
         self.tile(coord(x, y))
             .map_or(blank, |t| t.pixel(offset(x, y)))
     }
+    /// Like row(), but a cold page stays compact. The returned borrow
+    /// may refer either to the immutable page or to the supplied row.
+    #[inline]
+    pub fn scan_row<'a>(&'a self, x:u32, y:u32, width:u32,
+                        scratch:&'a mut [Color;SIDE]) -> &'a [Color] {
+        let n=span(x,width);
+        self.tile(coord(x,y)).map_or(&EMPTY[..n], |t|t.scan(offset(x,y),&mut scratch[..n]))
+    }
+
     pub fn row(&self, x: u32, y: u32, width: u32) -> &[Color] {
         let n = span(x, width);
         let i = offset(x, y);

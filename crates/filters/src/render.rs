@@ -24,10 +24,9 @@ pub(crate) fn source(d:&Document,job:&Job,ctx:&Context)->Result<Tiles,String>{
         for (y,line) in pix.chunks_exact_mut(SIDE).take(h).enumerate(){
             if job.visible{sample_span(d,key[0]*EDGE,key[1]*EDGE+y as u32,false,&mut line[..w]);}
             else{
-                for (x,p) in line[..w].iter_mut().enumerate(){
-                    let v=input.map_or(base,|t|t.pixel(y*SIDE+x)[3]);
-                    *p=[v,v,v,65535]
-                }
+                let mut alpha=[base;SIDE];
+                if let Some(t)=input{t.copy_alpha_span(y*SIDE,&mut alpha[..w]);}
+                for (p,&v) in line[..w].iter_mut().zip(&alpha){*p=[v,v,v,65535];}
             }
         }
         put(&mut out,key,pix);
@@ -46,9 +45,12 @@ pub(crate) fn pack_alpha(image:&Tiles,size:Coord,ctx:&Context)->Result<Tiles,Str
         ctx.checkpoint()?;
         let [w,h]=valid(size,key);
         let mut pix=vec![CLEAR;PIXELS];
-        for y in 0..h{for i in y*SIDE..y*SIDE+w{
-            let p=page.pixel(i);pix[i][3]=mul(word(luma(p)),p[3]);
-        }}
+        let mut scratch=[CLEAR;SIDE];
+        for y in 0..h{
+            let start=y*SIDE;
+            let row=page.scan(start,&mut scratch[..w]);
+            for (c,&p) in pix[start..start+w].iter_mut().zip(row){c[3]=mul(word(luma(p)),p[3]);}
+        }
         put(&mut t,key,pix);
     }
     Ok(t)
@@ -98,7 +100,8 @@ pub(crate) fn run(image:&Tiles,size:Coord,depth:Depth,step:&Step,scale:f64,selec
         let mut diff:Option<Vec<Color>>=None;
         for j in 0..h{
             let y=key[1]*EDGE+j as u32;
-            for (i,&p) in page.row(j)[..w].iter().enumerate(){
+            let mut scratch=[CLEAR;SIDE];
+            for (i,&p) in page.scan(j*SIDE,&mut scratch[..w]).iter().enumerate(){
                 let k=j*SIDE+i;
                 if p[3]==0{continue}
                 let x=key[0]*EDGE+i as u32;

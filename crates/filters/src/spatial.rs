@@ -86,9 +86,11 @@ impl Input<'_>{
             for j in 0..h{
                 if j&15==15{ctx.checkpoint()?}
                 let y=key[1]*EDGE+j as u32;
+                let mut scratch=[CLEAR;SIDE];
+                let row=page.map(|p|p.scan(j*SIDE,&mut scratch[..w]));
                 for i in 0..w{
                     let k=j*SIDE+i;
-                    let original=page.map_or(CLEAR,|p|p.pixel(k));
+                    let original=row.map_or(CLEAR,|p|p[i]);
                     pixels[k]=f(key[0]*EDGE+i as u32,y,original);
                 }
             }

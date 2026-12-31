@@ -20,6 +20,8 @@ fn observe(d:&Document,visible:bool,source:Option<u64>,full:bool,ctx:&Worker)->R
     }
     let stride=if full{1}else{((pages.len() as f64*SIDE.pow(2) as f64/1_000_000.).sqrt().floor() as usize).clamp(1,64)};
     let mut row=[[0u16;4];SIDE];
+    let mut comparison=[[0u16;4];SIDE];
+    let mut alpha=[0;SIDE];
     for coord in pages{
         ctx.checkpoint()?;
         let [w,h]=d.tile_size(coord);
@@ -29,14 +31,13 @@ fn observe(d:&Document,visible:bool,source:Option<u64>,full:bool,ctx:&Worker)->R
             let line=&mut row[..w as usize];
             if visible{mousedraw_canvas::sample_span(d,x,y,false,line)}
             else if d.edit_mask{
-                let plane=l.mask.as_ref().and_then(|t|t.tile(coord)).map(|m|m.row(j as usize));
-                for (i,p) in line.iter_mut().enumerate(){
-                    let v=plane.map_or(l.mask_default,|m|m[i][3]);
-                    *p=[v,v,v,65535]
-                }
-            }else{line.copy_from_slice(l.pixels.row(x,y,d.width))}
+                if let Some(page)=l.mask.as_ref().and_then(|t|t.tile(coord)){
+                    page.copy_alpha_span(j as usize*SIDE,&mut alpha[..line.len()]);
+                }else{alpha[..line.len()].fill(l.mask_default);}
+                for (p,&v) in line.iter_mut().zip(&alpha){*p=[v,v,v,65535];}
+            }else{l.pixels.copy_row_into(x,y,line)}
             let mask=d.selection.as_ref().map(|s|s.row(x,y));
-            let reference_line=source.map(|l|l.pixels.row(x,y,d.width));
+            let reference_line=source.map(|l|l.pixels.scan_row(x,y,d.width,&mut comparison));
             for i in (0..line.len()).step_by(stride){
                 let m=mask.map_or(65535,|q|q[i]);
                 let p=line[i];target.add(p,m);

@@ -76,14 +76,12 @@ pub(crate) fn shrink(d:&Document,j:&Job,target:Coord,ctx:&Context)->Result<Tiles
             if j.visible{
                 sample_span(d,x,y,false,&mut line[..w]);reduction.row(x,y,&line[..w]);
             }else if j.target_mask {
-                let t=j.source.tile(key);
-                for (i,p) in line[..w].iter_mut().enumerate(){
-                    let v=t.map_or(d.active_layer().mask_default,|t|t.pixel(k*SIDE+i)[3]);
-                    *p=[v,v,v,65535]
-                }
+                let mut alpha=[d.active_layer().mask_default;SIDE];
+                if let Some(t)=j.source.tile(key){t.copy_alpha_span(k*SIDE,&mut alpha[..w]);}
+                for (p,&v) in line[..w].iter_mut().zip(&alpha){*p=[v,v,v,65535];}
                 reduction.row(x,y,&line[..w]);
             }else{
-                reduction.row(x,y,j.source.row(x,y,d.width));
+                reduction.row(x,y,j.source.scan_row(x,y,d.width,&mut line));
             }
         }
         Ok(())
@@ -144,7 +142,8 @@ fn display_as(size:Coord,t:&Tiles,table:Option<&crate::icc::Lut>)->Vec<[u8;4]>{
     let mut out=Vec::with_capacity((size[0]*size[1]) as usize);
     for y in 0..size[1]{
         for x in (0..size[0]).step_by(SIDE){
-            out.extend(t.row(x,y,size[0]).iter().copied().map(|p|rgba8(crate::icc::lookup(table,p))))
+            let mut scratch=[CLEAR;SIDE];
+            out.extend(t.scan_row(x,y,size[0],&mut scratch).iter().copied().map(|p|rgba8(crate::icc::lookup(table,p))))
         }
     }
     out

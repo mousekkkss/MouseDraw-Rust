@@ -71,9 +71,7 @@ impl Scene<'_>{
         let mut out=blank(r);
         if l.group{self.scope(&node.children,r,&mut out,&blank);}
         else if let Some(raw)=l.pixels.tile(key){
-            for (y,row) in out.colors.chunks_exact_mut(tiles::SIDE).enumerate(){
-                row.copy_from_slice(raw.row(y));
-            }
+            raw.copy_pixels(&mut out.colors);
         }
         if !node.clips.is_empty(){
             let underneath=node.separate().then(||prefix(r));
@@ -115,7 +113,7 @@ impl Scene<'_>{
             let bounds=||node.inner_frame(self.doc);
             let mut source=Reader::new(self.doc,l,node.program.as_deref());
             if let Some(op)=&node.adjust{
-                let mask=source.mask(key,false);
+                let mut mask=source.mask(key,false);
                 let scale=mul(l.opacity,l.fill_opacity);
                 for (i,d)in area.colors.iter_mut().enumerate(){
                     if d[3]==0{continue}
@@ -125,7 +123,7 @@ impl Scene<'_>{
                 continue
             }
             if l.group&&l.passthrough&&l.blend==Blend::Normal&&node.program.is_none()&&node.clips.is_empty()&&!l.clip{
-                let scale=mul(l.opacity,l.fill_opacity);let mask=source.mask(key,false);
+                let scale=mul(l.opacity,l.fill_opacity);let mut mask=source.mask(key,false);
                 let before=(scale!=65535||!mask.empty()).then(||(area.colors.clone(),area.lost.clone()));
                 self.scope(&node.children,r,area,&prefix);
                 if let Some((colors,holes))=before{
@@ -145,7 +143,7 @@ impl Scene<'_>{
                 if !program.full_surface()&&program.style().transparency_shapes&&source.empty_near(r,program.extension()){continue}
                 let Ok(block)=program.prepare(&source,r)else{continue};
                 let group=source.group.map(|get|get(key));
-                let mask=source.mask(key,false);
+                let mut mask=source.mask(key,false);
                 for (i,dst)in area.colors.iter_mut().enumerate(){
                     let (x,y,k)=at(r,i);
                     if x>=self.doc.width||y>=self.doc.height{continue}
@@ -159,13 +157,21 @@ impl Scene<'_>{
             }else{
                 let group=source.group.map(|get|get(key));
                 let pixels;
-                let raw=if let Some(b)=&group{b.colors.as_slice()}
-                    else if let Some(t)=l.pixels.tile(key){pixels=t.read_pixels();pixels.as_ref()}else{continue};
+                let mut scratch=[CLEAR;SIDE];
+                let (raw,base)=if let Some(b)=&group{(b.colors.as_slice(),0)}
+                    else if let Some(t)=l.pixels.tile(key){
+                        if r.height==1&&r.width<=EDGE-r.x%EDGE{
+                            let start=tiles::offset(r.x,r.y);
+                            (t.scan(start,&mut scratch[..r.width as usize]),start)
+                        }else{
+                            pixels=t.read_pixels();(pixels.as_ref(),0)
+                        }
+                    }else{continue};
                 let scale=mul(l.opacity,l.fill_opacity);
-                let mask=source.mask(key,false);
+                let mut mask=source.mask(key,false);
                 for (i,dst)in area.colors.iter_mut().enumerate(){
                     let (x,y,k)=at(r,i);
-                    let src=raw[k];let lost=group.as_ref().map_or(0,|b|b.lost[k]);
+                    let src=raw[k-base];let lost=group.as_ref().map_or(0,|b|b.lost[k]);
                     if src[3]==0&&lost==0{continue}
                     let amount=mul(scale,mask.at(k));let visible=mul(src[3],amount);
                     let deep=mul(lost,amount);
