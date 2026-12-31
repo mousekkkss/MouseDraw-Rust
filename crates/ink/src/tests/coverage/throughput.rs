@@ -54,18 +54,20 @@ fn bitmap_material_cost() {
                 let mut hash = Sha256::new();
                 let mut total = 0;
                 let mut marks = 0;
-                for span in [0..8, 8..24, 24..49] {
+                for span in [0..8, 8..24] {
                     dabs.clear();
                     let at = Instant::now();
-                    if span.end == 49 {
-                        pen.finish_batch_at_into(&points[span], points[49], &mut image, &mut dabs);
-                    } else {
-                        pen.push_batch_into(&points[span], &mut image, &mut dabs);
-                    }
+                    pen.push_batch_into(&points[span], &mut image, &mut dabs);
                     total += at.elapsed().as_nanos();
                     marks += dabs.len();
                     add(&mut hash, &image.current.pixels);
                 }
+                dabs.clear();
+                let at = Instant::now();
+                pen.finish_batch_at_into(&points[24..49], points[49], &mut image, &mut dabs);
+                total += at.elapsed().as_nanos();
+                marks += dabs.len();
+                add(&mut hash, &image.current.pixels);
                 assert_ne!(image.current.writes, 0);
                 assert!(marks > 1);
                 println!("coat_case {kind} {size} {high} {marks} {total} {:x}", hash.finalize());
