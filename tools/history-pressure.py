@@ -34,7 +34,9 @@ def main():
             assert len(cases) == 3
             for case in cases:
                 profile, size, charge, *_ = case.split()
-                assert anchors.setdefault(profile, (size, charge)) == (size, charge)
+                digest = case.split()[-1]
+                anchor = anchors.setdefault(profile, (int(size), charge, digest))
+                assert int(size) <= anchor[0] and (charge, digest) == anchor[1:], (anchor, case)
                 print("scratch_pair", step, rev, case, flush=True)
 
 

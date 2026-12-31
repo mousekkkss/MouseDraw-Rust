@@ -236,6 +236,7 @@ struct Directory {
     pages: usize,
     raw_bytes: usize,
     disk_bytes: u64,
+    repeated: bool,
 }
 
 struct Writer<'a> {
@@ -342,6 +343,8 @@ impl<'a> Writer<'a> {
             .ok_or(TOO_LARGE)?;
         if self.counted.insert(Arc::as_ptr(block) as usize) {
             directory.disk_bytes += block.header.bytes();
+        } else {
+            directory.repeated = true;
         }
         Ok(())
     }
@@ -391,8 +394,11 @@ impl<'a> Writer<'a> {
     fn unchanged(&mut self, stored: &Arc<Plane>) -> Result<bool, String> {
         for (_, block) in stored.iter() {
             self.step()?;
+            // A block already counted for this immutable archive was
+            // verified in this operation. Never reuse that fact next time.
             if !Arc::ptr_eq(&block.segment.charge.disk, self.disk)
-                || block.verify(&mut self.codec).is_err()
+                || (!self.counted.contains(&(Arc::as_ptr(block) as usize))
+                    && block.verify(&mut self.codec).is_err())
             {
                 return Ok(false);
             }
@@ -645,6 +651,10 @@ impl Archive {
         context.checkpoint()?;
         let mut codec = Codec::new();
         let mut decoded = HashMap::<usize, Arc<Tile>>::new();
+        // Addresses are unique while the whole directory is borrowed.
+        // An overflow only costs extra reads. Never carry a successful
+        // verification to another request.
+        let mut checked = HashSet::<usize>::new();
         let mut out = Vec::with_capacity(self.plane_count());
         for (i, plane) in self.0.planes.iter().enumerate() {
             if let Some(Some(live)) = shared.get(i) {
@@ -653,7 +663,11 @@ impl Archive {
                 for (_, block) in plane.iter() {
                     context.checkpoint()?;
                     if block.header.key.kind != Kind::Rgba { return Err(BAD.into()); }
-                    block.verify(&mut codec)?;
+                    let id = Arc::as_ptr(block) as usize;
+                    if !self.0.repeated || (!checked.contains(&id) && !decoded.contains_key(&id)) {
+                        block.verify(&mut codec)?;
+                        if self.0.repeated && checked.len() < 8192 { checked.insert(id); }
+                    }
                 }
                 out.push(live.clone());
                 continue;

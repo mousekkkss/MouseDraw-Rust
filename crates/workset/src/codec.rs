@@ -1,5 +1,6 @@
 //! Private scratch format. Every block has fixed decoded dimensions and type.
 //! The trusted header is retained separately in the in-memory page directory.
+mod channels;
 use mousedraw_canvas::{PIXELS, SIDE, Tile, tiles::BYTES};
 use snap::raw::{Decoder, Encoder, decompress_len, max_compress_len};
 use std::io::Read;
@@ -40,6 +41,11 @@ enum Encoding {
     Raw,
     Snappy,
     Solid,
+    Rgb8,
+    Rgb16,
+    Rgba8,
+    Tint8,
+    Tint16,
 }
 
 #[derive(Clone, Copy)]
@@ -137,7 +143,11 @@ impl Codec {
                 .encoder
                 .compress(&self.source, &mut self.packed)
                 .map_err(|_| "暂存图块压缩失败")?;
-            if n < self.source.len() {
+            if key.kind == Kind::Rgba
+                && let Some(layout) = channels::pack(&self.source, &mut self.packed, n.min(BYTES))
+            {
+                layout
+            } else if n < self.source.len() {
                 (Encoding::Snappy, n)
             } else {
                 (Encoding::Raw, self.source.len())
@@ -160,7 +170,7 @@ impl Codec {
     pub(super) fn payload(&self, header: Header) -> &[u8] {
         match header.encoding {
             Encoding::Raw | Encoding::Solid => &self.source[..header.length],
-            Encoding::Snappy => &self.packed[..header.length],
+            _ => &self.packed[..header.length],
         }
     }
 
@@ -171,7 +181,7 @@ impl Codec {
     // Store small uniform payloads literally. Large or raw blocks are faster
     // to check with the normal decoder and get no extra hashing work.
     pub(super) fn proof(&self, header: Header) -> Option<[u8; 32]> {
-        (header.length < header.key.kind.length() / 3)
+        (header.length < header.key.kind.length() / 3 || header.encoding == Encoding::Rgb8)
             .then(|| Self::identity(self.payload(header)))
     }
 
@@ -224,6 +234,9 @@ impl Codec {
         self.restored.resize(n, 0);
         match expected.encoding {
             Encoding::Raw => unreachable!(),
+            Encoding::Rgb8 | Encoding::Rgb16 | Encoding::Rgba8 | Encoding::Tint8 | Encoding::Tint16 => {
+                channels::expand(expected.encoding, &self.packed, &mut self.restored)?;
+            }
             Encoding::Solid => {
                 for unit in self.restored.chunks_exact_mut(expected.key.kind.pixel()) {
                     unit.copy_from_slice(&self.packed);

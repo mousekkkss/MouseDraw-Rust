@@ -3,7 +3,19 @@ use super::*;
 #[test]
 #[ignore = "bounded synthetic archive throughput"]
 fn timed_archive_roundtrip() {
-    use std::time::Instant;
+    use std::{hash::{DefaultHasher,Hash,Hasher},time::Instant};
+    let digest=|doc:&Document| {
+        let mut h=DefaultHasher::new();
+        for l in &doc.layers {
+            for plane in std::iter::once(&l.pixels).chain(l.mask.iter()) {
+                for (key,p) in plane.iter() {
+                    key.hash(&mut h);
+                    p.read_pixels().as_ref().hash(&mut h);
+                }
+            }
+        }
+        h.finish()
+    };
     const CAP: usize = 192 << 20;
     let ctx = Context::standalone();
     for profile in 0..3 {
@@ -36,6 +48,7 @@ fn timed_archive_roundtrip() {
                 }
             }
         }
+        let expected=digest(&doc);
         let dir = tempdir().unwrap();
         let spool = Spool::new(dir.path(), 256 << 20).unwrap();
         let now = Instant::now();
@@ -61,9 +74,11 @@ fn timed_archive_roundtrip() {
                 }
             }
         }
+        assert_eq!(expected,digest(&first));
+        assert_eq!(expected,digest(&next));
         assert_eq!(a.page_count(), 640);
         assert_eq!(a.disk_bytes(), b.disk_bytes());
         assert_eq!(a.restore_bytes(), b.restore_bytes());
-        println!("scratch_io {profile} {} {} {write} {reuse} {cold} {live}", a.disk_bytes(), a.restore_bytes());
+        println!("scratch_io {profile} {} {} {write} {reuse} {cold} {live} {expected}", a.disk_bytes(), a.restore_bytes());
     }
 }
