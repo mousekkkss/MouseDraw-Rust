@@ -1,0 +1,157 @@
+//! Reversible horizontal residuals for partially transparent, slowly
+//! changing RGBA16 pages. This format exists only inside a scratch spool.
+//! Blocks start on whole bytes. No lookup or prior revision is needed.
+use super::*;
+
+type Pixel = [u16; 4];
+const N: usize = 16;
+const GROUPS: usize = SIDE / N;
+
+#[inline]
+fn deltas(start: Pixel, input: &[Pixel; N], words: &mut [[u16; N]; 4]) -> [u8; 4] {
+    let mut prev = start;
+    let mut used = [0u16; 4];
+    for (i, &p) in input.iter().enumerate() {
+        for k in 0..4 {
+            let v = p[k].wrapping_sub(prev[k]);
+            let z = (v << 1) ^ ((v as i16 >> 15) as u16);
+            words[k][i] = z;
+            used[k] |= z;
+        }
+        prev = p;
+    }
+    used.map(|mask| (16 - mask.leading_zeros()) as u8)
+}
+
+// Eight residuals occupy exactly 'bits' bytes without cross-block padding.
+// Each shift of a four-word half stays below 64, including 16-bit escapes.
+#[inline]
+fn join(v: &[u16], b: usize) -> u128 {
+    let four = |j: usize| u64::from(v[j])
+        | (u64::from(v[j+1]) << b)
+        | (u64::from(v[j+2]) << (2*b))
+        | (u64::from(v[j+3]) << (3*b));
+    u128::from(four(0)) | (u128::from(four(4)) << (4*b))
+}
+
+#[inline]
+fn split(src: &[u8], dst: &mut [u16], b: usize) {
+    let mut tmp = [0u8;16];
+    tmp[..b].copy_from_slice(src);
+    let v = u128::from_le_bytes(tmp);
+    let mask = (1u64 << b) - 1;
+    for (i, part) in [v as u64, (v >> (4*b)) as u64].into_iter().enumerate() {
+        for k in 0..4 {
+            dst[4*i+k] = ((part >> (k*b)) & mask) as u16;
+        }
+    }
+}
+
+pub(super) fn pack(src: &[u8], dst: &mut Vec<u8>, limit: usize) -> Option<usize> {
+    let limit = limit.min(BYTES);
+    if limit < BYTES / 3 || src.len() != BYTES || !cfg!(target_endian="little") {
+        return None;
+    }
+    let pixels: &[Pixel] = bytemuck::try_cast_slice(src).ok()?;
+    let mut words = [[0;N];4];
+    // A fixed sample only chooses whether to attempt the encode. Noise,
+    // existing compact masks and unrelated pixels retain the original path.
+    let mut sample = 0;
+    for i in 0..16 {
+        let at = (i * 8 + 3) * SIDE + (i * 5 % GROUPS) * N;
+        let values = (&pixels[at..at+N]).try_into().ok()?;
+        let prior = pixels[at - usize::from(at % SIDE != 0)];
+        sample += deltas(prior, values, &mut words).iter().map(|&v| usize::from(v)).sum::<usize>();
+    }
+    if sample * BYTES >= 16 * 4 * 16 * limit.saturating_sub(BYTES/20) { return None; }
+    dst.resize(BYTES, 0);
+    let mut pos = 0;
+    for row in pixels.chunks_exact(SIDE) {
+        if pos + 8 >= limit { return None; }
+        let mut prev = row[0];
+        dst[pos..pos+8].copy_from_slice(bytemuck::bytes_of(&prev));
+        pos += 8;
+        for block in row.chunks_exact(N) {
+            let data: &[Pixel; N] = block.try_into().ok()?;
+            let widths = deltas(prev, data, &mut words);
+            prev = data[N-1];
+            let count = 4 + 2 * widths.iter().map(|&b| usize::from(b)).sum::<usize>();
+            if pos + count >= limit { return None; }
+            dst[pos..pos+4].copy_from_slice(&widths);
+            pos += 4;
+            for (w, bytes) in widths.into_iter().zip(&words) {
+                if w == 0 { continue; }
+                let b = usize::from(w);
+                for v in bytes.chunks_exact(8) {
+                    dst[pos..pos+b].copy_from_slice(&join(v,b).to_le_bytes()[..b]);
+                    pos += b;
+                }
+            }
+        }
+    }
+    Some(pos)
+}
+
+pub(super) fn expand(mut data: &[u8], raw: &mut [u8]) -> Result<(), String> {
+    if raw.len() != BYTES || data.len() >= BYTES { return Err(BAD.into()); }
+    let mut words = [[0; N];4];
+    for row in raw.chunks_exact_mut(SIDE * 8) {
+        let Some((head, rest)) = data.split_at_checked(8) else { return Err(BAD.into()); };
+        let mut prev: Pixel = std::array::from_fn(|k| u16::from_le_bytes([head[k*2], head[k*2+1]]));
+        data = rest;
+        for block in row.chunks_exact_mut(N*8) {
+            let Some((widths, rest)) = data.split_at_checked(4) else { return Err(BAD.into()); };
+            data = rest;
+            for (&width, ch) in widths.iter().zip(&mut words) {
+                if width == 0 { ch.fill(0); continue; }
+                let b = usize::from(width);
+                if b > 16 || data.len() < 2*b { return Err(BAD.into()); }
+                split(&data[..b], &mut ch[..8], b);
+                split(&data[b..2*b], &mut ch[8..], b);
+                data = &data[2*b..];
+            }
+            for (i, color) in block.chunks_exact_mut(8).enumerate() {
+                for k in 0..4 {
+                    let z = words[k][i];
+                    prev[k] = prev[k].wrapping_add((z >> 1) ^ (z & 1).wrapping_neg());
+                    color[k*2..k*2+2].copy_from_slice(&prev[k].to_le_bytes());
+                }
+            }
+        }
+    }
+    if !data.is_empty() { return Err(BAD.into()); }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_width_roundtrips_wrapping_signed_and_hidden_samples() {
+        for b in 0..=16usize {
+            let mask = ((1u32 << b) - 1) as u16;
+            let values: [u16;8] = std::array::from_fn(|i| (i as u16).wrapping_mul(65531) & mask);
+            let mut decoded = [5;8];
+            split(&join(&values,b).to_le_bytes()[..b], &mut decoded,b);
+            assert_eq!(values,decoded);
+        }
+        if cfg!(target_endian="big") { return; }
+        let data: Vec<Pixel> = (0..PIXELS).map(|i| {
+            let t = i as u16;
+            [t.wrapping_mul(5), !t, if i%151 == 0 { 32768 } else { 1021 },
+                if i%147 == 0 { 0 } else { t.wrapping_mul(31) }]
+        }).collect();
+        let src = bytemuck::cast_slice(&data);
+        let mut bytes = Vec::new();
+        let n = pack(src, &mut bytes, BYTES).unwrap();
+        assert!(n < BYTES*3/4);
+        let mut dst = vec![0; BYTES];
+        expand(&bytes[..n],&mut dst).unwrap();
+        assert!(dst == src);
+        for cut in [0,7,10,n/2,n-1,n+1] { assert!(expand(&bytes[..cut],&mut dst).is_err()); }
+        bytes[8] = 17;
+        assert!(expand(&bytes[..n], &mut dst).is_err());
+        assert!(pack(src, &mut bytes, n).is_none());
+    }
+}

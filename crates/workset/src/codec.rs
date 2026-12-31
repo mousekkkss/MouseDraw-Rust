@@ -1,6 +1,7 @@
 //! Private scratch format. Every block has fixed decoded dimensions and type.
 //! The trusted header is retained separately in the in-memory page directory.
 mod channels;
+mod predict;
 use mousedraw_canvas::{PIXELS, SIDE, Tile, tiles::BYTES};
 use snap::raw::{Decoder, Encoder, decompress_len, max_compress_len};
 use std::io::Read;
@@ -46,6 +47,7 @@ enum Encoding {
     Rgba8,
     Tint8,
     Tint16,
+    Predict,
 }
 
 #[derive(Clone, Copy)]
@@ -153,6 +155,13 @@ impl Codec {
                 (Encoding::Raw, self.source.len())
             }
         };
+        let (encoding, length) = if key.kind == Kind::Rgba
+            && matches!(encoding, Encoding::Raw | Encoding::Snappy | Encoding::Rgb16)
+            && let Some(n) = predict::pack(&self.source, &mut self.restored, length)
+        {
+            std::mem::swap(&mut self.packed, &mut self.restored);
+            (Encoding::Predict, n)
+        } else { (encoding, length) };
         let mut header = Header {
             key,
             encoding,
@@ -181,7 +190,7 @@ impl Codec {
     // Store small uniform payloads literally. Large or raw blocks are faster
     // to check with the normal decoder and get no extra hashing work.
     pub(super) fn proof(&self, header: Header) -> Option<[u8; 32]> {
-        (header.length < header.key.kind.length() / 3 || header.encoding == Encoding::Rgb8)
+        (header.length < header.key.kind.length() / 3 || matches!(header.encoding, Encoding::Rgb8 | Encoding::Predict))
             .then(|| Self::identity(self.payload(header)))
     }
 
@@ -234,6 +243,7 @@ impl Codec {
         self.restored.resize(n, 0);
         match expected.encoding {
             Encoding::Raw => unreachable!(),
+            Encoding::Predict => predict::expand(&self.packed, &mut self.restored)?,
             Encoding::Rgb8 | Encoding::Rgb16 | Encoding::Rgba8 | Encoding::Tint8 | Encoding::Tint16 => {
                 channels::expand(expected.encoding, &self.packed, &mut self.restored)?;
             }
