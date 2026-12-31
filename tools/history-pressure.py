@@ -14,7 +14,13 @@ def main():
         subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
         subprocess.run(["git", "worktree", "add", "--detach", old, BASE], check=True)
         test = Path("crates/workset/src/spool/tests.rs")
-        (old / test).write_bytes(test.read_bytes())
+        # Only the timed fixture is shared. Regression tests exercising new
+        # APIs must continue to run exclusively against their own revision.
+        timing = test.with_suffix("") / "measurement.rs"
+        (old / timing).parent.mkdir(parents=True, exist_ok=True)
+        (old / timing).write_bytes(timing.read_bytes())
+        with (old / test).open("a", encoding="utf-8") as f:
+            f.write("\nmod measurement;\n")
         prepare(old, folder / "prior.bin", "workset")
         prepare(Path.cwd(), folder / "current.bin", "workset")
         anchors = {}
