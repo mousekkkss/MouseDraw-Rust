@@ -317,3 +317,6 @@ fn synchronizing_rows_preserves_wire_bytes_without_retaining_flat_copies() {
     assert_eq!(digest(&roundtrip(&b, &a)).unwrap(), digest(&raw).unwrap());
     assert_eq!(bytes(), before);
 }
+
+#[cfg(target_os = "linux")]
+mod pressure;
