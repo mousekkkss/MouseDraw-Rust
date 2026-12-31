@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+blake3 = "1"
 bytemuck = "1"
 mousedraw-canvas = { path = "../canvas" }
 crc32fast = "1"

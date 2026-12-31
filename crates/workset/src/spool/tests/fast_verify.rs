@@ -1,0 +1,42 @@
+use super::*;
+
+#[test]
+fn a_live_proof_never_bypasses_corruption_or_uses_detached_pixels() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 8 << 20).unwrap();
+    let ctx = Context::standalone();
+    let mut doc = Document::new(512, 256, Depth::Sixteen).unwrap();
+    let layer = doc.active_mut();
+    let payload: Vec<_> = (0..PIXELS as u16).map(|i| [197, i%189, 21, i/2048]).collect();
+    let p = Tile::from_pixels(payload).unwrap();
+    layer.pixels = solid(8);
+    layer.pixels.set([2,0],Some(Arc::new(p)));
+    let save = |d:&Document, prev:Option<&FrozenDocument>| {
+        spool.freeze_history(d,prev,8 << 20,&ctx).unwrap()
+    };
+    let old = save(&doc,None);
+    let block = &old.0.pages.0.planes[0][1].1;
+    assert!(block.proof.is_some());
+    doc.active_mut().pixels.row_mut(128,0,256)[0] = [2,3,4,0];
+    let next = save(&doc,Some(&old));
+    assert!(Arc::ptr_eq(block,&next.0.pages.0.planes[0][2].1));
+    let first = next.history_read(&doc).thaw_with_limit(&ctx,0).unwrap();
+    assert_eq!(first.current_plane().pixel(128,0),[2,3,4,0]);
+    {
+        let mut f = lock(&block.segment.file);
+        f.seek(SeekFrom::Start(block.offset+HEADER as u64)).unwrap();
+        f.write_all(&[0;16]).unwrap();
+        f.flush().unwrap();
+    }
+    assert!(next.history_read(&doc).thaw_with_limit(&ctx,0).is_err());
+    assert!(old.thaw_with_limit(&ctx,8 << 20).is_err());
+    assert_eq!(first.current_plane().pixel(257,0),[197,1,21,0]);
+    let fixed = save(&doc,Some(&next));
+    assert!(!Arc::ptr_eq(block,&fixed.0.pages.0.planes[0][2].1));
+    doc.active_mut().pixels.row_mut(256,0,512)[1] = [737,0,0,0];
+    let branch = save(&doc,Some(&fixed));
+    drop(first);
+    drop(doc);
+    assert_eq!(fixed.thaw(&ctx).unwrap().current_plane().pixel(257,0),[197,1,21,0]);
+    assert_eq!(branch.thaw(&ctx).unwrap().current_plane().pixel(257,0),[737,0,0,0]);
+}

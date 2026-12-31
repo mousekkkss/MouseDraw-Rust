@@ -164,6 +164,36 @@ impl Codec {
         }
     }
 
+    // A proof covers the original encoded payload, retained only in memory.
+    // The initial durable write always goes through full decoding and both
+    // CRCs before publication. On a live COW hit the exact same header plus
+    // a matching payload can be verified without expanding a 128 KiB page.
+    // Store small uniform payloads literally. Large or raw blocks are faster
+    // to check with the normal decoder and get no extra hashing work.
+    pub(super) fn proof(&self, header: Header) -> Option<[u8; 32]> {
+        (header.length < header.key.kind.length() / 3)
+            .then(|| Self::identity(self.payload(header)))
+    }
+
+    fn identity(encoded: &[u8]) -> [u8; 32] {
+        if encoded.len() <= 32 {
+            let mut bytes = [0; 32];
+            bytes[..encoded.len()].copy_from_slice(encoded);
+            bytes
+        } else {
+            *blake3::hash(encoded).as_bytes()
+        }
+    }
+
+    pub(super) fn verify_live(&self, expected: Header, proof: &[u8; 32]) -> Result<(), String> {
+        if self.packed.len() != expected.length || crc32fast::hash(&self.packed) != expected.encoded
+            || &Self::identity(&self.packed) != proof
+        {
+            return Err(BAD.into());
+        }
+        Ok(())
+    }
+
     /// All lengths come from the retained directory, never the scratch file.
     pub(super) fn read(&mut self, file: &mut impl Read, expected: Header) -> Result<(), String> {
         let mut bytes = [0; HEADER];

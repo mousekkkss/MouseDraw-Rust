@@ -129,6 +129,7 @@ struct Block {
     segment: Arc<Segment>,
     offset: u64,
     header: Header,
+    proof: Option<[u8; 32]>,
     // Consecutive undo snapshots usually share most blocks. Follow the
     // currently live copy even when the original has long since been evicted.
     resident: Mutex<Resident>,
@@ -171,18 +172,45 @@ impl Drop for Block {
 }
 
 impl Block {
+    fn read(&self, codec: &mut Codec) -> Result<(), String> {
+        let mut file = lock(&self.segment.file);
+        file.seek(SeekFrom::Start(self.offset)).map_err(|_| BAD)?;
+        codec.read(&mut *file, self.header)
+    }
+
     fn load(&self, codec: &mut Codec) -> Result<(), String> {
-        {
-            let mut file = lock(&self.segment.file);
-            file.seek(SeekFrom::Start(self.offset)).map_err(|_| BAD)?;
-            codec.read(&mut *file, self.header)?;
-        }
+        self.read(codec)?;
         codec.decode(self.header)
     }
 
+    // This is legal only after Writer::finish has synced, read back and
+    // decoded the original. Never use an encoded proof to construct pixels
+    // or to deduplicate different inputs with equal CRC keys.
+    fn verify(&self, codec: &mut Codec) -> Result<(), String> {
+        self.read(codec)?;
+        match &self.proof {
+            Some(proof) => codec.verify_live(self.header, proof),
+            None => codec.decode(self.header),
+        }
+    }
+
+    fn matches(&self, tile: &Arc<Tile>) -> bool {
+        matches!(&*lock(&self.resident), Resident::Rgba(page) if tile.matches_storage(page))
+    }
+
     fn tile(&self, codec: &mut Codec, compact: bool) -> Result<Arc<Tile>, String> {
-        // Check the backing bytes on every restore, even on a cache hit.
-        // File I/O is outside this block's short allocation lock.
+        // Keep the upgraded immutable page alive through verification.
+        // Neither disk I/O nor hashing runs under the resident lock.
+        if self.proof.is_some() {
+            let live = match &*lock(&self.resident) {
+                Resident::Rgba(live) => live.upgrade(),
+                Resident::Selection(_) => return Err(BAD.into()),
+            };
+            if let Some(page) = live {
+                self.verify(codec)?;
+                return Ok(page);
+            }
+        }
         self.load(codec)?;
         let Resident::Rgba(live) = &mut *lock(&self.resident) else {
             return Err(BAD.into());
@@ -291,6 +319,7 @@ impl<'a> Writer<'a> {
             segment,
             offset,
             header,
+            proof: self.codec.proof(header),
             resident: Mutex::new(original),
         });
         self.local.insert(key, Arc::clone(&block));
@@ -317,18 +346,32 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn plane(&mut self, tiles: &Tiles) -> Result<(), String> {
+    // Plane coordinates are emitted in (row, column) order. A one-tile
+    // edit detaches the root, but its immutable neighbours still correspond
+    // to the previous snapshot. Never infer identity from a coordinate.
+    fn plane(&mut self, tiles: &Tiles, prior: Option<&Plane>) -> Result<(), String> {
         let n = tiles.len();
         if n > MAX_PAGES - self.directory.pages {
             return Err(TOO_LARGE.into());
         }
         let mut plane = Vec::new();
         plane.try_reserve_exact(n).map_err(|_| TOO_LARGE)?;
+        let mut prev = prior.into_iter().flatten().peekable();
         for (coord, tile) in tiles.iter() {
             self.step()?;
             let id = Arc::as_ptr(tile) as usize;
             let block = if let Some(block) = self.aliases.get(&id) {
                 Arc::clone(block)
+            } else if let Some((_, old)) = {
+                while prev.peek().is_some_and(|(p, _)| (p[1], p[0]) < (coord[1], coord[0])) {
+                    prev.next();
+                }
+                prev.next_if(|(p, _)| *p == coord)
+            } && Arc::ptr_eq(&old.segment.charge.disk, self.disk)
+                && old.matches(tile) && old.verify(&mut self.codec).is_ok()
+            {
+                self.aliases.insert(id, Arc::clone(old));
+                Arc::clone(old)
             } else {
                 let key = self.codec.pixels(tile);
                 let block = self.stage(key, Resident::Rgba(Arc::downgrade(tile)))?;
@@ -349,7 +392,7 @@ impl<'a> Writer<'a> {
         for (_, block) in stored.iter() {
             self.step()?;
             if !Arc::ptr_eq(&block.segment.charge.disk, self.disk)
-                || block.load(&mut self.codec).is_err()
+                || block.verify(&mut self.codec).is_err()
             {
                 return Ok(false);
             }
@@ -458,7 +501,7 @@ impl Spool {
         }
         let mut writer = Writer::new(&self.disk, context);
         for tiles in planes {
-            writer.plane(tiles)?;
+            writer.plane(tiles, None)?;
         }
         if let Some(alpha) = selection {
             writer.selection(alpha)?;
@@ -529,7 +572,8 @@ impl Spool {
             {
                 continue;
             }
-            writer.plane(plane)?;
+            let old = prior.and_then(|prev| prev.0.pages.0.planes.get(i)).map(Arc::as_ref);
+            writer.plane(plane, old)?;
         }
         if let Some(alpha) = &selection {
             writer.selection(alpha)?;
@@ -590,11 +634,11 @@ impl Archive {
         for (i, plane) in self.0.planes.iter().enumerate() {
             if let Some(Some(live)) = shared.get(i) {
                 // Never trust a live directory in lieu of scratch integrity.
-                // Recheck every retained header, payload and decoded checksum.
+                // Recheck every retained header and its validated disk payload.
                 for (_, block) in plane.iter() {
                     context.checkpoint()?;
                     if block.header.key.kind != Kind::Rgba { return Err(BAD.into()); }
-                    block.load(&mut codec)?;
+                    block.verify(&mut codec)?;
                 }
                 out.push(live.clone());
                 continue;
