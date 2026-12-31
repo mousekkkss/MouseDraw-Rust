@@ -15,6 +15,8 @@ mod stream;
 mod encoding;
 #[cfg(test)]
 mod cold;
+#[cfg(test)]
+mod parts;
 
 const ORA:&str="OpenRaster 图层目录或像素记录无效";
 const NS:&str="urn:mousedraw:openraster:1";

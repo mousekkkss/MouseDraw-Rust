@@ -37,22 +37,27 @@ fn plane(kind: &str, cols: usize, rows: usize) -> Tiles {
     }
     plane
 }
-#[test]
-#[ignore = "manual lossless export pressure"]
-fn round_trip_cold_layers() {
-    let kind = std::env::var("MD_EXPORT_CASE").unwrap_or("mono".into());
+pub(super) fn document(kind:&str) -> Document {
     let (cols, rows) = if kind == "sparse" { (32,16) } else { (16, 12) };
     let depth = if kind == "mono" { Depth::Sixteen } else { Depth::Eight };
     let mut d = Document::new((cols*SIDE) as u32,(rows*SIDE) as u32,depth).unwrap();
     d.paper = None;
     let l = d.active_mut();
-    l.pixels = plane(&kind,cols,rows);
+    l.pixels = plane(kind,cols,rows);
     if kind == "mono" {
         l.mask = Some(plane("mask",cols,rows));
         l.mask_enabled = true;
         l.mask_density = 39139;
         l.mask_default = 14321;
     }
+    d
+}
+
+#[test]
+#[ignore = "manual lossless export pressure"]
+fn round_trip_cold_layers() {
+    let kind = std::env::var("MD_EXPORT_CASE").unwrap_or("mono".into());
+    let d = document(&kind);
     let ctx = Context::standalone();
     let before = resident(&d);
     let start = Instant::now();
