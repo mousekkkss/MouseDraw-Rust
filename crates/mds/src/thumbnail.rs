@@ -86,7 +86,8 @@ fn coverage(n:u32,out:u32)->Vec<std::ops::Range<u32>>{
 /// Style kernels operate on neighbourhoods. Group samples by source tile,
 /// including those where outlines and shadows extend past the stored paint.
 fn styled(doc:&Document,[w,h]:[u32;2],ctx:&Context)->Result<Vec<u8>>{
-    let mut out=vec![0;(w*h*4)as usize];
+    let mut out=Vec::new();
+    crate::prepare_buffer(&mut out,(w*h*4)as usize,0).map_err(|_|crate::write::LOW_MEMORY)?;
     if let Some(paper)=doc.paper{
         let c=rgba8(paper);
         for dst in out.chunks_exact_mut(4){dst.copy_from_slice(&c);}
@@ -146,7 +147,8 @@ pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
     }else if flat::supports(doc){
         flat::render(doc,size,ctx)?
     }else{
-        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact((w*h*4) as usize).map_err(|_|crate::write::LOW_MEMORY)?;
         for y in 0..h {
             tick(ctx, y as usize)?;
             let sy = source(y, h, doc.height);
@@ -158,6 +160,9 @@ pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
     };
     if ctx.cancelled() { ctx.checkpoint()?; }
     let mut bytes = Vec::new();
+    // Allow for filters, block framing and the chunk headers. Reserve
+    // separately from the uncompressed source and the staging encoder.
+    bytes.try_reserve_exact(pixels.len() + 32*1024).map_err(|_|crate::write::LOW_MEMORY)?;
     PngEncoder::new(&mut bytes)
         .write_image(&pixels, w, h, ExtendedColorType::Rgba8)
         .map_err(|_| "工程封面编码失败")?;

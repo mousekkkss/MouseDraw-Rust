@@ -434,6 +434,11 @@ fn append(
     temp.rewind().map_err(io)?;
     file.seek(SeekFrom::Start(base.file.len)).map_err(io)?;
     let mut header_started = false;
+    // Reserve the copy buffer before changing a header or appending a
+    // byte. A small revision should not allocate a full attachment part.
+    let transfer = delta.min(PART as u64) as usize;
+    let mut buf = Vec::new();
+    crate::prepare_buffer(&mut buf, transfer, 0).map_err(|_| write::LOW_MEMORY)?;
     let mut appended = 0u64;
     let result = (|| -> Result<()> {
         ctx.checkpoint()?;
@@ -448,7 +453,6 @@ fn append(
             staged.stats.written_bytes += SLOT as u64;
         }
         let mut left = delta;
-        let mut buf = vec![0; PART];
         let mut n = 0;
         while left > 0 {
             tick(ctx, n)?;
@@ -468,6 +472,7 @@ fn append(
             left -= length as u64;
             n += 1;
         }
+        drop(buf);
         file.sync_data().map_err(io)?;
         #[cfg(all(test, any(target_os = "linux", windows)))]
         crate::tests::termination::barrier(2);

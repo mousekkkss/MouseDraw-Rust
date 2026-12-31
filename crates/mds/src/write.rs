@@ -26,6 +26,14 @@ pub(crate) fn version(generation: u64, revision: u64) -> Version {
     }
 }
 
+pub(crate) const LOW_MEMORY: &str = "内存不足，未提交新修订。请释放空间后重试";
+
+fn buffer<T>(n: usize) -> Result<Vec<T>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(n).map_err(|_| LOW_MEMORY)?;
+    Ok(out)
+}
+
 pub(crate) struct Staged {
     pub head: Head,
     pub cache: Cache,
@@ -35,7 +43,8 @@ pub(crate) struct Staged {
 
 impl Staged {
     pub fn verify(&self, input: &mut (impl Read + Seek), shift: u64, ctx: &Context) -> Result<()> {
-        let mut blocks: Vec<_> = self.fresh.values().copied().collect();
+        let mut blocks = buffer(self.fresh.len())?;
+        blocks.extend(self.fresh.values().copied());
         blocks.sort_unstable_by_key(|b| b.at);
         let mut raw = Vec::new();
         let mut compressed = Vec::new();
@@ -44,11 +53,13 @@ impl Staged {
             block.check(block.kind, u64::MAX)?;
             let n = block.raw as usize;
             if n <= mousedraw_canvas::tiles::BYTES {
-                if raw.len() < n { raw.resize(n, 0); }
+                if raw.len() < n { crate::prepare_buffer(&mut raw, n, 0).map_err(|_|LOW_MEMORY)?; }
                 block.read_into(input, shift, &mut raw[..n], &mut compressed)?;
             } else {
                 // A large asset or root must not grow the page scratch.
-                block.read_into(input, shift, &mut vec![0; n], &mut Vec::new())?;
+                let mut large = buffer(n)?;
+                large.resize(n,0);
+                block.read_into(input, shift, &mut large, &mut Vec::new())?;
             }
         }
         Ok(())
@@ -69,7 +80,10 @@ impl Staged {
             *ledger=HashMap::new();
         }
         let free=capacity-ledger.len();
-        ledger.extend(self.fresh.drain().filter(|(_, b)| b.kind != ROOT).take(free));
+        let n = free.min(self.fresh.len());
+        if ledger.try_reserve(n).is_ok() {
+            ledger.extend(self.fresh.drain().filter(|(_, b)| b.kind != ROOT).take(n));
+        }
     }
 }
 
@@ -220,8 +234,8 @@ impl<W: Write> Writer<'_, W> {
         } else if kind == THUMB {
             (0, bytes)
         } else {
-            self.packed
-                .resize(snap::raw::max_compress_len(bytes.len()), 0);
+            let size = snap::raw::max_compress_len(bytes.len());
+            crate::prepare_buffer(&mut self.packed, size, 0).map_err(|_| LOW_MEMORY)?;
             let n = self
                 .encoder
                 .compress(bytes, &mut self.packed)
@@ -248,6 +262,7 @@ impl<W: Write> Writer<'_, W> {
             self.checked = block.end()?.saturating_add(4 << 20);
         }
         self.out.write_all(payload).map_err(io)?;
+        self.pending.try_reserve(1).map_err(|_| LOW_MEMORY)?;
         self.pending.insert(key, block);
         self.next = block.end()?;
         self.stats.written_bytes += u64::from(block.stored);
@@ -290,7 +305,7 @@ impl<W: Write> Writer<'_, W> {
             self.cache.planes.insert(key,state.clone());
             return Ok(state.plane);
         }
-        let mut index = Vec::with_capacity(tiles.len() * ENTRY);
+        let mut index = buffer(tiles.len().checked_mul(ENTRY).ok_or(LOW_MEMORY)?)?;
         let mut pages = BTreeMap::new();
         for (coord, tile) in tiles.iter() {
             self.pulse()?;
@@ -310,7 +325,7 @@ impl<W: Write> Writer<'_, W> {
                 let view = if let Some(pixels) = tile.contiguous_pixels() {
                     pixels
                 } else {
-                    shared.samples.resize(mousedraw_canvas::PIXELS, [0;4]);
+                    crate::prepare_buffer(&mut shared.samples, mousedraw_canvas::PIXELS, [0;4]).map_err(|_| LOW_MEMORY)?;
                     tile.copy_pixels(&mut shared.samples);
                     shared.samples.as_slice()
                 };
@@ -323,6 +338,7 @@ impl<W: Write> Writer<'_, W> {
                     .flat_map(|v| v.to_le_bytes())
                     .collect::<Vec<_>>();
                 let block=self.put(RGBA,bytes)?;
+                shared.pages.try_reserve(1).map_err(|_| LOW_MEMORY)?;
                 shared.pages.insert(address,block);
                 block
             };
@@ -349,7 +365,7 @@ impl<W: Write> Writer<'_, W> {
             // records on disk are canonical row-major (y,x).
             let mut pages: Vec<_> = selection.iter().collect();
             pages.sort_unstable_by_key(|(p, _)| [p[1], p[0]]);
-            let mut index = Vec::with_capacity(pages.len() * ENTRY);
+            let mut index = buffer(pages.len().checked_mul(ENTRY).ok_or(LOW_MEMORY)?)?;
             for (coord, values) in pages {
                 self.pulse()?;
                 #[cfg(target_endian = "little")]
@@ -434,7 +450,7 @@ pub(crate) fn stage(
         visited: 0,
     };
     let mut shared=CapturePages::default();
-    let mut layers = Vec::with_capacity(doc.layers.len());
+    let mut layers = buffer(doc.layers.len())?;
     for l in &doc.layers {
         w.pulse()?;
         let pixels = w.tiles(Axis::Pixels(l.id), &l.pixels,&mut shared)?;
@@ -473,6 +489,9 @@ pub(crate) fn stage(
         }
     }
     drop(originals);
+    // Finished attachment blocks can hold more than a MiB. The cover is
+    // already compressed and needs no space in the Snappy staging buffer.
+    if w.packed.capacity() > 256 << 10 { w.packed = Vec::new(); }
     let journal=matches!(cover,Cover::Journal);
     let png = match cover {
         Cover::Generate => thumbnail::render(doc, ctx)?,
@@ -482,6 +501,7 @@ pub(crate) fn stage(
         .as_deref()
         .map(|bytes| w.put(THUMB, bytes))
         .transpose()?;
+    drop(png);
     let manifest = Manifest {
         version,
         previous: previous.map(|p| p.root),
@@ -696,7 +716,7 @@ impl<W: Write> Writer<'_, W> {
             plane.index = Some(new);
             return Ok(());
         }
-        let mut bytes = Vec::with_capacity(old.raw as usize);
+        let mut bytes = buffer(old.raw as usize)?;
         for (coord, block) in entries {
             record(&mut bytes, coord, self.relocate(source, block, mapped)?);
         }

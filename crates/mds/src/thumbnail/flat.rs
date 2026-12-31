@@ -27,12 +27,17 @@ fn bands<const STACK: bool>(doc: &Document, [w, h]: [u32; 2], ctx: &Context) -> 
     let rows = coverage(doc.height, h);
     let sx: Vec<_> = (0..w).map(|x| source(x, w, doc.width)).collect();
     let local_x: Vec<_> = sx.iter().map(|&x| (x % EDGE) as u8).collect();
-    let mut pixels = Vec::with_capacity((4 * w * h) as usize);
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact((4*w*h) as usize).map_err(|_|crate::write::LOW_MEMORY)?;
     // Downsampling never visits a source pixel twice. Working storage is
     // at most 384 x EDGE colours, including on very large canvases.
     let lines = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-    let mut band = Vec::with_capacity(w as usize * lines);
-    let mut base = if STACK { vec![0u16; w as usize * lines] } else { Vec::new() };
+    let mut band = Vec::new();
+    band.try_reserve_exact(w as usize*lines).map_err(|_|crate::write::LOW_MEMORY)?;
+    let mut base = Vec::new();
+    if STACK {
+        crate::prepare_buffer(&mut base, w as usize*lines, 0u16).map_err(|_|crate::write::LOW_MEMORY)?;
+    }
     let mut src_line = [CLEAR; EDGE as usize];
     let mut mask_line = [CLEAR; EDGE as usize];
     let mut vector_line = [CLEAR; EDGE as usize];
