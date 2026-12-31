@@ -93,6 +93,7 @@ fn synthetic_layered_brush() {
     let total_mib = arg("MD_TEST_MEMORY_MIB", 2048);
     let edge = arg("MD_TEST_CANVAS_EDGE", 4096);
     let full = arg("MD_TEST_COVER_BACKGROUNDS", 0);
+    let burst = arg("MD_TEST_BURST", 0) != 0;
     let size = arg("MD_TEST_BRUSH_SIZE", 512);
     let layers = arg("MD_TEST_LAYERS", if edge > 4096 { 128 } else { 48 });
     let depth = match arg("MD_TEST_BITS", 8) {
@@ -181,6 +182,11 @@ fn synthetic_layered_brush() {
         let start = Instant::now();
         assert!(desk.paint.start(&mut desk.editor, spec, point(0)));
         dispatch.push(start.elapsed().as_micros());
+        if burst {
+            desk.now += 0.2;
+            if i == 1 { desk.event(crate::Event::MemoryPressure); }
+            desk.poll_resources();
+        }
         for t in 1..32 {
             desk.paint.point(&mut desk.editor, point(t));
             peak_backlog = peak_backlog.max(desk.paint.backlog());
@@ -203,7 +209,11 @@ fn synthetic_layered_brush() {
         assert_eq!(desk.editor.history_cursor(), i + 1,
             "after {name}, committed={}, resident={history:?}, parked={parked}, limit={cap}",
             desk.paint.committed);
-        if size == 4096 {
+        if burst {
+            // No idle barrier or forced IO completion between contacts.
+            desk.poll_resources();
+            parked = parked.max(desk.editor.parked().count());
+        } else if size == 4096 {
             idle_us += settle_history(&mut desk);
             parked = parked.max(desk.editor.parked().count());
         }
@@ -216,16 +226,20 @@ fn synthetic_layered_brush() {
     assert_eq!(desk.paint.committed as usize, samples.len());
     let (painted, painted_bytes) = fingerprint(desk.editor.doc());
     assert_ne!(painted, initial);
+    if burst {
+        idle_us += settle_history(&mut desk);
+        parked = parked.max(desk.editor.parked().count());
+    }
     let restore = Instant::now();
     for i in (0..samples.len()).rev() {
         desk.step_history(false);
-        if size == 4096 { settle_history(&mut desk); }
+        if burst || size == 4096 { settle_history(&mut desk); }
         assert_eq!(desk.editor.history_cursor(), i);
     }
     assert_eq!(fingerprint(desk.editor.doc()).0, initial);
     for i in 1..=samples.len() {
         desk.step_history(true);
-        if size == 4096 { settle_history(&mut desk); }
+        if burst || size == 4096 { settle_history(&mut desk); }
         assert_eq!(desk.editor.history_cursor(), i);
     }
     let restore_us = restore.elapsed().as_micros();
@@ -250,7 +264,7 @@ fn synthetic_layered_brush() {
             "rss_hwm_kib":memory,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
             "idle_us":idle_us,"parked":parked,"history":history,"restore_us":restore_us,
-            "full":full,"down_dispatch_us":dispatch,"peak_backlog":peak_backlog,
+            "full":full,"burst":burst,"down_dispatch_us":dispatch,"peak_backlog":peak_backlog,
             "reopen_us":reopen_us,"samples":samples,"initial":initial,"painted":painted,
             "progress":format!("{:x}",progress.finalize())
         })

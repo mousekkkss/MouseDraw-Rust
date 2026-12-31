@@ -17,6 +17,7 @@ CASES = {
     "three": [(3072, 960, 4096, 48, 8, 1024, 1, 0), (3072, 1152, 8192, 128, 16, 512, 0, 0)],
     "four": [(4096, 1408, 8192, 128, 16, 1024, 1, 0), (4096, 1408, 16384, 128, 8, 512, 0, 0)],
     "wide": [(4096, 1664, 4096, 48, 16, 2048, 0, 0), (4096, 1408, 4096, 48, 16, 4096, 0, 0)],
+    "burst": [(1024, 672, 4096, 48, 16, 1024, 0, 0), (4096, 1600, 8192, 128, 16, 4096, 0, 0)],
     "history": [(8192, 2400, 8192, 128, 16, 4096, 0, 0), (4096, 1408, 8192, 128, 16, 4096, 0, 0)],
     "full": [(1024, 576, 2048, 24, 8, 256, 0, 3), (4096, 1600, 4096, 48, 16, 512, 1, 2)],
 }
@@ -105,6 +106,8 @@ def main():
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), path / "current.bin")
         failures = []
+        if args.case == "burst":
+            os.environ["MD_TEST_BURST"] = "1"
         for ix, case in enumerate(CASES[args.case]):
             # Keep the 5-contact, all-history stress separate. The unmodified
             # release cannot spill the 4,096px series within its restore cap.

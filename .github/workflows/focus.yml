@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -20,7 +20,7 @@ jobs:
   regression:
     if: inputs.group != 'leaks' && inputs.group != 'brush-leaks' && github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance')
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 35
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
@@ -43,6 +43,12 @@ jobs:
         run: |
           set -euo pipefail
           case "$GROUP" in
+            rust-workspace)
+              bash tools/runner-packages.sh frames
+              export XDG_RUNTIME_DIR="$RUNNER_TEMP/runtime"
+              mkdir -m 700 "$XDG_RUNTIME_DIR"
+              cargo test --workspace --locked --no-fail-fast
+              ;;
             framing) cargo test --locked --release -p mousedraw-coop --lib
                      cargo test --locked --release -p mousedraw-coop --lib paired_framing -- --ignored --nocapture ;;
             link) cargo test --locked -p mousedraw-studio --lib --features diagnostics -- lan:: ;;
