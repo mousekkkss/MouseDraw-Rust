@@ -10,13 +10,20 @@ impl Brush {
         // Coordinates for dissolve remain absolute in each partition.
         if self.supports_coated_packets(ink) { return true; }
         let c = &self.controls;
-        if self.dual.is_some() || self.uses_liquid() || self.sample_lower
+        if self.independent_dual() || self.uses_liquid() || self.sample_lower
             || self.needs_length() || self.paint_mode != Default::default()
             || self.symmetry != crate::Symmetry::None || self.continuous(Tool::Brush)
             || c.closed_fill || c.ribbon.is_some() || c.pigment.is_some()
             || c.contact_wash || c.deposition.is_some() || c.wet_edges.is_some()
         {
             return false;
+        }
+        // A synchronous tip only modifies coverage at the current pixel.
+        // Neither owner needs a second mask or access to the other tiles.
+        if let Some(tip) = &self.dual {
+            return (224.0..=4096.).contains(&self.size) && tip.independent.is_none()
+                && self.sequence.is_none() && !self.has_procedural() && !self.has_head_profile()
+                && c.paper_surface.is_none() && c.paper_recipe.is_none();
         }
         // Preserve the existing single-tip and batched round cases.
         if self.sequence.is_none() && *c == crate::Controls::default()
@@ -35,7 +42,7 @@ impl Brush {
     }
 }
 
-/// Opt in before the first sample. Never partition pickups, a second head,
+/// Opt in before the first sample. Never partition pickups, independent masks,
 /// implicit contours or other tools which read outside their destination.
 /// The caller must use the same base, seed and sample sequence on both halves.
 impl Stroke {

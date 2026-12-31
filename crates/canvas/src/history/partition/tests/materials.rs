@@ -83,8 +83,21 @@ fn dry_material_partitions_share_tip_sequence_pressure_tilt_and_real_release() {
                 *px = [62903, (i * 79) as u16, 30125, if i % 7 == 0 { 0 } else { (y * 139) as u16 }];
             }
         }
-        for case in 0..3 {
-            let spec = textured(case);
+        for case in 0..11 {
+            use mousedraw_ink::{DualMode, DualTip};
+            let mut spec = textured(if case < 3 { case } else { case % 2 });
+            if case >= 3 {
+                spec.brush.dual = Some(DualTip {
+                    mode: [DualMode::Multiply, DualMode::Minimum, DualMode::Burn,
+                        DualMode::Subtract, DualMode::Overlay, DualMode::Hard,
+                        DualMode::Screen, DualMode::Mix][case - 3],
+                    strength: 0.74, offset_x: -0.13, offset_y: 0.08,
+                    tip: if case % 3 == 0 { None } else {
+                        Texture::new(3, 2, vec![0, 56320, 414, 65535, 790, 21010])
+                    },
+                    ..Default::default()
+                });
+            }
             let (a, b) = Editor::bitmap_workers(&doc, &spec).unwrap();
             let mut split = [a, b];
             let mut whole = Editor::new(doc.clone());
@@ -125,7 +138,7 @@ fn dry_material_partitions_share_tip_sequence_pressure_tilt_and_real_release() {
 #[test]
 fn special_transfers_replay_and_derived_planes_keep_the_single_worker() {
     let doc = Document::new(270, 131, Depth::Sixteen).unwrap();
-    for case in 0..9 {
+    for case in 0..10 {
         let mut spec = textured(1);
         let b = &mut spec.brush;
         match case {
@@ -137,6 +150,9 @@ fn special_transfers_replay_and_derived_planes_keep_the_single_worker() {
             5 => b.controls.head_profile = Curve(vec![[0., 0.], [0.5, 0.8], [1., 1.]]),
             6 => b.color_pickup = 0.17,
             7 => b.sample_lower = true,
+            8 => b.dual = Some(mousedraw_ink::DualTip {
+                independent: Some(Default::default()), strength: 0.75, ..Default::default()
+            }),
             _ => b.taper_end = 23.,
         }
         assert!(Editor::bitmap_workers(&doc, &spec).is_none(), "case {case}");

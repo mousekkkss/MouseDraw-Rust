@@ -401,7 +401,7 @@ fn measure_workers(poses:&[&str], regular:bool) {
             let mut check = Pair::default();
             check.switch(true);
             let available = check.begin(&doc, &spec);
-            assert!(!regular || available);
+            assert!(available);
             drop(check);
             let mut reference = Editor::new(doc.clone());
             assert!(reference.begin(spec.clone()));
