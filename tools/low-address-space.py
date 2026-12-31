@@ -17,7 +17,8 @@ def checksum(path):
 
 def run(target, fixture, mode, extra, base):
     env = dict(os.environ, MD_PRESSURE_FILE=str(fixture), MD_PRESSURE_MODE=mode,
-               MALLOC_ARENA_MAX="2")
+               # Avoid a second pre-reserved 64 MiB arena hiding the limit.
+               MALLOC_ARENA_MAX="1", MALLOC_MMAP_THRESHOLD_="32768")
     cmd = [target, "tests::io_pressure::shortage::allocation_recovery", "--ignored",
            "--exact", "--nocapture", "--test-threads=1"]
     if mode == "seed":

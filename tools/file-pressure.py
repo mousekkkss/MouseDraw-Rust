@@ -53,7 +53,11 @@ def main():
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
             tests = Path("crates/mds/src/tests.rs")
             module = tests.with_suffix("") / "io_pressure.rs"
-            (prior / module).write_bytes(module.read_bytes())
+            # The address-space recovery harness is separate from the
+            # historical file timing module. Some bases predate its API.
+            source = module.read_text(encoding="utf-8")
+            marker = '#[cfg(target_os = "linux")]\nmod shortage;\n'
+            (prior / module).write_text(source.replace(marker, ""), encoding="utf-8")
             if "mod io_pressure;" not in (prior / tests).read_text():
                 with (prior / tests).open("a") as f:
                     f.write("\nmod io_pressure;\n")
