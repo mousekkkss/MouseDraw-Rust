@@ -351,13 +351,14 @@ fn synthetic_layered_brush() {
     assert_eq!(fingerprint(&fresh).0, painted);
     if rounds > 1 {
         churn.push((reopen_us, rss()));
-        drop((fresh, stamp, saved, base));
+        let expected_generation = saved.stamp.generation;
+        drop((fresh, stamp, saved.stamp, base));
         churn.push((0, rss()));
         for _ in 1..rounds {
             let start = Instant::now();
             let (next, generation) = open();
             let us = start.elapsed().as_micros();
-            assert_eq!(generation.generation, 2);
+            assert_eq!(generation.generation, expected_generation);
             assert_eq!(fingerprint(&next).0, painted);
             churn.push((us, rss()));
             drop((next, generation));
