@@ -21,12 +21,29 @@ pub(super) struct Span<'a> {
 }
 
 impl Coverage {
+    fn blank_page() -> Box<[u16]> {
+        vec![0; SIDE * SIDE].into_boxed_slice()
+    }
+
     pub(super) fn clear(&mut self) {
         self.0.clear();
     }
 
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Edges of a fully opaque brush are sparse. Fully painted pixels
+    /// already hold the final colour and need no persistent coverage.
+    pub(super) fn grow(&mut self, x: u32, y: u32, amount: u16) -> bool {
+        let key = (x / SIDE as u32, y / SIDE as u32);
+        let page = self.0.entry(key).or_insert_with(Self::blank_page);
+        let index = y as usize % SIDE * SIDE + x as usize % SIDE;
+        if page[index] >= amount {
+            return false;
+        }
+        page[index] = amount;
+        true
     }
 
     pub(super) fn load(&self, mut x: u32, y: u32, mut line: &mut [u16]) {
@@ -78,7 +95,7 @@ impl Coverage {
             let line = &mut line[..n];
             self.load(row.x, row.y, line);
             super::packet::soft_row(arc, row.x, line);
-            return self.apply(out, row, false, |i, _| line[i]);
+            return self.accumulated(out, row, false, line);
         }
         if fine {
             self.apply(out, row, false, |i, a| {
@@ -90,6 +107,56 @@ impl Coverage {
                 a + mul(u16::MAX - a, arc.textured(x + i as f32 + 0.5, 1.))
             })
         }
+    }
+
+    /// A fixed ink on an empty, unselected span needs no colour mix.
+    /// The projected line already includes all previous impressions.
+    fn accumulated(
+        &mut self,
+        out: &mut Vec<Color>,
+        row: Span<'_>,
+        terminal: bool,
+        line: &[u16],
+    ) -> (usize, usize) {
+        debug_assert!(!row.erase && row.pixels.len() == line.len());
+        if row.mask.is_some() || !row.base[..line.len()].iter().all(|p| *p == [0; 4]) {
+            return self.apply(out, row, terminal, |i, _| line[i]);
+        }
+        if !terminal {
+            let mut start = 0;
+            while start < line.len() {
+                let x = row.x as usize + start;
+                let stop = line.len().min(start + SIDE - x % SIDE);
+                let values = &line[start..stop];
+                if values.iter().any(|&v| v != 0) {
+                    let key = ((x / SIDE) as u32, row.y / SIDE as u32);
+                    let page = self.0.entry(key).or_insert_with(Self::blank_page);
+                    let offset = row.y as usize % SIDE * SIDE + x % SIDE;
+                    page[offset..offset + values.len()].copy_from_slice(values);
+                }
+                start = stop;
+            }
+        }
+        let [r, g, b, _] = row.ink;
+        out.clear();
+        out.extend(line.iter().map(|&a| {
+            let weight = mul(a, row.cap);
+            if weight == 0 {
+                [0; 4]
+            } else {
+                [r, g, b, weight]
+            }
+        }));
+        // Preserve the exact dirty range, including the case where a
+        // small density change rounds to the same effective opacity.
+        let mut changed = out.iter().zip(row.pixels);
+        let Some(first) = changed.position(|(a, b)| a != b) else {
+            return (0, 0);
+        };
+        let end = changed
+            .rposition(|(a, b)| a != b)
+            .map_or(first + 1, |i| first + i + 2);
+        (first, end)
     }
 
     fn apply(
@@ -133,11 +200,8 @@ impl Coverage {
                     continue;
                 }
                 if !terminal {
-                    let data = page.get_or_insert_with(|| {
-                        slot.take()
-                            .unwrap()
-                            .insert(vec![0; SIDE * SIDE].into_boxed_slice())
-                    });
+                    let data =
+                        page.get_or_insert_with(|| slot.take().unwrap().insert(Self::blank_page()));
                     data[offset + j] = amount;
                 }
                 let weight = mul(amount, limit);
@@ -189,9 +253,9 @@ impl Raster {
                 erase: false,
                 cap,
             };
-            let (first, end) = self
-                .coverage
-                .apply(&mut self.changes, span, terminal, |i, _| line[i]);
+            let (first, end) =
+                self.coverage
+                    .accumulated(&mut self.changes, span, terminal, &line[..n]);
             self.flush(surface, x, y, first, end);
             line = &line[n..];
             x += n as u32;

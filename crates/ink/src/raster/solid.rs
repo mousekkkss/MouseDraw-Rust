@@ -6,11 +6,11 @@ impl Raster {
     pub(super) fn solid_row(
         &mut self,
         head: &Head<'_>,
-        x: u32,
-        y: u32,
+        [x, y]: [u32; 2],
         pixels: &[Color],
         ink: Color,
         interior: (u32, u32),
+        base: Option<&[Color]>,
     ) -> (usize, usize) {
         let n = pixels.len();
         let local = |v: u32| (v.saturating_sub(x) as usize).min(n);
@@ -39,6 +39,12 @@ impl Raster {
             let target = match amount {
                 0 => continue,
                 u16::MAX => ink,
+                _ if let Some(row) = base => {
+                    if !self.coverage.grow(px, y, amount) {
+                        continue;
+                    }
+                    over_span(row[i], ink, amount)
+                }
                 _ => {
                     let key = (px / SIDE as u32, y / SIDE as u32);
                     let page = self.pages.entry(key).or_insert_with(|| Page::new(false));

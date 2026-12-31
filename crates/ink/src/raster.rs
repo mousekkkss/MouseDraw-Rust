@@ -446,14 +446,15 @@ impl Raster {
         // Choose the compact union for the whole contact, including tiny
         // starting radii and its lift. A tail checkpoint needs its own
         // restorable coverage pages and stays on the general path.
-        let compact = ordinary && cap < u16::MAX && brush.taper_end == 0.
-            && surface.immutable_pickup();
+        let opaque = ordinary && tool == Tool::Brush && cap == u16::MAX;
+        let compact = ordinary && (tool == Tool::Brush || cap < u16::MAX)
+            && brush.taper_end == 0. && surface.immutable_pickup();
         // A single down, short packet and standalone up must see the
         // very same density as the multi-contact packet kernel.
         let dry = !continuous && tool == Tool::Brush && circle.is_some()
             && surface.immutable_pickup() && brush.texture.is_none()
             && self.can_batch(brush, dab.color);
-        let solid = if ordinary && (compact || (tool == Tool::Brush && cap == u16::MAX))
+        let solid = if (compact || opaque)
             && prior.is_none_or(|p| p.hardness == 1.) && dab.ratio == 1.
         {
             self.settled
@@ -507,10 +508,24 @@ impl Raster {
                 if let Some(values) = mask {
                     n = n.min(values.len());
                 }
-                if compact || dry {
-                    let base = surface.baseline_row(x, y).expect("immutable pickup requires a baseline");
-                    n = n.min(base.len());
+                let base = if compact || dry {
+                    let row = surface.baseline_row(x, y).expect("immutable pickup requires a baseline");
+                    n = n.min(row.len());
                     assert!(n > 0, "empty brush baseline");
+                    Some(row)
+                } else { None };
+                // Keep all unmasked edges in one store for the entire stroke,
+                // even at small radii where there is no interior to fill.
+                if opaque && mask.is_none() && (compact || fill.is_some()) {
+                    assert!(n > 0, "empty brush interior");
+                    let (first, end) = self.solid_row(
+                        &head, [x, y], &pixels[..n], dab.color, fill.unwrap_or_default(), base,
+                    );
+                    self.flush(surface, x, y, first, end);
+                    x += n as u32;
+                    continue;
+                }
+                if let Some(base) = base {
                     let span = coverage::Span {
                         x, y, pixels: &pixels[..n], base, mask, ink: dab.color,
                         erase: tool == Tool::Eraser, cap,
@@ -520,13 +535,6 @@ impl Raster {
                     } else {
                         self.coverage.union(&mut self.changes, span, &head, fill)
                     };
-                    self.flush(surface, x, y, first, end);
-                    x += n as u32;
-                    continue;
-                }
-                if mask.is_none() && let Some(interior) = fill {
-                    assert!(n > 0, "empty brush interior");
-                    let (first, end) = self.solid_row(&head, x, y, &pixels[..n], dab.color, interior);
                     self.flush(surface, x, y, first, end);
                     x += n as u32;
                     continue;

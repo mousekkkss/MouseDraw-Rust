@@ -95,6 +95,9 @@ fn capped_union_reads_original_spans_across_retraces_selections_and_lift() {
         .collect();
     for (tool, size, hardness, opacity) in [
         (Tool::Brush, 103., 1., 0.49),
+        (Tool::Brush, 103., 1., 1.),
+        (Tool::Brush, 19.5, 0.995, 1.),
+        (Tool::Brush, 1.7, 1., 1.),
         (Tool::Eraser, 92., 1., 0.78),
         (Tool::Brush, 25., 0.995, 0.001),
         (Tool::Brush, 1.7, 1., 0.63),
@@ -170,9 +173,16 @@ fn soft_round_density_survives_single_contacts_packet_splits_and_lift() {
         (256., true, true, false, 1., 0.00087),
         (2048., true, false, true, 1., 0.39),
     ] {
-        let mut original = Grid::blank(13);
+        // Change backgrounds inside the same stroke. Cover both blank
+        // and painted spans, including a transparent pixel with hidden RGB.
+        let mut original = Grid::blank(if masked { 13 } else { 77 });
         for (i, p) in original.pixels.iter_mut().enumerate() {
-            *p = pigment(i);
+            *p = match i / W % 3 {
+                0 => [0; 4],
+                1 if i % W == 16 => [100, 203, 255, 0],
+                1 => [0; 4],
+                _ => pigment(i),
+            };
         }
         if masked {
             original.mask = Some((0..W * H).map(|i| pigment(i * 3)[3]).collect());
@@ -254,25 +264,27 @@ fn synthetic_capped_contours() {
     };
     let points = packet_fixture();
     let (&up, moves) = points.split_last().unwrap();
-    for (size, soft) in [
-        (256., false),
-        (512., false),
-        (1024., false),
-        (256., true),
-        (512., true),
-        (960., true),
-        (1536., true),
+    for (size, soft, opacity) in [
+        (256., false, 0.6),
+        (512., false, 0.6),
+        (1024., false, 0.6),
+        (1024., false, 1.),
+        (256., true, 0.62),
+        (512., true, 0.62),
+        (960., true, 0.62),
+        (1536., true, 0.62),
     ] {
         let b = if soft {
             super::round::brush(size, false)
         } else {
             Brush {
                 size,
-                opacity: 0.6,
+                opacity,
                 ..Brush::studio_default(Tool::Brush)
             }
         }
         .for_precision(true);
+        assert_eq!(b.opacity, opacity);
         let mut gold = Field {
             pixels: base.pixels.clone(),
             writes: 0,
@@ -319,7 +331,7 @@ fn synthetic_capped_contours() {
         }
         assert!(bytes[1] > 0 && bytes[0] >= 8 * bytes[1]);
         println!(
-            "measurement capped_contours size={size} soft={soft} full_bytes={} compact_bytes={} full_p50_ns={} compact_p50_ns={}",
+            "measurement capped_contours size={size} soft={soft} opacity={opacity} full_bytes={} compact_bytes={} full_p50_ns={} compact_p50_ns={}",
             bytes[0], bytes[1], times[0][5], times[1][5]
         );
     }
