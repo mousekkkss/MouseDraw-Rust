@@ -120,7 +120,9 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
     void constraints() {
         if (!active || power == null) return;
         try {
-            policy.saving(power.isPowerSaveMode());
+            boolean saving = power.isPowerSaveMode();
+            policy.saving(saving);
+            renderer.controls(RenderLoop.POWER_SAVER, saving ? 1 : 0);
             if (policy.constrained()) stopBoost();
             if (Build.VERSION.SDK_INT >= 29) thermal(power.getCurrentThermalStatus());
         } catch (RuntimeException unavailable) {

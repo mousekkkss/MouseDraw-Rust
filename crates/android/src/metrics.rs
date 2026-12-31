@@ -4,6 +4,7 @@
 pub(crate) enum Metric {
     Hz(f32),
     Thermal(u8),
+    PowerSaver(bool),
     Memory {
         available_mib: u32,
         total_mib: u32,
@@ -16,6 +17,7 @@ pub(crate) fn decode(code: i32, a: f32, b: f32, c: f32) -> Option<Metric> {
     match code {
         1 if (1.0..=1000.0).contains(&a) => Some(Metric::Hz(a)),
         12 if (0.0..=6.0).contains(&a) && a.fract() == 0.0 => Some(Metric::Thermal(a as u8)),
+        15 if a == 0.0 || a == 1.0 => Some(Metric::PowerSaver(a == 1.0)),
         13 if (1.0..=EXACT).contains(&b)
             && (0.0..=b).contains(&a)
             && a.fract() == 0.0
@@ -52,6 +54,15 @@ mod tests {
         }
         for invalid in [-1.0, 1.1, 7.0, f32::NAN, f32::INFINITY] {
             assert!(decode(12, invalid, 0.0, 0.0).is_none());
+        }
+    }
+
+    #[test]
+    fn power_saver_accepts_only_the_two_platform_values() {
+        assert_eq!(decode(15, 0., 0., 0.), Some(Metric::PowerSaver(false)));
+        assert_eq!(decode(15, 1., 0., 0.), Some(Metric::PowerSaver(true)));
+        for value in [-1., 0.5, 2., f32::NAN, f32::INFINITY] {
+            assert!(decode(15, value, 0., 0.).is_none());
         }
     }
 

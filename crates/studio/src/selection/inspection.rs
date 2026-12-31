@@ -32,8 +32,8 @@ fn image(page:&Tile,step:u32,lut:MaskView)->egui::ColorImage{
     let n=SIDE/step as usize;
     let mut out=egui::ColorImage::new([n,n],C::TRANSPARENT);
     for y in 0..n{
-        let sy=(y*step as usize+step as usize/2).min(SIDE-1)*SIDE;
-        let row=&page.pixels()[sy..sy+SIDE];
+        let sy=(y*step as usize+step as usize/2).min(SIDE-1);
+        let row=page.row(sy);
         for x in 0..n{
             let sx=(x*step as usize+step as usize/2).min(SIDE-1);
             out.pixels[y*n+x]=shade(row[sx][3],lut);
@@ -217,6 +217,19 @@ mod tests{
         let (mut seen,mut anchor)=(false,false);
         for shape in &frame.shapes{visit(&shape.shape,&mut seen,&mut anchor);}
         assert!(seen && anchor);
+    }
+    #[test]
+    fn mask_preview_at_all_scales_keeps_row_storage_cold(){
+        let mut pixels=vec![[0,0,0,62123];SIDE*SIDE];
+        for y in (0..SIDE).step_by(5){pixels[y*SIDE+27][3]=444;}
+        let raw=Tile::from_pixels(pixels).unwrap();
+        let cold=raw.compact_rows().unwrap();
+        let before=cold.buffer_bytes();
+        for step in [1,2,4,8,16,32,64]{
+            let render=|t:&Tile|image(t,step,MaskView::Grayscale).pixels;
+            assert_eq!(render(&raw),render(&cold));
+        }
+        assert_eq!(cold.buffer_bytes(),before);
     }
     #[test]
     fn grayscale_uses_exact_coverage_and_an_opaque_background_without_rewriting_the_plane(){

@@ -22,12 +22,13 @@ impl Standby {
 
 impl Desk {
     pub(super) fn poll_standby(&mut self, pool: &Scheduler, interactive: bool, low: bool) {
+        let busy = self.resources.adaptive.busy();
         let scan = &mut self.resources.standby;
         let state = (self.projects.current.key, self.editor.revision());
         if scan.state != Some(state) {
             *scan = Standby { state: Some(state), ..Default::default() };
         }
-        if interactive || low || self.gallery.open || !self.raw.focused
+        if interactive || busy || low || self.gallery.open || !self.raw.focused
             || self.thermal.is_some_and(|x| x >= 3)
         {
             // A queued scan may hold the previous root. Release it on a new

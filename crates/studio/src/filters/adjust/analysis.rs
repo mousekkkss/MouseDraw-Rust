@@ -28,9 +28,9 @@ fn observe(d:&Document,visible:bool,source:Option<u64>,full:bool,ctx:&Worker)->R
             let line=&mut row[..w as usize];
             if visible{mousedraw_canvas::sample_span(d,x,y,false,line)}
             else if d.edit_mask{
-                let plane=l.mask.as_ref().and_then(|t|t.tile(coord));
+                let plane=l.mask.as_ref().and_then(|t|t.tile(coord)).map(|m|m.row(j as usize));
                 for (i,p) in line.iter_mut().enumerate(){
-                    let v=plane.map_or(l.mask_default,|m|m.pixels()[j as usize*SIDE+i][3]);
+                    let v=plane.map_or(l.mask_default,|m|m[i][3]);
                     *p=[v,v,v,65535]
                 }
             }else{line.copy_from_slice(l.pixels.row(x,y,d.width))}
@@ -60,8 +60,7 @@ fn pixel(d:&Document,visible:bool,x:u32,y:u32)->Color{
     if visible{return mousedraw_canvas::sample(d,x,y,false)}
     let l=d.active_layer();
     if !d.edit_mask{return l.pixels.pixel(x,y)}
-    let a=l.mask.as_ref().and_then(|m|m.tile(mousedraw_canvas::tiles::coord(x,y)))
-        .map_or(l.mask_default,|t|t.pixels()[mousedraw_canvas::tiles::offset(x,y)][3]);
+    let a=l.mask.as_ref().map_or(l.mask_default,|m|m.pixel_or(x,y,[0,0,0,l.mask_default])[3]);
     [a,a,a,65535]
 }
 impl Panel{

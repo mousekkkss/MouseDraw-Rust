@@ -27,6 +27,9 @@ impl Desk {
             .show(ctx, |ui| {
                 ui.strong("绘画与显示");
                 ui.label(&self.backend);
+                ui.label(format!("性能自适应 · {}", r.adaptive.status()));
+                ui.small(format!("屏幕 {:.0} Hz　上帧处理 {:.1} ms　待绘 {} 点",
+                    self.refresh, r.frame_ms, self.paint.backlog()));
                 if let Some((available, total, _)) = self.memory {
                     ui.label(format!("系统可用 {available} / {total} MiB"));
                 }

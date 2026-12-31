@@ -173,9 +173,21 @@ impl Projection {
                 self.navigation = Navigation::default();
             }
             Change::Tiles(keys) => {
+                if self.tiles.is_empty() || keys.is_empty() { return; }
                 let radius=1+self.style_padding.div_ceil(EDGE);
                 if self.style_global||radius>8||keys.len()>1024{
                     for entry in self.tiles.values_mut(){entry.dirty=true;}
+                    return;
+                }
+                // A close-up can own very few display textures while one
+                // broad stroke touches many source tiles. Inspect those
+                // textures once instead of hashing every halo at seven LODs.
+                if self.tiles.len() <= keys.len() * (2 * radius as usize + 1).pow(2) {
+                    for (&([cx, cy], _), entry) in &mut self.tiles {
+                        let mut xs = cx.saturating_sub(radius)..=cx.saturating_add(radius);
+                        let (lo, hi) = (cy.saturating_sub(radius), cy.saturating_add(radius));
+                        entry.dirty |= xs.any(|x| keys.range([x, lo]..=[x, hi]).next().is_some());
+                    }
                     return;
                 }
                 for &[x, y] in keys {
@@ -314,6 +326,7 @@ impl Projection {
         // not referenced by this frame may be evicted before submission.
         let cap = (gpu_budget.max(16 << 20) / 2).min(96 << 20);
         let bytes = |lod: u32| u64::from((EDGE >> lod) + 2).pow(2) * 4;
+        if self.tiles.len() as u64 * bytes(0) <= cap { return false; }
         let mut used: u64 = self.tiles.keys().map(|k| bytes(k.1)).sum();
         if used > cap {
             let mut old: Vec<_> = self
@@ -602,6 +615,33 @@ mod tests {
         assert_eq!(projection.draw_level(key,1),1);
         projection.invalidate(Change::All);
         assert!(projection.tiles.is_empty()&&projection.navigation.expires.is_none());
+    }
+
+    #[test]
+    fn sparse_edits_and_close_up_textures_invalidate_the_same_halo_at_every_lod() {
+        let context = Context::default();
+        let image = context.load_texture("sample", ColorImage::new([1, 1], Color32::WHITE), TextureOptions::LINEAR);
+        for padding in [0, EDGE + 2] {
+            let radius = 1 + padding.div_ceil(EDGE);
+            for side in [2, 19] {
+                let mut projection = Projection { style_padding: padding, ..Default::default() };
+                for x in 0..side {
+                    for y in 0..side {
+                        for level in 0..=6 {
+                            projection.tiles.insert(([x * 2, y * 2], level), Cached {
+                                image: image.clone(), dirty: level == 3, used: 0,
+                            });
+                        }
+                    }
+                }
+                let edits = [[0, 0], [1, 5], [27, 24], [33, 35]];
+                projection.invalidate(Change::Tiles(edits.into()));
+                for (&([cx, cy], level), entry) in &projection.tiles {
+                    let hit = edits.iter().any(|&[x, y]| cx.abs_diff(x).max(cy.abs_diff(y)) <= radius);
+                    assert_eq!(entry.dirty, hit || level == 3, "at {cx} {cy} LOD {level}");
+                }
+            }
+        }
     }
 
     #[test]

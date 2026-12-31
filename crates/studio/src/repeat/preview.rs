@@ -30,7 +30,7 @@ pub(super) fn motif(
         // miss every pixel of a one-pixel line on a large empty canvas.
         let mut sums=vec![[0u64;4];cols*rows];
         let index=|k:u32,n:usize,span:u32|(u64::from(k)*n as u64/u64::from(span))as usize;
-        for ([cx,cy],tile) in layer.pixels.iter(){
+        for ([cx,cy],tile) in layer.pixels.iter_rect(tiles::coord(x,y),[r.div_ceil(EDGE),b.div_ceil(EDGE)]){
             ctx.checkpoint()?;
             let first=(cx*EDGE).max(x);
             let end=((cx+1)*EDGE).min(r);
@@ -38,7 +38,7 @@ pub(super) fn motif(
             for sy in (cy*EDGE).max(y)..((cy+1)*EDGE).min(b){
                 let row=index(sy-y,rows,h)*cols;
                 let start=tiles::offset(first,sy);
-                for (k,v) in tile.pixels()[start..start+(end-first)as usize].iter().enumerate(){
+                for (k,v) in tile.span(start,(end-first)as usize).iter().enumerate(){
                     if v[3]==0{continue;}
                     let cell=&mut sums[row+index(first+k as u32-x,cols,w)];
                     let alpha=u64::from(v[3]);

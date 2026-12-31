@@ -19,7 +19,7 @@ fn resize_plane(input:&Tiles,background:Color,size:Coord,scale:f32,free:&mut usi
             for a in x0..x1.min(size[0]){
                 let sx=((a as f32+0.5)*inverse) as u32;
                 if sx<x||sx>=x+EDGE{continue;}
-                let pixel=source.pixels()[tiles::offset(sx,sy)];
+                let pixel=source.span(tiles::offset(sx,sy),1)[0];
                 if pixel==background{continue;}
                 let tile=tiles::coord(a,b);
                 if cache!=Some(tile){

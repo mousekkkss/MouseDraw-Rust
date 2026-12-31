@@ -83,7 +83,7 @@ fn run(
     mut inject: impl FnMut(&mut Desk, usize),
 ) -> Run {
     let dt = 1. / f64::from(hz);
-    d.refresh = hz as f32;
+    d.event(crate::Event::RefreshHz(hz as f32));
     for _ in 0..10 {
         frame(d, dt, |_| {});
     }

@@ -36,9 +36,13 @@ struct DisplayInk {
     opening: Option<InkPoint>,
     turn_ack: usize,
     expires: Option<Instant>,
+    first_preview: Cell<Option<Instant>>,
     sampler: Option<PreviewSampler>,
     dabs: Vec<Dab>,
-    ends: Vec<usize>,
+    ends: VecDeque<usize>,
+    // Sample numbers are absolute in the worker and diagnostics; release
+    // old preview boundaries without renumbering the retained point log.
+    first_sample: usize,
     discarded: usize,
 }
 impl DisplayInk {
@@ -115,9 +119,11 @@ impl DisplayInk {
                 .then_some(point),
             turn_ack:0,
             expires: None,
+            first_preview: Cell::new(None),
             sampler,
             dabs: Vec::new(),
-            ends: Vec::new(),
+            ends: VecDeque::new(),
+            first_sample: 0,
             discarded: 0,
         };
         line.point(point);
@@ -127,8 +133,8 @@ impl DisplayInk {
         let (Some(first),Some(sampler))=(self.opening,&mut self.sampler) else{return;};
         match sampler.orient_opening(first,p,release,&mut self.dabs) {
             Some(false)=>{}
-            Some(true) if self.ends.first().copied()==Some(self.dabs.len())=>{
-                self.turn_ack=self.ends.len()+1;
+            Some(true) if self.ends.front().copied()==Some(self.dabs.len())=>{
+                self.turn_ack=self.first_sample+self.ends.len()+1;
                 self.opening=None;
             }
             // Timed spray histories and length-dependent releases may
@@ -156,24 +162,35 @@ impl DisplayInk {
             }
             if self.predict {
                 self.expires = Some(Instant::now() + PREDICTION_LIFETIME);
+                self.first_preview.set(None);
             }
         }
-        self.ends.push(self.discarded + self.dabs.len());
+        self.ends.push_back(self.discarded + self.dabs.len());
     }
     fn predict_until(&self, now: Instant, hz: f32, out: &mut Vec<Dab>) -> Option<Instant> {
         let deadline = self.expires.filter(|&d| d > now)?;
         let len = out.len();
-        self.sampler.as_ref()?.predict_into(
-            (500_000. / hz.clamp(30., 240.)) as u64, out,
-        );
+        let sampler = self.sampler.as_ref()?;
+        let half_frame = (500_000. / hz.clamp(30., 240.)) as u64;
+        // Freeze the age on first presentation. A worker wake with no
+        // new motion must not cause the forecast to drift forward.
+        let at = self.first_preview.get().unwrap_or(now);
+        self.first_preview.set(Some(at));
+        let age = PREDICTION_LIFETIME.saturating_sub(deadline.saturating_duration_since(at));
+        let us = age.as_micros() as u64;
+        // Add at most 4 ms and withdraw the extra lead for stale samples.
+        let extra = if sampler.steady_motion() {
+            us.min(half_frame).min(4_000).min(12_000u64.saturating_sub(us))
+        } else { 0 };
+        sampler.predict_into(half_frame + extra, out);
         (out.len() > len).then_some(deadline)
     }
     fn confirmed(&self, ack: usize) -> usize {
-        if !self.preview || ack == 0 {
+        if !self.preview || ack <= self.first_sample {
             return 0;
         }
         // A suspended sampler has no entries for later raw observations.
-        self.ends.get(ack-1).or_else(||self.ends.last()).copied().unwrap_or(0)
+        self.ends.get(ack-self.first_sample-1).or_else(||self.ends.back()).copied().unwrap_or(0)
             .saturating_sub(self.discarded)
             .min(self.dabs.len())
     }
@@ -183,6 +200,13 @@ impl DisplayInk {
         if self.frozen && n==self.dabs.len() {
             *self=Self::default();
             return;
+        }
+        // Keep the most recent acknowledgement, including zero-dab
+        // observations, for tails drawn while no new sample is available.
+        let drop = ack.saturating_sub(self.first_sample + 1).min(self.ends.len().saturating_sub(1));
+        if drop >= 512 && self.opening.is_none() {
+            self.ends.drain(..drop);
+            self.first_sample += drop;
         }
         if n > PREFIX_LIMIT {
             if self.full_prefix {
@@ -245,6 +269,7 @@ fn begin(editor:&mut Editor,spec:StrokeSpec,history:Option<HistoryInk>)->bool{
     match history{None=>editor.begin(spec),Some(source)=>editor.begin_history(spec,source)}
 }
 struct Batch {
+    parallel: bool,
     submitted: Instant,
     id: u64,
     ticket: std::sync::Weak<()>,
@@ -281,6 +306,7 @@ impl Lane {
         // Wake an idle writer. A full inbox already holds expired batches.
         // Both cases cause the same reset before the next live contact.
         let _ = self.tx.try_send(Batch {
+            parallel: false,
             submitted: Instant::now(),
             id: 0, ticket: std::sync::Weak::new(), redirect: None,
             init: None, offset: 0, points: vec![], gaps: vec![], end: false, up: None,
@@ -323,7 +349,7 @@ impl Lane {
                         let (doc, spec, history) = *init;
                         split.reset();
                         active = None;
-                        if history.is_none() && split.begin(&doc, &spec) {
+                        if batch.parallel && history.is_none() && split.begin(&doc, &spec) {
                             split_id = batch.id;
                         } else {
                             let mut editor = Editor::new(doc);
@@ -444,6 +470,10 @@ struct Trail {
     baseline: Option<Tiles>,
 }
 impl Trail {
+    fn samples(&self) -> usize {
+        self.points.len() + usize::from(self.up.is_some())
+    }
+
     /// A real sample or a guide's intermediate point can be delivered
     /// after a synthetic hold with a newer clock. Keep its full payload
     /// at the same instant, without adding an artificial spray interval.
@@ -483,6 +513,12 @@ pub struct Paint {
     pub(crate) diagnostics:diagnostics::Monitor,
     lane: Option<Lane>,
     trails: VecDeque<Trail>,
+    // Only the first stroke can have acknowledged samples. Count the
+    // retained input (including lifts) once, even during a worker restart.
+    retained: usize,
+    prefix_us: u64,
+    urgent: bool,
+    parallel: bool,
     // Only the visible frame can arm this one-shot deadline. A stationary
     // pen without predicted dabs needs no extra frame.
     retract: Cell<Option<Instant>>,
@@ -531,6 +567,10 @@ impl Paint {
             overlap_frames: true,
             lane,
             trails: VecDeque::new(),
+            retained: 0,
+            prefix_us: pacing::prefix_us(60.),
+            urgent: false,
+            parallel: true,
             retract: Cell::new(None),
             serial: 0,
             committed: 0,
@@ -542,6 +582,15 @@ impl Paint {
     }
 }
 impl Paint {
+    pub(crate) fn set_refresh(&mut self, hz: f32) {
+        self.prefix_us = pacing::prefix_us(hz);
+    }
+
+    pub(crate) fn set_workload(&mut self, urgent: bool, single_worker: bool) {
+        self.urgent = urgent;
+        self.parallel = !single_worker;
+    }
+
     pub fn start(&mut self, editor: &mut Editor, spec: StrokeSpec, point: InkPoint) -> bool {
         self.start_inner(editor,spec,point,None)
     }
@@ -570,6 +619,7 @@ impl Paint {
             .trails
             .is_empty()
             .then(|| editor.doc().active_layer().pixels.clone());
+        self.retained += 1;
         self.trails.push_back(Trail {
             id: self.serial,
             ticket: std::sync::Arc::new(()),
@@ -619,6 +669,7 @@ impl Paint {
             return;
         }
         let point=t.spray_time(point);
+        self.retained += 1;
         t.points.push(point);
         t.display.point(point);
         // Experimental host arm only. A bounded native packet is already
@@ -677,16 +728,19 @@ impl Paint {
         {
             t.released = Some(time);
             let up=up.map(|p|t.spray_time(p));
+            self.retained += usize::from(up.is_some());
             t.up = up;
             t.display.seal(up);
         }
         self.dispatch(editor);
     }
     pub fn cancel(&mut self, editor: &mut Editor) {
-        if self.trails.back().is_some_and(|t| t.released.is_none()) {
+        if let Some(cancelled) = self.trails.pop_back_if(|t| t.released.is_none()) {
             #[cfg(feature="diagnostics")]
-            if let Some(t)=self.trails.back(){self.diagnostics.cancel(t.id);}
-            let sent = self.trails.pop_back().is_some_and(|t| t.sent > 0);
+            self.diagnostics.cancel(cancelled.id);
+            self.retained -= cancelled.samples();
+            let sent = cancelled.sent > 0;
+            drop(cancelled); // expire the worker's ticket before replacing its mailbox
             self.retract.set(None);
             if self.trails.is_empty() {
                 if sent && let Some(lane) = &mut self.lane { lane.abandon(); }
@@ -697,11 +751,11 @@ impl Paint {
     pub fn busy(&self) -> bool {
         !self.trails.is_empty()
     }
+    pub(crate) fn queued_contact(&self) -> bool {
+        self.lane.is_some() && self.trails.len() > 1
+    }
     pub fn backlog(&self) -> usize {
-        self.trails
-            .iter()
-            .map(|t| t.points.len() - t.ack + usize::from(t.up.is_some()))
-            .sum()
+        self.retained - self.trails.front().map_or(0, |t| t.ack)
     }
     fn disconnect(&mut self) {
         #[cfg(feature="diagnostics")]
@@ -736,18 +790,23 @@ impl Paint {
         // Split only when BOTH slots can take the complete suffix now.
         // A single free slot, a pending lift or a lifecycle flush must not
         // wait for another vsync to hand the writer the rest of the ink.
-        let bounded = !flush && t.in_flight == 0 && t.released.is_none()
-            && editor.doc().depth == mousedraw_canvas::Depth::Sixteen;
+        let bounded = !flush && t.in_flight == 0 && t.released.is_none();
         #[cfg(test)]
         let bounded = bounded && !self.legacy_dispatch;
         let pending = t.points.len() - t.sent;
-        let count = if bounded { t.pacing.chunk(pending) } else { pending };
+        let count = if bounded {
+            let budget = if self.urgent { self.prefix_us.min(3000) } else { self.prefix_us };
+            t.pacing.chunk(pending, budget, editor.doc().depth == mousedraw_canvas::Depth::Sixteen)
+        } else { pending };
         let through = t.sent + count;
         let more = through < t.points.len();
         let end = !more && t.released.is_some();
         let init = (t.sent == 0).then(|| Box::new((editor.raster_source(),t.spec.clone(),t.history.clone())));
         let gaps = t.gaps.partition_point(|&i| i < t.sent)..t.gaps.partition_point(|&i| i < through);
         let batch = Batch {
+            // Read only with init. A thermal event must never split or
+            // recombine the tile ownership of an ongoing contact.
+            parallel: self.parallel,
             id: t.id,
             ticket: std::sync::Arc::downgrade(&t.ticket),
             redirect: lane.redirect.take(),
@@ -825,11 +884,12 @@ impl Paint {
         let Some(mut trail) = self.trails.pop_front() else {
             return;
         };
+        self.retained -= trail.samples();
         let replayable=trail.history.is_none()&&trail.gaps.is_empty();
         if changed && let Some(queue) = &mut self.action_results {
             use mousedraw_actions::{MAX_SAMPLES,MAX_STEPS};
             queue.last = Some(editor.revision());
-            let count = trail.points.len() + usize::from(trail.up.is_some());
+            let count = trail.samples();
             if trail.history.is_some() || count > MAX_SAMPLES || queue.samples + count > MAX_SAMPLES * 2
                 || queue.strokes.len() >= MAX_STEPS
             {
@@ -875,13 +935,15 @@ impl Paint {
     /// A burst of packets faster than 1 kHz stays in the input log until
     /// the next opportunity. The ordinary frame path has no time gate.
     pub(crate) fn packet_complete(&mut self,editor:&mut Editor,timing:&mut Timing,now:Instant){
-        if self.lane.is_none()||self.trails.len()!=1{return;}
-        let t=&self.trails[0];
-        if t.seal_sent||t.points.len()==t.sent&&t.released.is_none(){return;}
+        if self.lane.is_none(){return;}
+        let Some(t)=self.trails.front() else{return;};
+        // Between native packets an already queued contact can start as
+        // soon as its predecessor has landed. Keep the final seal for the
+        // frame boundary so the desk never becomes idle between frames.
+        if t.seal_sent && self.trails.len()==1{return;}
+        if t.points.len()==t.sent && t.released.is_none(){return;}
         if t.released.is_none()&&t.submitted.is_some_and(|at|
             now.saturating_duration_since(at)<Duration::from_millis(1)){return;}
-        // Without a queued seal only partial packets can be adopted. A
-        // previous cancelled trail may have sent a late reply with its own id.
         if t.in_flight!=0{self.take_ready(editor,timing);}
         if self.lane.is_some(){self.dispatch(editor);}
     }
@@ -1103,6 +1165,7 @@ impl Paint {
 
 #[cfg(test)]
 mod tests {
+    mod queued;
     use super::*;
     use mousedraw_canvas::Depth;
     use mousedraw_ink::Brush;

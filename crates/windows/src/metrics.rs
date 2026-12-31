@@ -25,11 +25,25 @@ use windows_sys::Win32::{
             CreateMemoryResourceNotification, LowMemoryResourceNotification,
             QueryMemoryResourceNotification,
         },
+        Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
     },
 };
 use winit::{monitor::MonitorHandle, platform::windows::MonitorHandleExtWindows};
 use crate::cadence::Latest;
+
+pub fn power_saver() -> Option<Event> {
+    let mut status = mem::MaybeUninit::<SYSTEM_POWER_STATUS>::uninit();
+    // SAFETY: the OS writes a complete structure on success. Preserve
+    // the previous hint on error or an unknown future value.
+    let flag = unsafe {
+        if GetSystemPowerStatus(status.as_mut_ptr()) == 0 {
+            return None;
+        }
+        status.assume_init().SystemStatusFlag
+    };
+    (flag <= 1).then_some(Event::PowerSaver(flag == 1))
+}
 
 pub struct MemoryProbe {
     notification: Option<OwnedHandle>,

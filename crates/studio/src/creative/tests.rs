@@ -2,6 +2,11 @@ use super::*;
 use mousedraw_rulers::{Ellipse,Guide,Hatching,Lazy};
 
 impl Desk{
+    pub(crate) fn test_camera_lock(&mut self,locked:bool){
+        assert!(self.creative_active());
+        self.set_camera_lock(locked);
+    }
+
     /// Public CI renders only the synthetic test canvas supplied by the studio.
     pub(crate) fn creative_example(&mut self,kind:u8){
         self.focus=false;

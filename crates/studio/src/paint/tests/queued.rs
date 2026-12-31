@@ -1,0 +1,249 @@
+//! Native completion delivery without a swap chain or a simulated stylus.
+use super::*;
+use std::sync::{Arc, mpsc};
+
+#[test]
+fn adaptive_limits_leave_history_and_user_budgets_intact_and_recover_on_idle() {
+    let mut d = crate::desk::Desk::new(Default::default(), true, None);
+    d.editor
+        .edit("色点", |doc| {
+            doc.active_mut().pixels.row_mut(16, 31, 1920)[0] = [99, 88, 77, 65535];
+            Ok(())
+        })
+        .unwrap();
+    let limits = d.resources.limits.clone();
+    let usage = d.editor.history_bytes();
+    d.now = 1.;
+    d.event(crate::Event::RefreshHz(144.));
+    d.event(crate::Event::MemoryBudget {
+        available_mib: 320,
+        total_mib: 6144,
+        low: false,
+    });
+    d.poll_resources();
+    assert!(!d.low_memory() && d.limit_previews() && d.resources.trim_gpu);
+    assert_eq!(d.resources.active_budget(false), 48 << 20);
+    d.resources.trim_gpu = false;
+    d.now += 0.01;
+    d.poll_resources();
+    assert!(!d.resources.trim_gpu);
+    assert!(d.paint.parallel && !d.paint.urgent);
+    d.event(crate::Event::MemoryBudget {
+        available_mib: 1800,
+        total_mib: 6144,
+        low: false,
+    });
+    d.resources.frame_ms = 9.;
+    for _ in 0..2 {
+        d.now += 0.01;
+        d.poll_resources();
+    }
+    assert!(d.paint.urgent && d.paint.parallel && !d.limit_previews());
+    d.event(crate::Event::PowerSaver(true));
+    d.poll_resources();
+    assert!(d.resources.adaptive.busy() && !d.paint.urgent && d.paint.parallel);
+    assert!(!d.limit_previews() && !d.resources.trim_gpu);
+    d.event(crate::Event::PowerSaver(false));
+    d.poll_resources();
+    assert!(d.paint.urgent);
+    d.event(crate::Event::ThermalLevel(3));
+    d.poll_resources();
+    assert!(!d.paint.parallel && !d.paint.urgent);
+    d.event(crate::Event::ThermalLevel(0));
+    d.now += 5.;
+    d.poll_resources();
+    assert!(d.paint.parallel && !d.paint.urgent);
+    assert_eq!(
+        d.resources.active_budget(false),
+        u64::from(limits.vram) << 20
+    );
+    assert_eq!(d.resources.limits, limits);
+    assert_eq!(d.editor.history_bytes(), usage);
+    assert_eq!(
+        d.editor.doc().active_layer().pixels.pixel(16, 31),
+        [99, 88, 77, 65535]
+    );
+    assert!(d.editor.undo());
+}
+
+#[test]
+fn heating_and_cooling_during_a_split_contact_preserve_every_tile_and_undo() {
+    let mut d = crate::desk::Desk::new(Default::default(), true, None);
+    d.paint = Paint::paired_worker(3);
+    d.editor = Editor::new(Document::new(315, 186, Depth::Sixteen).unwrap());
+    let mut reference = Editor::new(d.editor.doc().clone());
+    let spec = StrokeSpec {
+        brush: Brush {
+            size: 256.,
+            hardness: 0.53,
+            opacity: 0.71,
+            spacing: 0.14,
+            stabilization: 0.,
+            ..Brush::studio_default(Tool::Brush)
+        },
+        seed: 7501,
+        color: [531, 49037, 782, 65535],
+        tool: Tool::Brush,
+    };
+    assert!(spec.brush.supports_tile_workers(spec.color));
+    for (stroke, parallel) in [true, false, true].into_iter().enumerate() {
+        let mut spec = spec.clone();
+        if stroke == 2 {
+            // A fully opaque fine contact can still use both workers.
+            spec.brush.opacity = 1.;
+            spec.brush = spec.brush.for_precision(true);
+            assert!(spec.brush.supports_tile_workers(spec.color));
+        }
+        let p = |i: u64| {
+            InkPoint::new(
+                15. + i as f32 * 23.,
+                28. + 45. * stroke as f32 + 3. * i as f32,
+                0.56 + i as f32 * 0.03,
+                i * 4167,
+            )
+        };
+        assert_eq!(d.paint.parallel, parallel);
+        assert!(reference.begin(spec.clone()));
+        assert!(d.paint.start(&mut d.editor, spec.clone(), p(0)));
+        reference.push(p(0));
+        // The down has already been submitted on the old policy.
+        d.event(crate::Event::ThermalLevel(if stroke == 0 { 3 } else { 0 }));
+        d.now += 3.;
+        d.poll_resources();
+        assert_eq!(d.paint.parallel, stroke != 0);
+        for i in 1..12 {
+            reference.push(p(i));
+            d.paint.point(&mut d.editor, p(i));
+        }
+        assert!(reference.end_at(p(12)));
+        d.paint.release_at(&mut d.editor, p(12), Instant::now());
+        d.paint.finish_all(&mut d.editor, &mut d.timing);
+        assert!(d.paint.worker_available());
+        for y in 0..186 {
+            for x in [0, 128, 256] {
+                assert_eq!(
+                    d.editor.doc().current_plane().row(x, y, 315),
+                    reference.doc().current_plane().row(x, y, 315)
+                );
+            }
+        }
+    }
+    for _ in 0..3 {
+        assert!(d.editor.undo());
+    }
+    assert!(d.editor.doc().current_plane().is_empty());
+}
+
+fn hatches(depth: Depth) -> (crate::App, mpsc::Receiver<()>, Editor) {
+    let mut app = crate::App::new(Default::default(), false, None);
+    let (tx, rx) = mpsc::channel();
+    app.set_waker(Arc::new(move || {
+        let _ = tx.send(());
+    }));
+    rx.try_recv().unwrap(); // initial notification from bind
+    let d = &mut app.desk;
+    d.wake.begin();
+    d.editor = Editor::new(Document::new(192, 96, depth).unwrap());
+    let mut direct = Editor::new(d.editor.doc().clone());
+    let brush = StrokeSpec {
+        brush: Brush {
+            size: 15.,
+            opacity: 0.82,
+            ..Brush::studio_default(Tool::Brush)
+        },
+        seed: 95,
+        color: [900, 19141, 43858, 65535],
+        tool: Tool::Brush,
+    };
+    for i in 0..8 {
+        let at = |t: u64| {
+            InkPoint::new(
+                (12 + 19 * i + 8 * t) as f32,
+                (17 + t * 14) as f32,
+                0.9 - t as f32 * 0.18,
+                i * 20000 + t * 4167,
+            )
+        };
+        assert!(direct.begin(brush.clone()));
+        assert!(d.paint.start(&mut d.editor, brush.clone(), at(0)));
+        direct.push(at(0));
+        for t in 1..4 {
+            direct.push(at(t));
+            d.paint.point(&mut d.editor, at(t));
+        }
+        assert!(direct.end_at(at(4)));
+        d.paint.release_at(&mut d.editor, at(4), Instant::now());
+    }
+    (app, rx, direct)
+}
+
+fn verify(app: &crate::App, direct: &Editor) {
+    let d = &app.desk;
+    assert_eq!((d.paint.committed, d.paint.backlog()), (8, 0));
+    assert_eq!(d.editor.history_cursor(), 8);
+    for y in 0..96 {
+        for x in [0, 128] {
+            assert_eq!(
+                d.editor.doc().current_plane().row(x, y, 192),
+                direct.doc().current_plane().row(x, y, 192)
+            );
+        }
+    }
+}
+
+#[test]
+fn completions_keep_queued_contacts_moving_without_a_frame_or_more_input() {
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let (mut app, ready, direct) = hatches(depth);
+        let mut rearmed = 0;
+        while app.desk.paint.queued_contact() {
+            ready
+                .recv_timeout(Duration::from_secs(8))
+                .expect("lost worker notification");
+            app.worker_ready(|| rearmed += 1);
+        }
+        assert!(rearmed >= 7);
+        assert_eq!(app.desk.paint.committed, 7);
+        app.worker_ready(|| panic!("last contact should stay coalesced"));
+        let d = &mut app.desk;
+        d.paint.finish_all(&mut d.editor, &mut d.timing);
+        verify(&app, &direct);
+    }
+}
+
+#[test]
+#[ignore = "eight coalesced hatches, synthetic 60 Hz frame clock, real worker"]
+fn synthetic_short_contact_queue() {
+    let period = Duration::from_secs_f64(1. / 60.);
+    for refill in [false, true] {
+        let mut counts = Vec::new();
+        for _ in 0..11 {
+            let (mut app, ready, direct) = hatches(Depth::Sixteen);
+            let mut frames = 0;
+            let mut due = Instant::now() + period;
+            while app.desk.paint.busy() {
+                let now = Instant::now();
+                if now < due && ready.recv_timeout(due - now).is_ok() {
+                    if refill {
+                        app.worker_ready(|| {});
+                    }
+                    continue;
+                }
+                let d = &mut app.desk;
+                d.paint.before_acquire(&mut d.editor, &mut d.timing);
+                d.wake.begin();
+                d.paint.poll(&mut d.editor, &mut d.timing);
+                frames += 1;
+                assert!(frames < 300);
+                due += period;
+            }
+            verify(&app, &direct);
+            counts.push(frames);
+        }
+        counts.sort_unstable();
+        println!(
+            "measurement short_queue refill={refill} contacts=8 frames_p50={} frames_max={}",
+            counts[5], counts[10]
+        );
+    }
+}

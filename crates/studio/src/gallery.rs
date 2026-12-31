@@ -885,7 +885,7 @@ impl Desk {
     }
     pub fn gallery_ui(&mut self, ctx: &Context) {
         let mut g = std::mem::take(&mut self.gallery);
-        g.cache.begin(ctx, self.android, self.low_memory());
+        g.cache.begin(ctx, self.android, self.limit_previews());
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| g.ui(ui, self));

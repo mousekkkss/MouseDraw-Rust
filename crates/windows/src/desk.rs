@@ -390,6 +390,9 @@ impl Desk {
             if let Some(event) = self.memory.poll() {
                 self.app.event(event);
             }
+            if let Some(event) = metrics::power_saver() {
+                self.app.event(event);
+            }
         }
     }
 
@@ -830,6 +833,9 @@ impl ApplicationHandler<WorkReady> for Desk {
         match event {
             WorkReady::Output => {
                 if self.wake.dispatched() {
+                    if self.visible && self.attached && self.restore_attempts == 0 {
+                        self.app.worker_ready(|| self.wake.begin_frame());
+                    }
                     self.request_frame();
                 }
             }

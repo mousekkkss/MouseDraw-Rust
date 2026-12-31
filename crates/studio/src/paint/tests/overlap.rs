@@ -8,6 +8,77 @@ fn spec()->StrokeSpec{
 fn sample(i:u64)->InkPoint{InkPoint::new(8.+(i as f32)*8.,12.25,0.65,i*4167)}
 
 #[test]
+fn queued_strokes_advance_between_frames_and_keep_the_final_seal_for_poll() {
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut editor = Editor::new(Document::new(128, 24, depth).unwrap());
+        let mut direct = Editor::new(editor.doc().clone());
+        let mut timing = Timing::default();
+        let (tx, work) = sync_channel(2);
+        let (reply, rx) = sync_channel(2);
+        let mut paint = Paint::with_lane(Some(Lane { tx, rx, redirect: None }));
+        paint.sharing = true;
+        paint.action_results = Some(ActionResults::default());
+        let mut raster = None;
+        for i in [0, 3, 6] {
+            assert!(paint.start(&mut editor, spec(), sample(i)));
+            paint.point(&mut editor, sample(i+1));
+            paint.release_at(&mut editor, sample(i+2), Instant::now());
+            assert!(direct.begin(spec()));
+            direct.push(sample(i));
+            direct.push(sample(i+1));
+            assert!(direct.end_at(sample(i+2)));
+        }
+        assert_eq!(paint.backlog(), 9);
+        assert!(paint.start(&mut editor, spec(), sample(9)));
+        paint.point(&mut editor, sample(10));
+        assert_eq!(paint.backlog(), 11);
+        paint.cancel(&mut editor);
+        assert_eq!(paint.backlog(), 9);
+        for id in 1..=3 {
+            loop {
+                let part = work.try_recv().expect("next stroke reached the worker before vsync");
+                assert_eq!(part.id, id);
+                if let Some(init) = part.init {
+                    let (doc, brush, _) = *init;
+                    let mut worker = Editor::new(doc);
+                    worker.take_change();
+                    assert!(worker.begin(brush));
+                    raster = Some(worker);
+                }
+                let worker = raster.as_mut().unwrap();
+                let ack = part.offset + part.points.len();
+                for point in part.points { worker.push(point); }
+                let sealed = part.end.then(|| worker.end_at(part.up.unwrap()));
+                assert!(reply.try_send(Packet {
+                    work: None, id, ack, pixels: worker.doc().current_plane().clone(),
+                    change: worker.take_change(), sealed, completed: Instant::now(),
+                }).is_ok());
+                if part.end { break; }
+            }
+            paint.packet_complete(&mut editor, &mut timing, Instant::now());
+            let completed = id.min(2);
+            assert_eq!(paint.committed, completed);
+            assert_eq!(paint.backlog(), 9 - 3 * completed as usize);
+            assert!(paint.busy() && editor.drawing());
+        }
+        paint.poll(&mut editor, &mut timing);
+        assert_eq!(paint.backlog(), 0);
+        assert_eq!(paint.retained, 0);
+        assert_eq!(paint.committed, 3);
+        assert_eq!(paint.recorded.len(), 3);
+        assert_eq!(paint.action_results.unwrap().samples, 9);
+        for _ in 0..3 {
+            for y in 0..24 {
+                assert_eq!(editor.doc().current_plane().row(0, y, 128),
+                           direct.doc().current_plane().row(0, y, 128));
+            }
+            assert!(editor.undo() && direct.undo());
+        }
+        assert!(editor.doc().current_plane().is_empty());
+    }
+}
+
+#[test]
 fn partial_work_can_land_while_the_surface_or_ui_is_prepared_without_a_mid_layout_commit(){
     for depth in [Depth::Eight,Depth::Sixteen]{
         let mut editor=Editor::new(Document::new(128,24,depth).unwrap());

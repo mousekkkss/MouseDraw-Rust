@@ -7,7 +7,8 @@
 @group(2) @binding(4) var soft_contacts: texture_2d<f32>;
 
 fn contour(s:Impression) -> f32 {
-    let delta=s.doc-s.a.xy;
+    let p=sample_point(s);
+    let delta=p-s.a.xy;
     let r=vec2f(s.a.z,s.c.z);
     let len=s.drag.z;
     var dist=length(delta);
@@ -15,7 +16,7 @@ fn contour(s:Impression) -> f32 {
     if len<=abs(r.y-r.x)+0.00001 {
         if r.y>r.x {
             t=1.0;
-            dist=length(s.doc-s.c.xy);
+            dist=length(p-s.c.xy);
         }
     } else {
         let across=abs(dot(delta,vec2f(-s.drag.y,s.drag.x)));
@@ -83,10 +84,11 @@ fn pick(q:vec2f,drag:vec4f) -> vec4f {
 fn soft_mask(s:Impression) -> f32 {
     let first=i32(s.options.y);
     let end=first+i32(s.options.z);
+    let p=sample_point(s);
     var mask=0.0;
     for(var i=first; i<end; i+=1) {
         let head=textureLoad(soft_contacts,vec2i(i,0),0);
-        let local=(s.doc-head.xy)/head.z;
+        let local=(p-head.xy)/head.z;
         let d2=dot(local,local);
         if d2>=1.0 {continue;}
         if d2<=head.w*head.w {return s.ink.a;}

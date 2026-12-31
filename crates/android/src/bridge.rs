@@ -168,9 +168,10 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_consumeWake(
             wake.consume_ready(|| {
                 // Same owner as frame(). Refill the two bounded ink slots
                 // before vsync, without creating a sample, polling other
-                // jobs, accepting a sealed stroke or acquiring a surface.
+                // jobs, finishing the last stroke or acquiring a surface.
                 if window.is_some() {
-                    app.end_pointer_batch();
+                    // consume_ready already rearmed the native descriptor.
+                    app.worker_ready(|| {});
                 }
             })
                 .map(i32::from)
@@ -390,11 +391,12 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_signal(
     checked(env, |env| {
         let event = match kind {
             0 => Event::Focus(a != 0.0),
-            1 | 12 | 13 => {
+            1 | 12 | 13 | 15 => {
                 use crate::metrics::{self, Metric};
                 match metrics::decode(kind, a, b, c) {
                     Some(Metric::Hz(rate)) => Event::RefreshHz(rate),
                     Some(Metric::Thermal(level)) => Event::ThermalLevel(level),
+                    Some(Metric::PowerSaver(enabled)) => Event::PowerSaver(enabled),
                     Some(Metric::Memory {
                         available_mib,
                         total_mib,

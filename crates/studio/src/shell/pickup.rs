@@ -3,7 +3,7 @@
 use super::{Mode, anchor};
 use crate::{Phase, Pointer, Source, desk::Desk, gesture::Profile};
 use egui::{Color32 as C, Context, LayerId, Order, Pos2, Rect, Sense, Stroke, Ui, vec2};
-use mousedraw_canvas::{sample_span, tiles};
+use mousedraw_canvas::sample_span;
 use std::time::Instant;
 #[cfg(test)]
 mod tests;
@@ -138,8 +138,7 @@ impl Desk {
                     let value = layer
                         .mask
                         .as_ref()
-                        .and_then(|m| m.tile(tiles::coord(xx, yy)))
-                        .map_or(layer.mask_default, |t| t.pixels()[tiles::offset(xx, yy)][3]);
+                        .map_or(layer.mask_default, |m| m.pixel_or(xx, yy, [0, 0, 0, layer.mask_default])[3]);
                     *pixel = [value, value, value, u16::MAX];
                 }
             } else {

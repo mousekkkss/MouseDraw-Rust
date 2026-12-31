@@ -1044,7 +1044,8 @@ impl LayerPanel {
                 t.canvas != dimensions
                     || is_mask&&t.default_alpha!=layer.mask_default
                     || (!t.source.matches(tiles)
-                        && (!desk.editor.drawing() || desk.now - t.refreshed > 0.18))
+                        && (!desk.editor.drawing()
+                            || !desk.resources.adaptive.busy() && desk.now - t.refreshed > 0.18))
             });
             if refresh {
                 let image = small_image(tiles, dimensions, is_mask, layer.mask_default);

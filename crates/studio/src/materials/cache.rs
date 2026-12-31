@@ -594,7 +594,8 @@ impl Desk {
     }
 
     pub(super) fn schedule_material_previews(&mut self, ctx: &Context) {
-        let low = self.low_memory();
+        let low = self.limit_previews();
+        let busy = self.resources.adaptive.busy();
         let limit = if low {
             12 * MIB
         } else if self.android {
@@ -602,7 +603,7 @@ impl Desk {
         } else {
             96 * MIB
         };
-        let ordinary = if self.android || low { 2 } else { 4 };
+        let ordinary = if busy { 1 } else if self.android || low { 2 } else { 4 };
         let budget = (self.resources.limits.bytes() * 2 / 3).min(if low {
             80 * MIB
         } else if self.android {
@@ -618,7 +619,7 @@ impl Desk {
         let cache = &mut shelf.cache;
         let max_jobs = cache.decode_slots(ordinary,budget);
         cache.restore_budget(ctx, budget);
-        if !self.paint.busy() { cache.read_ahead(ctx, &shelf.cards); }
+        if !busy && !self.paint.busy() { cache.read_ahead(ctx, &shelf.cards); }
         // Dropping a ticket cancels its work. Entries scrolled out of view
         // should not monopolize all the decode slots during a fling.
         cache.retain_pending(&shelf.cards, max_jobs);

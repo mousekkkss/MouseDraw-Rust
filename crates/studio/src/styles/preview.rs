@@ -16,7 +16,7 @@ pub(super) struct Preview{
     basis:Option<Basis>,error:String,
 }
 fn sample(plane:&Tiles,x:u32,y:u32,blank:Color)->Color{
-    plane.tile(canvas::tiles::coord(x,y)).map_or(blank,|t|t.pixels()[canvas::tiles::offset(x,y)])
+    plane.pixel_or(x,y,blank)
 }
 fn reduce(plane:&Tiles,from:[u32;2],to:[u32;2],blank:Color,left:&mut usize,ctx:&Worker)->Result<Tiles,String>{
     if plane.is_empty()||from==to{return Ok(plane.clone())}

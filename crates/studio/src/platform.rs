@@ -57,6 +57,8 @@ pub enum Event {
     RefreshHz(f32),
     /// Platform thermal status, 0 normal through 6 imminent shutdown.
     ThermalLevel(u8),
+    /// OS power saver, independent of temperature and battery percentage.
+    PowerSaver(bool),
     MemoryBudget {
         available_mib: u32,
         total_mib: u32,

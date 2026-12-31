@@ -50,7 +50,8 @@ impl Desk {
     }
 
     pub(crate) fn prepare_selected_brush(&mut self) {
-        if self.gallery.open || self.low_memory() || self.thermal.is_some_and(|v| v >= 2) {
+        if self.gallery.open || self.low_memory() || self.thermal.is_some_and(|v| v >= 2)
+            || self.resources.adaptive.busy() {
             self.catalogue.preparation = Selection::default();
             return;
         }

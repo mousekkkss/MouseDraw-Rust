@@ -1,5 +1,5 @@
 use super::*;
-use super::super::pacing::{Pacing, Work};
+use super::super::pacing::{Pacing, Work, prefix_us};
 
 fn sample(n: usize) -> InkPoint {
     InkPoint::new(10.25 + n as f32 * 3.25, 20.25 + (n % 7) as f32,
@@ -18,17 +18,33 @@ fn spec() -> StrokeSpec {
 #[test]
 fn cost_follows_the_worker_not_the_render_clock() {
     let mut pace = Pacing::default();
-    assert_eq!(pace.chunk(20), 8);
+    let budget = prefix_us(120.);
+    assert_eq!(budget, 4000);
+    assert_eq!(pace.chunk(20, budget, true), 8);
     pace.observe(1, Duration::from_secs(5));
-    assert_eq!(pace.chunk(20), 8);
+    assert_eq!(pace.chunk(20, budget, true), 8);
     pace.observe(8, Duration::from_micros(240));
-    assert_eq!(pace.chunk(20), 20);
+    assert_eq!(pace.chunk(20, budget, true), 20);
     pace.observe(4, Duration::from_millis(16));
-    assert_eq!(pace.chunk(20), 7);
-    assert_eq!(pace.chunk(10), 4);
-    assert_eq!(pace.chunk(1000), 334);
-    assert_eq!(pace.chunk(5), 5);
-    assert_eq!(pace.chunk(0), 0);
+    assert_eq!(pace.chunk(20, budget, true), 7);
+    assert_eq!(pace.chunk(10, budget, true), 4);
+    assert_eq!(pace.chunk(1000, budget, true), 334);
+    assert_eq!(pace.chunk(5, budget, true), 5);
+    assert_eq!(pace.chunk(0, budget, true), 0);
+}
+
+#[test]
+fn display_rate_and_observed_cost_bound_prefixes_at_both_depths() {
+    let mut pace = Pacing::default();
+    assert_eq!(pace.chunk(20, prefix_us(240.), false), 20);
+    assert_eq!(prefix_us(480.), 2000);
+    assert_eq!(prefix_us(24.), 6000);
+    pace.observe(10, Duration::from_millis(4));
+    for sixteen in [false, true] {
+        assert_eq!(pace.chunk(20, prefix_us(60.), sixteen), 20);
+        assert_eq!(pace.chunk(20, prefix_us(120.), sixteen), 10);
+        assert_eq!(pace.chunk(20, prefix_us(240.), sixteen), 7);
+    }
 }
 
 fn percentile(durations: &[u64], p: usize) -> u64 {

@@ -290,7 +290,7 @@ impl Monitor{
         // Exclude those from preview evidence, even when predicted dabs draw.
         let through=if pending==0{0}else{
             let last=line.discarded+line.dabs.len();
-            (line.ends.partition_point(|&n|n<last)+1).min(line.ends.len())
+            line.first_sample+(line.ends.partition_point(|&n|n<last)+1).min(line.ends.len())
         };
         Some(track.signal.enter(through,predicted))
     }

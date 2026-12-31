@@ -120,6 +120,7 @@ impl ColdHistory {
 }
 pub struct Resources {
     pub limits: Budget,
+    pub(crate) adaptive: adaptive::Adaptive,
     pub pool: Result<Scheduler, String>,
     pub spool: Option<(PathBuf, Spool)>,
     pub cold: ColdHistory,
@@ -144,6 +145,7 @@ impl Resources {
         Self {
             pool,
             limits,
+            adaptive: Default::default(),
             spool: None,
             cold: Default::default(),
             standby: Default::default(),
@@ -177,6 +179,8 @@ impl Resources {
     pub fn active_budget(&self, low: bool) -> u64 {
         let mib = if low {
             self.limits.vram.min(24)
+        } else if self.adaptive.limited() {
+            self.limits.vram.min(48)
         } else {
             self.limits.vram
         };
@@ -215,6 +219,11 @@ impl Resources {
 impl Desk {
     pub fn low_memory(&self) -> bool {
         self.memory.is_some_and(|(_, _, low)| low) || self.resources.pressure_until > self.now
+    }
+    // Advisory pressure only constrains replaceable data. It cannot lower
+    // the undo limit, invalidate a running save or refuse an explicit edit.
+    pub(crate) fn limit_previews(&self) -> bool {
+        self.low_memory() || self.resources.adaptive.limited()
     }
     pub fn after_history(&mut self) {
         let size = self.editor.doc().dimensions();
@@ -337,20 +346,26 @@ impl Desk {
     pub fn poll_resources(&mut self) {
         let low = self.low_memory();
         let drawing = self.input.contact.is_some() || self.paint.busy() || self.editor.drawing();
+        let limited = self.resources.adaptive.limited();
+        let load = self.resources.adaptive.observe(self.now, Load {
+            thermal: self.thermal.unwrap_or_default(),
+            available_mib: self.memory.map_or(0, |m| m.0),
+            low_memory: low,
+            frame_ms: self.resources.frame_ms,
+            target_ms: 1000. / self.refresh,
+            gpu_busy: false,
+        }, self.memory.map_or(0, |m| m.1), self.paint.backlog());
+        if !low && !limited && self.resources.adaptive.limited() {
+            mousedraw_canvas::trim_layer_caches();
+            self.resources.trim_gpu |= self.resources.limits.vram > 48;
+        }
+        self.paint.set_workload(self.resources.adaptive.urgent(), self.resources.adaptive.single_worker(load));
         let Ok(pool) = self.resources.queue() else {
             return;
         };
         let interactive = drawing || self.timing.interacting();
         pool.set_drawing(interactive);
-        let budget = 1000. / self.refresh;
-        pool.adapt(Load {
-            thermal: self.thermal.unwrap_or_default(),
-            available_mib: self.memory.map_or(0, |m| m.0),
-            low_memory: low,
-            frame_ms: self.resources.frame_ms,
-            target_ms: budget,
-            gpu_busy: self.resources.frame_ms > budget || self.paint.backlog() > 32,
-        });
+        pool.adapt(load);
         self.poll_retrieve();
         self.poll_standby(&pool, interactive, low);
         let r = &mut self.resources;
@@ -416,6 +431,7 @@ impl Desk {
         }
     }
 }
+mod adaptive;
 mod panel;
 mod standby;
 #[cfg(test)]

@@ -263,6 +263,17 @@ impl App {
             self.desk.paint.packet_complete(&mut self.desk.editor,&mut self.desk.timing,Instant::now());
         }
     }
+    /// Called by the owner after consuming a native worker notification.
+    /// When another contact is waiting for its predecessor's pixels, arm
+    /// both notification layers *before* polling. The ordinary path still
+    /// coalesces completions until the next display frame.
+    pub fn worker_ready(&mut self, rearm_native: impl FnOnce()) {
+        if self.desk.paint.queued_contact() {
+            rearm_native();
+            self.desk.wake.begin();
+        }
+        self.end_pointer_batch();
+    }
     pub fn frame(&mut self) -> Result<Option<Duration>, String> {
         #[cfg(feature = "device-trial")]
         if self.display.as_ref().is_some_and(|d| d.ready(self.desk.size)) {

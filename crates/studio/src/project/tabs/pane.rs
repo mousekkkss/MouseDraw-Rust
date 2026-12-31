@@ -508,7 +508,7 @@ impl Desk {
             synchronize(&other, &mut self.view);
         }
         self.save_camera(other);
-        let budget = if self.low_memory() {
+        let budget = if self.limit_previews() {
             8
         } else if self.android {
             24

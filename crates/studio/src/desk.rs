@@ -365,10 +365,12 @@ impl Desk {
             }
             Event::RefreshHz(hz) => {
                 if hz.is_finite() {
-                    self.refresh = hz.clamp(24., 480.)
+                    self.refresh = hz.clamp(24., 480.);
+                    self.paint.set_refresh(self.refresh);
                 }
             }
             Event::ThermalLevel(n) => self.thermal = Some(n.min(6)),
+            Event::PowerSaver(enabled) => self.resources.adaptive.set_saving(enabled),
             Event::MemoryBudget {
                 available_mib,
                 total_mib,

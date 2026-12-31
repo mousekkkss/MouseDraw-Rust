@@ -158,8 +158,16 @@ fn paper_gain(p:vec2f,strength:f32) -> f32 {
     return 1.0-strength*(1.0-paper);
 }
 
+// A document crop has a known texel grid. Recover its exact centres
+// instead of interpolating coordinates across each small dab triangle.
+// Both the pigment and peak passes must hit the same edge samples.
+fn sample_point(input:Impression) -> vec2f {
+    if params.effect.x==0u {return input.doc;}
+    return params.crop.xy+input.position.xy*f32(params.effect.z);
+}
+
 fn paint_amount(input:Impression) -> vec4f {
-    var p = input.doc;
+    var p = sample_point(input);
     if input.options.x==3.0 { p=floor(p)+vec2f(0.5); }
     let fine=(params.effect.w & 1u)!=0u;
     let first = footprint(p,input.options.x,input.a,input.b,primary_map,fine);
@@ -196,7 +204,7 @@ fn fs_peak(input:Impression) -> @location(0) f32 {
     if amount<=0.0 || ((params.effect.w & 1u)==0u && amount<0.5/65535.0) { return 0.0; }
     var cap=input.drag.x;
     if params.effect.w>=2u && input.options.w>0.0 {
-        var p=input.doc;
+        var p=sample_point(input);
         if input.options.x==3.0 {p=floor(p)+vec2f(0.5);}
         cap*=paper_gain(p,input.options.w);
     }

@@ -71,7 +71,7 @@ fn render(doc:&Document,items:&BTreeSet<Item>,color:bool,ctx:&WorkContext)->Resu
             ctx.checkpoint()?;
             let y=source_coord(j,h,doc.height);
             for (i,&x)in x.iter().enumerate(){
-                let a=tiles.tile(tiles::coord(x,y)).map_or(base,|t|t.pixels()[tiles::offset(x,y)][3]);
+                let a=tiles.pixel_or(x,y,[0,0,0,base])[3];
                 img.pixels[j*w+i]=C::from_gray(((u32::from(a)+128)/257)as u8);
             }
         }

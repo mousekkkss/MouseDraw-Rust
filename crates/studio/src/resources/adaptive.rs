@@ -1,0 +1,203 @@
+//! Sample only completed frames. No timer or extra repaint is needed to
+//! leave a pressure state after a pause. Never include a wait for vsync.
+use super::Load;
+
+#[derive(Default, Debug)]
+pub(crate) struct Adaptive {
+    last: Option<f64>,
+    slow: u8,
+    frame_until: f64,
+    pen_until: f64,
+    thermal_until: f64,
+    limited: bool,
+    saving: bool,
+    hot: bool,
+    moderate: bool,
+    late: bool,
+    queued: bool,
+}
+
+impl Adaptive {
+    pub(crate) fn set_saving(&mut self, enabled: bool) {
+        self.saving = enabled;
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        now: f64,
+        mut load: Load,
+        total_mib: u32,
+        backlog: usize,
+    ) -> Load {
+        // The previous frame itself can take longer than the idle cutoff
+        // during a severe overload. Only discount time outside that work.
+        let frame_seconds = f64::from(load.frame_ms.max(0.)) / 1000.;
+        let fresh = self
+            .last
+            .replace(now)
+            .is_some_and(|last| (0.0..0.25 + frame_seconds).contains(&(now - last)));
+        // A window resize, first upload or shader compilation is often a
+        // single outlier. Two slow frames or a queue of real input points
+        // justify yielding speculative work until the renderer catches up.
+        if !fresh {
+            self.slow = 0;
+            load.frame_ms = 0.;
+        } else if load.frame_ms > load.target_ms {
+            self.slow = (self.slow + 1).min(3);
+            if self.slow >= 2 {
+                self.frame_until = now + 0.6;
+            }
+        } else {
+            self.slow = self.slow.saturating_sub(1);
+        }
+        if backlog >= 32 {
+            self.pen_until = now + 0.4;
+        }
+        if load.thermal >= 3 {
+            self.thermal_until = now + 2.;
+        }
+        self.queued = now < self.pen_until;
+        self.late = now < self.frame_until;
+        self.hot = now < self.thermal_until;
+        self.moderate = load.thermal >= 2;
+
+        // Use the OS warning immediately. For advisory free-memory samples
+        // allow a separate exit threshold so releasing a cache cannot
+        // immediately cause that cache to be grown again.
+        let floor = (total_mib / 12).clamp(256, 768);
+        let threshold = if self.limited {
+            floor + floor / 4
+        } else {
+            floor
+        };
+        // (0, 0) means unknown. A real sample can report < 1 MiB free.
+        self.limited = load.low_memory
+            || (total_mib != 0 || load.available_mib != 0) && load.available_mib < threshold;
+        load.gpu_busy = self.busy();
+        load
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.limited || self.saving || self.moderate || self.hot || self.late || self.queued
+    }
+
+    pub(super) fn urgent(&self) -> bool {
+        (self.queued || self.late) && !self.saving && !self.moderate && !self.hot && !self.limited
+    }
+
+    pub(crate) fn limited(&self) -> bool {
+        self.limited
+    }
+
+    pub(super) fn single_worker(&self, load: Load) -> bool {
+        self.hot || load.low_memory || self.limited && load.available_mib < 192
+    }
+
+    pub(super) fn status(&self) -> &'static str {
+        if self.limited {
+            "可用内存偏低，缩小显示缓存"
+        } else if self.hot {
+            "设备较热，新笔画暂用单线程"
+        } else if self.moderate {
+            "设备温度升高，减少预读"
+        } else if self.saving {
+            "系统省电模式，减少后台预读"
+        } else if self.queued {
+            "优先处理待绘笔迹"
+        } else if self.late {
+            "帧耗时偏高，减少后台工作"
+        } else {
+            "正常"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_frames_and_input_queues_release_without_a_polling_timer() {
+        let mut a = Adaptive::default();
+        let sample = |a: &mut Adaptive, t, ms, n| {
+            a.observe(
+                t,
+                Load {
+                    frame_ms: ms,
+                    target_ms: 8.33,
+                    ..Default::default()
+                },
+                0,
+                n,
+            )
+        };
+        assert_eq!(sample(&mut a, 0., 55., 0).frame_ms, 0.);
+        assert!(!sample(&mut a, 0.01, 11., 0).gpu_busy);
+        assert!(!sample(&mut a, 0.02, 6., 0).gpu_busy);
+        assert!(!sample(&mut a, 0.03, 10., 0).gpu_busy);
+        assert!(sample(&mut a, 0.04, 10., 0).gpu_busy);
+        assert!(sample(&mut a, 0.05, 2., 0).gpu_busy);
+        assert!(!a.limited() && !a.single_worker(Load::default()));
+        assert!(!sample(&mut a, 1., 55., 0).gpu_busy);
+        assert!(sample(&mut a, 1.01, 2., 32).gpu_busy);
+        assert!(sample(&mut a, 1.02, 2., 0).gpu_busy);
+        assert!(!sample(&mut a, 2., 2., 0).gpu_busy);
+    }
+
+    #[test]
+    fn sustained_very_slow_frames_are_distinct_from_an_idle_gap() {
+        let mut a = Adaptive::default();
+        let slow = Load {
+            frame_ms: 340.,
+            target_ms: 16.67,
+            ..Default::default()
+        };
+        assert!(!a.observe(0., slow, 0, 0).gpu_busy);
+        assert!(!a.observe(0.36, slow, 0, 0).gpu_busy);
+        assert!(a.observe(0.72, slow, 0, 0).gpu_busy && a.urgent());
+        assert!(!a.observe(1.8, slow, 0, 0).gpu_busy);
+        assert!(!a.observe(2.16, slow, 0, 0).gpu_busy);
+    }
+
+    #[test]
+    fn memory_and_temperature_recover_independently() {
+        let mut a = Adaptive::default();
+        let sample = |a: &mut Adaptive, now, mib, heat| {
+            a.observe(
+                now,
+                Load {
+                    available_mib: mib,
+                    thermal: heat,
+                    ..Default::default()
+                },
+                6144,
+                0,
+            )
+        };
+        let l = a.observe(0., Load::default(), 0, 0);
+        assert!(!a.limited() && !a.single_worker(l));
+        let l = sample(&mut a, 0.05, 0, 0);
+        assert!(a.limited() && a.single_worker(l));
+        let l = sample(&mut a, 0.1, 120, 0);
+        assert!(a.limited() && a.single_worker(l));
+        let l = sample(&mut a, 0.2, 550, 0);
+        assert!(a.limited() && !a.single_worker(l));
+        let l = sample(&mut a, 0.3, 650, 3);
+        assert!(!a.limited() && a.single_worker(l));
+        let l = sample(&mut a, 1., 1000, 0);
+        assert!(a.single_worker(l));
+        let l = sample(&mut a, 3., 1000, 2);
+        assert!(a.busy() && !a.single_worker(l));
+        assert!(!sample(&mut a, 3.1, 1000, 0).gpu_busy);
+        let l = a.observe(
+            4.,
+            Load {
+                low_memory: true,
+                ..Default::default()
+            },
+            0,
+            0,
+        );
+        assert!(a.limited() && a.single_worker(l));
+    }
+}

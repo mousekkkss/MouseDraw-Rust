@@ -220,4 +220,7 @@ fn offscreen_feedback_is_acknowledged_only_when_the_gpu_callback_encodes(){
     assert_eq!(row.point_clean_batch+row.point_dirty_batch,2);
     assert_eq!(row.point_progress_dropped,0);
     paint.cancel(&mut editor);
+    // Software Vulkan may compile the first pipeline asynchronously.
+    // Finish only during test teardown, after every timing assertion.
+    gpu.device.poll(wgpu::Maintain::Wait);
 }

@@ -50,7 +50,7 @@ fn replay(depth:Depth,hz:u32,lines:&[Stroke],expected:&Document,overlap:bool,bat
     d.gallery.open=false;
     d.gpu_enabled=true;
     d.paint.overlap_frames=overlap;
-    d.refresh=hz as f32;
+    d.event(crate::Event::RefreshHz(hz as f32));
     d.editor=Editor::new(fixture::scene(depth,SIZE));
     d.view=crate::View::new(SIZE);
     d.choose_layout(if batched{Mode::Sketch}else{Mode::Desktop});
@@ -121,6 +121,7 @@ fn replay(depth:Depth,hz:u32,lines:&[Stroke],expected:&Document,overlap:bool,bat
         prepare(&mut d,hz);
         let ready=Instant::now();
         let cpu=wait_begin.duration_since(intake)+ready.duration_since(work);
+        d.resources.frame_ms=cpu.as_secs_f32()*1000.;
         timers.time("intake_layout_tessellation",cpu);
         if batched{timers.time("simulated_wait",work.duration_since(wait_begin));}
         slow+=usize::from(cpu>interval);

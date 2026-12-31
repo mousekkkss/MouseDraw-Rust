@@ -24,6 +24,48 @@ fn sample(i: u64) -> InkPoint {
     )
 }
 #[test]
+fn forecast_catches_up_only_on_fresh_steady_motion_and_does_not_drift() {
+    let doc = Document::new(192, 64, Depth::Sixteen).unwrap();
+    let now = Instant::now();
+    for (x, y, us, age, extra) in [
+        (32., 20., 12_000, 4_000, 4_000),
+        (32., 20., 12_000, 1_000, 1_000),
+        (32., 20., 12_000, 13_000, 0),
+        (36., 20., 16_000, 5_000, 4_000), // different intervals, same velocity
+        (44.667, 20., 24_667, 4_000, 4_000), // 60 Hz input interval
+        (28., 24., 12_000, 4_000, 0),     // corner
+        (26., 20., 12_000, 4_000, 0),     // reversal
+        (29., 20., 12_000, 4_000, 0),     // braking
+        (32., 20., 32_000, 4_000, 0),     // gap
+    ] {
+        let mut line = DisplayInk::new(&pen(1.), &doc, InkPoint::new(24.,20.,0.8,4000));
+        line.point(InkPoint::new(28.,20.,0.8,8000));
+        line.point(InkPoint::new(x,y,0.8,us));
+        let before = line.dabs.clone();
+        let expires = now + PREDICTION_LIFETIME;
+        line.expires = Some(expires);
+        let mut expected = Vec::new();
+        let sampler = line.sampler.as_ref().unwrap();
+        sampler.predict_into(4166 + extra, &mut expected);
+        if extra != 0 {
+            let mut plain = Vec::new();
+            sampler.predict_into(4166, &mut plain);
+            assert_ne!(expected, plain);
+        }
+        for at in [now + Duration::from_micros(age), now + Duration::from_millis(15)] {
+            let mut shown = Vec::new();
+            let until = line.predict_until(at, 120., &mut shown);
+            assert_eq!(until, (!expected.is_empty()).then_some(expires));
+            assert_eq!(shown, expected);
+        }
+        assert_eq!(line.dabs, before);
+        assert_eq!(line.predict_until(expires, 120., &mut Vec::new()), None);
+        line.point(InkPoint::new(38.,20.,0.8,us+4000));
+        assert_eq!(line.first_preview.get(), None);
+    }
+}
+
+#[test]
 fn lead_requires_an_opaque_unmasked_hard_pen() {
     let mut doc = Document::new(128, 32, Depth::Eight).unwrap();
     let permits = |s: &StrokeSpec, d: &Document| DisplayInk::new(s, d, sample(0)).predict;
@@ -208,6 +250,28 @@ fn particle_eraser(opacity:f32) -> StrokeSpec {
         tool: Tool::Eraser,
         ..pen(opacity)
     }
+}
+
+#[test]
+fn long_strokes_retire_preview_boundaries_without_losing_absolute_acknowledgements() {
+    let doc = Document::new(8192, 32, Depth::Sixteen).unwrap();
+    let mut line = DisplayInk::new(&pen(1.), &doc, sample(0));
+    let mut expected = vec![line.dabs.len()];
+    for i in 1..8192 {
+        let p = InkPoint::new((i / 2) as f32 + 0.5, 16., 0.75, i * 4167);
+        line.point(p);
+        expected.push(line.discarded + line.dabs.len());
+        let ack = (i as usize).saturating_sub(27);
+        if ack != 0 && i % 11 == 0 {
+            line.trim(ack);
+            assert_eq!(line.confirmed(ack) + line.discarded, expected[ack-1]);
+            assert_eq!(line.confirmed(ack+1) + line.discarded, expected[ack]);
+            assert!(line.ends.len() <= 512 + 28);
+        }
+    }
+    assert!(line.first_sample > 7000 && line.discarded > 0);
+    line.trim(expected.len());
+    assert_eq!(line.confirmed(expected.len()), line.dabs.len());
 }
 
 #[test]
