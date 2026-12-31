@@ -2,14 +2,19 @@
 use super::*;
 use std::time::Instant;
 
-fn try_row(raw:&[u8], width:u32, high:bool, level:u8, sub:bool) -> (usize,u128) {
+fn try_row(raw:&[u8], width:u32, high:bool, level:u8, filter:u8) -> (usize,u128) {
     let stride=width as usize * if high {8} else {4};
     let mut data=Vec::new();
     let start=Instant::now();
     let mut enc=png::Encoder::new(&mut data,width,(raw.len()/stride) as u32);
     enc.set_depth(if high {png::BitDepth::Sixteen} else {png::BitDepth::Eight});
     enc.set_color(png::ColorType::Rgba);
-    if sub{enc.set_filter(png::Filter::Sub);}
+    match filter{
+        1=>enc.set_filter(png::Filter::Sub),
+        2=>enc.set_filter(png::Filter::Up),
+        3=>enc.set_filter(png::Filter::Paeth),
+        _=>()
+    }
     enc.set_deflate_compression(png::DeflateCompression::Level(level));
     let mut writer=enc.write_header().unwrap();
     let mut stream=writer.stream_writer().unwrap();
@@ -44,10 +49,10 @@ fn individual_ora_encoding_parts(){
             let high=info.bit_depth==png::BitDepth::Sixteen;
             let line=raw.len()/info.height as usize;
             let mut tests=vec![];
-            for (level,sub) in [(6,false),(4,false),(3,false),(1,false),(1,true)] {
+            for (level,filter) in [(6,0),(4,0),(3,0),(1,0),(1,1),(3,1),(6,1),(3,2),(6,2),(3,3),(6,3)] {
                 let at=info.height as usize/2*line;
-                let sample=try_row(&raw[at..at+line*8],info.width,high,level,sub);
-                let (len,us)=try_row(&raw,info.width,high,level,sub);
+                let sample=try_row(&raw[at..at+line*8],info.width,high,level,filter);
+                let (len,us)=try_row(&raw,info.width,high,level,filter);
                 tests.push([len,us as usize,sample.0]);
             }
             println!("ora_part {kind} {name} {} {tests:?}",bytes.len());

@@ -401,7 +401,9 @@ fn image<W:Write+Seek>(zip:&mut ZipWriter<W>,key:&str,src:Source<'_>,doc:&Docume
     }
     let mut encoder=png::Encoder::with_info(&mut writer,info).map_err(err)?;
     let hint=match src{
-        Source::Plane(l,_)|Source::Shifted(l,_)=>Some(&l.pixels),
+        // A baked mask changes the alpha pattern; the unmasked source is
+        // only a reliable compression predictor for its own stream.
+        Source::Plane(l,false)|Source::Shifted(l,_)=>Some(&l.pixels),
         Source::Mask(l,..)=>l.mask.as_ref(),
         Source::Merged=>crate::direct(doc,true),
         _=>None,

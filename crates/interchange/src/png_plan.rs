@@ -39,7 +39,7 @@ fn measured(strip:&[u8], high:bool, level:u8) -> Option<usize> {
 fn choose(plane:Option<&Tiles>, [w,h]:[u32;2], high:bool, direct:bool) -> Strategy {
     use Strategy::*;
     if w<256 || h<64 || u64::from(w)*u64::from(h)<256*256 {return Search(6);}
-    let Some(plane)=plane else{return Search(4);};
+    let Some(plane)=plane else{return Search(3);};
     let mut busy=0;
     let mut active=0;
     let mut line=[[0;4];256];
@@ -53,7 +53,10 @@ fn choose(plane:Option<&Tiles>, [w,h]:[u32;2], high:bool, direct:bool) -> Strate
         active+=usize::from(changes>0);
     }
     if active==0{return Search(6);}
-    if busy<15 || u64::from(w)*u64::from(h)<512*512{return Search(4);}
+    // A modestly varying alpha-only plane can be far more compressible
+    // than it looks in a few short patches. Prefer the regular search.
+    if busy<15{return Search(6);}
+    if u64::from(w)*u64::from(h)<512*512{return Search(4);}
 
     // Strong differences need not imply noise (for example patterned fabric).
     // Compare four small contiguous patches before reducing search effort.
@@ -83,7 +86,7 @@ mod tests {
     use std::sync::Arc;
     #[test]
     fn probe_distinguishes_smooth_and_noisy_alpha_without_promoting_tiles() {
-        for (pattern, level) in [(0,6),(1,4),(2,4)] {
+        for (pattern, level) in [(0,6),(1,6),(2,4)] {
             let mut t = Tiles::default();
             for x in 0..4 {
                 let v:Vec<_>=(0..PIXELS).map(|p| {
