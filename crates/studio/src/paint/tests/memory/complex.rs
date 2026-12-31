@@ -165,6 +165,7 @@ fn synthetic_layered_brush() {
     let mut progress = Sha256::new();
     let check_idle = arg("MD_TEST_PACK", 0) == 1;
     let mut storage = Vec::new();
+    let mut reclaim = Vec::new();
     for (i, name) in names.split(',').enumerate() {
         let spec = StrokeSpec {
             brush: preset(name, size),
@@ -242,11 +243,15 @@ fn synthetic_layered_brush() {
             let before = measure(&desk);
             desk.raw.focused = true;
             desk.gallery.open = false;
-            for _ in 0..140 {
+            let started = Instant::now();
+            let ready = rss();
+            let rounds = arg("MD_TEST_STANDBY", 140);
+            for _ in 0..rounds {
                 desk.now += 0.25;
                 desk.poll_resources();
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
+            reclaim.push((started.elapsed().as_micros(), ready[0], rss()[0]));
             let after = measure(&desk);
             assert_eq!(desk.editor.revision(), rev);
             assert_eq!(before[2..], after[2..]);
@@ -269,16 +274,34 @@ fn synthetic_layered_brush() {
         parked = parked.max(desk.editor.parked().count());
     }
     let restore = Instant::now();
-    for i in (0..samples.len()).rev() {
-        desk.step_history(false);
-        if cold { settle_history(&mut desk); }
+    let mut steps = Vec::new();
+    let mut jump = |desk: &mut crate::desk::Desk, redo: bool, i: usize| {
+        let start = Instant::now();
+        let parked = desk.editor.waiting_for(redo).is_some();
+        desk.step_history(redo);
+        // Measure the visible editor switch separately from any consecutive
+        // write-back. Do not send the next command before the prior read.
+        if cold && desk.editor.history_cursor() != i {
+            desk.now += 1.;
+            while desk.resources.cold.busy() && desk.editor.history_cursor() != i {
+                assert!(start.elapsed().as_secs() < 90, "restore stalled");
+                desk.poll_resources();
+                if desk.editor.history_cursor() != i {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+        }
+        let switched_us = start.elapsed().as_micros();
         assert_eq!(desk.editor.history_cursor(), i);
+        let drained_us = if cold { settle_history(desk) } else { 0 };
+        steps.push((parked, switched_us, drained_us));
+    };
+    for i in (0..samples.len()).rev() {
+        jump(&mut desk, false, i);
     }
     assert_eq!(fingerprint(desk.editor.doc()).0, initial);
     for i in 1..=samples.len() {
-        desk.step_history(true);
-        if cold { settle_history(&mut desk); }
-        assert_eq!(desk.editor.history_cursor(), i);
+        jump(&mut desk, true, i);
     }
     let restore_us = restore.elapsed().as_micros();
     memory.push(rss());
@@ -301,6 +324,7 @@ fn synthetic_layered_brush() {
             "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
             "rss_hwm_kib":memory,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
+            "switch_us":steps,"reclaim":reclaim,
             "storage":storage,"idle_us":idle_us,"parked":parked,"history":history,"restore_us":restore_us,
             "full":full,"burst":burst,"down_dispatch_us":dispatch,"peak_backlog":peak_backlog,
             "reopen_us":reopen_us,"samples":samples,"initial":initial,"painted":painted,

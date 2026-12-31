@@ -22,6 +22,9 @@ CASES = {
     "h4": [(4096, 1408, 8192, 128, 16, 4096, 0, 0)],
     "idle8": [(1024, 640, 4096, 48, 8, 1024, 0, 0), (4096, 1540, 8192, 128, 8, 4096, 0, 0)],
     "idle16": [(1024, 640, 4096, 48, 16, 1024, 0, 0), (4096, 1540, 8192, 128, 16, 4096, 0, 0)],
+    "restore-small": [(512, 384, 16384, 256, 8, 256, 0, 0)],
+    "restore-medium": [(1024, 576, 16384, 256, 16, 1024, 0, 0)],
+    "restore-large": [(4096, 1536, 16384, 256, 16, 4096, 0, 0)],
     "stack512": [(512, 320, 16384, 128, 16, 512, 0, 0), (512, 384, 16384, 256, 8, 256, 0, 0)],
     "stack1024": [(1024, 512, 16384, 256, 16, 1024, 0, 0)],
     "stack2048": [(2048, 864, 16384, 256, 16, 2048, 0, 0)],
@@ -112,6 +115,8 @@ def main():
                 base = "6a360c27180a703945c56975f03f46839df096c8"
             if args.case in ("idle8", "idle16"):
                 base = "0b4ced8f9f8bd7c178b9e048e6d6f83f4ded7e31"
+            if args.case.startswith("restore-"):
+                base = "f7f2ff1ddd4ded0458eb4272f223d3989befd60e"
             prior = path / "prior"
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
@@ -129,7 +134,8 @@ def main():
         failures = []
         if args.case in ("idle8", "idle16"):
             os.environ["MD_TEST_PACK"] = "1"
-        if args.case == "burst" or args.case.startswith("stack"):
+            os.environ["MD_TEST_STANDBY"] = "440"
+        if args.case == "burst" or args.case.startswith(("stack", "restore-")):
             os.environ["MD_TEST_BURST"] = "1"
         for ix, case in enumerate(CASES[args.case]):
             # Keep the 5-contact, all-history stress separate. The unmodified
