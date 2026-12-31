@@ -244,6 +244,14 @@ impl Endpoint {
             .map(|queued| queued.event)
     }
 
+    /// Like try_recv, but register the single consumer's waker atomically
+    /// with checking the queue. The network thread never waits for the UI.
+    pub fn poll_recv(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Event>> {
+        lock(&self.events)
+            .poll_recv(cx)
+            .map(|item| item.map(|queued| queued.event))
+    }
+
     /// Nonblocking FIFO acceptance, not a delivery receipt. Errors return
     /// ownership of the original buffer for caller-managed retry or merging.
     pub fn send(&self, peer: Peer, bytes: Vec<u8>) -> Result<(), SendError> {

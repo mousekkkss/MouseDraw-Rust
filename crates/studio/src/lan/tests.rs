@@ -1,6 +1,9 @@
 //! Host CI only. No device discovery and no connection outside loopback.
-//! UI frames use neither these sessions nor their ephemeral keys.
+//! Panel interaction tests only inspect in-memory labels. No invitations,
+//! keys or screenshots are saved by these sessions.
 use super::*;
+mod handoff;
+mod idle;
 mod simultaneous;
 use mousedraw_canvas::{Brush, Depth, Editor, InkPoint, StrokeSpec, Tool};
 use std::{path::PathBuf, thread};
@@ -83,8 +86,11 @@ fn connected_with(n:usize, policy:Policy, folder:Option<&std::path::Path>, host:
     desks
 }
 fn ink(d: &mut Desk, y: f32, color: [u16; 4]) {
+    ink_with_tool(d, Tool::Brush, y, color);
+}
+fn ink_with_tool(d: &mut Desk, tool: Tool, y: f32, color: [u16; 4]) {
     let spec = StrokeSpec {
-        tool: Tool::Brush,
+        tool,
         brush: Brush {
             size: 6.,
             hardness: 1.,

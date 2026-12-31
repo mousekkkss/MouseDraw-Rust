@@ -44,6 +44,12 @@ pub(super) struct Runtime<'a> {
     pub budget: usize,
 }
 impl Aid {
+    pub fn polling(&self) -> bool {
+        self.running.is_some() || self.sending.is_some() || self.decoding.is_some()
+    }
+    pub fn deadline(&self) -> Option<Instant> {
+        self.incoming.as_ref().map(|d| d.started + Duration::from_secs(300))
+    }
     pub fn progress(&self) -> Option<String> {
         if self.running.is_some() {
             return Some("正在处理已确认的图层".into());
@@ -259,10 +265,7 @@ impl Aid {
             self.decoding = None;
             return r.map(|d| Some((t, d)));
         }
-        if self
-            .incoming
-            .as_ref()
-            .is_some_and(|d| d.started.elapsed() > Duration::from_secs(300))
+        if self.deadline().is_some_and(|due| Instant::now() >= due)
         {
             self.cancel(links);
             return Err("辅助任务超时，已取消".into());

@@ -4,11 +4,30 @@ use super::{
     *,
 };
 use mousedraw_wire::{Endpoint, Event};
+use std::task::{Context, Poll, Wake, Waker};
 mod changes;
 mod connection;
 #[cfg(feature="diagnostics")]
 mod diagnostics;
+
+const STATUS_PERIOD: Duration = Duration::from_millis(90);
+
+struct NetworkWake(SyncSender<Cmd>);
+
+impl Wake for NetworkWake {
+    fn wake(self: Arc<Self>) {
+        // A full command queue means the consumer is already runnable.
+        // Data stays in the transport's bounded FIFO, never in the marker.
+        let _ = self.0.try_send(Cmd::NetworkReady);
+    }
+}
+
+pub(super) fn network_waker(sender: SyncSender<Cmd>) -> Waker {
+    Arc::new(NetworkWake(sender)).into()
+}
+
 pub(super) struct Channel {
+    pub network: Waker,
     pub wake: crate::wake::Wake,
     pub rx: Receiver<Cmd>,
     pub send: SyncSender<Reply>,
@@ -72,7 +91,7 @@ struct Worker {
     retry_at: Option<Instant>,
     failures: u32,
     ping: u64,
-    status: Option<Status>,
+    status: Option<Arc<Status>>,
     last_report: Instant,
     report: bool,
 }
@@ -154,8 +173,10 @@ impl Worker {
                 if self.io.stop.load(Ordering::Acquire) {
                     return;
                 }
-                let Some(event) = self.endpoint.try_recv() else {
-                    break;
+                let event = match self.endpoint.poll_recv(&mut Context::from_waker(&self.io.network)) {
+                    Poll::Ready(Some(event)) => event,
+                    Poll::Pending => break,
+                    Poll::Ready(None) => return,
                 };
                 awake = true;
                 self.event(event);
@@ -179,23 +200,49 @@ impl Worker {
                 _ => {}
             }
             self.status();
-            // Never spin while waiting for a peer. Commands wake this worker
-            // immediately, network events are batched independently of vsync.
+            // Both the UI and transport interrupt the same wait. Timers
+            // remain for retransmission, pacing and local service tickets.
             if !awake {
-                let ms = if self.links.is_empty() {
-                    24
-                } else if self.links.values().any(|l| l.bytes > 0) {
-                    1
-                } else {
-                    5
-                };
-                match self.io.rx.recv_timeout(Duration::from_millis(ms)) {
+                match self.io.rx.recv_timeout(self.next_poll(Instant::now())) {
                     Ok(cmd) => self.command(cmd),
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     _ => {}
                 }
             }
         }
+    }
+    fn next_poll(&self, now: Instant) -> Duration {
+        if self.links.values().any(|l| l.bytes > 0) {
+            return Duration::from_millis(1);
+        }
+        if self.files.polling() || self.rat.polling() || self.aid.polling() || self.report {
+            return Duration::from_millis(5);
+        }
+        // Idle sessions need no periodic work between real deadlines. The
+        // transport, local commands and Session::drop all wake this wait.
+        let mut due = now + Duration::from_secs(120);
+        for at in [self.retry_at, self.files.deadline(), self.aid.deadline()].into_iter().flatten() {
+            due = due.min(at);
+        }
+        if self.status.as_ref().is_some_and(|s| s.sent != self.sent || s.received != self.received) {
+            due = due.min(self.last_report + STATUS_PERIOD);
+        }
+        for l in self.links.values() {
+            due = due.min(l.next_heartbeat());
+            if l.device.is_none() {
+                continue;
+            }
+            if l.policy.mode == Mode::Interval {
+                due = due.min(l.due);
+            }
+            if let State::Guest(r) = &self.state
+                && (l.policy.continuous() || l.forced || l.through.is_some())
+                && r.conflict().is_none()
+            {
+                due = due.min(l.reconcile_at(r.pending()));
+            }
+        }
+        due.saturating_duration_since(now)
     }
     fn hint(&self, msg: impl Into<String>) {
         let _ = self.io.send.try_send(Reply::Hint(msg.into()));
@@ -216,7 +263,7 @@ impl Worker {
         self.io.wake.notify();
     }
     fn status(&mut self) {
-        if !self.report && self.last_report.elapsed() < Duration::from_millis(90) {
+        if !self.report && self.last_report.elapsed() < STATUS_PERIOD {
             return;
         }
         self.report = false;
@@ -228,7 +275,26 @@ impl Worker {
             .map(|l| l.id)
             .collect();
         let stats = self.state.stats();
+        let mut handoff = handoff::Snapshot {
+            version: self.version,
+            ..Default::default()
+        };
+        for l in self.links.values_mut() {
+            if l.handoff == handoff::Capability::Ready && l.device.is_some() {
+                handoff.eligible.push(l.id);
+                if let Some(place) = l.place {
+                    if place.revision == stats.revision && stats.pending == 0
+                        && !self.fork && self.state.conflict().is_none()
+                    {
+                        handoff.offers.push((l.id, place));
+                    } else {
+                        l.place = None;
+                    }
+                }
+            }
+        }
         let status = Status {
+            handoff,
             connected: devices.len(),
             rat: self.rat.snapshot(&self.links),
             online: self.state.host() || !devices.is_empty(),
@@ -250,7 +316,8 @@ impl Worker {
                 .map(|d| d.as_millis() as u64),
             congested: self.links.values().any(|l| l.congested),
         };
-        if self.status.as_ref() != Some(&status) {
+        if self.status.as_deref() != Some(&status) {
+            let status = Arc::new(status);
             if self.io.send.try_send(Reply::Status(status.clone())).is_ok() {
                 self.status = Some(status);
                 self.io.wake.notify();
@@ -260,6 +327,9 @@ impl Worker {
         }
     }
     fn command(&mut self, cmd: Cmd) {
+        if matches!(cmd, Cmd::NetworkReady) {
+            return;
+        }
         self.report = true;
         if let Err(e) = self.handle(cmd) {
             self.hint(e);
@@ -267,6 +337,25 @@ impl Worker {
     }
     fn handle(&mut self, cmd: Cmd) -> Result<()> {
         match cmd {
+            Cmd::SendPlace(request) => {
+                let stats = self.state.stats();
+                let link = self.links.get_mut(&request.peer).ok_or(OFFLINE)?;
+                if link.handoff != handoff::Capability::Ready || link.device.is_none()
+                    || self.epoch != request.epoch || self.version != request.version
+                    || request.place.revision != stats.revision || stats.pending != 0
+                    || self.fork || self.state.conflict().is_some()
+                    || !self.state.doc().is_some_and(|doc| request.place.matches(doc))
+                {
+                    return Err("工程或连接已变化，请同步后重新发送接画位置".into());
+                }
+                link.signal(Note::Place(request.place))?;
+                self.hint("接画位置已加入发送队列");
+            }
+            Cmd::DismissPlace(peer, place) => {
+                if let Some(l) = self.links.get_mut(&peer) && l.place == Some(place) {
+                    l.place = None;
+                }
+            }
             Cmd::Rat(action) if self.state.host()=>{
                 self.rat.command(action,&mut self.links,self.budget)?;
             }
@@ -357,6 +446,10 @@ impl Worker {
             Cmd::Kick(peer) if self.state.host() => {
                 self.rat.detach(peer);
                 self.endpoint.disconnect(peer);
+            }
+            #[cfg(test)]
+            Cmd::PumpCount(sender) => {
+                let _ = sender.send(self.ping);
             }
             #[cfg(test)]
             Cmd::Break => {

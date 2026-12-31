@@ -50,6 +50,40 @@ fn offline(endpoint: &Endpoint, old: Peer) {
 }
 
 #[test]
+fn idle_consumer_is_woken_for_connections_data_and_disconnect() {
+    use std::{sync::mpsc::sync_channel, task::{Context, Poll, Wake, Waker}};
+    struct Signal(std::sync::mpsc::SyncSender<()>);
+    impl Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.try_send(());
+        }
+    }
+    let (server, code) = host();
+    let (tx, rx) = sync_channel(1);
+    let waker = Waker::from(Arc::new(Signal(tx)));
+    let poll = || server.poll_recv(&mut Context::from_waker(&waker));
+    let wait = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+            if let Poll::Ready(event) = poll() {
+                return event.unwrap();
+            }
+        }
+    };
+    assert!(poll().is_pending());
+    let client = Endpoint::connect(&code).unwrap();
+    let outbound = connected(&client);
+    let Event::Connected { peer } = wait() else { panic!("missing connection") };
+    assert!(poll().is_pending());
+    client.send(outbound, vec![7, 11]).unwrap();
+    assert!(matches!(wait(), Event::Message { peer: id, bytes } if id == peer && bytes == [7,11]));
+    assert!(poll().is_pending());
+    client.disconnect(outbound);
+    assert!(matches!(wait(), Event::Disconnected { peer: id, .. } if id == peer));
+}
+
+#[test]
 fn two_clients_keep_independent_bidirectional_queues_and_fifo_order() {
     let (server, code) = host();
     let mut first = Endpoint::connect(&code).unwrap();

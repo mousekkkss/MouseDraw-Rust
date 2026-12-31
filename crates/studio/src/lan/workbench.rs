@@ -1,6 +1,8 @@
 use super::*;
 use egui::{Color32 as C, Stroke, pos2};
 use mousedraw_workset::Priority;
+const CURSOR_LIFETIME: Duration = Duration::from_millis(500);
+const MAX_REPLIES: usize = 24;
 impl Desk {
     pub fn network_window(&mut self) {
         self.lan.open = true;
@@ -191,7 +193,7 @@ impl Desk {
         Ok(())
     }
     fn receive_lan(&mut self, s: &mut Session) -> Result<()> {
-        for _ in 0..24 {
+        for i in 0..MAX_REPLIES {
             let item = match s.replies.try_recv() {
                 Ok(item) => item,
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -262,6 +264,11 @@ impl Desk {
                 }
                 Reply::Fault(e) => return Err(e),
             }
+            if i + 1 == MAX_REPLIES {
+                // A burst can share a single native wake. Drain the next
+                // bounded batch without waiting for another network event.
+                self.context.request_repaint();
+            }
         }
         if let Ok(mut ready) = s.inbox.try_lock()
             && let Some(v) = ready.take()
@@ -314,7 +321,7 @@ impl Desk {
         };
         self.lan
             .peers
-            .retain(|_, c| c.when.elapsed() < Duration::from_millis(500));
+            .retain(|_, c| c.when.elapsed() < CURSOR_LIFETIME);
         match self.receive_lan(&mut s) {
             Ok(()) => {
                 self.paint.sharing = s.key == Some(self.projects.current.key);
@@ -334,9 +341,12 @@ impl Desk {
         if let Some(s) = &self.lan.session {
             let ms = if s.waiting.is_some() {
                 10
-            } else if self.wake.active() && !self.lan.peers.is_empty() {
-                100
             } else if self.wake.active() {
+                if let Some(first) = self.lan.peers.values().map(|c| c.when).min() {
+                    ctx.request_repaint_after(CURSOR_LIFETIME.saturating_sub(first.elapsed()));
+                }
+                // A single safety check for a disconnected worker. Incoming
+                // cursor samples and pending edits have their own wakes.
                 3000
             } else if s.status.connected == 0 {
                 150

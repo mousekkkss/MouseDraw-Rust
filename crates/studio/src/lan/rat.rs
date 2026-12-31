@@ -89,6 +89,7 @@ pub(super) struct Hub{
     active:Option<Lease>,
 }
 impl Hub{
+    pub fn polling(&self)->bool{self.active.is_some()}
     pub fn detach(&mut self,id:Peer){
         if self.active.as_ref().is_some_and(|v|v.peer==id){self.active=None;}
     }

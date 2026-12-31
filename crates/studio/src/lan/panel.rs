@@ -257,6 +257,7 @@ impl Desk {
         if status.congested {
             ui.weak("当前网络拥堵，待确认操作保留在队列中。");
         }
+        self.handoff_panel(ui, status, host);
         if host {
             for &id in &status.devices {
                 ui.horizontal_wrapped(|ui| {

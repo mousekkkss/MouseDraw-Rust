@@ -4,6 +4,7 @@
 mod actor;
 mod compute;
 mod files;
+mod handoff;
 mod history;
 mod packet;
 mod panel;
@@ -85,6 +86,9 @@ struct Local {
     observed: u64,
 }
 enum Cmd {
+    NetworkReady,
+    SendPlace(handoff::SendPlace),
+    DismissPlace(Peer, handoff::Place),
     Files(files::User),
     Rat(rat::Action),
     Personal(bool),
@@ -103,9 +107,12 @@ enum Cmd {
     Kick(Peer),
     #[cfg(test)]
     Break,
+    #[cfg(test)]
+    PumpCount(mpsc::Sender<u64>),
 }
 #[derive(Default, Clone, PartialEq)]
 struct Status {
+    handoff: handoff::Snapshot,
     connected: usize,
     rat: rat::Snapshot,
     stats: Stats,
@@ -132,7 +139,9 @@ enum Reply {
     Files(files::Update),
     Policy(Policy),
     Invite(Zeroizing<String>),
-    Status(Status),
+    // Keep frequent cursor messages small. The actor, UI and panel
+    // share one immutable snapshot until a field actually changes.
+    Status(Arc<Status>),
     Hint(String),
     Point(u64, Option<[f32; 2]>),
     Product(String, Box<Document>),
@@ -146,7 +155,7 @@ struct Session {
     stop: Arc<AtomicBool>,
     inbox: Inbox,
     received: Option<Visible>,
-    status: Status,
+    status: Arc<Status>,
     seen: u64,
     epoch: u64,
     baseline: Option<(u64, Document)>,
@@ -174,6 +183,7 @@ impl Session {
         let inbox = Inbox::default();
         let stop = Arc::new(AtomicBool::new(false));
         let channel = actor::Channel {
+            network: actor::network_waker(tx.clone()),
             rx,
             send: send.clone(),
             inbox: inbox.clone(),
@@ -198,7 +208,7 @@ impl Session {
             stop,
             inbox,
             received: None,
-            status: Status::default(),
+            status: Arc::default(),
             seen: 0,
             epoch: 0,
             baseline: None,
@@ -251,6 +261,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        let _ = self.cmd.try_send(Cmd::NetworkReady);
     }
 }
 

@@ -205,6 +205,12 @@ pub(super) struct Hub {
     updated: Option<Instant>,
 }
 impl Hub {
+    pub fn polling(&self) -> bool {
+        self.active.is_some() || !self.tasks.is_empty() || self.reply.is_some()
+    }
+    pub fn deadline(&self) -> Option<Instant> {
+        self.timeout
+    }
     pub fn new(host: bool, downloads: PathBuf) -> Self {
         let disk = Disk {
             service: Share::default(),

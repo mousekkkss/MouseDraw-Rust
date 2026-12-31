@@ -12,6 +12,8 @@ pub(super) const RAT: u8 = 5;
 pub(super) const PROTOCOL: &str = "对端协作数据无效或版本不兼容";
 const CONGESTED: &str = "同步通道繁忙，正在保留本机修改并重新对账";
 pub(super) const PIECE: usize = 256 << 10;
+const PING: Duration = Duration::from_secs(3);
+const HANDSHAKE: Duration = Duration::from_secs(120);
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
 pub(super) enum Note {
@@ -19,6 +21,8 @@ pub(super) enum Note {
     Pulse,
     Assist(bool),
     Folder(bool),
+    PlaceReady,
+    Place(handoff::Place),
     Point(u64, Option<[f32; 2]>),
     Ping(u64),
     Pong(u64),
@@ -48,6 +52,8 @@ impl Note {
 }
 pub(super) struct Link {
     pub id: Peer,
+    pub handoff: handoff::Capability,
+    pub place: Option<handoff::Place>,
     pub rat_capable: bool,
     pub device: Option<u64>,
     pub decoder: mousedraw_coop::Decoder,
@@ -71,6 +77,8 @@ impl Link {
         let now = Instant::now();
         Self {
             id,
+            handoff: Default::default(),
+            place: None,
             rat_capable: false,
             device: None,
             decoder: mousedraw_coop::Decoder::new(budget),
@@ -119,6 +127,7 @@ impl Link {
             // Never send a new message kind until the peer advertises support.
             let mut data=serde_json::to_value(note).map_err(|_|PROTOCOL)?;
             data["Policy"]["ratRelay"]=1.into();
+            data["Policy"]["drawingPlace"]=1.into();
             return self.enqueue(SIGNAL,serde_json::to_vec(&data).map_err(|_|PROTOCOL)?);
         }
         self.enqueue(SIGNAL, serde_json::to_vec(&note).map_err(|_| PROTOCOL)?)
@@ -176,16 +185,26 @@ impl Link {
         }
         Ok(sent)
     }
+    pub fn reconcile_at(&self, pending: usize) -> Instant {
+        self.last.max(self.last_reconcile) + Duration::from_secs(if pending > 0 { 4 } else { 15 })
+    }
+
+    pub fn next_heartbeat(&self) -> Instant {
+        if self.device.is_none() {
+            self.started + HANDSHAKE
+        } else {
+            self.last_ping.map_or(self.started, |(_, at)| at + PING)
+        }
+    }
+
     pub fn heartbeat(&mut self, now: Instant, serial: u64) -> Result<()> {
-        if self.device.is_none() && now.duration_since(self.started) > Duration::from_secs(120) {
+        if now < self.next_heartbeat() {
+            return Ok(());
+        }
+        if self.device.is_none() {
             return Err("等待协作工程响应超时".into());
         }
-        if self.device.is_some()
-            && self.bytes == 0
-            && self
-                .last_ping
-                .is_none_or(|(_, t)| now.duration_since(t) > Duration::from_secs(3))
-        {
+        if self.bytes == 0 {
             self.last_ping = Some((serial, now));
             self.signal(Note::Ping(serial))?;
         }
@@ -197,5 +216,48 @@ impl Link {
         {
             self.latency = Some(t.elapsed());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capability_stays_an_optional_policy_field_for_older_peers() {
+        let policy = Policy { mode: Mode::Interval, seconds: 17 };
+        let legacy = serde_json::to_vec(&Note::Policy(policy)).unwrap();
+        assert!(matches!(Note::decode(&legacy), Ok(Note::Policy(p)) if p == policy));
+        let mut link = Link::new(1, policy, 8 << 20);
+        link.signal(Note::Policy(policy)).unwrap();
+        assert_eq!(link.out.len(), 1);
+        assert!(link.handoff == handoff::Capability::Unknown && link.place.is_none());
+        let (&kind, bytes) = link.out[0].split_first().unwrap();
+        assert_eq!(kind, SIGNAL);
+        let value: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(value["Policy"]["drawingPlace"], 1);
+        assert_eq!(value["Policy"]["ratRelay"], 1);
+        #[derive(Deserialize)]
+        enum Legacy { Policy(Policy) }
+        let Legacy::Policy(old) = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(old, policy);
+    }
+
+    #[test]
+    fn idle_timers_distinguish_handshake_heartbeat_and_reconciliation() {
+        let mut link = Link::new(1, Policy::default(), 8 << 20);
+        let start = link.started;
+        assert_eq!(link.next_heartbeat(), start + HANDSHAKE);
+        link.heartbeat(start + PING, 1).unwrap();
+        assert!(link.out.is_empty());
+        assert!(link.heartbeat(start + HANDSHAKE, 2).is_err());
+        link.device = Some(2);
+        link.heartbeat(start, 3).unwrap();
+        assert_eq!(link.next_heartbeat(), start + PING);
+        assert_eq!(link.out.len(), 1);
+        link.last_reconcile = start + Duration::from_secs(2);
+        assert_eq!(link.reconcile_at(1), start + Duration::from_secs(6));
+        link.last = start + Duration::from_secs(9);
+        assert_eq!(link.reconcile_at(0), start + Duration::from_secs(24));
     }
 }

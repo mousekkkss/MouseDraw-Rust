@@ -104,6 +104,11 @@ impl Worker {
                 if self.state.host()&&matches!(note,Note::Policy(_)){
                     let value:serde_json::Value=serde_json::from_slice(data).map_err(|_|PROTOCOL)?;
                     l.rat_capable=value["Policy"]["ratRelay"]==1;
+                    if value["Policy"]["drawingPlace"] == 1
+                        && l.handoff == handoff::Capability::Unknown
+                    {
+                        l.handoff = handoff::Capability::Advertised;
+                    }
                     self.report=true;
                 }
                 self.note(l,device,note)
@@ -126,7 +131,7 @@ impl Worker {
         {
             return Err("该设备已有连接，请先退出之前的协作连接".into());
         }
-        let before = self.state.stats().generation;
+        let before = self.state.stats();
         let personal = if self.personal {
             self.state.doc().cloned()
         } else {
@@ -170,7 +175,11 @@ impl Worker {
             self.report = true;
             self.hint("已连接，正在核对工程");
         }
-        if self.state.stats().generation != before {
+        let after = self.state.stats();
+        // A final acknowledgement often changes only the pending count.
+        // Report it on this pass rather than after the telemetry interval.
+        self.report |= before.pending != after.pending || before.revision != after.revision;
+        if after.generation != before.generation {
             if let (Some(previous), Some(now)) = (personal, self.state.doc())
                 && let Err(e) = self.history.record(&previous, now, self.budget)
             {
@@ -191,6 +200,24 @@ impl Worker {
             }
             Note::Pulse => {
                 l.forced = true;
+            }
+            Note::PlaceReady if !self.state.host() => {
+                l.handoff = handoff::Capability::Ready;
+                self.report = true;
+            }
+            Note::Place(place) => {
+                let stats = self.state.stats();
+                if l.handoff == handoff::Capability::Ready && !self.fork
+                    && place.revision == stats.revision && stats.pending == 0
+                    && self.state.conflict().is_none()
+                    && self.state.doc().is_some_and(|doc| place.matches(doc))
+                {
+                    if l.place.is_none() {
+                        self.hint("收到接画位置，可在「局域网同步」中选择接着画");
+                    }
+                    l.place = Some(place);
+                    self.report = true;
+                }
             }
             Note::Assist(allow) if !self.state.host() => {
                 self.aid.allowed = allow;
@@ -339,13 +366,10 @@ impl Worker {
                 if send && r.pending() == 0 {
                     l.forced = false;
                 }
-                let timeout = if r.pending() > 0 { 4 } else { 15 };
                 if send
                     && packets.is_empty()
                     && r.conflict().is_none()
-                    && now.saturating_duration_since(l.last_reconcile)
-                        > Duration::from_secs(timeout)
-                    && now.saturating_duration_since(l.last) > Duration::from_secs(timeout)
+                    && now >= l.reconcile_at(r.pending())
                 {
                     packets.push(r.resend());
                     l.last_reconcile = now;
@@ -360,6 +384,12 @@ impl Worker {
             l.signal(Note::Assist(allow))?;
             l.signal(Note::Folder(files))?;
             l.announced = true;
+        }
+        // Queue the capability reply behind the initial document. Older
+        // clients ignore the optional Policy field and never see new notes.
+        if state.host() && l.announced && l.handoff == handoff::Capability::Advertised {
+            l.signal(Note::PlaceReady)?;
+            l.handoff = handoff::Capability::Ready;
         }
         if l.announced || !state.host() {
             l.heartbeat(now, ping)?;
