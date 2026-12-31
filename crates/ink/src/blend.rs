@@ -339,7 +339,7 @@ pub fn blend_at(d: Color, s: Color, opacity: u16, mode: Blend, x: u32, y: u32) -
 
 #[inline]
 fn blend_strength(d: Color, s: Color, opacity: u16, mode: Blend, x: u32, y: u32, strength:f64) -> Color {
-    compute::<false>(d, s, opacity, mode, x, y, strength)
+    compute::<true>(d, s, opacity, mode, x, y, strength)
 }
 
 #[inline]
