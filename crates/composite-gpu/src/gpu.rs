@@ -396,8 +396,6 @@ struct Frame {
     grid: Texture,
     source_bind: Option<BindGroup>,
     display_bind: Option<BindGroup>,
-    addresses: Vec<u32>,
-    grid_size: Coord,
     stats: Stats,
 }
 
@@ -446,8 +444,6 @@ impl Frame {
             output_cache: OutputCache::default(),
             source_bind: None,
             display_bind: None,
-            addresses: Vec::new(),
-            grid_size: [0; 2],
             stats: Stats::default(),
         }
     }
@@ -514,42 +510,19 @@ impl Frame {
         }
     }
 
-    fn update_grid(&mut self, queue: &Queue, size: Coord, addresses: Vec<u32>) {
-        let [width, height] = size;
-        if self.grid_size != size {
-            write(
-                queue,
-                &self.grid,
-                [0; 3],
-                size,
-                width * 4,
-                bytemuck::cast_slice(&addresses),
-            );
-        } else if addresses != self.addresses {
-            let mut top = height;
-            let mut bottom = 0;
+    fn update_grid(&self, queue: &Queue, width: u32, rows: std::ops::Range<u32>) {
+        if !rows.is_empty() {
             let n = width as usize;
-            for (y, (new, old)) in addresses
-                .chunks_exact(n)
-                .zip(self.addresses.chunks_exact(n))
-                .enumerate()
-            {
-                if new != old {
-                    top = top.min(y as u32);
-                    bottom = y as u32 + 1;
-                }
-            }
+            let addresses = &self.output_cache.grid.cells;
             write(
                 queue,
                 &self.grid,
-                [0, top, 0],
-                [width, bottom - top],
+                [0, rows.start, 0],
+                [width, rows.end - rows.start],
                 width * 4,
-                bytemuck::cast_slice(&addresses[top as usize * n..bottom as usize * n]),
+                bytemuck::cast_slice(&addresses[rows.start as usize * n..rows.end as usize * n]),
             );
         }
-        self.addresses = addresses;
-        self.grid_size = size;
     }
 
     fn batch(
@@ -818,7 +791,7 @@ impl CallbackTrait for Scene {
             first_dirty_tile: update.dirty.first().map(|j| j.stack.coord),
             ..Default::default()
         };
-        frame.update_grid(queue, self.grid, update.addresses);
+        frame.update_grid(queue, self.grid[0], update.rows);
         let ppp = screen.pixels_per_point;
         let origin = self.view.origin.to_vec2() * ppp;
         let x = self.view.dx * ppp;

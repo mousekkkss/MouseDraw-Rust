@@ -1,6 +1,76 @@
 use super::*;
 use crate::{Blend, Depth, Document, Editor, Layer};
 
+#[test]
+fn coverage_follows_writable_and_shared_pages_without_expanding_rows() {
+    let opaque = Tile::from_pixels(vec![[41, 5, 120, 65535]; PIXELS]).unwrap();
+    let mut tile = opaque.compact_rows().unwrap();
+    let bytes = tile.buffer_bytes();
+    assert!(tile.is_opaque());
+    assert_eq!(tile.buffer_bytes(), bytes);
+    tile.writable()[13][3] = 65534;
+    assert!(!tile.is_opaque());
+    tile.writable()[13][3] = 65535;
+    assert!(tile.is_opaque());
+    let mut plane = Tiles::default();
+    plane.set([0,0], Some(Arc::new(tile)));
+    let undo = plane.clone();
+    plane.row_mut(1, 25, EDGE)[0][3] = 0;
+    assert!(undo.tile([0,0]).unwrap().is_opaque());
+    assert!(!plane.tile([0,0]).unwrap().is_opaque());
+}
+
+#[test]
+fn packed_opaque_source_is_copied_with_its_clip_base_and_erasing_reveals_the_sibling() {
+    let mut doc = Document::new(109, 113, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels.row_mut(79, 87, 109)[0] = [702, 139, 173, 65535];
+    let mut data = raw(11);
+    for pixel in &mut data { pixel[3] = 65535; }
+    let packed = Arc::new(Tile::from_pixels(data.clone()).unwrap().compact_rows().unwrap());
+    let bytes = packed.buffer_bytes();
+    let mut cover = Layer::empty(2, "盖色");
+    cover.pixels.set([0,0], Some(packed.clone()));
+    doc.layers.push(cover);
+    let direct = crate::flatten_tile(&doc, [0,0], false);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let i = y * SIDE + x;
+            assert_eq!(direct[i], if x < 109 && y < 113 { data[i] } else { CLEAR });
+        }
+    }
+    let mut clip = Layer::empty(3, "剪贴");
+    clip.clip = true;
+    clip.pixels.row_mut(79,87,109)[0] = [65535,0,0,32768];
+    doc.layers.push(clip);
+    let check = |doc: &Document| {
+        let image = crate::flatten_tile(doc, [0,0], false);
+        assert_eq!(image[offset(79,87)], crate::sample(doc,79,87,false));
+        image[offset(79,87)]
+    };
+    assert_ne!(check(&doc), direct[offset(79,87)]);
+    doc.layers[1].pixels.row_mut(79,87,109)[0][3] = 0;
+    assert_eq!(check(&doc), [702,139,173,65535]);
+    assert_eq!(packed.buffer_bytes(), bytes);
+}
+
+#[test]
+fn compositing_revealed_layers_keeps_only_their_distinct_rows() {
+    let mut doc = Document::new(EDGE, EDGE, Depth::Sixteen).unwrap();
+    for id in 2..18 {
+        let mut layer = Layer::empty(id, "色块");
+        layer.pixels.set([0,0], Some(Arc::new(page(id as usize))));
+        doc.layers.push(layer);
+    }
+    let resident = |d: &Document| d.layers.iter().skip(1)
+        .map(|l| l.pixels.tile([0,0]).unwrap().buffer_bytes()).sum::<usize>();
+    let before = resident(&doc);
+    let image = crate::flatten_tile(&doc, [0,0], false);
+    for [x,y] in [[0,0], [1,2], [63,72], [70,127], [127,127]] {
+        assert_eq!(image[offset(x,y)], crate::sample(&doc, x,y,false));
+    }
+    assert_eq!(resident(&doc), before);
+}
+
 fn raw(rows: usize) -> Vec<Color> {
     (0..PIXELS).map(|i| {
         let y = i / SIDE % rows;

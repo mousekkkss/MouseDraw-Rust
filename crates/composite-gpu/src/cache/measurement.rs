@@ -7,6 +7,113 @@ use std::{hint::black_box, time::Instant};
 
 const N: u32 = 15 * 10;
 
+#[test]
+#[ignore = "release viewport planning, obscured compositing and packed storage"]
+fn synthetic_dense_window() {
+    use mousedraw_canvas::{PIXELS, Tile, flatten_tile};
+    let mut doc = Document::new(32768, 32768, Depth::Sixteen).unwrap();
+    let tile = Arc::new(Tile::from_pixels(vec![[173, 12011, 63017, 18000]; PIXELS]).unwrap());
+    // Share an immutable plane to measure directory cost without requiring
+    // a workstation with hundreds of GiB of physical pixel storage.
+    for y in 0..256 {
+        for x in 0..256 {
+            doc.active_mut().pixels.set([x,y], Some(tile.clone()));
+        }
+    }
+    for id in 2..=64 {
+        let mut layer = doc.active_layer().clone();
+        layer.id = id;
+        doc.layers.push(layer);
+    }
+    let bounds = [Pos2::ZERO, pos2(4096.,0.), pos2(4096.,4096.), pos2(0.,4096.)];
+    let clip = Rect::from_min_max(pos2(1024.,1024.), pos2(1536.,1536.));
+    let mut times = [Vec::new(),Vec::new(),Vec::new()];
+    for cycle in 0..23 {
+        let now = Instant::now();
+        let scene = Scene::plan(black_box(&doc), bounds, clip, 1., false).unwrap().unwrap();
+        let plan = now.elapsed().as_nanos();
+        assert_eq!(scene.tiles.len(), 34 * 34);
+        assert!(scene.tiles.iter().all(|s| s.leaves.len() == 64));
+        let now = Instant::now();
+        let visible = black_box(&doc).content_in([64,64], [95,95]);
+        let window = now.elapsed().as_nanos();
+        assert_eq!(visible.len(), 32 * 32);
+        if cycle > 1 {
+            times[0].push(plan);
+            times[1].push(window);
+        }
+    }
+    let cover = [183, 41, 1861, 65535];
+    let top = Tile::from_pixels(vec![cover; PIXELS]).unwrap();
+    doc.layers.last_mut().unwrap().pixels.set([64,64], Some(Arc::new(top)));
+    for cycle in 0..23 {
+        let now = Instant::now();
+        let result = flatten_tile(black_box(&doc), [64,64], false);
+        let elapsed = now.elapsed().as_nanos();
+        assert!(result.iter().all(|p| *p == cover));
+        if cycle > 1 { times[2].push(elapsed); }
+    }
+    for (name, mut samples) in ["plan", "window", "covered"].into_iter().zip(times) {
+        samples.sort_unstable();
+        println!("measurement dense_window case={name} layers=64 p50_ns={} p95_ns={}", samples[10], samples[19]);
+    }
+    let mut doc = Document::new(128, 128, Depth::Sixteen).unwrap();
+    for id in 2..18 {
+        let mut l = doc.active_layer().clone();
+        l.id = id;
+        l.pixels.set([0,0], Some(Arc::new(tile.compact_rows().unwrap())));
+        doc.layers.push(l);
+    }
+    let resident = || doc.layers.iter().skip(1)
+        .map(|l| l.pixels.tile([0,0]).unwrap().buffer_bytes()).sum::<usize>();
+    let before = resident();
+    let output = flatten_tile(&doc,[0,0],false);
+    assert_eq!(output[0],mousedraw_canvas::sample(&doc,0,0,false));
+    println!("measurement packed_projection layers=16 before_bytes={before} after_bytes={}", resident());
+}
+
+#[test]
+#[ignore = "release scene planning and address reuse, no GPU or swap chain"]
+fn synthetic_large_layer_planning() {
+    for (side, layers, wide, high) in [(65536, 1, 2, 2), (8192, 128, 12, 8), (65536, 256, 8, 8)] {
+        let mut doc = Document::new(side, side, Depth::Sixteen).unwrap();
+        let lo = side / 2;
+        let mut plane = Tiles::default();
+        plane.row_mut(lo, lo, side)[0] = [5678, 12345, 65432, 32767];
+        let tile = plane.tile([lo/EDGE; 2]).unwrap().clone();
+        for y in 0..high {
+            for x in 0..wide {
+                plane.set([lo/EDGE + x, lo/EDGE + y], Some(tile.clone()));
+            }
+        }
+        doc.active_mut().pixels = plane;
+        for id in 2..=layers {
+            let mut l = doc.active_layer().clone();
+            l.id = id;
+            l.clip = id % 4 == 0;
+            doc.layers.push(l);
+        }
+        let l = lo as f32;
+        let bounds = [pos2(-l,-l), pos2(l,-l), pos2(l,l), pos2(-l,l)];
+        let clip = Rect::from_min_max(Pos2::ZERO, pos2((wide*EDGE) as f32, (high*EDGE) as f32));
+        let mut cache = OutputCache::default();
+        let mut samples = Vec::new();
+        for iteration in 0..110 {
+            let now = Instant::now();
+            let scene = Scene::plan(black_box(&doc), bounds, clip, 1., false).unwrap().unwrap();
+            let update = black_box(cache.update(&scene, wide * high));
+            let elapsed = now.elapsed().as_nanos();
+            assert_eq!(scene.tiles.len(), (wide*high) as usize);
+            assert!(scene.tiles.iter().all(|s| s.leaves.len() == layers as usize));
+            assert_eq!(update.dirty.is_empty(), iteration > 0);
+            if iteration >= 10 { samples.push(elapsed); }
+        }
+        samples.sort_unstable();
+        println!("measurement large_layer_planning side={side} layers={layers} tiles={} p50_ns={} p95_ns={}",
+            wide*high, samples[49], samples[94]);
+    }
+}
+
 fn sheet(radius: f64) -> Document {
     let mut d = Document::new(15 * EDGE, 10 * EDGE, Depth::Sixteen).unwrap();
     let mut color = Tiles::default();

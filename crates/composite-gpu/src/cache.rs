@@ -5,9 +5,11 @@ use mousedraw_canvas::{Coord, EDGE, Tile};
 use std::{
     collections::HashMap,
     hash::Hash,
+    ops::Range,
     sync::{Arc, Weak},
 };
 
+mod grid;
 struct Entry<T> {
     slot: u32,
     epoch: u64,
@@ -97,12 +99,13 @@ pub(crate) struct Job<'a> {
 }
 
 pub(crate) struct Update<'a> {
-    pub addresses: Vec<u32>,
+    pub rows: Range<u32>,
     pub dirty: Vec<Job<'a>>,
 }
 
 pub(crate) struct OutputCache {
     pool: Pool<Coord, Vec<Identity>>,
+    pub grid: grid::Grid,
     dimensions: Coord,
     level: u32,
 }
@@ -111,6 +114,7 @@ impl Default for OutputCache {
     fn default() -> Self {
         Self {
             pool: Pool::new(),
+            grid: grid::Grid::default(),
             dimensions: [0; 2],
             level: 0,
         }
@@ -126,7 +130,7 @@ impl OutputCache {
         }
         self.pool
             .reserve(capacity, scene.tiles.iter().map(|s| s.coord));
-        let mut addresses = vec![0; (scene.grid[0] * scene.grid[1]) as usize];
+        self.grid.begin(scene.grid);
         let mut dirty = Vec::new();
         for stack in &scene.tiles {
             let coord = stack.coord;
@@ -145,8 +149,9 @@ impl OutputCache {
                 dirty.push(Job { previous: Vec::new(), stack, slot });
                 slot
             };
-            addresses[(coord[1] * scene.grid[0] + coord[0]) as usize] = slot + 1;
+            self.grid.set(coord, slot + 1);
         }
+        let rows = self.grid.finish(&scene.tiles);
         if let Some(at) = scene.focus {
             // A clipped or mirrored view is already inverted by the planner.
             // Group near-pointer work into the first resident source batch.
@@ -172,7 +177,7 @@ impl OutputCache {
         } else {
             dirty.sort_unstable_by_key(|j| j.slot);
         }
-        Update { addresses, dirty }
+        Update { rows, dirty }
     }
 }
 
@@ -277,6 +282,85 @@ mod tests {
         Scene::plan(d, bounds, Rect::EVERYTHING, 1., false)
             .unwrap()
             .unwrap()
+    }
+
+    #[test]
+    fn covered_edits_do_not_rebuild_outputs_until_a_pixel_is_revealed() {
+        let mut doc = Document::new(256, 128, Depth::Sixteen).unwrap();
+        doc.active_mut().pixels.row_mut(51, 41, 256)[0] = [65535; 4];
+        let mut cover = mousedraw_canvas::Layer::empty(2, "盖色");
+        let tile = Tile::from_pixels(vec![[7,11,101,65535]; mousedraw_canvas::PIXELS]).unwrap();
+        cover.pixels.set([0,0], Some(Arc::new(tile)));
+        doc.layers.push(cover);
+        let mut cache = OutputCache::default();
+        let s = view(&doc);
+        assert_eq!(s.tiles[0].leaves.len(), 1);
+        assert_eq!(cache.update(&s, 2).dirty.len(), 1);
+        doc.active_mut().pixels.row_mut(51, 41, 256)[0][0] = 12;
+        assert!(cache.update(&view(&doc), 2).dirty.is_empty());
+        let before = doc.clone();
+        doc.layers[1].pixels.row_mut(51, 41, 256)[0][3] = 65534;
+        let s = view(&doc);
+        assert_eq!(s.tiles[0].leaves.len(), 2);
+        assert_eq!(cache.update(&s, 2).dirty.len(), 1);
+        for setting in 0..6 {
+            let mut d = before.clone();
+            let l = &mut d.layers[1];
+            match setting {
+                0 => l.opacity = 65534,
+                1 => l.fill_opacity = 65534,
+                2 => l.blend = mousedraw_canvas::Blend::Multiply,
+                3 => l.clip = true,
+                4 => l.mask = Some(Default::default()),
+                _ => l.visible = false,
+            }
+            assert_eq!(view(&d).tiles[0].leaves.len(), if setting == 5 { 1 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn sparse_grid_matches_a_fresh_map_after_panning_eviction_and_resize() {
+        let mut cache = OutputCache::default();
+        let mut d = Document::new(65536, 65536, Depth::Sixteen).unwrap();
+        d.active_mut().pixels.row_mut(0, 0, 65536)[0] = [65535; 4];
+        let tile = d.active_layer().pixels.tile([0, 0]).unwrap().clone();
+        let mut previous = Vec::new();
+        let mut size = [0; 2];
+        for i in 0..96u32 {
+            if i == 64 { d = Document::new(777, 1611, Depth::Sixteen).unwrap(); }
+            if i == 80 { d = Document::new(1611, 777, Depth::Sixteen).unwrap(); }
+            let [w, h] = d.dimensions().map(|n| n.div_ceil(EDGE));
+            d.active_mut().pixels = Default::default();
+            for j in 0..=i%17 {
+                let key = [(j * 23 + i) % w, (j * 107 + 9 * i) % h];
+                d.active_mut().pixels.set(key, Some(tile.clone()));
+            }
+            let mut s = view(&d);
+            if i % 9 == 8 { s.tiles.clear(); }
+            let update = cache.update(&s, 17 + i%3);
+            let mut fresh = vec![0; (w*h) as usize];
+            for stack in &s.tiles {
+                let [x, y] = stack.coord;
+                fresh[(y*w+x) as usize] = cache.pool.entries[&stack.coord].slot + 1;
+            }
+            assert_eq!(cache.grid.cells, fresh);
+            if size != [w, h] {
+                assert_eq!(update.rows, 0..h);
+            } else {
+                for y in 0..h {
+                    if !update.rows.contains(&y) {
+                        let r = (w*y) as usize..(w*(y+1)) as usize;
+                        assert_eq!(previous[r.clone()], fresh[r]);
+                    }
+                }
+            }
+            size = [w, h];
+            previous = fresh;
+            let addr = cache.grid.cells.as_ptr();
+            let warm = cache.update(&s, 17 + i%3);
+            assert!(warm.rows.is_empty() && warm.dirty.is_empty());
+            assert_eq!(addr, cache.grid.cells.as_ptr());
+        }
     }
 
     #[test]

@@ -1,9 +1,9 @@
-//! Snapshot only the visible leaves. A small viewport probes the tile map
-//! directly, whereas a full-page overview visits sparse entries instead.
+//! Snapshot only the visible leaves. Query the sparse rows and columns
+//! inside the viewport, including the halo required for filtered edges.
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use mousedraw_canvas::{Blend, Coord, Document, EDGE, Layer, LayerId, Tile, feather, mul};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map::Entry},
     sync::{Arc, Weak, atomic::AtomicUsize},
 };
 
@@ -314,6 +314,7 @@ impl Scene {
         if tiles.iter().any(|s| s.cost() > RAW_CAPACITY) {
             return Err(());
         }
+        // Grid retirement also relies on this unique, row-major order.
         tiles.sort_unstable_by_key(|s| (s.coord[1], s.coord[0]));
         let paper = doc.paper.unwrap_or([0; 4]).map(|v| f32::from(v) / 65535.);
         Ok(Some(Self {
@@ -361,7 +362,6 @@ impl Planner<'_, '_> {
         let doc = self.doc;
         let low = self.low;
         let high = self.high;
-        let probes = (high[0] - low[0]) * (high[1] - low[1]);
         let mut base = 0;
         let tree = self.tree;
         let children = tree.get(&parent);
@@ -403,22 +403,20 @@ impl Planner<'_, '_> {
                 let mut sub = BTreeMap::new();
                 self.collect(Some(layer.id), depth + 1, replaying || replay, pass, &mut sub)?;
                 for (coord, child) in sub {
-                    if layer.clip && stacks.get(&coord).is_none_or(|s| s.base != base) {
-                        continue;
-                    }
+                    let full = stacks.len() as u32 >= self.max_tiles;
+                    let stack = match stacks.entry(coord) {
+                        Entry::Occupied(e) if layer.clip && e.get().base != base => continue,
+                        Entry::Occupied(e) => e.into_mut(),
+                        Entry::Vacant(_) if layer.clip => continue,
+                        Entry::Vacant(_) if full => return Err(()),
+                        Entry::Vacant(e) => e.insert(Stack {
+                            coord, leaves: Vec::new(), base, grouped: true,
+                        }),
+                    };
                     self.total += 2 + if replay { child.leaves.len() + 1 } else { 0 };
                     if self.total > MAX_SCENE_ENTRIES {
                         return Err(());
                     }
-                    if !stacks.contains_key(&coord) && stacks.len() as u32 >= self.max_tiles {
-                        return Err(());
-                    }
-                    let stack = stacks.entry(coord).or_insert_with(|| Stack {
-                        coord,
-                        leaves: Vec::new(),
-                        base,
-                        grouped: true,
-                    });
                     stack.base = base;
                     stack.grouped = true;
                     let flags = if pass { PASS } else { 0 };
@@ -482,64 +480,46 @@ impl Planner<'_, '_> {
             if layer.pixels.is_empty() {
                 continue;
             }
-            let mut visit = |coord: Coord, tile: &Arc<Tile>| -> Result<(), ()> {
-                if coord[0] < low[0]
-                    || coord[0] >= high[0]
-                    || coord[1] < low[1]
-                    || coord[1] >= high[1]
-                {
-                    return Ok(());
-                }
-                if layer.clip && stacks.get(&coord).is_none_or(|stack| stack.base != base) {
-                    return Ok(());
-                }
-                if !stacks.contains_key(&coord) {
-                    let origin = pos2((coord[0] * EDGE) as f32, (coord[1] * EDGE) as f32);
-                    let [width, height] = doc.tile_size(coord);
-                    let r = Rect::from_min_size(origin, vec2(width as f32, height as f32));
-                    // The half-texel halo includes neighbouring tiles needed
-                    // for fractional zoom, including rotated screen edges.
-                    let bounds = self
-                        .view
-                        .screen(r.expand(self.half_texel))
-                        .expand(1. / self.ppp)
-                        .intersect(self.visible);
-                    if !bounds.is_positive() {
-                        return Ok(());
+            // A complete normal replacement makes earlier siblings at
+            // this coordinate immaterial, including their GPU identities.
+            // The new base itself stays in the stack for subsequent clips.
+            let replaces = !layer.clip && layer.blend == Blend::Normal
+                && opacity == u16::MAX && vector.is_none()
+                && (layer.mask.is_none() || !layer.mask_enabled || layer.mask_density == 0);
+            for (coord, tile) in layer.pixels.iter_rect(low, high) {
+                let full = stacks.len() as u32 >= self.max_tiles;
+                let stack = match stacks.entry(coord) {
+                    Entry::Occupied(e) if layer.clip && e.get().base != base => continue,
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(_) if layer.clip => continue,
+                    Entry::Vacant(e) => {
+                        let origin = pos2((coord[0] * EDGE) as f32, (coord[1] * EDGE) as f32);
+                        let [width, height] = doc.tile_size(coord);
+                        let r = Rect::from_min_size(origin, vec2(width as f32, height as f32));
+                        // Include the halo for fractional zoom and rotation.
+                        let bounds = self.view.screen(r.expand(self.half_texel))
+                            .expand(1. / self.ppp).intersect(self.visible);
+                        if !bounds.is_positive() {
+                            continue;
+                        }
+                        if full { return Err(()); }
+                        self.area = self.area.union(bounds);
+                        e.insert(Stack { coord, leaves: Vec::new(), base, grouped: false })
                     }
-                    if stacks.len() as u32 >= self.max_tiles {
-                        return Err(());
-                    }
-                    self.area = self.area.union(bounds);
+                };
+                if replaces && !stack.leaves.is_empty() && tile.is_opaque() {
+                    self.total -= stack.leaves.len();
+                    stack.leaves.clear();
+                    stack.grouped = false;
                 }
                 self.total += 1;
                 if self.total > MAX_SCENE_ENTRIES {
                     return Err(());
                 }
-                let stack = stacks.entry(coord).or_insert_with(|| Stack {
-                    coord,
-                    leaves: Vec::new(),
-                    base,
-                    grouped: false,
-                });
                 stack.base = base;
                 stack
                     .leaves
                     .push(Leaf::capture(soft.clone(), layer, coord, Some(tile), opacity,vector));
-                Ok(())
-            };
-            if probes <= 1024 && probes as usize <= layer.pixels.len() * 3 {
-                for y in low[1]..high[1] {
-                    for x in low[0]..high[0] {
-                        if let Some(tile) = layer.pixels.tile([x, y]) {
-                            visit([x, y], tile)?;
-                        }
-                    }
-                }
-            } else {
-                for (coord, tile) in layer.pixels.iter() {
-                    visit(coord, tile)?;
-                }
             }
         }
         Ok(())

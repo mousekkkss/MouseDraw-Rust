@@ -20,9 +20,37 @@ impl Region<'_> {
         if depth > 64 {
             return;
         }
-        let layers = &self.doc.layers;
+        let mut layers = self.doc.layers.as_slice();
+        let mut initial_alpha = 0;
+        // A completely opaque normal source replaces even a pass-through
+        // backdrop. Copy its rows directly into the destination and retain
+        // the clipping alpha. Point samples keep the forward traversal.
+        if (out.len() == PIXELS || layers.len() > 3 && out.len() >= 16)
+            && let Some((index, tile)) = layers.iter().enumerate().rev().find_map(|(i, l)| {
+                if l.parent != parent || !l.visible || l.clip || l.group
+                    || l.blend != Blend::Normal
+                    || l.opacity != u16::MAX || l.fill_opacity != u16::MAX
+                    || l.mask.is_some() && l.mask_enabled && l.mask_density != 0
+                {
+                    return None;
+                }
+                let tile = l.pixels.tile(self.key)?;
+                (tile.is_opaque() && crate::vector_mask::for_layer(self.doc, l).is_none()
+                    && crate::effect::compiled(l).is_none()).then_some((i, tile))
+            })
+        {
+            if out.len() == PIXELS {
+                for (y, row) in out.chunks_exact_mut(tiles::SIDE).enumerate() {
+                    row.copy_from_slice(tile.row(y));
+                }
+            } else {
+                out.copy_from_slice(tile.span(self.start, out.len()));
+            }
+            initial_alpha = u16::MAX;
+            layers = &layers[index + 1..];
+        }
         let mut base = if layers.iter().any(|l| l.parent == parent && l.clip) {
-            vec![0; out.len()]
+            vec![initial_alpha; out.len()]
         } else {
             vec![]
         };
@@ -64,6 +92,7 @@ impl Region<'_> {
             }
             let pass = l.group && l.passthrough && l.blend == Blend::Normal;
             let local;
+            let full;
             let mut isolated_alpha = None;
             let source = if l.group {
                 if pass && alpha == u16::MAX && l.mask.is_none() && vector.is_none() && base.is_empty() {
@@ -88,7 +117,14 @@ impl Region<'_> {
                 local = buf;
                 local.as_slice()
             } else if let Some(tile) = l.pixels.tile(self.key) {
-                tile.span(self.start, out.len())
+                // Revealing a compressed layer should not retain a second
+                // 128 KiB copy of every tile after the projection is gone.
+                if out.len() == PIXELS {
+                    full = tile.read_pixels();
+                    full.as_ref()
+                } else {
+                    tile.span(self.start, out.len())
+                }
             } else {
                 if !l.clip {
                     base.fill(0);
@@ -229,6 +265,79 @@ pub fn flatten_tile(doc: &Document, key: Coord, with_paper: bool) -> Vec<Color> 
 mod tests {
     use super::*;
     use crate::{Depth, Tiles};
+
+    #[test]
+    #[ignore = "release CPU composition of one full tile"]
+    fn synthetic_layered_tile() {
+        use crate::Tile;
+        use std::{sync::Arc, time::Instant};
+
+        let mut d = Document::new(8192, 8192, Depth::Sixteen).unwrap();
+        let key = [47, 22];
+        for id in 1..=64 {
+            if id != 1 { d.layers.push(Layer::empty(id, "色块")); }
+            let data = (0..PIXELS).map(|i| {
+                let v = (i as u16).wrapping_mul(3191).wrapping_add(id as u16 * 137);
+                [v, v.rotate_left(5), v.rotate_left(9), if id == 61 { 65535 } else { v }]
+            }).collect();
+            let layer = d.layers.last_mut().unwrap();
+            layer.pixels.set(key, Some(Arc::new(Tile::from_pixels(data).unwrap())));
+            layer.clip = id == 62;
+        }
+        let expected = flatten_tile(&d, key, false);
+        for i in (0..PIXELS).step_by(127) {
+            let x = key[0] * EDGE + i as u32 % EDGE;
+            let y = key[1] * EDGE + i as u32 / EDGE;
+            assert_eq!(expected[i], sample(&d, x, y, false));
+        }
+        let mut times = Vec::new();
+        for cycle in 0..23 {
+            let start = Instant::now();
+            let tile = flatten_tile(&d, key, false);
+            let elapsed = start.elapsed().as_nanos();
+            assert_eq!(tile, expected);
+            if cycle >= 2 { times.push(elapsed); }
+        }
+        times.sort_unstable();
+        println!("measurement layered_tile depth=16 layers=64 visible=4 p50_ns={} p95_ns={}", times[10], times[19]);
+    }
+
+    #[test]
+    fn normal_coverage_culls_only_completely_hidden_siblings() {
+        let mut d = Document::new(EDGE, EDGE, Depth::Sixteen).unwrap();
+        for id in 2..=7 {
+            let mut l = Layer::empty(id, "色块");
+            let pixel = [id as u16 * 1703, id as u16 * 9127, 42, 65535];
+            l.pixels.set([0, 0], Some(std::sync::Arc::new(crate::Tile::from_pixels(vec![pixel; PIXELS]).unwrap())));
+            d.layers.push(l);
+        }
+        d.layers[6].clip = true;
+        d.layers[6].opacity = 13000;
+        let check = |doc: &Document| {
+            let all = flatten_tile(doc, [0,0], true);
+            let mut row = vec![CLEAR; tiles::SIDE];
+            sample_span(doc, 0, 15, true, &mut row);
+            for x in 0..EDGE {
+                let p = sample(doc, x, 15, true);
+                assert_eq!(row[x as usize], p);
+                assert_eq!(all[tiles::offset(x,15)], p);
+            }
+        };
+        check(&d);
+        d.layers[5].pixels.row_mut(72, 15, EDGE)[0][3] = 0;
+        check(&d);
+        d.layers[4].mask = Some(Tiles::default());
+        d.layers[4].mask_default = 32768;
+        d.layers[3].blend = Blend::Multiply;
+        d.layers[2].fill_opacity = 65534;
+        check(&d);
+        let mut group = Layer::empty(8, "组");
+        group.group = true;
+        group.passthrough = true;
+        for l in &mut d.layers[2..] { l.parent = Some(8); }
+        d.layers.push(group);
+        check(&d);
+    }
     #[test]
     fn normal_stack_span_matches_individual_samples_including_transparent_words(){
         for depth in [Depth::Eight,Depth::Sixteen]{

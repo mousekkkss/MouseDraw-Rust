@@ -184,7 +184,7 @@ impl Gpu {
                 .get::<State>()
                 .unwrap()
                 .frames[0];
-            for (i, &slot) in resident.addresses.iter().take(2).enumerate() {
+            for (i, &slot) in resident.output_cache.grid.cells.iter().take(2).enumerate() {
                 if slot == 0 {
                     continue;
                 }
@@ -497,6 +497,15 @@ fn atlas_growth_and_streamed_batches_preserve_distant_coordinates() {
     for i in 0..16 {
         copy.id = 2 + i;
         doc.layers.push(copy.clone());
+    }
+    // Opaque copies of the same pixels leave the cached output valid.
+    // Require a genuine stack of translucent layers for the streaming test.
+    let covered = gpu.draw(&doc, view, Rect::EVERYTHING);
+    assert_eq!(covered.stats.batches, 0);
+    assert_eq!(covered.stats.uploaded_tiles, 0);
+    assert_eq!(covered.screen, full.screen);
+    for layer in &mut doc.layers[1..] {
+        layer.opacity = 32768;
     }
     let many = gpu.draw(&doc, view, Rect::EVERYTHING);
     assert!(many.stats.batches > 1);

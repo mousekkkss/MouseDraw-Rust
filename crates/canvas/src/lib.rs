@@ -209,19 +209,29 @@ impl Document {
     }
     pub fn content_in(&self, lo: Coord, hi: Coord) -> std::collections::BTreeSet<Coord> {
         if style::present(self){return self.styled_coords(lo,hi);}
-        self.layers
-            .iter()
-            .filter(|l| {
-                l.visible
-                    && !l.group
-                    && l.opacity != 0
-                    && l.fill_opacity != 0
-                    && self
-                        .ancestors(l.id)
-                        .all(|p| p.visible && p.opacity != 0 && p.fill_opacity != 0)
-            })
-            .flat_map(|l| l.pixels.window(lo, hi).map(|(c, _)| c))
-            .collect()
+        let mut keys = std::collections::BTreeSet::new();
+        if hi[0] < lo[0] || hi[1] < lo[1] { return keys; }
+        let cells = (u64::from(hi[0] - lo[0]) + 1)
+            .saturating_mul(u64::from(hi[1] - lo[1]) + 1);
+        for layer in &self.layers {
+            if !layer.visible || layer.group || layer.opacity == 0 || layer.fill_opacity == 0
+                || layer.pixels.is_empty()
+                || layer.parent.is_some() && self.ancestors(layer.id)
+                    .any(|p| !p.visible || p.opacity == 0 || p.fill_opacity == 0)
+            {
+                continue;
+            }
+            // Deduplicate as we visit. A flattened iterator can materialize
+            // one coordinate per layer even when all cover the same viewport.
+            let visible = layer.pixels.window(lo, hi).map(|(c, _)| c);
+            if keys.is_empty() {
+                keys = visible.collect();
+            } else {
+                keys.extend(visible);
+            }
+            if keys.len() as u64 == cells { break; }
+        }
+        keys
     }
     pub fn tile_size(&self, [cx, cy]: Coord) -> [u32; 2] {
         [

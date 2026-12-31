@@ -19,19 +19,20 @@ use rows::Storage;
 
 pub struct Tile {
     storage: Storage,
+    opaque: std::sync::OnceLock<bool>,
 }
 impl Default for Tile {
     fn default() -> Self {
-        Self {
-            storage: Storage::Raw(vec![CLEAR; PIXELS].into_boxed_slice()),
-        }
+        Self::new(Storage::Raw(vec![CLEAR; PIXELS].into_boxed_slice()))
     }
 }
 impl Tile {
+    fn new(storage: Storage) -> Self {
+        Self { storage, opaque: Default::default() }
+    }
+
     pub fn from_pixels(pixels: Vec<Color>) -> Option<Self> {
-        (pixels.len() == PIXELS).then(|| Self {
-            storage: Storage::Raw(pixels.into_boxed_slice()),
-        })
+        (pixels.len() == PIXELS).then(|| Self::new(Storage::Raw(pixels.into_boxed_slice())))
     }
 }
 
@@ -115,8 +116,14 @@ impl Tiles {
         }
     }
     pub fn pixel(&self, x: u32, y: u32) -> Color {
+        self.pixel_or(x, y, CLEAR)
+    }
+    /// Sample a sparse plane with a non-transparent default (e.g. a mask)
+    /// without expanding a row-packed page.
+    #[inline]
+    pub fn pixel_or(&self, x: u32, y: u32, blank: Color) -> Color {
         self.tile(coord(x, y))
-            .map_or(CLEAR, |t| t.span(offset(x, y), 1)[0])
+            .map_or(blank, |t| t.span(offset(x, y), 1)[0])
     }
     pub fn row(&self, x: u32, y: u32, width: u32) -> &[Color] {
         let n = span(x, width);
@@ -133,9 +140,7 @@ impl Tiles {
         let [cx, cy] = coord(x, y);
         let band = Arc::make_mut(&mut self.0).entry(cy).or_default();
         let tile = Arc::make_mut(band).entry(cx).or_insert_with(|| {
-            Arc::new(Tile {
-                storage: Storage::Raw(vec![blank; PIXELS].into_boxed_slice()),
-            })
+            Arc::new(Tile::new(Storage::Raw(vec![blank; PIXELS].into_boxed_slice())))
         });
         &mut Arc::make_mut(tile).writable()[i..i + n]
     }

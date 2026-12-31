@@ -67,14 +67,14 @@ impl Clone for Tile {
     fn clone(&self) -> Self {
         // Arc::make_mut always needs a writable page. Do not first inflate
         // the original, which may still be held by a parked history value.
-        Self { storage: Storage::Raw(self.read_pixels().into_owned().into_boxed_slice()) }
+        Self::new(Storage::Raw(self.read_pixels().into_owned().into_boxed_slice()))
     }
 }
 
 impl Tile {
     pub fn compact_rows(&self) -> Option<Self> {
         let Storage::Raw(source) = &self.storage else { return None; };
-        Rows::pack(source).map(|packed| Self { storage: Storage::Rows(packed) })
+        Rows::pack(source).map(|packed| Self::new(Storage::Rows(packed)))
     }
 
     /// The caller can reuse a durable block for the very same page, or
@@ -137,6 +137,7 @@ impl Tile {
 
     #[inline]
     pub(super) fn writable(&mut self) -> &mut [Color] {
+        self.opaque = OnceLock::new();
         if let Storage::Rows(rows) = &mut self.storage {
             let data = rows.full.take().unwrap_or_else(|| rows.expand());
             self.storage = Storage::Raw(data);
@@ -145,12 +146,22 @@ impl Tile {
         raw
     }
 
-    pub fn is_empty(&self) -> bool {
-        let samples = match &self.storage {
+    fn stored_pixels(&self) -> &[Color] {
+        match &self.storage {
             Storage::Raw(data) => data,
             Storage::Rows(rows) => &rows.data,
-        };
-        samples.iter().all(|c| *c == CLEAR)
+        }
+    }
+
+    /// Full coverage is a property of the immutable tile, not of its layer.
+    /// Packed tiles only need to inspect their distinct rows. All mutable
+    /// access, including quantization and copy-on-write, invalidates the proof.
+    pub fn is_opaque(&self) -> bool {
+        *self.opaque.get_or_init(|| self.stored_pixels().iter().all(|p| p[3] == u16::MAX))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.stored_pixels().iter().all(|c| *c == CLEAR)
     }
 }
 
@@ -192,7 +203,7 @@ impl Tiles {
                 let Storage::Raw(data) = &tile.storage else { continue; };
                 if let Some(mut rows) = Rows::pack(data) {
                     rows.source = Some(Arc::downgrade(tile));
-                    let packed = Arc::new(Tile { storage: Storage::Rows(rows) });
+                    let packed = Arc::new(Tile::new(Storage::Rows(rows)));
                     savings += BYTES - packed.buffer_bytes();
                     replace.push(([x, y], packed));
                 }
