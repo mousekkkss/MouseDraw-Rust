@@ -141,3 +141,5 @@ fn paired_wet_packet() {
         }
     }
 }
+
+mod scales;
