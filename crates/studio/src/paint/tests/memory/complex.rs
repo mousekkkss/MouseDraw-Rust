@@ -261,20 +261,23 @@ fn synthetic_layered_brush() {
     assert_eq!(desk.paint.committed as usize, samples.len());
     let (painted, painted_bytes) = fingerprint(desk.editor.doc());
     assert_ne!(painted, initial);
-    if burst {
+    // Advancing the idle clock can spill smaller pens too. Never
+    // inspect the cursor while a cold step still has a live ticket.
+    let cold = burst || check_idle || size == 4096;
+    if burst || check_idle {
         idle_us += settle_history(&mut desk);
         parked = parked.max(desk.editor.parked().count());
     }
     let restore = Instant::now();
     for i in (0..samples.len()).rev() {
         desk.step_history(false);
-        if burst || size == 4096 { settle_history(&mut desk); }
+        if cold { settle_history(&mut desk); }
         assert_eq!(desk.editor.history_cursor(), i);
     }
     assert_eq!(fingerprint(desk.editor.doc()).0, initial);
     for i in 1..=samples.len() {
         desk.step_history(true);
-        if burst || size == 4096 { settle_history(&mut desk); }
+        if cold { settle_history(&mut desk); }
         assert_eq!(desk.editor.history_cursor(), i);
     }
     let restore_us = restore.elapsed().as_micros();

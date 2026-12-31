@@ -110,6 +110,8 @@ def main():
                 # The first revision that completed all five 4096px strokes,
                 # every undo/redo and a fresh load in the same process.
                 base = "6a360c27180a703945c56975f03f46839df096c8"
+            if args.case in ("idle8", "idle16"):
+                base = "0b4ced8f9f8bd7c178b9e048e6d6f83f4ded7e31"
             prior = path / "prior"
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
@@ -118,7 +120,7 @@ def main():
                 (prior / source.parent).mkdir(parents=True, exist_ok=True)
                 # Only the application entry point differs for an old checkout.
                 text = source.read_text()
-                if not recovered:
+                if base.startswith("987dde0"):
                     text = text.replace("mds::load_for_editing(", "mds::load_with_limit(")
                 (prior / source).write_text(text)
             prepare(prior, path / "prior.bin")
