@@ -13,6 +13,7 @@ pub(super) struct Notifications {
     receiver: Receiver<()>,
     replenish: bool,
     grouped: bool,
+    extended: bool,
     groups: usize,
     events: usize,
     forwarded: usize,
@@ -26,11 +27,11 @@ impl Notifications {
         // Drop the initial bind notification, not a worker reply.
         receiver.try_recv().unwrap();
         wake.begin();
-        Self { wake, receiver, replenish, grouped: false, groups: 0,
+        Self { wake, receiver, replenish, grouped: false, extended: false, groups: 0,
             events: 0, forwarded: 0, callback_us: Vec::new() }
     }
     pub(super) fn hold_packet(&mut self, records: usize) -> bool {
-        let hold = self.grouped && (6..=12).contains(&records);
+        let hold = self.grouped && (6..=if self.extended {48} else {12}).contains(&records);
         self.groups += usize::from(hold);
         hold
     }
@@ -212,6 +213,48 @@ fn real_worker_cadence_16bit_ab() {
                 assert_eq!(row.batch_seal_compute.n, row.changes);
                 println!("latency_ab hz={hz} packet={packet} group={} host_clock=true simulated_frame=true gpu=false exact=true {}",
                     notify.grouped, serde_json::to_string(row).unwrap());
+            }
+        }
+    }
+}
+
+// Compare a full synchronous hardware callback with the same points
+// sent through the ordinary opportunistic dispatch path. The second
+// variant permits the normal prefix policy at packet completion.
+#[test]
+#[ignore="release 16-bit input above the normal history window"]
+fn long_packet_cadence_ab() {
+    let doc = Document::new(640,384,Depth::Sixteen).unwrap();
+    let reference = expected(&doc);
+    for hz in [60,90,120,144,240] {
+        for packet in [13,16,24,32,48] {
+            let mut arms=[false,true].map(|extended| {
+                let mut notify = Notifications::new(true);
+                notify.grouped = true;
+                notify.extended = extended;
+                let mut worker = Paint::with_wake(notify.wake.clone());
+                at_refresh(&mut worker,&doc,&reference,packet,Some(&mut notify),hz);
+                notify.groups=0;
+                worker.diagnostics.begin();
+                (worker,notify)
+            });
+            for round in 0..TRIALS {
+                for arm in [round%2,1-round%2] {
+                    let (worker,n) = &mut arms[arm];
+                    at_refresh(worker,&doc,&reference,packet,Some(n),hz);
+                }
+            }
+            for (worker,n) in &mut arms {
+                let run=worker.diagnostics.session().unwrap();
+                run.stop();
+                let row=&run.stats.lanes[0];
+                assert_eq!(row.point_worker.n,(MOVES*TRIALS) as u64);
+                assert_eq!(row.point_adoption.n,row.point_worker.n);
+                assert_eq!(row.point_progress_dropped,0);
+                assert_eq!(row.changes,TRIALS as u64);
+                assert_eq!(row.batch_seal_compute.n,row.changes);
+                println!("latency_ab hz={hz} packet={packet} group={} callbacks={} host_clock=true simulated_frame=true gpu=false exact=true {}",
+                    n.extended,n.groups,serde_json::to_string(row).unwrap());
             }
         }
     }

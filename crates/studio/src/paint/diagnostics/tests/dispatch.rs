@@ -73,7 +73,12 @@ fn at_refresh(worker: &mut Paint, doc: &Document, reference: &Editor, packet: us
         if next == 0 || available >= next + packet - 1 || available >= MOVES {
             let records = (available.min(MOVES) + 1).saturating_sub(next);
             if notifications.as_deref_mut().is_some_and(|n| n.hold_packet(records)) {
-                assert!(worker.begin_native_history(records));
+                if records <= 12 {
+                    assert!(worker.begin_native_history(records));
+                } else {
+                    // Experimental long-packet arm, only in this replay.
+                    worker.native_history = records;
+                }
             }
             while next <= available.min(MOVES) {
                 let p = point(next);
