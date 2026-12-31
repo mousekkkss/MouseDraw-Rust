@@ -274,7 +274,7 @@ fn local_edit_admission_charges_verified_samples_and_keeps_other_readers_strict(
     let (again, _) = load_for_editing(&path, cap, &ctx).unwrap();
     assert_same(&reloaded, &again);
     assert_eq!(again.current_plane().pixel(48, 0), ink);
-    // A variable 16-bit plane with no exact compact form must still fail.
+    // Single-column variation, including hidden RGB, fits in sparse rows.
     let other = tmp.path().join("raw.mds");
     for x in 0..128u32 {
         for y in 0..128u32 {
@@ -284,7 +284,19 @@ fn local_edit_admission_charges_verified_samples_and_keeps_other_readers_strict(
     }
     checkpoint(&other, &reloaded, None, 1, &ctx).unwrap();
     let len = fs::metadata(&other).unwrap().len();
-    assert_eq!(load_for_editing(&other, cap, &ctx).err().as_deref(), Some(BUDGET));
+    assert_eq!(load_with_limit(&other,cap,&ctx).err().as_deref(),Some(BUDGET));
+    assert_same(&reloaded, &load_for_editing(&other,cap,&ctx).unwrap().0);
+    // Keep a negative control with every group populated, every row unique
+    // and both color and alpha requiring all sixteen bits.
+    let dense = tmp.path().join("dense.mds");
+    for y in 0..128u32 {
+        for x in 0..128u32 {
+            let pixels = reloaded.active_mut().pixels.row_mut(128*x,y,16_384);
+            pixels.fill([101+x as u16, 42, 512+y as u16, 57+y as u16]);
+        }
+    }
+    checkpoint(&dense,&reloaded,None,1,&ctx).unwrap();
+    assert_eq!(load_for_editing(&dense,cap,&ctx).err().as_deref(),Some(BUDGET));
     assert_eq!(fs::metadata(&other).unwrap().len(), len);
-    assert_same(&reloaded, &load_for_editing(&other, 32 << 20, &ctx).unwrap().0);
+    assert_same(&reloaded, &load_for_editing(&dense, 32 << 20, &ctx).unwrap().0);
 }
