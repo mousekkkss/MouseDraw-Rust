@@ -63,8 +63,11 @@ pub(super) fn render(doc: &Document, [w, h]: [u32; 2], ctx: &Context) -> Result<
                 for (line, y) in band.chunks_exact_mut(w as usize).zip(yr.clone()) {
                     let sy = source(y, h, doc.height);
                     let offset = (sy % EDGE) as usize;
-                    let src = tile.row(offset);
-                    let weights = matte.map(|m| m.row(offset));
+                    let mut src_line = [CLEAR; EDGE as usize];
+                    let mut mask_line = [CLEAR; EDGE as usize];
+                    let start = offset * EDGE as usize;
+                    let src = tile.scan(start, &mut src_line);
+                    let weights = matte.map(|m| m.scan(start, &mut mask_line));
                     for (dst, &x) in line[x_range.clone()].iter_mut().zip(&sx[x_range.clone()]) {
                         let i = (x % EDGE) as usize;
                         let factor = weights

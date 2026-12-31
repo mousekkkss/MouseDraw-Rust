@@ -195,10 +195,10 @@ fn key(tile: &Arc<Tile>) -> usize {
     Arc::as_ptr(tile) as usize
 }
 
-// Scan from both ends and issue at most one contiguous upload. Tile::row
+// Scan from both ends and issue at most one contiguous upload. Tile::same_row
 // also reads compact history pages without materializing a cold pixel buffer.
 fn changed_rows(before: &Tile, after: &Tile) -> std::ops::Range<u32> {
-    let differs = |&y: &u32| before.row(y as usize) != after.row(y as usize);
+    let differs = |&y: &u32| !before.same_row(after, y as usize);
     let Some(first) = (0..EDGE).find(differs) else { return 0..0 };
     let last = (first+1..EDGE).rfind(differs).unwrap_or(first);
     first..last + 1

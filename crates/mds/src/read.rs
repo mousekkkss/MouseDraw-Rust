@@ -827,7 +827,13 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         let decoded = decode_tile(&bytes)?;
         // Pack during decode, before the loader retains this page. The
         // admission check still reserves the full uncompressed worst case.
-        let page = if cold || self.compact { decoded.compact_rows().unwrap_or(decoded) } else { decoded };
+        let page = if self.compact {
+            decoded.compact_for_memory().unwrap_or(decoded)
+        } else if cold {
+            decoded.compact_rows().unwrap_or(decoded)
+        } else {
+            decoded
+        };
         let tile = Arc::new(page);
         self.seen.insert(block, tile.clone());
         Ok(tile)

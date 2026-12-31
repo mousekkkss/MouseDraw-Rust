@@ -1,0 +1,257 @@
+//! Exact cold storage for tiles with too many distinct rows. Every channel,
+//! including RGB under zero alpha, must round-trip. No depth flag is trusted.
+//! Only a legacy borrow of &[Color] promotes a page. The first borrower
+//! releases the packed allocation and publishes a single immutable expansion.
+use super::*;
+use std::sync::RwLock;
+
+enum Samples {
+    Rgba8(Box<[[u8; 4]]>),
+    Alpha(Color, Box<[u16]>),
+    Opaque(Box<[[u16; 3]]>),
+}
+
+impl Samples {
+    fn encode(src: &[Color]) -> Option<Self> {
+        let first = src[0];
+        if src.iter().all(|p| p[..3] == first[..3]) {
+            return Some(Self::Alpha(first, src.iter().map(|p| p[3]).collect()));
+        }
+        if src.iter().all(|&p| p.into_iter().all(|v| v as u8 == (v >> 8) as u8)) {
+            return Some(Self::Rgba8(src.iter().map(|p| p.map(|v| v as u8)).collect()));
+        }
+        if src.iter().all(|p| p[3] == u16::MAX) {
+            return Some(Self::Opaque(src.iter().map(|p| [p[0], p[1], p[2]]).collect()));
+        }
+        None
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Rgba8(v) => std::mem::size_of_val(&**v),
+            Self::Alpha(_, v) => std::mem::size_of_val(&**v),
+            Self::Opaque(v) => std::mem::size_of_val(&**v),
+        }
+    }
+
+    #[inline]
+    fn fill(&self, at: usize, out: &mut [Color]) {
+        let range = at..at + out.len();
+        match self {
+            Self::Rgba8(src) => {
+                for (p, q) in out.iter_mut().zip(&src[range]) {
+                    *p = q.map(|v| u16::from(v) * 257);
+                }
+            }
+            Self::Alpha([r, g, b, _], src) => {
+                for (p, &a) in out.iter_mut().zip(&src[range]) {
+                    *p = [*r, *g, *b, a];
+                }
+            }
+            Self::Opaque(src) => {
+                for (p, &[r, g, b]) in out.iter_mut().zip(&src[range]) {
+                    *p = [r, g, b, u16::MAX];
+                }
+            }
+        }
+    }
+
+    fn expand(&self, range: std::ops::Range<usize>) -> Vec<Color> {
+        let mut pixels = vec![CLEAR; range.len()];
+        self.fill(range.start, &mut pixels);
+        pixels
+    }
+}
+
+pub(in crate::tiles) struct Dense {
+    // Never take a read lock for a hot page. On promotion the full view is
+    // visible before the write lock drops the encoded buffer.
+    encoded: RwLock<Option<Samples>>,
+    pub(super) full: OnceLock<Box<[Color]>>,
+    pub(super) source: Option<std::sync::Weak<Tile>>,
+    pub(super) opaque: bool,
+}
+
+impl Dense {
+    pub(super) fn pack(src: &[Color]) -> Option<Box<Self>> {
+        let samples = Samples::encode(src)?;
+        Some(Box::new(Self {
+            encoded: RwLock::new(Some(samples)),
+            full: OnceLock::new(),
+            source: None,
+            opaque: src.iter().all(|p| p[3] == u16::MAX),
+        }))
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
+        size_of::<Self>() + guard.as_ref().map_or(BYTES, Samples::bytes)
+    }
+
+    pub(super) fn read(&self, range: std::ops::Range<usize>) -> Cow<'_, [Color]> {
+        if let Some(buf) = self.full.get() {
+            return Cow::Borrowed(&buf[range]);
+        }
+        let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
+        match &*guard {
+            Some(samples) => Cow::Owned(samples.expand(range)),
+            None => Cow::Borrowed(&self.full.get().unwrap()[range]),
+        }
+    }
+
+    #[inline]
+    pub(super) fn copy(&self, start: usize, dst: &mut [Color]) {
+        if let Some(buf) = self.full.get() {
+            dst.copy_from_slice(&buf[start..start + dst.len()]);
+            return;
+        }
+        let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
+        match &*guard {
+            Some(samples) => samples.fill(start, dst),
+            None => dst.copy_from_slice(&self.full.get().unwrap()[start..start + dst.len()]),
+        }
+    }
+
+    pub(super) fn promote(&self) -> &[Color] {
+        if let Some(pixels) = self.full.get() {
+            return pixels;
+        }
+        let mut guard = self.encoded.write().unwrap_or_else(|e| e.into_inner());
+        let out = self.full.get_or_init(|| {
+            guard.as_ref().unwrap().expand(0..PIXELS).into_boxed_slice()
+        });
+        *guard = None;
+        out
+    }
+}
+
+impl Tile {
+    /// Pack only when the complete channel values prove an exact encoding.
+    /// Prefer addressable repeated rows for flat areas, use sample packing
+    /// for dense photos and masks. This never changes the on-disk format.
+    pub fn compact_for_memory(&self) -> Option<Self> {
+        let Storage::Raw(src) = &self.storage else { return None; };
+        self.compact_rows().or_else(|| Dense::pack(src).map(|d| Self::new(Storage::Dense(d))))
+    }
+
+    /// Borrow an addressable strip or unpack just this strip into caller
+    /// memory. Reuses a single row buffer for thumbnail and spool passes.
+    #[inline]
+    pub fn scan<'a>(&'a self, start: usize, scratch: &'a mut [Color]) -> &'a [Color] {
+        if let Storage::Dense(page) = &self.storage {
+            if let Some(pixels) = page.full.get() {
+                return &pixels[start..start + scratch.len()];
+            }
+            page.copy(start, scratch);
+            scratch
+        } else {
+            self.span(start, scratch.len())
+        }
+    }
+
+    pub fn copy_pixels(&self, target: &mut [Color]) {
+        assert_eq!(target.len(), PIXELS);
+        match &self.storage {
+            Storage::Raw(pixels) => target.copy_from_slice(pixels),
+            Storage::Rows(rows) => {
+                for (y, line) in target.chunks_exact_mut(SIDE).enumerate() {
+                    line.copy_from_slice(rows.row(y));
+                }
+            }
+            Storage::Dense(page) => page.copy(0, target),
+        }
+    }
+
+    pub fn same_row(&self, other: &Self, y: usize) -> bool {
+        if !matches!(&self.storage, Storage::Dense(_)) && !matches!(&other.storage, Storage::Dense(_)) {
+            return self.row(y) == other.row(y);
+        }
+        let (mut a, mut b) = ([CLEAR; SIDE], [CLEAR; SIDE]);
+        let at = y * SIDE;
+        self.scan(at, &mut a) == other.scan(at, &mut b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(i: usize, kind: u8) -> Color {
+        let v = i as u16;
+        let x = v.wrapping_mul(2717);
+        match kind {
+            0 => [v, x, v >> 6, x >> 8].map(|c| (c as u8 as u16) * 257),
+            1 => [5413, 111, 21025, x],
+            2 => [v, x, x.rotate_left(4), 65535],
+            _ => [v, x, x.rotate_left(4), 61337],
+        }
+    }
+
+    #[test]
+    fn cold_decoding_is_exact_and_never_promotes_during_bulk_reads() {
+        for (kind, bytes) in [(0, 4), (1, 2), (2, 6), (3, 8)] {
+            let values: Vec<_> = (0..PIXELS).map(|i| fixture(i, kind)).collect();
+            let original = Tile::from_pixels(values.clone()).unwrap();
+            let candidate = original.compact_for_memory();
+            if kind == 3 {
+                assert!(candidate.is_none());
+                continue;
+            }
+            let mut page = candidate.unwrap();
+            let stored = page.buffer_bytes();
+            assert!(stored >= bytes * PIXELS && stored <= bytes * PIXELS + 256);
+            assert_eq!(page.is_opaque(), kind == 2);
+            assert!(!page.is_empty() && page.same_pixels(&original));
+            assert!(page.matches_pixels(&values));
+            assert_eq!(&*page.read_pixels(), &values);
+            assert_eq!(&*page.read_rows(70..73), &values[70 * SIDE..73 * SIDE]);
+            let mut buf = vec![CLEAR; PIXELS];
+            page.copy_pixels(&mut buf);
+            assert_eq!(buf, values);
+            for (i, &expected) in values.iter().enumerate() {
+                assert_eq!(page.pixel(i), expected);
+            }
+            assert_eq!(page.buffer_bytes(), stored);
+            assert!(page.contiguous_pixels().is_none());
+            let mut cloned = page.clone();
+            cloned.writable()[75] = CLEAR;
+            assert!(!cloned.same_pixels(&page));
+            assert_eq!(page.buffer_bytes(), stored);
+            page.writable()[44] = CLEAR;
+            assert_eq!(page.buffer_bytes(), BYTES);
+            assert!(!page.is_opaque());
+            assert_eq!(page.pixel(75), values[75]);
+        }
+    }
+
+    #[test]
+    fn concurrent_legacy_borrow_releases_the_old_buffer_only_once() {
+        let values: Vec<_> = (0..PIXELS).map(|i| fixture(i, 0)).collect();
+        let mut tile = Tile::from_pixels(values.clone()).unwrap().compact_for_memory().unwrap();
+        std::thread::scope(|scope| {
+            for k in 0..6 {
+                let view = &tile;
+                let raw = &values;
+                scope.spawn(move || {
+                    for i in 0..SIDE {
+                        let y = (i + 73 * k) % SIDE;
+                        let line = &raw[y * SIDE..(y + 1) * SIDE];
+                        if k == 0 || k == 2 {
+                            assert_eq!(view.row(y), line);
+                        } else {
+                            let mut scratch = [CLEAR; SIDE];
+                            assert_eq!(view.scan(y * SIDE, &mut scratch), line);
+                            assert_eq!(view.pixel(y * SIDE), line[0]);
+                            assert_eq!(&*view.read_rows(y..y + 1), line);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(tile.pixels(), values);
+        assert!(tile.buffer_bytes() < BYTES + 256);
+        tile.writable()[7] = CLEAR;
+        assert_eq!(tile.buffer_bytes(), BYTES);
+        assert_eq!(tile.pixel(7), CLEAR);
+    }
+}

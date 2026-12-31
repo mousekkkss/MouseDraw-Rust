@@ -87,9 +87,7 @@ fn fingerprint(doc: &Document) -> (String, usize) {
             for (xy, tile) in tiles.iter() {
                 hash.update(bytemuck::bytes_of(&xy));
                 bytes += tile.buffer_bytes();
-                for y in 0..SIDE {
-                    hash.update(bytemuck::cast_slice(tile.row(y)));
-                }
+                hash.update(bytemuck::cast_slice(tile.read_pixels().as_ref()));
             }
         }
     }

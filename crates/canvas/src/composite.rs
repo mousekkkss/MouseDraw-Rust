@@ -40,11 +40,10 @@ impl Region<'_> {
             })
         {
             if out.len() == PIXELS {
-                for (y, row) in out.chunks_exact_mut(tiles::SIDE).enumerate() {
-                    row.copy_from_slice(tile.row(y));
-                }
+                tile.copy_pixels(out);
             } else {
-                out.copy_from_slice(tile.span(self.start, out.len()));
+                let mut row = [CLEAR; tiles::SIDE];
+                out.copy_from_slice(tile.scan(self.start, &mut row[..out.len()]));
             }
             initial_alpha = u16::MAX;
             layers = &layers[index + 1..];
@@ -66,7 +65,7 @@ impl Region<'_> {
             let vector_tile=vector.and_then(|(v,_)|v.tile(self.key));
             let weight=|alpha:u16,index:usize| match vector {
                 None=>alpha,
-                Some((_,base))=>mul(alpha,vector_tile.map_or(base,|v|v.span(index, 1)[0][3])),
+                Some((_,base))=>mul(alpha,vector_tile.map_or(base,|v|v.pixel(index)[3])),
             };
             // Adjustment layers take their input from the composited siblings
             // below them. They never add alpha to a transparent background.
@@ -77,7 +76,7 @@ impl Region<'_> {
                 for (i,dst) in out.iter_mut().enumerate(){
                     let index=self.start+i;
                     let mut factor=if mask.is_some(){
-                        mul(alpha,l.mask_strength(tile.map_or(l.mask_default,|m|m.span(index, 1)[0][3])))
+                        mul(alpha,l.mask_strength(tile.map_or(l.mask_default,|m|m.pixel(index)[3])))
                     }else{alpha};
                     factor=weight(factor,index);
                     if l.clip{factor=mul(factor,base[i]);}
@@ -93,6 +92,7 @@ impl Region<'_> {
             let pass = l.group && l.passthrough && l.blend == Blend::Normal;
             let local;
             let full;
+            let mut strip = [CLEAR; tiles::SIDE];
             let mut isolated_alpha = None;
             let source = if l.group {
                 if pass && alpha == u16::MAX && l.mask.is_none() && vector.is_none() && base.is_empty() {
@@ -123,7 +123,7 @@ impl Region<'_> {
                     full = tile.read_pixels();
                     full.as_ref()
                 } else {
-                    tile.span(self.start, out.len())
+                    tile.scan(self.start, &mut strip[..out.len()])
                 }
             } else {
                 if !l.clip {
@@ -168,7 +168,7 @@ impl Region<'_> {
             for (i, (dst, &src)) in out.iter_mut().zip(source).enumerate() {
                 let index = self.start + i;
                 let mut factor = if let Some(m) = matte {
-                    mul(alpha, l.mask_strength(m.span(index, 1)[0][3]))
+                    mul(alpha, l.mask_strength(m.pixel(index)[3]))
                 } else {
                     constant
                 };

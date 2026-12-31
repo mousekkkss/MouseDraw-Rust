@@ -5,9 +5,13 @@
 use super::*;
 use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
 
+mod dense;
+use dense::Dense;
+
 pub(super) enum Storage {
     Raw(Box<[Color]>),
     Rows(Box<Rows>),
+    Dense(Box<Dense>),
 }
 
 pub(super) struct Rows {
@@ -114,6 +118,7 @@ impl Tile {
     pub fn same_pixels(&self, other: &Self) -> bool {
         match (&self.storage, &other.storage) {
             (Storage::Raw(a), Storage::Raw(b)) => a == b,
+            (Storage::Dense(_), _) | (_, Storage::Dense(_)) => (0..SIDE).all(|y| self.same_row(other, y)),
             _ => (0..SIDE).all(|y| self.row(y) == other.row(y)),
         }
     }
@@ -123,7 +128,9 @@ impl Tile {
         if let Some(raw) = self.contiguous_pixels() {
             return raw == pixels;
         }
-        pixels.len() == PIXELS && self.rows().eq(pixels.chunks_exact(SIDE))
+        if pixels.len() != PIXELS { return false; }
+        let mut buf = [CLEAR; SIDE];
+        pixels.chunks_exact(SIDE).enumerate().all(|(y, row)| self.scan(y * SIDE, &mut buf) == row)
     }
 
     /// The logical rows always include repetitions, in drawing order.
@@ -138,6 +145,11 @@ impl Tile {
         match &self.storage {
             Storage::Raw(pixels) => pixels[index],
             Storage::Rows(rows) => rows.row(index / SIDE)[index % SIDE],
+            Storage::Dense(page) => {
+                let mut value = [CLEAR];
+                page.copy(index, &mut value);
+                value[0]
+            }
         }
     }
 
@@ -150,6 +162,7 @@ impl Tile {
     /// for its lossless row representation until the first writable view.
     pub fn matches_storage(self: &Arc<Self>, prior: &std::sync::Weak<Self>) -> bool {
         prior.as_ptr() == Arc::as_ptr(self)
+            || matches!(&self.storage, Storage::Dense(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
             || matches!(&self.storage, Storage::Rows(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
     }
 
@@ -157,6 +170,7 @@ impl Tile {
     pub fn buffer_bytes(&self) -> usize {
         match &self.storage {
             Storage::Raw(_) => BYTES,
+            Storage::Dense(page) => page.bytes(),
             Storage::Rows(rows) => size_of::<Rows>() + std::mem::size_of_val(&*rows.data)
                 + if rows.full.get().is_some() { BYTES } else { 0 },
         }
@@ -168,6 +182,7 @@ impl Tile {
     pub fn contiguous_pixels(&self) -> Option<&[Color]> {
         match &self.storage {
             Storage::Raw(raw) => Some(raw),
+            Storage::Dense(page) => page.full.get().map(AsRef::as_ref),
             Storage::Rows(rows) => rows.full.get().map(AsRef::as_ref),
         }
     }
@@ -178,6 +193,7 @@ impl Tile {
     pub fn read_pixels(&self) -> Cow<'_, [Color]> {
         match &self.storage {
             Storage::Raw(raw) => Cow::Borrowed(raw),
+            Storage::Dense(page) => page.read(0..PIXELS),
             Storage::Rows(rows) => match rows.full.get() {
                 Some(pixels) => Cow::Borrowed(pixels),
                 None => Cow::Owned(rows.expand().into_vec()),
@@ -193,6 +209,7 @@ impl Tile {
         let pixels = range.start * SIDE..range.end * SIDE;
         match &self.storage {
             Storage::Raw(raw) => Cow::Borrowed(&raw[pixels]),
+            Storage::Dense(page) => page.read(pixels),
             Storage::Rows(rows) => {
                 if let Some(full) = rows.full.get() {
                     return Cow::Borrowed(&full[pixels]);
@@ -210,14 +227,14 @@ impl Tile {
         }
     }
 
-    /// One complete tile-local row, without allocating a full page.
+    /// One persistent row. Use scan() for cold sample-packed pages.
     #[inline]
     pub fn row(&self, y: usize) -> &[Color] {
         assert!(y < SIDE);
         self.span(y * SIDE, SIDE)
     }
 
-    /// Row-local spans stay cold. A multi-row contiguous view expands once.
+    /// Indexed rows stay cold. A borrowed span promotes dense samples once.
     /// As with slice indexing, the range must fit inside one tile.
     #[inline]
     pub fn span(&self, start: usize, len: usize) -> &[Color] {
@@ -227,16 +244,17 @@ impl Tile {
                 let x = start % SIDE;
                 &rows.row(start / SIDE)[x..x+len]
             }
-            Storage::Rows(_) => &self.pixels()[start..start+len],
+            Storage::Rows(_) | Storage::Dense(_) => &self.pixels()[start..start+len],
         }
     }
 
     /// A persistent flat view. This pins a full expansion for the rest
-    /// of the tile's lifetime. Prefer row(), pixel() or read_pixels().
+    /// of the tile's lifetime. Prefer scan(), pixel() or read_pixels().
     #[inline]
     pub fn pixels(&self) -> &[Color] {
         match &self.storage {
             Storage::Raw(raw) => raw,
+            Storage::Dense(page) => page.promote(),
             Storage::Rows(rows) => rows.full.get_or_init(|| rows.expand()),
         }
     }
@@ -244,6 +262,10 @@ impl Tile {
     #[inline]
     pub(super) fn writable(&mut self) -> &mut [Color] {
         self.opaque = OnceLock::new();
+        if let Storage::Dense(page) = &mut self.storage {
+            let data = page.full.take().unwrap_or_else(|| page.read(0..PIXELS).into_owned().into_boxed_slice());
+            self.storage = Storage::Raw(data);
+        }
         if let Storage::Rows(rows) = &mut self.storage {
             let data = rows.full.take().unwrap_or_else(|| rows.expand());
             self.storage = Storage::Raw(data);
@@ -256,6 +278,7 @@ impl Tile {
         match &self.storage {
             Storage::Raw(data) => data,
             Storage::Rows(rows) => &rows.data,
+            Storage::Dense(_) => unreachable!("dense pages record their own coverage"),
         }
     }
 
@@ -263,11 +286,13 @@ impl Tile {
     /// Packed tiles only need to inspect their distinct rows. All mutable
     /// access, including quantization and copy-on-write, invalidates the proof.
     pub fn is_opaque(&self) -> bool {
+        if let Storage::Dense(page) = &self.storage { return page.opaque; }
         *self.opaque.get_or_init(|| self.stored_pixels().iter().all(|p| p[3] == u16::MAX))
     }
 
     pub fn is_empty(&self) -> bool {
-        self.stored_pixels().iter().all(|c| *c == CLEAR)
+        // An all-zero tile always satisfies Rows::pack before Dense.
+        !matches!(&self.storage, Storage::Dense(_)) && self.stored_pixels().iter().all(|c| *c == CLEAR)
     }
 }
 
@@ -318,10 +343,13 @@ impl Tiles {
                 if Arc::strong_count(band) != 1 || Arc::strong_count(tile) != 1 {
                     continue;
                 }
-                let Storage::Raw(data) = &tile.storage else { continue; };
-                if let Some(mut rows) = Rows::pack(data) {
-                    rows.source = Some(Arc::downgrade(tile));
-                    let packed = Arc::new(Tile::new(Storage::Rows(rows)));
+                if let Some(mut cold) = tile.compact_for_memory() {
+                    match &mut cold.storage {
+                        Storage::Dense(d) => d.source = Some(Arc::downgrade(tile)),
+                        Storage::Rows(r) => r.source = Some(Arc::downgrade(tile)),
+                        Storage::Raw(_) => unreachable!(),
+                    }
+                    let packed = Arc::new(cold);
                     savings += BYTES - packed.buffer_bytes();
                     replace.push(([x, y], packed));
                 }

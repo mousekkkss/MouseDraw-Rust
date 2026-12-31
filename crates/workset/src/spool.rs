@@ -190,7 +190,7 @@ impl Block {
         reuse(live, || {
             let page = codec.tile()?;
             Ok(if compact {
-                page.compact_rows().unwrap_or(page)
+                page.compact_for_memory().unwrap_or(page)
             } else {
                 page
             })
