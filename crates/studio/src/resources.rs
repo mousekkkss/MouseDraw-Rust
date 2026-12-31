@@ -329,8 +329,8 @@ impl Desk {
                 .cold
                 .older
                 .get(&id)
-                .cloned()
-                .ok_or("找不到本次撤销的本地暂存数据")?;
+                .ok_or("找不到本次撤销的本地暂存数据")?
+                .history_read(self.editor.doc());
             let bytes = archive.restore_bytes().saturating_add(MIB);
             let cap = self.resources.limits.bytes();
             if bytes > cap {

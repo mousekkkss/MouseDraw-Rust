@@ -16,4 +16,4 @@ mod spool;
 
 pub use locks::{try_lock_exclusive, try_lock_shared};
 pub use scheduler::{Context, Load, Priority, Scheduler, Stats, Ticket};
-pub use spool::{Archive, FrozenDocument, Spool};
+pub use spool::{Archive, FrozenDocument, HistoryRead, Spool};

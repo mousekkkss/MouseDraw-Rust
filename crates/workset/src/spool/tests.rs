@@ -513,3 +513,47 @@ fn timed_archive_roundtrip() {
         println!("scratch_io {profile} {} {} {write} {reuse} {cold} {live}", a.disk_bytes(), a.restore_bytes());
     }
 }
+
+#[test]
+fn history_requests_share_only_exact_roots_and_still_verify_the_disk() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 8 << 20).unwrap();
+    let ctx = Context::standalone();
+    let mut doc = Document::new(256, 384, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels = noise();
+    let mut layer = Layer::empty(8, "Base");
+    layer.pixels = solid(14);
+    layer.mask = Some(solid(22));
+    doc.layers.push(layer);
+    let mut selection = Selection::new(doc.dimensions(), 0);
+    selection.row_mut(0, 0)[17] = 219;
+    let selection_bytes = selection.bytes();
+    doc.selection = Some(selection);
+    let full = Spool::restore_charge(&doc);
+    let archive = spool.freeze_history(&doc, None, full, &ctx).unwrap();
+    assert_eq!(archive.history_read(&doc).restore_bytes(), selection_bytes);
+    let original = doc.current_plane().pixel(129, 258);
+    doc.active_mut().pixels.row_mut(128, 258, 256)[1] = [5, 4, 3, 2];
+    let changed = archive.history_read(&doc);
+    assert_eq!(changed.restore_bytes(), selection_bytes + BYTES);
+    assert!(changed.thaw_with_limit(&ctx, selection_bytes + BYTES - 1).is_err());
+    let pending = archive.history_read(&doc);
+    let base = doc.layers[1].pixels.token();
+    let mask = doc.layers[1].mask.as_ref().unwrap().token();
+    // A later contact must never change the in-flight read.
+    doc.layers[1].pixels.row_mut(0, 0, 256)[0] = [0; 4];
+    assert!(!base.matches(&doc.layers[1].pixels));
+    let old = pending.thaw_with_limit(&ctx, selection_bytes + BYTES).unwrap();
+    assert!(base.matches(&old.layers[1].pixels));
+    assert!(mask.matches(old.layers[1].mask.as_ref().unwrap()));
+    assert_eq!(old.layers[1].pixels.pixel(0, 0)[0], 14);
+    assert_eq!(old.current_plane().pixel(129, 258), original);
+    assert_eq!(old.selection.as_ref().unwrap().row(0, 0)[17], 219);
+    assert_eq!(archive.history_read(&doc).restore_bytes(), selection_bytes + 2 * BYTES);
+    assert!(archive.thaw_with_limit(&ctx, full - 1).is_err());
+    // The live mask is intact, but a damaged backing block is still an error.
+    let block = &archive.0.pages.0.planes[2][0].1;
+    lock(&block.segment.file).set_len(block.offset + HEADER as u64 + 1).unwrap();
+    assert!(archive.history_read(&doc).thaw_with_limit(&ctx, full).is_err());
+    assert_eq!(doc.layers[1].mask.as_ref().unwrap().pixel(0, 0)[0], 22);
+}
