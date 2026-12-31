@@ -1,4 +1,6 @@
 //! Visible display cache. The authoritative layer store never depends on a GPU texture.
+#[cfg(test)]
+mod benches;
 mod isolated;
 mod channels;
 mod flash;
