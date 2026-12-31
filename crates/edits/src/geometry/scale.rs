@@ -126,16 +126,27 @@ impl Grid{
     }
     fn pixels(&self,src:&Tiles,blank:Color,depth:Depth,w:&mut Work<'_>)->Result<Tiles>{
         let mut dest=Tiles::default();
-        let mut last=None;
-        let mut tile=None;
+        // Adjacent horizontal taps frequently straddle a tile edge.
+        // Reuse both source rows without changing accumulation order.
+        let compact=orthogonal::compact(src,w);
+        let mut keys=[None;2];
+        let mut lines=[[[0;4];SIDE];2];
         for key in self.candidates(src.iter().map(|(k,_)|k),w)?{
             w.page()?;
             let block=self.page(key,blank,depth,w,|x,y|{
-                let k=tiles::coord(x,y);
-                if last!=Some(k){last=Some(k);tile=src.tile(k);}
-                tile.map_or(blank,|t|t.span(tiles::offset(x,y),1)[0])
+                let col=x/EDGE;
+                let slot=col as usize&1;
+                if keys[slot]!=Some((col,y)) {
+                    if blank!=CLEAR&&src.tile([col,y/EDGE]).is_none() {
+                        lines[slot].fill(blank);
+                    }else{
+                        src.copy_row_into(col*EDGE,y,&mut lines[slot]);
+                    }
+                    keys[slot]=Some((col,y));
+                }
+                lines[slot][(x%EDGE) as usize]
             })?;
-            store(&mut dest,key,block,blank);
+            orthogonal::save(&mut dest,key,block,blank,compact,w)?;
         }
         Ok(dest)
     }

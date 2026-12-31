@@ -5,6 +5,7 @@ use mousedraw_canvas::{MAX_SIDE,tiles};
 use serde::{Serialize,Deserialize};
 use std::collections::BTreeMap;
 mod scale;
+mod orthogonal;
 pub(crate) use scale::Accumulator;
 pub use scale::{Kernel,resize,proxy};
 #[cfg(test)]mod tests;
@@ -126,6 +127,7 @@ impl Layout{
         self.validate()?;
         if self.id(){return Ok(src.clone());}
         let mut out=Tiles::default();
+        let compact=orthogonal::compact(src,w);
         let aligned=self.basis==Basis::Upright&&self.offset.iter().all(|i|i%EDGE as i32==0);
         let mut cache=BTreeMap::new();
         for key in self.pages(src.iter().map(|(k,_)|k),w)?{
@@ -150,8 +152,8 @@ impl Layout{
                         }
                         w.page()?;
                         let mut block=vec![blank;PIXELS];
-                        self.indices(key,|i,[x,y]|block[i]=tile.span(tiles::offset(x,y),1)[0]);
-                        let result=Arc::new(Tile::from_pixels(block).ok_or("图块无效")?);
+                        self.fill(key,src,&mut block);
+                        let result=orthogonal::finish(block,compact,w)?;
                         cache.insert(id,result.clone());
                         out.set(key,Some(result));
                         continue;
@@ -160,14 +162,8 @@ impl Layout{
             }
             w.page()?;
             let mut block=vec![blank;PIXELS];
-            let mut current=None;
-            let mut cached=None;
-            self.indices(key,|i,[x,y]|{
-                let k=tiles::coord(x,y);
-                if current!=Some(k){cached=src.tile(k);current=Some(k);}
-                if let Some(t)=cached{block[i]=t.span(tiles::offset(x,y),1)[0];}
-            });
-            store(&mut out,key,block,blank);
+            self.fill(key,src,&mut block);
+            orthogonal::save(&mut out,key,block,blank,compact,w)?;
         }
         Ok(out)
     }
@@ -243,14 +239,18 @@ pub fn change_depth(doc:&mut Document,depth:Depth,w:&mut Work<'_>)->Result<()>{
                     dest.set(key,Some(Arc::clone(prev)));
                     continue;
                 }
-                if (0..SIDE).all(|y|page.row(y).iter().all(|p|p.iter().all(|v|v%257==0))){
+                let mut scratch=[[0;4];SIDE];
+                if (0..SIDE).all(|y|page.scan(y*SIDE,&mut scratch).iter().all(|p|p.iter().all(|v|v%257==0))){
                     w.reserve(96)?;
                     dest.set(key,Some(page.clone()));
                     continue;
                 }
                 w.page()?;
-                let opaque=(0..SIDE).flat_map(|y|page.row(y)).map(|&p|quantize(p,depth)).collect();
-                let result=Arc::new(Tile::from_pixels(opaque).ok_or("位深转换失败")?);
+                let mut opaque=Vec::with_capacity(PIXELS);
+                for y in 0..SIDE {
+                    opaque.extend(page.scan(y*SIDE,&mut scratch).iter().map(|&p|quantize(p,depth)));
+                }
+                let result=orthogonal::finish(opaque,w.ctx.prefer_compact_tiles() || page.buffer_bytes()<BYTES,w)?;
                 converted.insert(id,result.clone());
                 dest.set(key,Some(result));
             }
@@ -274,7 +274,8 @@ pub fn bounds(tiles:&Tiles,size:Coord,w:&Work<'_>)->Result<Option<[u32;4]>>{
         if n==0||(x0>=l&&y0>=t&&x0+EDGE<=r&&y0+EDGE<=b){continue;}
         for y in y0..(y0+EDGE).min(size[1]){
             let i=(y-y0) as usize*SIDE;
-            let row=page.span(i,n);
+            let mut scratch=[[0;4];SIDE];
+            let row=page.scan(i,&mut scratch[..n]);
             if let Some(index)=row.iter().position(|c|c[3]>0){
                 l=l.min(x0+index as u32);
                 r=r.max(x0+1+row.iter().rposition(|c|c[3]>0).unwrap_or(index) as u32);
