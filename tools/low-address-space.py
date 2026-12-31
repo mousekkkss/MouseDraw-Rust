@@ -52,9 +52,12 @@ def run(target, fixture, mode, extra, base):
         reason = next(s.strip() for s in lines if "memory allocation of " in s)
         print("pressure_baseline", mode, extra, reason, "file_verified")
         return
-    if code != 0 or f"memory_recovery {mode} declined 2" not in output or "1 passed" not in output:
+    status = "declined"
+    if mode in {"save","log"} and f"memory_recovery {mode} completed 2" in output:
+        status = "completed"
+    if code != 0 or f"memory_recovery {mode} {status} 2" not in output or "1 passed" not in output:
         raise RuntimeError(f"{mode} {extra} code={code} {output[-750:]}")
-    print("pressure_recovered", mode, extra, "declined", "same_process", "file_verified")
+    print("pressure_recovered", mode, extra, status, "same_process", "file_verified")
 
 
 def main():
@@ -64,8 +67,14 @@ def main():
         prepare(Path.cwd(), target, "mds")
         run(target, fixture, "seed", 0, False)
         failures = []
-        for mode in ["raw", "compact"]:
-            for extra in [3, 6, 11, 17]:
+        targets = ["raw", "compact"]
+        if "--restore" in sys.argv:
+            targets = ["undo","redo"]
+        if "--save" in sys.argv:
+            targets = ["save","log"]
+        for mode in targets:
+            steps = [1,2,3,6] if mode in {"save","log"} else [3,6,11,17]
+            for extra in steps:
                 try:
                     run(target, fixture, mode, extra, "--baseline" in sys.argv)
                 except RuntimeError as exc:
