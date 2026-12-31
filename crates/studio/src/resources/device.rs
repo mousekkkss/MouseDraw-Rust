@@ -57,7 +57,10 @@ impl Resources {
     /// With scratch disabled, the previous resident undo policy still applies.
     pub(super) fn hot_history(&self, user: usize, low: bool) -> usize {
         let limit = self.limits.bytes();
-        let hot = user.min(if low {
+        // With no disk a transient pressure signal must not become a
+        // smaller hard limit: Editor::trim cannot recover those steps
+        // when RAM is available again. Keep the normal user/byte limits.
+        let hot = user.min(if low && self.limits.scratch != 0 {
             (limit / 4).min(64 * MIB)
         } else {
             limit / 2

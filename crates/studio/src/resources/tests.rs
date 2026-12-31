@@ -351,3 +351,45 @@ fn android_does_not_share_or_honor_external_scratch_paths() {
     assert_eq!((b.ram, b.steps), (128, 2048));
     assert!(b.path.is_empty());
 }
+
+#[test]
+fn a_transient_trim_keeps_the_complete_ram_only_history_chain() {
+    use mousedraw_canvas::{Depth, Tile, Tiles, EDGE, PIXELS};
+    use std::{collections::BTreeSet, sync::Arc};
+    for android in [true, false] {
+        let mut d = Desk::new(Default::default(), android, None);
+        let mut limits = d.resources.limits.clone();
+        limits.ram = 128;
+        limits.scratch = 0;
+        d.resources.configure(limits);
+        d.editor = Editor::new(Document::new(32 * EDGE, EDGE, Depth::Sixteen).unwrap());
+        d.event(crate::Event::MemoryBudget { total_mib: 512, available_mib: 384, low: false });
+        d.poll_resources();
+        let keys: BTreeSet<_> = (0..32).map(|x| [x, 0]).collect();
+        for i in 1..=11 {
+            let tile = Tile::from_pixels(vec![[i, 231, 940, 0]; PIXELS]).unwrap();
+            let mut pixels = Tiles::default();
+            let page = Arc::new(tile.compact_rows().unwrap());
+            for &key in &keys { pixels.set(key, Some(page.clone())); }
+            d.editor.edit_plane("generated", pixels, keys.clone()).unwrap();
+        }
+        for _ in 0..3 { assert!(d.editor.undo()); }
+        assert_eq!(d.editor.history_bytes(), 44 * MIB);
+        for (available_mib, low) in [(90, true), (380, false)] {
+            d.now += 20.;
+            d.event(crate::Event::MemoryBudget { total_mib: 512, available_mib, low });
+            d.poll_resources();
+            assert_eq!(d.editor.history_bytes(), 44 * MIB);
+            assert_eq!(d.editor.history_len(), 12);
+            assert!(!d.resources.cold.busy());
+        }
+        for i in (0..8).rev() {
+            assert!(d.editor.undo());
+            assert_eq!(d.editor.doc().current_plane().pixel(31 * EDGE, 2)[0], i);
+        }
+        for i in 1..=11 {
+            assert!(d.editor.redo());
+            assert_eq!(d.editor.doc().current_plane().pixel(7, 3), [i, 231, 940, 0]);
+        }
+    }
+}
