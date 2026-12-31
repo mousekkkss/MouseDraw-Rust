@@ -30,13 +30,29 @@ impl Raster {
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
         custom: Option<&Brush>,
     ) -> (usize, usize) {
+        // Use the same origin as the contact block even for an unaligned
+        // first pixel. Above this range, retain its local float arithmetic.
+        if x < (1 << 22) && pixels.len() <= 4096 && row.interior(x, x + pixels.len() as u32) {
+            #[cfg(test)]
+            crate::tests::measurement::INTERIOR.with(|v| v.set(v.get() + pixels.len()));
+            self.image_span::<PEAK, true>(row, x, y, pixels, dab, cap, fine, cache, original, custom)
+        } else {
+            self.image_span::<PEAK, false>(row, x, y, pixels, dab, cap, fine, cache, original, custom)
+        }
+    }
+
+    fn image_span<const PEAK: bool, const INNER: bool>(
+        &mut self, row: &ImageRow<'_>, x: u32, y: u32, pixels: &[Color],
+        dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
+        custom: Option<&Brush>,
+    ) -> (usize, usize) {
         self.changes.clear();
         self.changes.extend_from_slice(pixels);
         let px = |i: usize| x as f32 + i as f32 + 0.5;
         if !PEAK && !fine && cap == u16::MAX && custom.is_none() {
             let mut changed = (pixels.len(), 0);
             let mut blend = |i: usize, pixel: &mut Color, raw: Option<f32>| {
-                let (amount, _, ink) = row.sample::<false>(px(i), dab.flow, dab.color, raw);
+                let (amount, _, ink) = row.sample::<false, INNER>(px(i), dab.flow, dab.color, raw);
                 if amount == 0 { return; }
                 let color = over_span(*pixel, ink, amount);
                 if color != *pixel {
@@ -79,7 +95,7 @@ impl Raster {
         while start < pixels.len() {
             let at = x + start as u32;
             let n = (SIDE - at as usize % SIDE).min(pixels.len() - start);
-            if let Some((first, end)) = self.image_block::<PEAK>(
+            if let Some((first, end)) = self.image_block::<PEAK, INNER>(
                 row, at, y, start, n, dab, cap, fine, cache, original, custom,
             ) {
                 changed.0 = changed.0.min(start + first);
@@ -91,7 +107,7 @@ impl Raster {
     }
 
     #[inline]
-    fn image_block<const PEAK: bool>(
+    fn image_block<const PEAK: bool, const INNER: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, start: usize, n: usize,
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
         custom: Option<&Brush>,
@@ -108,7 +124,7 @@ impl Raster {
         let material = paper.filter(|s| s.material());
         let density = if material.is_some() { None } else { samples };
         let sample = |i| {
-            row.sample::<PEAK>(px(i), dab.flow, dab.color, density.map(|s| s[i]))
+            row.sample::<PEAK, INNER>(px(i), dab.flow, dab.color, density.map(|s| s[i]))
         };
         let ceiling = |i| {
             let Some(sheet) = material else { return unit(dab.ceiling); };

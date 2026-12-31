@@ -378,11 +378,14 @@ impl ImageRow<'_> {
     pub fn paper(&self) -> Option<&Paper<'_>> { self.head.texture() }
 
     #[inline(always)]
-    fn project(&self, x: f32) -> Option<(f32, crate::texture::Stamp<'_>)> {
+    fn project<const INNER: bool>(&self, x: f32) -> Option<(f32, crate::texture::Stamp<'_>)> {
         let p = &self.head.primary;
         let dx = x - p.x;
         let u = (dx * p.cos + self.sin_y) * p.inv_x;
         let v = (self.cos_y - dx * p.sin) * p.inv_y;
+        if INNER {
+            return Some((p.area, self.view.interior_stamp(0.5 * (p.orient_u(u) + 1.), 0.5 * (v + 1.))));
+        }
         let (d, half) = if u.abs() > v.abs() {
             (u.abs(), 0.5 * p.inv_x)
         } else {
@@ -424,16 +427,7 @@ impl ImageRow<'_> {
     pub(crate) fn coated<const FINE: bool, const PEAK: bool, const RGB: bool, const INNER: bool>(
         &self, x: f32, flow: f32, ink: crate::Color, factor: f32,
     ) -> (u16, f32, crate::Color) {
-        let (edge, tap) = if INNER {
-            let p = &self.head.primary;
-            let dx = x - p.x;
-            let u = (dx * p.cos + self.sin_y) * p.inv_x;
-            let v = (self.cos_y - dx * p.sin) * p.inv_y;
-            (p.area, self.view.interior_stamp(0.5 * (p.orient_u(u) + 1.), 0.5 * (v + 1.)))
-        } else {
-            let Some(sample) = self.project(x) else { return (0, 0., ink); };
-            sample
-        };
+        let Some((edge, tap)) = self.project::<INNER>(x) else { return (0, 0., ink); };
         debug_assert!(self.head.depth == 0. && self.head.grain == 0. && self.head.secondary.is_none());
         debug_assert_eq!(FINE, self.head.fine);
         debug_assert_eq!(RGB, self.view.colored());
@@ -454,10 +448,10 @@ impl ImageRow<'_> {
     /// A sub-word fine deposit may still raise an opacity peak. With
     /// ordinary ceilings preserve the original zero-word rejection.
     #[inline]
-    pub fn sample<const PEAK: bool>(&self, x: f32, flow: f32, ink: crate::Color,
+    pub fn sample<const PEAK: bool, const INNER: bool>(&self, x: f32, flow: f32, ink: crate::Color,
         sample: Option<f32>) -> (u16, f32, crate::Color)
     {
-        let Some((edge, tap)) = self.project(x) else { return (0, 0., ink); };
+        let Some((edge, tap)) = self.project::<INNER>(x) else { return (0, 0., ink); };
         let coverage = self.head.modifiers(edge * tap.coverage(), x, self.py, sample);
         let word = crate::color::unit(coverage * flow);
         if word == 0 && !(PEAK && self.head.fine && coverage > 0. && flow > 0.) {
