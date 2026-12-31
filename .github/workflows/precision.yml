@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [contacts-pair, locality, wash-base, wash-pair, churn-isolate, quota, quota-two, tone-base, tone-pair, render-pass, churn, churn-pair, contacts, contacts-wide, fixed-input, end-input, dual-lanes, disk-base, disk-pair, disk-predict, disk-decode, disk-spare, long-input, dense-pair, dense-unique, dense-all, dense-four, view-grid, dense-pages, edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
+        options: [io-pressure-base, io-pressure, contacts-pair, locality, wash-base, wash-pair, churn-isolate, quota, quota-two, tone-base, tone-pair, render-pass, churn, churn-pair, contacts, contacts-wide, fixed-input, end-input, dual-lanes, disk-base, disk-pair, disk-predict, disk-decode, disk-spare, long-input, dense-pair, dense-unique, dense-all, dense-four, view-grid, dense-pages, edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
         default: image
 permissions:
   contents: read
@@ -131,7 +131,11 @@ jobs:
         if: startsWith(inputs.suite, 'io-')
         run: |
           set -euo pipefail
-          if [[ "$CASE" == io-exchange ]]; then
+          if [[ "$CASE" == io-pressure-base ]]; then
+            python3 -u tools/low-address-space.py --baseline
+          elif [[ "$CASE" == io-pressure ]]; then
+            python3 -u tools/low-address-space.py
+          elif [[ "$CASE" == io-exchange ]]; then
             python3 -u tools/file-pressure.py --compare --exchange
           elif [[ "$CASE" == io-low-base ]]; then
             python3 -u tools/file-pressure.py --loaded 4

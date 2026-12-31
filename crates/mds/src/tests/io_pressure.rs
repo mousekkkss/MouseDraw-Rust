@@ -1,6 +1,8 @@
 //! Isolate stage, verification, durable incremental I/O and cover work.
 //! Unchanged test source also runs against the release tree.
 use super::*;
+#[cfg(target_os = "linux")]
+mod shortage;
 use mousedraw_canvas::{EDGE, PIXELS};
 use mousedraw_workset::{Priority, Scheduler};
 use std::time::Instant;
