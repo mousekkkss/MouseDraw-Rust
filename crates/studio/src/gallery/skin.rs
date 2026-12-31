@@ -1316,8 +1316,19 @@ impl Gallery {
             .map(|t| Duration::from_secs(7).saturating_sub(t.elapsed()))
             .unwrap_or_default();
         let active = !remaining.is_zero();
-        let note = if active {
+        if active {
             ui.ctx().request_repaint_after(remaining);
+        }
+        let progress = desk.projects.gallery_progress();
+        let combined;
+        let note = if let Some(task) = progress {
+            if active {
+                combined = format!("{task} · {}", self.message);
+                &combined
+            } else {
+                task
+            }
+        } else if active {
             self.message.as_str()
         } else if self.work.tasks.scan.is_some() {
             "正在刷新工程库…"
@@ -1334,14 +1345,15 @@ impl Gallery {
         };
         let gap = right - root.right() - 10.;
         let p = ui.painter();
-        let line = p.layout_no_wrap(note.to_owned(), FontId::proportional(12.), c.sub);
+        let ink = if progress.is_some() { c.text } else { c.sub };
+        let line = p.layout_no_wrap(note.to_owned(), FontId::proportional(12.), ink);
         if line.size().x <= gap && line.size().y <= r.height() {
             p.galley(
                 pos2(right - line.size().x, y - line.size().y * 0.5),
                 line,
-                c.sub,
+                ink,
             );
-        } else if active {
+        } else if active || progress.is_some() {
             let message = p.layout(
                 note.to_owned(),
                 FontId::proportional(13.),

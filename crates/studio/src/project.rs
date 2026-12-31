@@ -196,6 +196,24 @@ impl Projects {
     fn io_pending(&self) -> bool {
         self.current.io.busy() || self.tabs.iter().any(|t| t.file.io.busy())
     }
+    // Returning to the gallery submits a save. An older cover can still
+    // be on screen until the resulting revision reaches the library.
+    pub(crate) fn gallery_progress(&self) -> Option<&'static str> {
+        let reading = self.opening.is_some() || self.ready.is_some() || self.activate.is_some();
+        let mut writing = false;
+        for file in std::iter::once(&self.current).chain(self.tabs.iter().map(|t| &t.file)) {
+            if file.io.failed.is_some() && !file.io.writing() {
+                return Some("保存失败，请返回工作台查看");
+            }
+            writing |= file.io.writing();
+        }
+        match (reading, writing) {
+            (true, true) => Some("正在打开和保存工程，请勿退出"),
+            (false, true) => Some("正在保存工程，请勿退出"),
+            (true, false) => Some("正在打开工程…"),
+            (false, false) => None,
+        }
+    }
     fn contains(&self, path: &Path) -> Option<u64> {
         std::iter::once(&self.current)
             .chain(self.tabs.iter().map(|t| &t.file))
@@ -481,8 +499,7 @@ impl Desk {
         if let Some(wait)=p.journal_cache.remaining(){
             ctx.request_repaint_after(wait.max(Duration::from_millis(50)));
         }
-        if p.opening.is_some()
-            || p.ready.is_some()
+        if p.ready.is_some()
             || p.activate.is_some()
             || p.listing.is_some()
             || p.rescan.is_some()
@@ -490,12 +507,13 @@ impl Desk {
             || p.tabs.iter().any(Tab::busy)
         {
             ctx.request_repaint_after(Duration::from_millis(32));
-        } else if p.io_pending() {
-            // Published saves already notify the native loop. Keep a slow
-            // safety check for discarded tasks that produce no callback.
+        } else if p.opening.is_some() || p.io_pending() {
+            // The pool wakes the native loop after publishing a read or
+            // write. Keep a fallback for discarded jobs, and poll quickly
+            // if a save still needs admission or a loaded tab needs action.
             let quiet = self.wake.active()
-                    && (self.low_memory() || self.resources.compact() || self.thermal.unwrap_or(0) >= 3)
-                && p.has_active_save();
+                && (self.low_memory() || self.resources.compact() || self.thermal.unwrap_or(0) >= 3)
+                && (!p.io_pending() || p.has_active_save());
             ctx.request_repaint_after(Duration::from_millis(if quiet { 250 } else { 32 }));
         } else if self.data.is_absolute() && p.any_dirty(&self.editor) {
             let dt = std::iter::once((&p.current, self.editor.unsaved()))

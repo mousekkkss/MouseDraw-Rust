@@ -1,3 +1,4 @@
+mod gallery_io;
 use super::*;
 use crate::{Event, desk::Desk};
 use mousedraw_canvas::Depth;

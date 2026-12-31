@@ -8,6 +8,8 @@ use serde::{Deserialize,de::IgnoredAny};
 use crate::directory::Metadata;
 use std::collections::BTreeMap;
 
+mod flat;
+
 /// Older embedded documents may contain the editable path but no coverage
 /// plane. Do not interpret the missing cache as permission to show all paint.
 pub(super) fn active_mask(row:&str)->bool{
@@ -115,6 +117,8 @@ pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
     let [w, h] = size;
     let pixels=if neighbourhood||style::present(doc){
         styled(doc,size,ctx)?
+    }else if flat::supports(doc){
+        flat::render(doc,size,ctx)?
     }else{
         let mut pixels = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h {
