@@ -1,36 +1,79 @@
-//! Bounded compression probe for lossless streaming. Only the amount
-//! of deflate search changes; filtering, bit depth and sample bytes don't.
+//! Bounded search for a lossless PNG strategy. Source and output depth,
+//! alpha, filters on normal data and the archival metadata stay independent.
 use super::*;
 
-/// Probe a few short scanlines. Dense noise spends most of its time on
-/// deflate matches that don't exist. Keep searching on flat and sparse
-/// content rather than inflating every empty layer to the fast size.
-pub fn png_deflate(plane: Option<&Tiles>, [w,h]: [u32;2]) -> png::DeflateCompression {
-    use png::DeflateCompression::Level;
-    if w < 64 || h < 16 || u64::from(w)*u64::from(h) < 256*256 {
-        return Level(6);
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+enum Strategy { Search(u8), Store }
+
+fn configure<W:Write>(enc:&mut png::Encoder<'_,W>,strategy:Strategy) {
+    match strategy {
+        Strategy::Store => enc.set_compression(png::Compression::NoCompression),
+        Strategy::Search(n) => enc.set_deflate_compression(png::DeflateCompression::Level(n)),
     }
-    let Some(plane) = plane else { return Level(4); };
-    let mut busy = 0;
-    let mut visible = 0;
-    let mut line = [[0;4]; 64];
+}
+
+/// Configure an already allocated PNG encoder without baking the document
+/// or flattening any layers. probe must be an unscaled, direct plane for
+/// the stored-block path. Search levels are safe for all interpretations.
+pub fn tune_png<W:Write>(encoder:&mut png::Encoder<'_,W>, plane:Option<&Tiles>,
+        size:[u32;2], high:bool, direct:bool) {
+    configure(encoder, choose(plane,size,high,direct));
+}
+
+// Use the same streaming filter and deflate implementation as the real file.
+// A trial error only selects the normal compression level.
+fn measured(strip:&[u8], high:bool, level:u8) -> Option<usize> {
+    let mut v=Vec::with_capacity(strip.len()+512);
+    let mut enc=png::Encoder::new(&mut v,256,32);
+    enc.set_depth(if high{png::BitDepth::Sixteen}else{png::BitDepth::Eight});
+    enc.set_color(png::ColorType::Rgba);
+    configure(&mut enc,Strategy::Search(level));
+    let mut writer=enc.write_header().ok()?;
+    let mut stream=writer.stream_writer().ok()?;
+    for row in strip.chunks_exact(strip.len()/32){stream.write_all(row).ok()?;}
+    stream.finish().ok()?;
+    writer.finish().ok()?;
+    Some(v.len())
+}
+
+fn choose(plane:Option<&Tiles>, [w,h]:[u32;2], high:bool, direct:bool) -> Strategy {
+    use Strategy::*;
+    if w<256 || h<64 || u64::from(w)*u64::from(h)<256*256 {return Search(6);}
+    let Some(plane)=plane else{return Search(4);};
+    let mut busy=0;
+    let mut active=0;
+    let mut line=[[0;4];256];
     for k in 0..24 {
-        // Stratify both axes to avoid sampling just one textured corner.
-        let x = ((w-64) as u64 * ((k*13+5) % 24) / 23) as u32;
-        let y = ((h-1) as u64 * (2*k+1) / 48) as u32;
-        plane.copy_row_into(x,y,&mut line);
-        let mut changes = 0;
-        for p in line.windows(2) {
-            if p[0].iter().zip(p[1]).any(|(&a,b)| a.abs_diff(b) >= 4096) {
-                changes += 1;
+        let x=((w-64) as u64*((k*13+5)%24)/23) as u32;
+        let y=((h-1) as u64*(2*k+1)/48) as u32;
+        plane.copy_row_into(x,y,&mut line[..64]);
+        let changes=line[..64].windows(2).filter(|p|
+            p[0].iter().zip(p[1]).any(|(&a,b)|a.abs_diff(b)>=4096)).count();
+        busy+=usize::from(changes>=32);
+        active+=usize::from(changes>0);
+    }
+    if active==0{return Search(6);}
+    if busy<15 || u64::from(w)*u64::from(h)<512*512{return Search(4);}
+
+    // Strong differences need not imply noise (for example patterned fabric).
+    // Compare four small contiguous patches before reducing search effort.
+    let mut strip=Vec::with_capacity(if high{65536}else{32768});
+    for k in 0..4{
+        let x=((w-256) as u64*((k*3+1)%4)/3) as u32;
+        let y=((h-8) as u64*(2*k+1)/8) as u32;
+        for row in y..y+8{
+            plane.copy_row_into(x,row,&mut line);
+            for &p in &line{
+                if high{for v in p{strip.extend_from_slice(&v.to_be_bytes());}}
+                else{strip.extend_from_slice(&mousedraw_canvas::rgba8(p));}
             }
         }
-        busy += usize::from(changes >= 32);
-        visible += usize::from(changes > 0);
     }
-    if busy >= 15 { Level(1) }
-    else if visible == 0 { Level(6) }
-    else { Level(4) }
+    let Some(normal)=measured(&strip,high,6) else{return Search(6)};
+    if direct && busy==24 && normal>=strip.len()+32{return Store;}
+    if measured(&strip,high,1).is_some_and(|n| n*100<=normal*102){return Search(1);}
+    if measured(&strip,high,4).is_some_and(|n| n*100<=normal*102){return Search(4);}
+    Search(6)
 }
 
 #[cfg(test)]
@@ -40,7 +83,7 @@ mod tests {
     use std::sync::Arc;
     #[test]
     fn probe_distinguishes_smooth_and_noisy_alpha_without_promoting_tiles() {
-        for (pattern, level) in [(0,6),(1,4),(2,1)] {
+        for (pattern, level) in [(0,6),(1,4),(2,4)] {
             let mut t = Tiles::default();
             for x in 0..4 {
                 let v:Vec<_>=(0..PIXELS).map(|p| {
@@ -50,8 +93,7 @@ mod tests {
                 t.set([x,0],Some(Arc::new(Tile::compact_samples(&v,true).unwrap())));
             }
             let before=t.iter().map(|(_,p)|p.buffer_bytes()).sum::<usize>();
-            assert!(matches!(png_deflate(Some(&t),[512,128]),
-                     png::DeflateCompression::Level(n) if n==level));
+            assert_eq!(choose(Some(&t),[512,128],true,true),Strategy::Search(level));
             assert_eq!(t.iter().map(|(_,p)|p.buffer_bytes()).sum::<usize>(),before);
         }
     }

@@ -8,7 +8,7 @@ pub mod clip;
 mod container;
 mod ora;
 mod png_plan;
-pub use png_plan::png_deflate;
+pub use png_plan::tune_png;
 mod svg;
 #[cfg(test)]
 mod tests;

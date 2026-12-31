@@ -63,7 +63,9 @@ fn round_trip_cold_layers() {
     let after = resident(&d);
     let hwm = peak();
     let bytes = writer.into_inner();
+    let started = Instant::now();
     let copy = crate::from_bytes(&bytes,384<<20,&ctx).unwrap();
+    let read_us = started.elapsed().as_micros();
     assert!(copy.warnings.is_empty(),"{:?}",copy.warnings);
     assert_eq!(copy.doc.depth, d.depth);
     let l = d.active_layer();
@@ -82,6 +84,6 @@ fn round_trip_cold_layers() {
         assert_eq!(r.mask_density,l.mask_density);
         assert_eq!(r.mask_default,l.mask_default);
     }
-    println!("cold_export {kind} {us} {before} {after} {hwm} {} {:x}",bytes.len(),hash.finalize());
+    println!("cold_export {kind} {us} {before} {after} {hwm} {} {read_us} {:x}",bytes.len(),hash.finalize());
     if std::env::var_os("MD_MUST_STAY_COLD").is_some() { assert_eq!(before,after); }
 }

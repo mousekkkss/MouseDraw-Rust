@@ -405,7 +405,8 @@ fn image<W:Write+Seek>(zip:&mut ZipWriter<W>,key:&str,src:Source<'_>,doc:&Docume
         _=>None,
     };
     if !matches!(src,Source::Paper(_)|Source::Preview){
-        encoder.set_deflate_compression(crate::png_deflate(hint,doc.dimensions()));
+        let raw=matches!(src,Source::Plane(_,false)|Source::Merged);
+        crate::tune_png(&mut encoder,hint,doc.dimensions(),high,raw);
     }
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(if high{png::BitDepth::Sixteen}else{png::BitDepth::Eight});
