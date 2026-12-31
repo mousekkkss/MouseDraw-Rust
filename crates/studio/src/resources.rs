@@ -225,6 +225,13 @@ impl Desk {
     pub(crate) fn limit_previews(&self) -> bool {
         self.low_memory() || self.resources.adaptive.limited()
     }
+    pub(crate) fn composition_budget(&self) -> u64 {
+        if self.gpu_enabled && self.resources.limits.accelerated {
+            self.resources.active_budget(self.low_memory())
+        } else {
+            0
+        }
+    }
     pub fn after_history(&mut self) {
         let size = self.editor.doc().dimensions();
         if self.view.size != egui::vec2(size[0] as f32, size[1] as f32) {

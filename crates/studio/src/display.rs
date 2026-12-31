@@ -406,11 +406,7 @@ impl Desk {
         if let Some(delay)=self.projection.navigation.update(&self.view,dragging,self.now){
             ui.ctx().request_repaint_after(delay);
         }
-        let budget = if self.gpu_enabled && self.resources.limits.accelerated {
-            self.resources.active_budget(self.low_memory())
-        } else {
-            0
-        };
+        let budget = self.composition_budget();
         let queue = if budget != 0 && !self.low_memory() {
             self.resources.queue().ok()
         } else { None };

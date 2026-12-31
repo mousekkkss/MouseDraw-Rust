@@ -117,6 +117,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn performance_window_shows_the_active_limit_separately_from_user_edits() {
+        use crate::{Event, desk::Desk};
+        use std::time::Duration;
+
+        fn visible_limits(d: &mut Desk) -> Vec<String> {
+            // Let the window settle after a size change. Inspect only visible labels.
+            let mut labels = Vec::new();
+            for _ in 0..3 {
+                let (out, _) = d.run(Duration::from_secs_f64(d.now + 0.016));
+                labels.clear();
+                for s in out.shapes {
+                    if let egui::Shape::Text(t) = s.shape {
+                        let text = t.galley.text();
+                        if text.starts_with("当前缓存上限") {
+                            let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                            assert!(s.clip_rect.contains_rect(rect));
+                            labels.push(text.to_string());
+                        }
+                    }
+                }
+            }
+            labels
+        }
+
+        let mut d = Desk::new(Default::default(), true, None);
+        d.size = [768, 1440];
+        d.ppp = 2.;
+        d.gallery.open = false;
+        d.gpu_enabled = true;
+        d.resources.settings = true;
+        let saved = d.resources.limits.clone();
+        let memory = |available_mib, low| Event::MemoryBudget {
+            available_mib,
+            total_mib: 6144,
+            low,
+        };
+        d.event(memory(320, false));
+        assert_eq!(
+            visible_limits(&mut d),
+            ["当前缓存上限 48 MiB，内存恢复后自动还原"]
+        );
+        d.resources.draft.as_mut().unwrap().vram = 16;
+        d.event(memory(150, true));
+        assert_eq!(
+            visible_limits(&mut d),
+            ["当前缓存上限 24 MiB，内存恢复后自动还原"]
+        );
+        d.gpu_enabled = false;
+        assert!(visible_limits(&mut d).is_empty());
+        d.gpu_enabled = true;
+        d.event(memory(2000, false));
+        d.now += 60.;
+        assert!(visible_limits(&mut d).is_empty());
+        assert_eq!(d.resources.limits, saved);
+        assert_eq!(d.resources.draft.as_ref().unwrap().vram, 16);
+    }
+
+    #[test]
     fn late_frames_and_input_queues_release_without_a_polling_timer() {
         let mut a = Adaptive::default();
         let sample = |a: &mut Adaptive, t, ms, n| {

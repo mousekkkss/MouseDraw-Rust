@@ -3,33 +3,41 @@ use egui::{Color32, Context, Slider, Window};
 
 impl Desk {
     pub fn resource_panel(&mut self, ctx: &Context) {
-        let low = self.low_memory();
-        let android = self.android;
-        let r = &mut self.resources;
-        if !r.settings {
-            r.draft = None;
+        if !self.resources.settings {
+            self.resources.draft = None;
             return;
         }
+        let low = self.low_memory();
+        let android = self.android;
+        // Show the live renderer limit independently of the uncommitted sliders.
+        let active_mib = self.composition_budget() >> 20;
+        let r = &mut self.resources;
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
         let mut reset = false;
         let d = r.draft.get_or_insert_with(|| r.limits.clone());
         let cap = (ctx.screen_rect().width() - 48.).clamp(195., 510.);
+        let height = (ctx.screen_rect().height() - 96.).max(160.);
         Window::new("性能设置")
             .id("working-memory".into())
             .open(&mut open)
             .default_width(cap)
+            .default_height(height.min(560.))
             .max_width(cap)
             .resizable(true)
-            .max_height((ctx.screen_rect().height() - 96.).max(160.))
+            .max_height(height)
             .vscroll(true)
             .show(ctx, |ui| {
-                ui.strong("绘画与显示");
-                ui.label(&self.backend);
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("绘画与显示");
+                    ui.weak(&self.backend);
+                });
                 ui.label(format!("性能自适应 · {}", r.adaptive.status()));
-                ui.small(format!("屏幕 {:.0} Hz　上帧处理 {:.1} ms　待绘 {} 点",
-                    self.refresh, r.frame_ms, self.paint.backlog()));
+                ui.label(format!(
+                    "屏幕 {:.0} Hz　上帧处理 {:.1} ms　待绘 {} 点",
+                    self.refresh, r.frame_ms, self.paint.backlog()
+                ));
                 if let Some((available, total, _)) = self.memory {
                     ui.label(format!("系统可用 {available} / {total} MiB"));
                 }
@@ -54,6 +62,9 @@ impl Desk {
                         .suffix(" MiB")
                         .text("合成显存缓存"),
                 );
+                if active_mib != 0 && active_mib < u64::from(r.limits.vram) {
+                    ui.label(format!("当前缓存上限 {active_mib} MiB，内存恢复后自动还原"));
+                }
                 if let Some(s) = r.gpu {
                     ui.label(format!(
                         "合成缓存 {:.1} MiB　可见 {} 块　复用 {} 块",

@@ -74,42 +74,44 @@ fn desktop_and_tablet_can_handoff_through_their_actual_sync_panels() {
         }
     }
 
-    let mut ds = paired(1);
-    for d in &mut ds {
-        d.size = if d.android { [1504, 2048] } else { [1366, 900] };
-        d.ppp = if d.android { 2. } else { 1. };
-        d.gallery.open = false;
-        d.lan.open = true;
+    for tablet in [[768, 1440], [1504, 2048]] {
+        let mut ds = paired(1);
+        for d in &mut ds {
+            d.size = if d.android { tablet } else { [1366, 900] };
+            d.ppp = if d.android { 2. } else { 1. };
+            d.gallery.open = false;
+            d.lan.open = true;
+        }
+        assert!(ds[0].editor.activate(2) && ds[0].editor.edit_mask(true));
+        ds[0].view.mirror = true;
+        tap(&mut ds[0], "发送接画位置");
+        poll(&mut ds, |ds| !state(&ds[1]).handoff.offers.is_empty());
+        tap(&mut ds[1], "忽略");
+        poll(&mut ds, |ds| state(&ds[1]).handoff.offers.is_empty());
+        assert!(ds[1].lan.open && !ds[1].view.mirror);
+        assert_eq!(ds[1].editor.doc().active, 1);
+        tap(&mut ds[0], "发送接画位置");
+        poll(&mut ds, |ds| !state(&ds[1]).handoff.offers.is_empty());
+        let before = ds[1].editor.revision();
+        // The tablet overlay refreshes view.locked from the workspace each frame.
+        ds[1].creative_example(0);
+        ds[1].test_camera_lock(true);
+        tap(&mut ds[1], "接着画");
+        assert!(ds[1].view.locked && ds[1].lan.open && !ds[1].view.mirror);
+        assert_eq!(state(&ds[1]).handoff.offers.len(), 1);
+        ds[1].test_camera_lock(false);
+        ds[1].color = [43, 76, 158];
+        let local_size = ds[1].brush().size;
+        tap(&mut ds[1], "接着画");
+        frame(&mut ds[1]);
+        assert!(!ds[1].lan.open && ds[1].view.mirror);
+        assert!(ds[1].editor.doc().edit_mask);
+        assert_eq!(ds[1].editor.doc().active, 2);
+        assert_eq!(ds[1].editor.revision(), before);
+        assert_eq!(ds[1].color, [43, 76, 158]);
+        assert_eq!(ds[1].brush().size, local_size);
+        poll(&mut ds, |ds| state(&ds[1]).handoff.offers.is_empty());
     }
-    assert!(ds[0].editor.activate(2) && ds[0].editor.edit_mask(true));
-    ds[0].view.mirror = true;
-    tap(&mut ds[0], "发送接画位置");
-    poll(&mut ds, |ds| !state(&ds[1]).handoff.offers.is_empty());
-    tap(&mut ds[1], "忽略");
-    poll(&mut ds, |ds| state(&ds[1]).handoff.offers.is_empty());
-    assert!(ds[1].lan.open && !ds[1].view.mirror);
-    assert_eq!(ds[1].editor.doc().active, 1);
-    tap(&mut ds[0], "发送接画位置");
-    poll(&mut ds, |ds| !state(&ds[1]).handoff.offers.is_empty());
-    let before = ds[1].editor.revision();
-    // The tablet overlay refreshes view.locked from the workspace each frame.
-    ds[1].creative_example(0);
-    ds[1].test_camera_lock(true);
-    tap(&mut ds[1], "接着画");
-    assert!(ds[1].view.locked && ds[1].lan.open && !ds[1].view.mirror);
-    assert_eq!(state(&ds[1]).handoff.offers.len(), 1);
-    ds[1].test_camera_lock(false);
-    ds[1].color = [43, 76, 158];
-    let local_size = ds[1].brush().size;
-    tap(&mut ds[1], "接着画");
-    frame(&mut ds[1]);
-    assert!(!ds[1].lan.open && ds[1].view.mirror);
-    assert!(ds[1].editor.doc().edit_mask);
-    assert_eq!(ds[1].editor.doc().active, 2);
-    assert_eq!(ds[1].editor.revision(), before);
-    assert_eq!(ds[1].color, [43, 76, 158]);
-    assert_eq!(ds[1].brush().size, local_size);
-    poll(&mut ds, |ds| state(&ds[1]).handoff.offers.is_empty());
 }
 
 #[test]
