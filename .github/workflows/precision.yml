@@ -78,7 +78,7 @@ jobs:
         env:
           MOUSEDRAW_CASE: dense
           MOUSEDRAW_CI_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
-          BASE: 25b7bd61b85410a3b00ccc627a6d5d7a68d9fe20
+          BASE: 987dde0351204d3a8ed8443ccc55defd63cb4b2f
         run: |
           set -euo pipefail
           git merge-base --is-ancestor "$BASE" HEAD

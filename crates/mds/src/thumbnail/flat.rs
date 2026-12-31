@@ -36,6 +36,7 @@ fn bands<const STACK: bool>(doc: &Document, [w, h]: [u32; 2], ctx: &Context) -> 
     let mut src_line = [CLEAR; EDGE as usize];
     let mut mask_line = [CLEAR; EDGE as usize];
     let mut vector_line = [CLEAR; EDGE as usize];
+    let mut slice = super::CoverSlice::new(ctx);
     for (cy, yr) in rows.into_iter().enumerate() {
         if yr.is_empty() {
             continue;
@@ -45,7 +46,7 @@ fn bands<const STACK: bool>(doc: &Document, [w, h]: [u32; 2], ctx: &Context) -> 
         band.resize(w as usize * yr.len(), CLEAR);
         if STACK && doc.layers.first().is_some_and(|l| l.clip) { base.fill(0); }
         for (layer_index, layer) in doc.layers.iter().enumerate() {
-            ctx.checkpoint()?;
+            slice.poll()?;
             // Every non-clipped sibling starts a new base even when
             // hidden, completely masked, or missing a sparse page.
             let track_base = STACK && !layer.clip

@@ -10,6 +10,29 @@ use std::collections::BTreeMap;
 
 mod flat;
 
+/// Yield for actual work rather than every (mostly empty) layer of every
+/// thumbnail band. A Save checkpoint can wait 1–3 ms while ink or memory
+/// is under pressure. Cancellation and shutdown are still observed at
+/// every original boundary, even when no CPU slice has been used.
+struct CoverSlice<'a> {
+    ctx: &'a Context,
+    start: std::time::Instant,
+}
+
+impl<'a> CoverSlice<'a> {
+    fn new(ctx: &'a Context) -> Self {
+        Self { ctx, start: std::time::Instant::now() }
+    }
+
+    fn poll(&mut self) -> Result<()> {
+        if self.ctx.cancelled() || self.start.elapsed() >= std::time::Duration::from_millis(1) {
+            self.ctx.checkpoint()?;
+            self.start = std::time::Instant::now();
+        }
+        Ok(())
+    }
+}
+
 /// Older embedded documents may contain the editable path but no coverage
 /// plane. Do not interpret the missing cache as permission to show all paint.
 pub(super) fn active_mask(row:&str)->bool{
@@ -70,15 +93,16 @@ fn styled(doc:&Document,[w,h]:[u32;2],ctx:&Context)->Result<Vec<u8>>{
     }
     let xs=coverage(doc.width,w);
     let ys=coverage(doc.height,h);
+    let mut slice = CoverSlice::new(ctx);
     let radius=doc.style_reach().0;
     for (cy,yr) in ys.iter().enumerate(){
         if yr.start==yr.end{continue;}
-        ctx.checkpoint()?;
+        slice.poll()?;
         let cy=cy as u32;
         for key in doc.content_in([0,cy],[(doc.width-1)/EDGE,cy]){
             let xr=&xs[key[0]as usize];
             if xr.start==xr.end{continue;}
-            ctx.checkpoint()?;
+            slice.poll()?;
             let count=xr.len()*yr.len();
             let page=(count>=64||radius>=8&&count>=6).then(||flatten_tile(doc,key,true));
             for y in yr.clone(){
@@ -97,9 +121,11 @@ fn styled(doc:&Document,[w,h]:[u32;2],ctx:&Context)->Result<Vec<u8>>{
 }
 
 pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
+    ctx.checkpoint()?;
+    let mut slice = CoverSlice::new(ctx);
     let mut neighbourhood=false;
     for layer in &doc.layers{
-        ctx.checkpoint()?;
+        slice.poll()?;
         if incomplete_mask(layer.id,&layer.metadata,&doc.planes){return Ok(None);}
         neighbourhood|=layer.visible&&layer.opacity!=0&&layer.mask_halo()!=0;
     }
@@ -130,6 +156,7 @@ pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
         }
         pixels
     };
+    if ctx.cancelled() { ctx.checkpoint()?; }
     let mut bytes = Vec::new();
     PngEncoder::new(&mut bytes)
         .write_image(&pixels, w, h, ExtendedColorType::Rgba8)
@@ -182,4 +209,19 @@ pub(crate) fn validate(bytes: &[u8]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn cancelling_an_empty_band_does_not_wait_for_a_cpu_slice() {
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    let stop = Arc::new(AtomicBool::new(false));
+    let ctx = Context::from_stop(stop.clone());
+    let mut slice = CoverSlice::new(&ctx);
+    slice.poll().unwrap();
+    stop.store(true, Ordering::Release);
+    assert!(slice.poll().is_err());
+    let doc = Document::new(4096, 4096, mousedraw_canvas::Depth::Sixteen).unwrap();
+    assert!(render(&doc, &ctx).is_err());
+    assert!(flat::render(&doc, [384, 384], &ctx).is_err());
 }
