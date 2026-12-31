@@ -35,7 +35,10 @@ def inspect_apk(abi):
     with zipfile.ZipFile(APK) as package:
         names = package.namelist()
         require(len(names) == len(set(names)), "Repeated APK entry")
-        require([p for p in names if p.endswith(".so")] == [f"lib/{abi}/libmousedraw_android.so"],
+        allowed = [f"lib/{abi}/libmousedraw_android.so"]
+        if os.environ.get("MD_PAIRED_TRIAL") == "1":
+            allowed.append(f"lib/{abi}/libmousedraw_reference.so")
+        require(sorted(p for p in names if p.endswith(".so")) == allowed,
                 "Unexpected trial renderer")
         require(not any(p.lower().endswith((".prbr", ".przp", ".abr", ".mds", ".mdbrush"))
                         for p in names), "Unexpected application content")
@@ -109,6 +112,24 @@ def exercise(emulator, apk, report, failed):
         raise failed("The synthetic trial requires the disposable x86_64 emulator")
     if "Success" not in command("install", "-t", "--no-streaming", apk, timeout=70):
         raise failed("Trial installation failed")
+    paired = os.environ.get("MD_PAIRED_TRIAL") == "1"
+    if paired:
+        if os.environ.get("MOUSEDRAW_LAYER_TRIAL") != "1":
+            raise failed("Paired mode is for generated layers only")
+        expected = playback(emulator, report, failed, True)
+        command("shell", "am", "force-stop", PACKAGE)
+        command("shell", "run-as", PACKAGE, "mv", "files/bench", "files/completed-reference")
+        command("shell", "input", "keyevent", "KEYCODE_HOME")
+    actual = playback(emulator, report, failed, False)
+    if paired:
+        if not expected or expected != actual:
+            raise failed("Generated reference and candidate document contents differ")
+        report("Both isolated engines matched after every generated sheet")
+
+
+def playback(emulator, report, failed, reference):
+    command = emulator.command
+    report("Engine reference" if reference else "Engine current")
     # QEMU reports boot completion before rotation, launcher and early
     # memory reclaim have settled. Do not arm a one-shot run during setup.
     deadline = time.monotonic() + 75
@@ -133,6 +154,8 @@ def exercise(emulator, apk, report, failed):
     count = (8 if extended else 2) if layered else (64 if extended else 2)
     if layered:
         command("shell", "-T", private + "sh -c 'cat > files/bench/scenario'", stdin="layers\n")
+        if reference:
+            command("shell", private + "touch files/bench/reference")
     for index in range(0 if layered else count):
         payload = fixture(index)
         command("shell", "-T", private + f"sh -c 'base64 -d > files/bench/{index:03}.prbr'",
@@ -154,6 +177,8 @@ def exercise(emulator, apk, report, failed):
         raise failed("Trial did not finish")
     emulator.app_errors(pid)
     data = json.loads(raw)
+    if data.get("reference_engine") is not reference:
+        raise failed("The wrong trial engine was loaded")
     counts = data["counts"]
     status = data.get("status", "")
     if not re.fullmatch("[a-z]{1,18}", status):
@@ -211,6 +236,7 @@ def exercise(emulator, apk, report, failed):
     else:
         report("Both 6K depths passed generated imports, pen contacts, undo, redo and exact MDS reload")
     report("Two-finger pan, rotation and scaling passed without adding a stroke or changing revision")
+    return counts.get("generated")
 
 
 if __name__ == "__main__":

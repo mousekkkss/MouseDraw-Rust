@@ -6,7 +6,7 @@ on:
       open_probe:
         description: Measure opening a generated MDS or pair an Android process with a Linux desktop
         type: choice
-        options: [none, small, medium, large, sync, layers]
+        options: [none, small, medium, large, sync, layers, paired]
         default: none
       side_by_side:
         description: Run the independent preview with a unique Android app ID
@@ -36,6 +36,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: never
+      MD_PAIRED_TRIAL: ${{ inputs.trial && inputs.open_probe == 'paired' && '1' || '0' }}
       MD_OPEN_EDGE: ${{ inputs.open_probe == 'small' && '2048' || inputs.open_probe == 'medium' && '4096' || inputs.open_probe == 'large' && '8192' || '' }}
       MD_OPEN_MEMORY: ${{ inputs.open_probe == 'small' && '1536' || inputs.open_probe == 'medium' && '2560' || inputs.open_probe == 'large' && '4096' || '' }}
       CARGO_INCREMENTAL: '0'
@@ -48,6 +49,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: ${{ env.MD_PAIRED_TRIAL == '1' && '0' || '1' }}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
@@ -69,9 +71,14 @@ jobs:
             sudo chmod g+rw /dev/kvm
           fi
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
-          "$sdk/sdkmanager" --sdk_root="$ANDROID_HOME" --channel=0 \
-            "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" \
-            "platform-tools" "emulator" "$SYSTEM_IMAGE"
+          # A truncated official download must not be confused with a
+          # project-open failure. Retry only SDK provisioning, never the app.
+          for attempt in 1 2; do
+            if "$sdk/sdkmanager" --sdk_root="$ANDROID_HOME" --channel=0 \
+                "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" \
+                "platform-tools" "emulator" "$SYSTEM_IMAGE"; then break; fi
+            if [[ "$attempt" == 2 ]]; then exit 1; fi
+          done
           "$ANDROID_HOME/emulator/emulator" -version
           "$ANDROID_HOME/emulator/emulator" -accel-check
           "$ANDROID_HOME/platform-tools/adb" version
@@ -118,7 +125,12 @@ jobs:
           set -euo pipefail
           python3 tools/public_tree.py
           cargo build --locked --release --target x86_64-linux-android -p mousedraw-android --features device-trial
-          gradle --no-daemon --console=plain -p android -PemulatorSmoke=true -PdeviceTrial=true assemblePreviewDebug
+          opts=()
+          if [[ "$MD_PAIRED_TRIAL" == 1 ]]; then
+            python3 tools/reference-engine.py x86_64-linux-android
+            opts+=(-PpairedTrial=true)
+          fi
+          gradle --no-daemon --console=plain -p android -PemulatorSmoke=true -PdeviceTrial=true "${opts[@]}" assemblePreviewDebug
           python3 tools/offline_trial.py x86_64
       - name: Isolate this preview from earlier temporary signatures
         if: (inputs.side_by_side || inputs.open_probe != 'none') && inputs.trial != true
@@ -161,10 +173,10 @@ jobs:
           key: emulator-ndk28-1.96-${{ hashFiles('**/Cargo.toml', 'Cargo.lock') }}
       - name: Check foreground playback, pressure sampling and exact save integrity on Android
         if: inputs.trial
-        timeout-minutes: 15
+        timeout-minutes: 26
         env:
           MOUSEDRAW_OFFLINE_TRIAL: '1'
-          MOUSEDRAW_LAYER_TRIAL: ${{ inputs.open_probe == 'layers' && '1' || '0' }}
+          MOUSEDRAW_LAYER_TRIAL: ${{ (inputs.open_probe == 'layers' || inputs.open_probe == 'paired') && '1' || '0' }}
           MOUSEDRAW_ALL_PRESETS: ${{ inputs.extended && '1' || '0' }}
         run: python3 tools/emulator-smoke.py
       - name: Check the native gallery, pen strokes and window recovery

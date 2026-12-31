@@ -65,7 +65,12 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
         worker = new Handler(thread.getLooper());
         worker.post(() -> {
             try {
-                System.loadLibrary("mousedraw_android");
+                // A paired APK is debug-only, offline and separately installed.
+                // Choose before binding any JNI method. A process never switches engines.
+                boolean reference = application.getResources().getBoolean(R.bool.paired_trial)
+                        && new java.io.File(application.getFilesDir(), "bench/reference").isFile()
+                        && new java.io.File(application.getFilesDir(), "bench/scenario").isFile();
+                System.loadLibrary(reference ? "mousedraw_reference" : "mousedraw_android");
                 PenSamples.install();
                 clock = Choreographer.getInstance();
                 String files = PrivateRoot.files(directory, application.getPackageName());

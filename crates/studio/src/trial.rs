@@ -21,6 +21,7 @@ mod interface;
 mod tests;
 
 type Outcome<T> = Result<T, &'static str>;
+const REFERENCE: bool = false;
 const LAST: u64 = 40;
 const STEP: u64 = 4167;
 // The hosted emulator renders in software. The generated 64-preset
@@ -42,7 +43,7 @@ enum Step {
     Drawing { origin: Instant, next: u64 },
     Settle,
     Saved(Instant),
-    Verify(Receiver<Outcome<(usize, u64)>>),
+    Verify(Receiver<Outcome<(usize, u64, [u8; 32])>>),
     Navigate(u64),
     CheckNavigation,
     Interface,
@@ -68,6 +69,9 @@ struct Counts {
     reload_us: [u64; 2],
     sheet_layers: [usize; 2],
     mask_layers: [usize; 2],
+    // Only generated artwork. Never emit content fingerprints for imports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generated: Option<[[u8; 32]; 2]>,
     gpu_peak_bytes: u64,
     max_upload_bytes: u64,
     gesture_pairs: usize,
@@ -112,6 +116,7 @@ impl Trial {
         let (root, count) = source::open(data, android)?;
         let passes = source::passes(&root, count)?;
         let layered = source::scenario(&root)?;
+        if REFERENCE && !layered { return None; }
         let queue = source::stream(root.clone(), count, passes, layered)?;
         Some(Self {
             root,
@@ -312,7 +317,10 @@ impl Trial {
             }
             Step::Verify(rx) => match rx.try_recv() {
                 Ok(result) => {
-                    let (pages, us) = result?;
+                    let (pages, us, digest) = result?;
+                    if self.layered {
+                        self.counts.generated.get_or_insert([[0; 32]; 2])[self.sheet - 1] = digest;
+                    }
                     self.counts.pages += pages;
                     self.counts.reload_us[self.sheet - 1] = us;
                     d.view.fitted = false;
@@ -366,6 +374,7 @@ impl Trial {
         if let Step::Drawing { origin, mut next } = self.step {
             let through = (origin.elapsed().as_micros() as u64 / STEP).min(LAST);
             if through >= next {
+                app.begin_pointer_batch((through - next + 1) as usize);
                 while next <= through {
                     let at = origin + Duration::from_micros(next * STEP);
                     let us = at.duration_since(self.started_at).as_micros() as u64;
@@ -393,7 +402,7 @@ impl Trial {
             d.interrupt();
         }
         let report = json!({
-            "schema": 3, "layered_synthetic": self.layered, "status": status, "counts": self.counts,
+            "schema": 3, "reference_engine": REFERENCE, "layered_synthetic": self.layered, "status": status, "counts": self.counts,
             "coverage": self.coverage,
             "passes_per_depth": self.passes, "checkpoints_ms": self.checkpoints_ms,
             "interface": self.ui, "interface_layouts": ["tablet", "sketch"],
@@ -445,7 +454,7 @@ fn ready(d: &Desk) -> bool {
         && d.projects.current.path.is_some()
 }
 
-fn verify(path: PathBuf, expected: Document, revision: u64) -> Outcome<(usize, u64)> {
+fn verify(path: PathBuf, expected: Document, revision: u64) -> Outcome<(usize, u64, [u8; 32])> {
     let ctx = mousedraw_workset::Context::standalone();
     let started = Instant::now();
     let (doc, stamp) = mousedraw_mds::load_for_editing(path, 256 << 20, &ctx).map_err(|_| "reload")?;
@@ -469,12 +478,13 @@ fn verify(path: PathBuf, expected: Document, revision: u64) -> Outcome<(usize, u
             pages += 1;
         }
     }
-    if pages == 0 || mousedraw_delta::digest(&expected).map_err(|_| "before")?
+    let digest = mousedraw_delta::digest(&expected).map_err(|_| "before")?;
+    if pages == 0 || digest
         != mousedraw_delta::digest(&doc).map_err(|_| "after")?
     {
         return Err("contents");
     }
-    Ok((pages, us))
+    Ok((pages, us, digest))
 }
 
 impl App {

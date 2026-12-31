@@ -1,0 +1,50 @@
+"""Build the pinned engine with the *same* synthetic foreground driver.
+
+The standalone ABI has a separate target tree. The two engines are never
+loaded in one process. This script accepts no path or arbitrary git ref.
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+BASE = "987dde0351204d3a8ed8443ccc55defd63cb4b2f"
+
+
+def main(target):
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise SystemExit("Manual public hosted trial only")
+    if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
+        raise SystemExit("Explicitly dispatched trial required")
+    if target not in ("aarch64-linux-android", "x86_64-linux-android"):
+        raise SystemExit("Unsupported ABI")
+    prior = Path(os.environ["RUNNER_TEMP"]) / "reference-engine"
+    subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
+    subprocess.run(["git", "worktree", "add", "--detach", prior, BASE], check=True)
+    # Only test instrumentation from the current public checkout. Adapt the
+    # names of APIs missing in alpha.1, never copy production engine code.
+    source = Path("crates/studio/src/trial.rs")
+    harness = source.read_text(encoding="utf-8")
+    for old, new in [
+        ("const REFERENCE: bool = false;", "const REFERENCE: bool = true;"),
+        ("mousedraw_mds::load_for_editing(", "mousedraw_mds::load_with_limit("),
+        ("app.begin_pointer_batch((through - next + 1) as usize);", ""),
+    ]:
+        if harness.count(old) != 1:
+            raise SystemExit("Review the alpha.1 harness adapter")
+        harness = harness.replace(old, new)
+    (prior / source).write_text(harness, encoding="utf-8")
+    for module in ("interface", "layered", "source"):
+        path = source.with_suffix("") / f"{module}.rs"
+        shutil.copyfile(path, prior / path)
+    subprocess.run(["cargo", "build", "--locked", "--release", "--features", "device-trial",
+                    "--target", target, "-p", "mousedraw-android"], cwd=prior, check=True,
+                   env=dict(os.environ, CARGO_TARGET_DIR=str(prior / "target")))
+    out = Path("target") / target / "release" / "libmousedraw_reference.so"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(prior / "target" / target / "release" / "libmousedraw_android.so", out)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

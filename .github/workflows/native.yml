@@ -16,6 +16,10 @@ on:
         description: Give this installable Android preview its own app ID and data folder
         type: boolean
         default: false
+      paired_trial:
+        description: Include a separate alpha.1 engine for generated comparisons in the offline APK
+        type: boolean
+        default: false
       keep_trial_apk:
         description: Retain one offline Android trial APK for one day
         type: boolean
@@ -187,6 +191,7 @@ jobs:
       CHANNEL: ${{ inputs.mode }}
       MD_TAG: ${{ inputs.release_tag }}
       MD_ANDROID_CODE: ${{ inputs.android_code }}
+      MD_PAIRED_TRIAL: ${{ inputs.platform == 'android-trial' && inputs.paired_trial && '1' || '0' }}
       ANDROID_FLAGS: ${{ inputs.platform == 'android-trial' && '--features device-trial' || (inputs.diagnostics && '--features diagnostics' || '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
@@ -194,6 +199,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: ${{ env.MD_PAIRED_TRIAL == '1' && '0' || '1' }}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
@@ -251,6 +257,9 @@ jobs:
             exit 1
           fi
           grep -F "Expected a newer Android version code" channel.log
+      - name: Cross-compile the isolated reference engine
+        if: env.MD_PAIRED_TRIAL == '1'
+        run: python3 tools/reference-engine.py aarch64-linux-android
       - name: Cross-compile Rust and JNI
         if: inputs.platform != 'android-ui'
         run: |
@@ -270,7 +279,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/public_tree.py
-          gradle --no-daemon --console=plain -p android -PdeviceTrial=true testPreviewDebugUnitTest assemblePreviewDebug
+          opts=()
+          if [[ "$MD_PAIRED_TRIAL" == 1 ]]; then opts+=(-PpairedTrial=true); fi
+          gradle --no-daemon --console=plain -p android -PdeviceTrial=true "${opts[@]}" testPreviewDebugUnitTest assemblePreviewDebug
           python3 tools/offline_trial.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: inputs.platform == 'android-trial' && inputs.keep_trial_apk

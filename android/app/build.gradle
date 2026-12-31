@@ -28,6 +28,8 @@ if (approved && emulatorSmoke) throw new GradleException("Emulator tests require
 def trialFlag = providers.gradleProperty("deviceTrial").getOrElse("false")
 if (!(trialFlag in ["true", "false"])) throw new GradleException("Invalid offline trial flag")
 def offlineTrial = trialFlag == "true"
+def pairedTrial = providers.gradleProperty("pairedTrial").getOrElse("false") == "true"
+if (pairedTrial && !offlineTrial) throw new GradleException("Reference engine is for the isolated offline debug trial only")
 if (approved && offlineTrial) throw new GradleException("Offline trial requires the separate debug preview")
 def previewInstance = providers.gradleProperty("previewInstance").getOrElse("")
 if (!previewInstance.isEmpty() && (approved || offlineTrial || !(previewInstance ==~ /[1-9][0-9]{3,19}/))) {
@@ -61,6 +63,11 @@ def nativeDir = layout.buildDirectory.dir(emulatorSmoke ? "generated/emulatorNat
 def stageRenderer = tasks.register("stageRenderer", Sync) {
     inputs.file(library)
     from(library) { into(nativeAbi) }
+    if (pairedTrial) {
+        def reference = new File(target, rustTarget + "/release/libmousedraw_reference.so")
+        inputs.file(reference)
+        from(reference) { into(nativeAbi) }
+    }
     into(nativeDir)
 }
 
@@ -111,6 +118,7 @@ android {
         applicationId = approved ? "studio.mousedraw" : previewId
         manifestPlaceholders = [appTitle: approved ? "MouseDraw" : (offlineTrial ? "MouseDraw Offline Trial" : previewTitle)]
         resValue "bool", "offline_trial", offlineTrial.toString()
+        resValue "bool", "paired_trial", pairedTrial.toString()
         minSdk = 26
         targetSdk = 36
         versionName = releaseName
