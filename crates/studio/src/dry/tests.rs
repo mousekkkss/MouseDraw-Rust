@@ -334,6 +334,53 @@ fn material_worker_cancellation_keeps_prior_tiles_and_publishes_each_prefix_once
 #[test]
 #[ignore = "paired serial and independent material stamp workers, release only"]
 fn paired_material_worker_delivery() {
+    measure_workers(&["sequence", "fixed", "warp"], true);
+}
+
+fn paired_tip(pose: &str) -> StrokeSpec {
+    use mousedraw_ink::{DualMode,DualTip};
+    let mut spec = independent_material("warp");
+    let b = &mut spec.brush;
+    let mut dual = DualTip {strength:0.71, offset_x:-0.09, offset_y:0.12, angle:0.13, ..Default::default()};
+    match pose {
+        "round-pair" => {
+            b.size=256.;
+            b.tip=None; b.texture=None; b.paper=None;
+            b.controls=Default::default();
+            b.tilt=false;
+        }
+        "color-pair" => {
+            b.size=512.;
+            dual.mode=DualMode::Overlay;
+            dual.tip=Texture::new(41,29,(0..41*29).map(|k|(k as u16).wrapping_mul(2171)).collect());
+        }
+        "grain-pair" => {
+            b.size=1024.;
+            b.tip=None;
+            b.scatter=0.13;
+            b.count=2;
+            dual.mode=DualMode::Screen;
+        }
+        "broad-pair" => {
+            b.size=4096.;
+            b.tip=None;
+            b.tilt=false;
+            b.controls=Default::default();
+            dual.mode=DualMode::Hard;
+        }
+        _=>unreachable!(),
+    }
+    b.dual=Some(dual);
+    spec
+}
+
+#[test]
+#[ignore="dual contact throughput with complete sample and pigment checks"]
+fn measured_dual_workers() {
+    measure_workers(&["round-pair","color-pair","grain-pair","broad-pair"],false);
+}
+
+fn measure_workers(poses:&[&str], regular:bool) {
     let points: Vec<_> = path(119).into_iter().enumerate().map(|(i, p)| {
         let t = i as f32 * 0.057;
         InkPoint {
@@ -349,11 +396,12 @@ fn paired_material_worker_delivery() {
             doc.active_mut().pixels.row_mut(384, y, 1079)
                 .fill([1201, 60311, 5277, (y * 113) as u16]);
         }
-        for pose in ["sequence", "fixed", "warp"] {
-            let spec = independent_material(pose);
+        for &pose in poses {
+            let spec = if regular {independent_material(pose)} else {paired_tip(pose)};
             let mut check = Pair::default();
             check.switch(true);
-            assert!(check.begin(&doc, &spec));
+            let available = check.begin(&doc, &spec);
+            assert!(!regular || available);
             drop(check);
             let mut reference = Editor::new(doc.clone());
             assert!(reference.begin(spec.clone()));
@@ -390,6 +438,10 @@ fn paired_material_worker_delivery() {
             for i in 0..2 {
                 full[i].sort_unstable();
                 tail[i].sort_unstable();
+                if !regular {
+                    println!("dual_result {pose} {depth:?} {} {available} {} {} {} {}", i+1,
+                        full[i][5], full[i][10], tail[i][5], tail[i][10]);
+                }
                 println!("measurement material_worker_delivery size={} pose={pose} depth={depth:?} lanes={} repetitions=11 packet_to_commit_p50_ns={} packet_to_commit_p95_ns={} lift_to_commit_p50_ns={} lift_to_commit_p95_ns={}",
                     spec.brush.size, i + 1, full[i][5], full[i][10], tail[i][5], tail[i][10]);
             }
