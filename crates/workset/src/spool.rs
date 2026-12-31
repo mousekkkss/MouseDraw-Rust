@@ -187,14 +187,7 @@ impl Block {
         let Resident::Rgba(live) = &mut *lock(&self.resident) else {
             return Err(BAD.into());
         };
-        reuse(live, || {
-            let page = codec.tile()?;
-            Ok(if compact {
-                page.compact_for_memory().unwrap_or(page)
-            } else {
-                page
-            })
-        })
+        reuse(live, || codec.tile(compact))
     }
 
     fn selection(&self, codec: &mut Codec) -> Result<Arc<SelectionPage>, String> {

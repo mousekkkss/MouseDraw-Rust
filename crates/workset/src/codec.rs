@@ -91,6 +91,13 @@ impl Codec {
 
     pub(super) fn pixels(&mut self, tile: &Tile) -> Key {
         self.source.resize(BYTES, 0);
+        // On little-endian targets the scratch layout is RGBA16 native.
+        // Refuse unaligned casts and retain the portable fallback.
+        #[cfg(target_endian = "little")]
+        if let Ok(pixels) = bytemuck::try_cast_slice_mut(&mut self.source) {
+            tile.copy_pixels(pixels);
+            return Key { kind: Kind::Rgba, checksum: crc32fast::hash(&self.source) };
+        }
         let mut scratch = [[0; 4]; SIDE];
         for (y, row) in self.source.chunks_exact_mut(8 * SIDE).enumerate() {
             for (bytes, pixel) in row.chunks_exact_mut(8).zip(tile.scan(y * SIDE, &mut scratch)) {
@@ -142,7 +149,11 @@ impl Codec {
             length,
             encoded: 0,
         };
-        header.encoded = crc32fast::hash(self.payload(header));
+        header.encoded = if encoding == Encoding::Raw {
+            key.checksum
+        } else {
+            crc32fast::hash(self.payload(header))
+        };
         Ok(header)
     }
 
@@ -166,13 +177,23 @@ impl Codec {
     }
 
     pub(super) fn decode(&mut self, expected: Header) -> Result<(), String> {
-        if crc32fast::hash(&self.packed) != expected.encoded {
+        let sum = crc32fast::hash(&self.packed);
+        if sum != expected.encoded {
             return Err(BAD.into());
         }
         let n = expected.key.kind.length();
+        if expected.encoding == Encoding::Raw {
+            // There is only one representation. Validate its length and
+            // both expected checksums, then exchange the reusable buffers.
+            if self.packed.len() != n || sum != expected.key.checksum {
+                return Err(BAD.into());
+            }
+            std::mem::swap(&mut self.packed, &mut self.restored);
+            return Ok(());
+        }
         self.restored.resize(n, 0);
         match expected.encoding {
-            Encoding::Raw => self.restored.copy_from_slice(&self.packed),
+            Encoding::Raw => unreachable!(),
             Encoding::Solid => {
                 for unit in self.restored.chunks_exact_mut(expected.key.kind.pixel()) {
                     unit.copy_from_slice(&self.packed);
@@ -202,7 +223,19 @@ impl Codec {
         self.restored == self.source
     }
 
-    pub(super) fn tile(&self) -> Result<Tile, String> {
+    pub(super) fn tile(&self, compact: bool) -> Result<Tile, String> {
+        // Try the verified bytes before allocating a full intermediate
+        // tile. Compact pages must not keep a reference to this codec.
+        #[cfg(target_endian = "little")]
+        if let Ok(source) = bytemuck::try_cast_slice(&self.restored) {
+            if compact && let Some(page) = Tile::compact_samples(source, true) {
+                return Ok(page);
+            }
+            let mut pixels = Vec::new();
+            pixels.try_reserve_exact(PIXELS).map_err(|_| "没有足够内存恢复图块")?;
+            pixels.extend_from_slice(source);
+            return Tile::from_pixels(pixels).ok_or_else(|| BAD.into());
+        }
         let mut pixels = Vec::new();
         pixels
             .try_reserve_exact(PIXELS)
@@ -212,7 +245,8 @@ impl Codec {
                 u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]])
             }));
         }
-        Tile::from_pixels(pixels).ok_or_else(|| BAD.into())
+        let page = Tile::from_pixels(pixels).ok_or_else(|| BAD.to_owned())?;
+        Ok(if compact { page.compact_for_memory().unwrap_or(page) } else { page })
     }
 
     pub(super) fn selection(&self) -> Result<Vec<u16>, String> {
@@ -226,5 +260,35 @@ impl Codec {
                 .map(|p| u16::from_le_bytes([p[0], p[1]])),
         );
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn alternating_raw_bytes_validate_both_checksums_and_the_expected_length() {
+    let mut c = Codec::new();
+    for (i, kind) in [Kind::Rgba, Kind::Selection, Kind::Rgba].into_iter().enumerate() {
+        let data: Vec<u8> = (0..kind.length()).map(|k| (k + i) as u8).collect();
+        let crc = crc32fast::hash(&data);
+        let mut h = Header {
+            key: Key { kind, checksum: crc },
+            encoding: Encoding::Raw,
+            length: data.len(),
+            encoded: crc,
+        };
+        c.packed.clone_from(&data);
+        h.key.checksum ^= 1;
+        assert!(c.decode(h).is_err());
+        h.key.checksum ^= 1;
+        h.encoded ^= 1;
+        assert!(c.decode(h).is_err());
+        h.encoded ^= 1;
+        c.decode(h).unwrap();
+        assert_eq!(c.restored, data);
+        c.packed.clear();
+        h.encoded = crc32fast::hash(&c.packed);
+        h.key.checksum = h.encoded;
+        assert!(c.decode(h).is_err());
+        assert_eq!(c.restored, data);
     }
 }
