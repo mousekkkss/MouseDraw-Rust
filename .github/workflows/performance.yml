@@ -12,7 +12,7 @@ on:
         options: [ink, preparation, jump, backdrop, hatch, quantize, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, ora, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
         default: ink
       rounds:
-        description: Soak rounds (1 through 12)
+        description: Soak rounds (1 through 60)
         type: number
         default: 6
 permissions:
@@ -24,7 +24,7 @@ jobs:
   ui:
     if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && contains(fromJSON('["ui","tryout","backdrop","hatch","quantize","feather","descriptors","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
       XDG_RUNTIME_DIR: /tmp/mousedraw-perf
       MOUSEDRAW_CASE: ${{ inputs.suite }}

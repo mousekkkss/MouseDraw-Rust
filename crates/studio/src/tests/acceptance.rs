@@ -38,7 +38,7 @@ impl Config{
         let rounds=if suite=="soak"{
             let n=std::env::var("MOUSEDRAW_ROUNDS").unwrap_or_else(|_|"6".into())
                 .parse::<usize>().expect("expected a positive soak round count");
-            assert!((1..=12).contains(&n));n
+            assert!((1..=60).contains(&n));n
         }else{1};
         let paced=suite=="soak"&&!matches!(std::env::var("MOUSEDRAW_PACED").as_deref(),Ok("0"));
         Self{suite,rounds,paced}
