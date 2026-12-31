@@ -40,13 +40,14 @@ fn partial_save(path: &Path, ctx: &Context, mode: &str) -> Result<()> {
     edited.active_mut().pixels.row_mut(0,0,4096)[0] = [58597,19,117,79];
     let payload: Arc<[u8]> = (0..(2<<20)).map(|i: u32| i.wrapping_mul(47) as u8).collect();
     edited.assets.insert("added".into(), payload);
-    let submit = || if mode == "save" {
-        save(&target, &edited, Some(&stamp), 2, ctx)
-    } else {
-        checkpoint(&target, &edited, Some(&stamp), 2, ctx)
+    let submit = |base: &Stamp| match mode {
+        "save" => save(&target, &edited, Some(base), 2, ctx),
+        "journal" => checkpoint_log(&target, &edited, Some(base), 2, ctx),
+        "checkpoint" => checkpoint(&target, &edited, Some(base), 2, ctx),
+        _ => unreachable!(),
     };
     barrier("start");
-    let status = match submit() {
+    let status = match submit(&stamp) {
         Err(e) if e.contains("内存") => "declined",
         Err(e) => panic!("unexpected save result {e}"),
         Ok(_) => "completed",
@@ -56,7 +57,7 @@ fn partial_save(path: &Path, ctx: &Context, mode: &str) -> Result<()> {
         let (intact, base) = load_for_editing(&target, 256 << 20, ctx)?;
         assert_eq!(base.generation,1);
         assert_same(&orig,&intact);
-        save(&target, &edited, Some(&base), 2, ctx)?;
+        submit(&base)?;
     }
     let (d, after) = load_for_editing(&target, 256 << 20, ctx)?;
     assert_eq!(after.generation, 2);
@@ -77,7 +78,8 @@ fn allocation_recovery() {
         return;
     }
     let pool = Scheduler::new(1, 4, 256 << 20).unwrap();
-    let packed = mode == "compact" || mode == "undo" || mode == "save" || mode == "log";
+    let saving = matches!(mode.as_str(), "save" | "journal" | "checkpoint");
+    let packed = saving || matches!(mode.as_str(), "compact" | "undo");
     if packed { pool.set_parallel_limits(Some((128 << 20, 1))); }
     let path = Path::new(&path).to_owned();
     pool.submit(Priority::Interactive, 64 << 20, move |ctx| {
@@ -85,7 +87,7 @@ fn allocation_recovery() {
         if matches!(mode.as_str(),"undo"|"redo") {
             return transient_spool(&path,ctx,&mode);
         }
-        if matches!(mode.as_str(),"save"|"log") {
+        if saving {
             return partial_save(&path,ctx,&mode);
         }
         barrier("start");

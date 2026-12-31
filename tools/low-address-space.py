@@ -10,6 +10,9 @@ import tempfile
 from layered import prepare
 
 
+WRITES = ("save", "checkpoint", "journal")
+
+
 def checksum(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").digest()
@@ -38,7 +41,7 @@ def run(target, fixture, mode, extra, base):
                 continue
             if "memory_barrier start" in line:
                 fields = Path(f"/proc/{child.pid}/statm").read_text().split()
-                limit = int(fields[0])*os.sysconf("SC_PAGE_SIZE") + (extra << 20)
+                limit = int(fields[0])*os.sysconf("SC_PAGE_SIZE") + int(extra * (1 << 20))
                 resource.prlimit(child.pid, resource.RLIMIT_AS, (limit, original[1]))
                 limited = True
             else:
@@ -53,7 +56,7 @@ def run(target, fixture, mode, extra, base):
         print("pressure_baseline", mode, extra, reason, "file_verified")
         return
     status = "declined"
-    if mode in {"save","log"} and f"memory_recovery {mode} completed 2" in output:
+    if mode in WRITES and f"memory_recovery {mode} completed 2" in output:
         status = "completed"
     if code != 0 or f"memory_recovery {mode} {status} 2" not in output or "1 passed" not in output:
         raise RuntimeError(f"{mode} {extra} code={code} {output[-750:]}")
@@ -71,9 +74,9 @@ def main():
         if "--restore" in sys.argv:
             targets = ["undo","redo"]
         if "--save" in sys.argv:
-            targets = ["save","log"]
+            targets = WRITES
         for mode in targets:
-            steps = [1,2,3,6] if mode in {"save","log"} else [3,6,11,17]
+            steps = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 6] if mode in WRITES else [3,6,11,17]
             for extra in steps:
                 try:
                     run(target, fixture, mode, extra, "--baseline" in sys.argv)
