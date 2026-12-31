@@ -63,6 +63,7 @@ struct State {
     programs: Programs,
     frames: Vec<Frame>,
     used: usize,
+    prepared: bool,
 }
 
 /// Install the single-sample pipelines. No pages are allocated until a
@@ -83,6 +84,7 @@ pub fn install(renderer: &mut Renderer, device: &Device, format: TextureFormat) 
         programs: Programs::new(device, format),
         frames: Vec::new(),
         used: 0,
+        prepared: false,
     });
     true
 }
@@ -91,6 +93,7 @@ pub fn install(renderer: &mut Renderer, device: &Device, format: TextureFormat) 
 pub fn trim(renderer: &mut Renderer) {
     if let Some(state) = renderer.callback_resources.get_mut::<State>() {
         state.frames.clear();
+        state.prepared = false;
         state.used = 0;
     }
 }
@@ -99,6 +102,15 @@ pub fn trim(renderer: &mut Renderer) {
 pub fn stats(renderer: &Renderer) -> Option<Stats> {
     let state = renderer.callback_resources.get::<State>()?;
     state.frames.first().map(|frame| frame.stats)
+}
+
+/// Telemetry for the first canvas of a newly prepared submission. UI-only
+/// frames do not prepare a canvas and must not repeat the last upload cost.
+/// Calling this has no effect on the non-consuming diagnostic stats().
+pub fn take_prepared(renderer: &mut Renderer) -> Option<Stats> {
+    let state = renderer.callback_resources.get_mut::<State>()?;
+    if !std::mem::take(&mut state.prepared) { return None; }
+    state.frames.first().map(|f| f.stats)
 }
 
 fn texture_entry(
@@ -746,6 +758,7 @@ impl CallbackTrait for Scene {
         else {
             return Vec::new();
         };
+        state.prepared = true;
         let index = state.used;
         state.used += 1;
         if index == state.frames.len() {

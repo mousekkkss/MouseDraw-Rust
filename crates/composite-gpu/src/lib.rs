@@ -16,7 +16,7 @@ mod gpu;
 mod proof;
 mod scene;
 
-pub use gpu::{install, stats, trim};
+pub use gpu::{install, stats, take_prepared, trim};
 pub use proof::{Lut, proof};
 
 use egui::{Painter, Pos2};

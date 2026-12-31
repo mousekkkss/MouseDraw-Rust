@@ -177,6 +177,10 @@ impl Gpu {
             self.output.size(),
         );
         let stats = stats(&self.renderer).unwrap();
+        let prepared = super::take_prepared(&mut self.renderer);
+        assert_eq!(prepared, Some(stats));
+        assert!(super::take_prepared(&mut self.renderer).is_none());
+        assert_eq!(super::stats(&self.renderer), Some(stats));
         if stats.level == 0 {
             let resident = &self
                 .renderer

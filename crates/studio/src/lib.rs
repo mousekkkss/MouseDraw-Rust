@@ -352,7 +352,8 @@ impl App {
                 start,acquiring,acquired,rendered,submitted,returned:Instant::now(),active,refresh:self.desk.refresh,
             });
         }
-        self.desk.resources.gpu = mousedraw_composite_gpu::stats(&target.gpu.renderer);
+        let projection = mousedraw_composite_gpu::take_prepared(&mut target.gpu.renderer);
+        self.desk.resources.observe_projection(projection);
         self.desk.timing.present(start, self.desk.editor.drawing());
         if self.publish_layout() {
             return Ok(Some(Duration::ZERO));

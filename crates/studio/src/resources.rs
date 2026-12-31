@@ -161,6 +161,7 @@ pub struct Resources {
     draft: Option<Budget>,
     pub frame_ms: f32,
     pub gpu: Option<mousedraw_composite_gpu::Stats>,
+    transfer: bool,
     pub trim_gpu: bool,
     pub pressure_until: f64,
     pub warning: String,
@@ -187,9 +188,19 @@ impl Resources {
             frame_ms: 0.,
             trim_gpu: false,
             gpu: None,
+            transfer: false,
             pressure_until: 0.,
             warning: String::new(),
         }
+    }
+    // Count traffic against the active atlas. Never infer GPU utilization
+    // from device names or include the time spent waiting on the display.
+    pub(crate) fn observe_projection(&mut self, stats: Option<mousedraw_composite_gpu::Stats>) {
+        self.gpu = stats;
+        self.transfer = stats.is_some_and(|s| {
+            let threshold = (s.atlas_bytes / 8).clamp(1 << 20, 8 << 20);
+            s.upload_bytes.saturating_add(u64::from(s.uploaded_lut_bytes)) >= threshold
+        });
     }
     pub fn configure(&mut self, limits: Budget) {
         if let Ok(pool) = &self.pool {
@@ -401,7 +412,7 @@ impl Desk {
             low_memory: low,
             frame_ms: self.resources.frame_ms,
             target_ms: 1000. / self.refresh,
-            gpu_busy: false,
+            gpu_busy: std::mem::take(&mut self.resources.transfer),
         }, self.memory.map_or(0, |m| m.1), self.paint.backlog());
         if !low && !limited && self.resources.adaptive.limited() {
             mousedraw_canvas::trim_layer_caches();

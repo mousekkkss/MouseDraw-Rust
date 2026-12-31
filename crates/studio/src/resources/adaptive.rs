@@ -6,6 +6,9 @@ use super::Load;
 pub(crate) struct Adaptive {
     last: Option<f64>,
     slow: u8,
+    uploading: bool,
+    transfer_until: f64,
+    transferring: bool,
     frame_until: f64,
     pen_until: f64,
     thermal_until: f64,
@@ -50,6 +53,16 @@ impl Adaptive {
         } else {
             self.slow = self.slow.saturating_sub(1);
         }
+        // Two consecutive bandwidth-heavy projections using most of a
+        // frame. Yield speculative work only. A full first upload, or a
+        // workstation that fits these transfers easily, stays unrestricted.
+        let transfer = fresh && load.gpu_busy && load.target_ms > 0.
+            && load.frame_ms >= load.target_ms * 0.75;
+        if transfer && self.uploading {
+            self.transfer_until = now + 0.25;
+        }
+        self.uploading = transfer;
+        self.transferring = now < self.transfer_until;
         if backlog >= 32 {
             self.pen_until = now + 0.4;
         }
@@ -78,7 +91,7 @@ impl Adaptive {
     }
 
     pub(crate) fn busy(&self) -> bool {
-        self.limited || self.saving || self.moderate || self.hot || self.late || self.queued
+        self.limited || self.saving || self.moderate || self.hot || self.late || self.queued || self.transferring
     }
 
     pub(super) fn urgent(&self) -> bool {
@@ -106,6 +119,8 @@ impl Adaptive {
             "优先处理待绘笔迹"
         } else if self.late {
             "帧耗时偏高，减少后台工作"
+        } else if self.transferring {
+            "图块上传较多，减少预读"
         } else {
             "正常"
         }
@@ -174,6 +189,41 @@ mod tests {
         assert_eq!(visible_limits(&mut d), ["当前缓存上限 64 MiB，随可用内存动态调整"]);
         assert_eq!(d.resources.limits, saved);
         assert_eq!(d.resources.draft.as_ref().unwrap().vram, 16);
+    }
+
+    #[test]
+    fn only_repeated_expensive_transfers_pause_speculation_once_per_render() {
+        use crate::desk::Desk;
+        use mousedraw_composite_gpu::Stats;
+        for hz in [60., 90., 120., 144., 240.] {
+            let mut d = Desk::new(Default::default(), true, None);
+            d.refresh = hz;
+            let upload = |mib: u64| Some(Stats {
+                atlas_bytes: 32 << 20, upload_bytes: mib << 20, ..Stats::default()
+            });
+            let test = |d: &mut Desk, frame, cost: f32| {
+                d.now += 1. / f64::from(hz);
+                if let Some(stats) = frame {
+                    d.resources.observe_projection(stats);
+                }
+                d.resources.frame_ms = cost * 1000. / hz;
+                d.poll_resources();
+                d.resources.adaptive.busy()
+            };
+            assert!(!test(&mut d, Some(upload(8u64)), 0.95));
+            assert!(!test(&mut d, Some(upload(8)), 0.9));
+            assert!(!test(&mut d, None, 0.9)); // no new submission
+            assert!(!test(&mut d, Some(upload(8)), 0.4));
+            assert!(!test(&mut d, Some(upload(3)), 0.9));
+            assert!(!test(&mut d, Some(upload(4)), 0.8));
+            assert!(test(&mut d, Some(upload(4)), 0.8));
+            assert!(!d.resources.adaptive.urgent());
+            assert!(!d.resources.adaptive.limited());
+            assert!(!d.resources.adaptive.single_worker(Load::default()));
+            assert!(test(&mut d, Some(None), 0.1));
+            d.now += 0.3;
+            assert!(!test(&mut d, Some(None), 0.1));
+        }
     }
 
     #[test]
