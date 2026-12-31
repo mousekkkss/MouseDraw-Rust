@@ -446,7 +446,13 @@ impl Gallery {
         self.transitioning = Some((delta, Instant::now()));
         self.select(index as usize);
     }
+    #[cfg(feature = "open-probe")]
+    pub(crate) fn probe_ready(&self) -> bool {
+        self.ready && !self.work.busy() && self.current().is_some_and(|c| !c.virtual_row())
+    }
     fn open_card(&mut self, card: Arc<Card>) {
+        #[cfg(feature = "open-probe")]
+        crate::open_probe::event("activate");
         if self.work.busy() {
             return;
         }

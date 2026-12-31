@@ -8,6 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
+open-probe = ["mousedraw-studio/open-probe"]
 device-trial = ["mousedraw-studio/device-trial"]
 diagnostics = ["mousedraw-studio/diagnostics"]
 

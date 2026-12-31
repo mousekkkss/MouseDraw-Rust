@@ -10,6 +10,7 @@ use std::{
 use tempfile::tempdir;
 mod extended;
 mod listing;
+mod layered;
 mod protection;
 mod incomplete;
 mod reservation;

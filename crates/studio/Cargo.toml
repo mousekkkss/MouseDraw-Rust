@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [features]
+open-probe = []
 device-trial = ["diagnostics"]
 diagnostics = ["mousedraw-preview/diagnostics", "mousedraw-coop/diagnostics", "dep:windows-sys", "dep:libc"]
 

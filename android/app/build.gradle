@@ -148,6 +148,7 @@ android {
     if (emulatorSmoke && !offlineTrial) {
         testBuildType = "release"
         sourceSets.androidTest.java.srcDir("src/emulatorSmoke/java")
+        sourceSets.androidTest.assets.srcDir("build/generated/probeAssets")
     }
     packaging.jniLibs.useLegacyPackaging = false
     compileOptions {

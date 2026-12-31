@@ -524,6 +524,10 @@ impl Desk {
         self.gallery.back()
     }
     pub fn gallery_key(&mut self, key: Key, m: Modifiers) -> bool {
+        #[cfg(feature = "open-probe")]
+        if key == Key::Enter && self.gallery.open {
+            crate::open_probe::event(if self.gallery.probe_ready() { "enter" } else { "early_enter" });
+        }
         if !self.gallery.open || self.projects.modal() || self.shell.settings || self.lan.open {
             return false;
         }

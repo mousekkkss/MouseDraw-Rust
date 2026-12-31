@@ -98,13 +98,14 @@ public final class PreviewSmoke extends Instrumentation {
         Bundle result = new Bundle();
         try {
             check(previewPackage.equals(getTargetContext().getPackageName()));
-            check("save".equals(phase) || "read".equals(phase)
+            check(probing() || "save".equals(phase) || "read".equals(phase)
                     || "continue".equals(phase) || "verify".equals(phase));
             // Only metadata in this disposable installation. No file body
             // is opened by the test, even in extended verification.
             File root = getTargetContext().getFilesDir().getCanonicalFile();
             project = new File(root, "Projects/未命名工程.mds");
             check(project.getCanonicalFile().equals(project));
+            if (probing()) prepareProbe(root);
             if ("save".equals(phase)) check(!project.exists());
             else check(project.isFile() && project.length() > 0);
             int pid = Process.myPid();
@@ -148,6 +149,83 @@ public final class PreviewSmoke extends Instrumentation {
         }
     }
 
+    private boolean probing() {
+        return "open_tap".equals(phase) || "open_key".equals(phase);
+    }
+
+    // Only the hosted, disposable AVD receives the generated androidTest asset.
+    private File traceFile;
+    private void prepareProbe(File root) throws Exception {
+        check(previewPackage.contains(".preview.r") && android.os.Build.SUPPORTED_ABIS[0].equals("x86_64"));
+        traceFile = new File(root, "open.trace");
+        File marker = new File(root, "open.synthetic");
+        if (!marker.isFile()) {
+            check(!project.exists() && !traceFile.exists());
+            Files.createDirectories(project.getParentFile().toPath());
+            try (InputStream source = getContext().getAssets().open("layered.mds")) {
+                check(Files.copy(source, project.toPath()) > 8192);
+            }
+            check(marker.createNewFile());
+        } else {
+            check(project.isFile() && traceFile.delete());
+        }
+    }
+
+    private String trace() throws Exception {
+        if (!traceFile.isFile()) return "";
+        check(traceFile.length() < 8192);
+        return new String(Files.readAllBytes(traceFile.toPath()), StandardCharsets.US_ASCII);
+    }
+
+    private void openOnce(Frame gallery) throws Exception {
+        stage = "open_probe";
+        Frame card = await(true, f -> f.openX > 0 && f.openY > 0);
+        progress("old_ready", card.projectCard() ? 1 : 0);
+        progress("old_paper", card.paper);
+        progress("pss_before_kib", (int) android.os.Debug.getPss());
+        long begin = SystemClock.uptimeMillis();
+        if ("open_key".equals(phase)) sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
+        else tap(card.openX, card.openY);
+        progress("dispatch_ms", (int)(SystemClock.uptimeMillis() - begin));
+        boolean shown = false;
+        boolean wouldRetry = false;
+        boolean tracked = false;
+        long firstChanged = -1;
+        // No second activation. Separately test the old visual predicate.
+        while (SystemClock.uptimeMillis() - begin < 65_000) {
+            SystemClock.sleep(80);
+            Frame frame = read(true);
+            long elapsed = SystemClock.uptimeMillis() - begin;
+            if (frame == null) continue;
+            boolean changed = frame.differsFrom(card);
+            if (changed && firstChanged < 0) firstChanged = elapsed;
+            if (!tracked && elapsed >= 2500) {
+                wouldRetry = frame.projectCard() && !changed;
+                tracked = true;
+            }
+            if (trace().contains("presented ") && changed && frame.openX == 0) {
+                progress("observed_ms", (int)elapsed);
+                progress("old_loaded", !frame.projectCard() && frame.paper > 75
+                        && frame.middle >= 150 && frame.lower >= 150 && frame.bands >= 6 ? 1 : 0);
+                shown = true;
+                break;
+            }
+        }
+        if (firstChanged >= 0) progress("changed_ms", (int)firstChanged);
+        progress("would_retry", wouldRetry ? 1 : 0);
+        progress("pss_after_kib", (int) android.os.Debug.getPss());
+        int activated = 0, decoded = 0, presented = 0;
+        for (String line : trace().split("\n")) {
+            if (!line.matches("[a-z_]{1,20} [0-9]{1,9}")) continue;
+            String[] fields = line.split(" ");
+            progress("trace_" + fields[0], Integer.parseInt(fields[1]));
+            if (fields[0].equals("activate")) activated++;
+            if (fields[0].equals("decoded")) decoded++;
+            if (fields[0].equals("presented")) presented++;
+        }
+        check(shown && activated == 1 && decoded == 1 && presented == 1);
+    }
+
     private void runScenario() throws Exception {
         UiAutomation system = getUiAutomation();
         check(system != null && system.setRotation(UiAutomation.ROTATION_FREEZE_90));
@@ -162,6 +240,10 @@ public final class PreviewSmoke extends Instrumentation {
         requestOrientation(true);
         Frame gallery = await(true, f -> f.width >= 1000 && f.height >= 520);
         progress(stage, gallery.levels);
+        if (probing()) {
+            openOnce(gallery);
+            return;
+        }
         if (!"save".equals(phase)) {
             Frame loaded = verifyReopened("verify".equals(phase) ? warmStart(launch, gallery) : gallery);
             if ("continue".equals(phase)) continueDrawing(loaded);

@@ -212,10 +212,17 @@ impl Desk {
             self.message = "请等待当前工程载入完成".into();
             return;
         }
+        #[cfg(feature = "open-probe")]
+        crate::open_probe::event("admit");
         let budget = self.resources.limits.bytes();
         match self.resources.queue().and_then(|pool| {
             pool.submit(Priority::Interactive, budget, move |ctx| {
-                read(path, mode, budget, ctx)
+                #[cfg(feature = "open-probe")]
+                crate::open_probe::event("read");
+                let result = read(path, mode, budget, ctx);
+                #[cfg(feature = "open-probe")]
+                crate::open_probe::event(if result.is_ok() { "decoded" } else { "failure" });
+                result
             })
         }) {
             Ok(t) => {
@@ -310,6 +317,8 @@ impl Desk {
         if let Some(task) = &mut p.opening
             && let Some(result) = task.try_take()
         {
+            #[cfg(feature = "open-probe")]
+            crate::open_probe::event("adopt");
             p.opening = None;
             if let Some(staged)=p.android_staged.take(){
                 self.requests.push(Request::ReleaseAndroidCopy(staged));
@@ -371,6 +380,8 @@ impl Desk {
             return;
         }
         self.activate_editor(file, editor, Default::default(), None);
+        #[cfg(feature = "open-probe")]
+        crate::open_probe::event("installed");
         self.message = String::new();
         self.projects.blank = false;
     }

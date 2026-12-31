@@ -10,6 +10,8 @@ mod dock;
 mod edits;
 mod filters;
 mod gallery;
+#[cfg(feature = "open-probe")]
+mod open_probe;
 mod gesture;
 mod gpu;
 mod guides;
@@ -98,6 +100,8 @@ impl App {
     pub fn new(data: PathBuf, android: bool, font: Option<Vec<u8>>) -> Self {
         #[cfg(feature = "device-trial")]
         let trial = trial::Trial::open(&data, android);
+        #[cfg(feature = "open-probe")]
+        open_probe::start(&data, android);
         #[cfg(feature = "device-trial")]
         let data = trial.as_ref().map_or(data, trial::Trial::workspace);
         Self {
@@ -336,6 +340,8 @@ impl App {
             .timing
             .prepared(work, self.desk.refresh, self.desk.paint.busy());
         frame.present();
+        #[cfg(feature = "open-probe")]
+        open_probe::presented(self.desk.gallery.open, self.desk.gallery.probe_ready());
         #[cfg(feature="diagnostics")]
         if self.desk.paint.diagnostics.active(){
             let active=self.desk.paint.busy()||self.desk.timing.interacting();

@@ -227,10 +227,35 @@ class Emulator:
             raise Failed("Missing or unsuccessful native checkpoints")
         return checks[0][1]
 
+    def open_traces(self):
+        pids = set()
+        for phase in ("open_tap", "open_key"):
+            self.command("shell", "am", "force-stop", APP)
+            output = self.command("shell", "am", "instrument", "-w", "-r", "--no-window-animation",
+                                  "-e", "mdPhase", phase, RUNNER, timeout=170, required=False)
+            checks = re.findall(r"(?m)^INSTRUMENTATION_STATUS: mdSmoke=([a-z_]{1,36})\.(\d{1,9})\s*$", output)
+            times = {k: int(v) for k, v in checks if k not in ("started", "alive")}
+            report(f"layered_open {phase} {times}")
+            if ("INSTRUMENTATION_RESULT: mdSmokeResult=passed" not in output
+                    or "INSTRUMENTATION_CODE: -1" not in output or not checks
+                    or checks[0][0] != "started" or checks[-1][0] != "alive"
+                    or checks[0][1] != checks[-1][1] or checks[0][1] in pids):
+                raise Failed("Single activation on the generated project failed")
+            pids.add(checks[0][1])
+            self.app_errors(checks[0][1])
+            keys = ["activate", "admit", "read", "decoded", "adopt", "installed", "presented"]
+            stages = [times["trace_" + k] for k in keys]
+            if stages != sorted(stages):
+                raise Failed("Invalid gallery milestone order")
+            report(f"Single activation passed {phase}, activate-to-submit {stages[-1]-stages[0]} us, "
+                   f"read and validate {stages[3]-stages[2]} us")
+
     def exercise(self, app: Path, tests: Path) -> None:
         for apk in (app, tests):
             if "Success" not in self.command("install", "-t", "--no-streaming", apk, timeout=70):
                 raise Failed("Preview installation failed")
+        if os.environ.get("MD_OPEN_EDGE"):
+            return self.open_traces()
         writer = self.instrument("save")
         report("The same preview process completed all drawing and pause checkpoints")
 
@@ -284,9 +309,13 @@ def main() -> None:
         run("AVD creation", manager, "create", "avd", "-n", AVD, "-k", IMAGE, "-d", "pixel_4",
             stdin="no\n", timeout=60)
         run("ADB server", sdk / "platform-tools/adb", "start-server")
+        mb = env.get("MD_OPEN_MEMORY") or ("4096" if trial else "3072")
+        if mb not in ("1536", "2048", "2560", "3072", "4096"):
+            raise Failed("Unsupported AVD memory")
+        report(f"Requested AVD RAM {mb} MiB")
         args = [
             sdk / "emulator/emulator", "-avd", AVD, "-port", PORT, "-accel", "on",
-            "-cores", "2", "-memory", "4096" if trial else "3072", "-gpu", "swiftshader", "-no-window",
+            "-cores", "2", "-memory", mb, "-gpu", "swiftshader", "-no-window",
             "-no-audio", "-no-boot-anim", "-no-snapshot", "-wipe-data", "-no-metrics",
             "-camera-back", "none", "-camera-front", "none",
         ]

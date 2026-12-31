@@ -3,6 +3,11 @@ name: Android emulator smoke test
 on:
   workflow_dispatch:
     inputs:
+      open_probe:
+        description: Measure a single tap and a single Enter on generated layered MDS
+        type: choice
+        options: [none, small, medium, large]
+        default: none
       side_by_side:
         description: Run the independent preview with a unique Android app ID
         type: boolean
@@ -26,11 +31,13 @@ permissions:
 
 jobs:
   native-preview:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: never
+      MD_OPEN_EDGE: ${{ inputs.open_probe == 'small' && '2048' || inputs.open_probe == 'medium' && '4096' || inputs.open_probe == 'large' && '8192' || '' }}
+      MD_OPEN_MEMORY: ${{ inputs.open_probe == 'small' && '1536' || inputs.open_probe == 'medium' && '2560' || inputs.open_probe == 'large' && '4096' || '' }}
       CARGO_INCREMENTAL: '0'
       # Keep the smoke build quick. No changes to the shipping build profile.
       CARGO_PROFILE_RELEASE_LTO: 'false'
@@ -100,13 +107,21 @@ jobs:
           gradle --no-daemon --console=plain -p android -PemulatorSmoke=true -PdeviceTrial=true assemblePreviewDebug
           python3 tools/offline_trial.py x86_64
       - name: Isolate this preview from earlier temporary signatures
-        if: inputs.side_by_side && inputs.trial != true
+        if: (inputs.side_by_side || inputs.open_probe != 'none') && inputs.trial != true
         run: echo "ORG_GRADLE_PROJECT_previewInstance=$GITHUB_RUN_ID" >> "$GITHUB_ENV"
       - name: Build the x86_64 JNI preview and its separate test APK
         if: inputs.trial != true
         run: |
           set -euo pipefail
-          cargo build --locked --release --target x86_64-linux-android -p mousedraw-android
+          opts=()
+          if [[ -n "$MD_OPEN_EDGE" ]]; then
+            export MD_OPEN_ASSET="$PWD/android/app/build/generated/probeAssets/layered.mds"
+            mkdir -p "$(dirname "$MD_OPEN_ASSET")"
+            cargo test --locked -p mousedraw-mds --lib tests::layered::android_open_fixture -- --exact --ignored
+            test -s "$MD_OPEN_ASSET"
+            opts+=(--features open-probe)
+          fi
+          cargo build --locked --release --target x86_64-linux-android -p mousedraw-android "${opts[@]}"
           gradle --no-daemon --console=plain -p android -PemulatorSmoke=true \
             assemblePreviewRelease assemblePreviewReleaseAndroidTest
       - name: Cross-compile the project lock regression for this emulator
@@ -119,7 +134,7 @@ jobs:
           exe="$(jq -ers '[.[] | select(.reason=="compiler-artifact" and .target.name=="mousedraw_mds" and .profile.test==true and .executable!=null) | .executable] | if length==1 then .[0] else error("missing unique lock test binary") end' "$RUNNER_TEMP/mds-tests.jsonl")"
           test -x "$exe"
           install -m 700 "$exe" out/emulator-tests/lock-checks
-      - if: steps.dependencies.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && steps.dependencies.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
