@@ -20,6 +20,7 @@ mod contact_wash;
 mod sector;
 mod gaps;
 mod round;
+mod coverage;
 pub(crate) mod measurement;
 mod transport;
 mod modes;

@@ -8,6 +8,8 @@ mod resident;
 pub mod standby;
 use resident::{Plane, Resident};
 mod partition;
+#[cfg(test)]
+mod measurement;
 pub mod comps;
 pub use timeline::{HistoryPoint, HistoryValue};
 mod restore;

@@ -9,6 +9,8 @@ mod pull;
 mod round;
 mod packet;
 mod dual;
+mod solid;
+mod coverage;
 
 /// A partially opaque stroke composites against the untouched pixel. A hard
 /// opaque contour needs extra pages only for pixels on its antialiased edge.
@@ -47,6 +49,7 @@ type Key = (u32, u32);
 /// A continuous line uses the maximum coverage of its segments. For a
 /// constant-color hard round tip, its fully covered interior cannot change
 /// again during this stroke. Retain the last disc only, without an image.
+#[derive(Clone, Copy)]
 struct Settled {
     x: f32,
     y: f32,
@@ -166,6 +169,7 @@ pub(crate) struct Raster {
     settled: Option<Settled>,
     other_settled: Vec<Option<Settled>>,
     pages: HashMap<Key, Page>,
+    coverage: coverage::Coverage,
     epochs: Vec<Epoch>,
     pub abandoned: bool,
     changes: Vec<Color>,
@@ -228,6 +232,7 @@ impl Raster {
             self.originals.restore(surface);
         }
         self.pages.clear();
+        self.coverage.clear();
     }
 
     fn flush(&mut self, surface: &mut impl Surface, x: u32, y: u32, mut first: usize, last: usize) {
@@ -430,6 +435,29 @@ impl Raster {
             && (brush.tip.is_some() || brush.sequence.is_some());
         #[cfg(test)]
         let image = image && !crate::tests::measurement::original_image();
+        // The same inset disc that permits skipping a confirmed interior
+        // on the next dab can fill an opaque, ordinary hard brush in spans
+        // now. Leave the fringe and every masked or capped pixel untouched
+        // by this shortcut. Checkpoints require their exact capture ranges.
+        let ordinary = !self.scalar && continuous && index == 0
+            && variants.is_empty() && !locked && !mask_paint && !custom && !dynamic
+            && flow == 1. && !self.capture && self.epochs.is_empty()
+            && brush.symmetry == crate::Symmetry::None && w <= 1 << 22;
+        // Choose the compact union for the whole contact, including tiny
+        // starting radii and its lift. A tail checkpoint needs its own
+        // restorable coverage pages and stays on the general path.
+        let compact = ordinary && cap < u16::MAX && brush.taper_end == 0.
+            && surface.immutable_pickup();
+        // A single down, short packet and standalone up must see the
+        // very same density as the multi-contact packet kernel.
+        let dry = !continuous && tool == Tool::Brush && circle.is_some()
+            && surface.immutable_pickup() && brush.texture.is_none()
+            && self.can_batch(brush, dab.color);
+        let solid = if ordinary && (compact || (tool == Tool::Brush && cap == u16::MAX))
+            && prior.is_none_or(|p| p.hardness == 1.) && dab.ratio == 1.
+        {
+            self.settled
+        } else { None };
         for y in top..bottom {
             let arc = circle.as_ref().map(|c| c.row(y));
             let (mut x, mut stop) = if let Some(row) = &arc {
@@ -439,7 +467,10 @@ impl Raster {
             } else {
                 head.contour
                     .as_ref()
-                    .map_or((left, right), |line| line.row_span(y, left, right))
+                    .map_or((left, right), |line| {
+                        if self.scalar || !variants.is_empty() { line.row_span(y, left, right) }
+                        else { line.clipped_row(y, left, right) }
+                    })
             };
             if let Some((crop,pivot))=crop{
                 (x,stop)=crop.row(x,stop,y,pivot);
@@ -449,6 +480,7 @@ impl Raster {
             }
             let stamp = if image { head.image_row(y) } else { None };
             let skip = settled.as_ref().and_then(|disc| disc.covered(y));
+            let fill = solid.as_ref().and_then(|disc| disc.covered(y));
             while x < stop {
                 let mut right = stop;
                 if let Some((edge, odd)) = self.partition {
@@ -474,6 +506,30 @@ impl Raster {
                 let mut n = pixels.len().min((right - x) as usize);
                 if let Some(values) = mask {
                     n = n.min(values.len());
+                }
+                if compact || dry {
+                    let base = surface.baseline_row(x, y).expect("immutable pickup requires a baseline");
+                    n = n.min(base.len());
+                    assert!(n > 0, "empty brush baseline");
+                    let span = coverage::Span {
+                        x, y, pixels: &pixels[..n], base, mask, ink: dab.color,
+                        erase: tool == Tool::Eraser, cap,
+                    };
+                    let (first, end) = if dry {
+                        self.coverage.round(&mut self.changes, span, arc.as_ref().unwrap(), fine)
+                    } else {
+                        self.coverage.union(&mut self.changes, span, &head, fill)
+                    };
+                    self.flush(surface, x, y, first, end);
+                    x += n as u32;
+                    continue;
+                }
+                if mask.is_none() && let Some(interior) = fill {
+                    assert!(n > 0, "empty brush interior");
+                    let (first, end) = self.solid_row(&head, x, y, &pixels[..n], dab.color, interior);
+                    self.flush(surface, x, y, first, end);
+                    x += n as u32;
+                    continue;
                 }
                 if let Some(row) = &stamp && mask.is_none() {
                     // Preserve the exact capture and rollback spans. Ordinary

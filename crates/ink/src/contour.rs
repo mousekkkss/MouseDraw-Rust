@@ -69,6 +69,28 @@ impl Contour {
         )
     }
 
+    /// The swept discs fit inside a capsule of their maximum radius.
+    /// Near either end of a broad stroke its rectangular corners are
+    /// mostly empty. Bound their horizontal reach before reading a tile.
+    pub fn clipped_row(&self, y: u32, left: u32, right: u32) -> (u32, u32) {
+        let (left, right) = self.row_span(y, left, right);
+        let r = self.a.radius.max(self.b.radius);
+        if r < 16. || self.a.x.abs().max(self.b.x.abs()) > 65536.
+            || self.a.y.abs().max(self.b.y.abs()) > 65536.
+        {
+            return (left, right);
+        }
+        let dy = y as f32 + 0.5;
+        let gap = (self.a.y.min(self.b.y) - dy).max(dy - self.a.y.max(self.b.y));
+        if gap <= 0. { return (left, right); }
+        // Include the antialiased edge and a guard for binary32 projection.
+        let half = ((r + 1.5).powi(2) - gap * gap).max(0.).sqrt();
+        (
+            left.max((self.a.x.min(self.b.x) - half).floor() as u32),
+            right.min((self.a.x.max(self.b.x) + half).ceil() as u32),
+        )
+    }
+
     #[inline]
     pub fn coverage(&self, x: f32, y: f32) -> f32 {
         let dx = x - self.a.x;

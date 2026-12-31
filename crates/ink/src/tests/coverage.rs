@@ -1,0 +1,326 @@
+use super::round::{Field, HEIGHT, WIDTH, packet_fixture, pigment};
+use super::*;
+use std::time::Instant;
+
+struct Painting<'a, S> {
+    original: &'a S,
+    current: S,
+    immutable: bool,
+}
+
+impl<S: Surface> Surface for Painting<'_, S> {
+    fn size(&self) -> [u32; 2] {
+        self.current.size()
+    }
+    fn row(&self, x: u32, y: u32) -> &[Color] {
+        self.current.row(x, y)
+    }
+    fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
+        self.current.row_mut(x, y)
+    }
+    fn mask(&self, x: u32, y: u32) -> Option<&[u16]> {
+        self.current.mask(x, y)
+    }
+    fn immutable_pickup(&self) -> bool {
+        self.immutable
+    }
+    fn baseline_row(&self, x: u32, y: u32) -> Option<&[Color]> {
+        self.immutable.then(|| self.original.row(x, y))
+    }
+}
+
+#[test]
+fn analytic_soft_rows_match_each_fine_density_including_the_zero_cutoff() {
+    use crate::{dynamics::Mark, head::Head, symmetry::Arm};
+    let brush = super::round::brush(143., false).for_precision(true);
+    let mut stroke = Stroke::new(brush.clone(), Tool::Brush, INK, 17);
+    let mut dabs = Vec::new();
+    stroke.push_into(point(40., 20.), &mut Grid::blank(7), &mut dabs);
+    let mut dab = dabs[0];
+    let cutoff = 0.5_f32 / 65535.;
+    for x in [0, 65_407_u32] {
+        for radius in [0.18, 0.5, 15.75, 64., 256., 2048.] {
+            for hardness in [0., 0.01, 0.46, 0.94, 0.98] {
+                dab.x = x as f32 + 64.5;
+                dab.y = 76.5;
+                dab.angle = 0.;
+                dab.ratio = 1.;
+                dab.radius = radius;
+                dab.hardness = hardness;
+                let mark = Mark::fixed(dab, 17);
+                let head = Head::new(&brush, mark, false, Arm::Original, [65536; 2]);
+                for flow in [
+                    cutoff.next_down(),
+                    cutoff,
+                    cutoff.next_up(),
+                    0.00087,
+                    0.173,
+                    1.,
+                ] {
+                    let circle = head.circle(flow, true).unwrap();
+                    for y in [76, 80, 103] {
+                        let row = circle.row(y);
+                        assert!(row.soft_span(129));
+                        let before: [u16; 129] = std::array::from_fn(|i| pigment(i * 3)[3]);
+                        let mut fast = before;
+                        row.add_fringe(x, &mut fast);
+                        for (i, &a) in before.iter().enumerate() {
+                            let density = row.density((x + i as u32) as f32 + 0.5, 1.);
+                            let expected =
+                                (f64::from(a) + f64::from(u16::MAX - a) * density + 0.5) as u16;
+                            assert_eq!(
+                                fast[i], expected,
+                                "x={x} y={y} i={i} radius={radius} hardness={hardness} flow={flow}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn capped_union_reads_original_spans_across_retraces_selections_and_lift() {
+    let path: Vec<_> = (0..22)
+        .map(|i| {
+            let t = i as f32 * 0.47;
+            InkPoint::new(
+                39. + 59. * t.sin(),
+                26. + 32. * (t * 2.).cos(),
+                0.05 + 0.91 * (t * 0.31).sin().abs(),
+                i * 4167,
+            )
+        })
+        .collect();
+    for (tool, size, hardness, opacity) in [
+        (Tool::Brush, 103., 1., 0.49),
+        (Tool::Eraser, 92., 1., 0.78),
+        (Tool::Brush, 25., 0.995, 0.001),
+        (Tool::Brush, 1.7, 1., 0.63),
+    ] {
+        for high in [false, true] {
+            for selection in [false, true] {
+                let mut original = Grid::blank(7);
+                for (i, p) in original.pixels.iter_mut().enumerate() {
+                    *p = pigment(i);
+                }
+                if selection {
+                    original.mask = Some((0..W * H).map(|i| pigment(i * 3)[3]).collect());
+                }
+                let mut reference = original.clone();
+                let mut current = original.clone();
+                current.span = 45;
+                let mut fast = Painting {
+                    original: &original,
+                    current,
+                    immutable: true,
+                };
+                let b = Brush {
+                    size,
+                    hardness,
+                    opacity,
+                    stabilization: 0.,
+                    ..Brush::studio_default(tool)
+                }
+                .for_precision(high);
+                assert!(b.continuous(tool));
+                let mut a = Stroke::new(b.clone(), tool, INK, 17).scalar_reference();
+                let mut z = Stroke::new(b, tool, INK, 17);
+                let (&up, moves) = path.split_last().unwrap();
+                for (i, &point) in moves.iter().enumerate() {
+                    assert_eq!(a.push(point, &mut reference), z.push(point, &mut fast));
+                    assert!(
+                        fast.current.pixels == reference.pixels,
+                        "{tool:?} size={size} high={high} selection={selection} i={i}"
+                    );
+                }
+                let (full, compact) = z.coverage_bytes();
+                assert_eq!(full, 0);
+                assert!(compact > 0 && compact * 8 <= a.coverage_bytes().0);
+                assert_eq!(a.finish_at(up, &mut reference), z.finish_at(up, &mut fast));
+                assert!(fast.current.pixels == reference.pixels);
+            }
+        }
+    }
+}
+
+#[test]
+fn soft_round_density_survives_single_contacts_packet_splits_and_lift() {
+    let points: Vec<_> = (0..32)
+        .map(|i| {
+            let t = i as f32 * 0.6;
+            InkPoint::new(
+                40. + 59. * t.sin(),
+                18. + 29. * (t * 1.4).cos(),
+                (t * 0.3).sin().abs().max(0.07),
+                i * 4167,
+            )
+        })
+        .collect();
+    for (size, fine, masked, terminal, opacity, flow) in [
+        (143., false, false, false, 0.62, 1.),
+        (143., true, false, true, 0.62, 0.69),
+        (143., false, true, true, 0.62, 0.00087),
+        (143., true, true, false, 0.62, 0.00862),
+        (1024., false, true, false, 0.62, 0.13),
+        (2048., true, true, true, 0.62, 0.016),
+        (4096., true, false, false, 0.62, 0.17),
+        (143., true, false, true, 1., 1.),
+        (256., true, true, false, 1., 0.00087),
+        (2048., true, false, true, 1., 0.39),
+    ] {
+        let mut original = Grid::blank(13);
+        for (i, p) in original.pixels.iter_mut().enumerate() {
+            *p = pigment(i);
+        }
+        if masked {
+            original.mask = Some((0..W * H).map(|i| pigment(i * 3)[3]).collect());
+        }
+        let mut gold = original.clone();
+        let mut current = original.clone();
+        current.span = 53;
+        let mut fast = Painting {
+            original: &original,
+            current,
+            immutable: true,
+        };
+        let b = Brush {
+            stabilization: 0.,
+            opacity,
+            flow,
+            spacing: if size > 960. { 0.008 } else { 0.12 },
+            hardness: 0.64,
+            ..super::round::brush(size, false)
+        }
+        .for_precision(fine);
+        if opacity == 1. {
+            let mut standard = b.clone();
+            standard.contact = Contact::Standard;
+            assert!(!standard.supports_round_packets(INK));
+        }
+        let mut slow = Stroke::new(b.clone(), Tool::Brush, INK, 17).scalar_reference();
+        let mut pen = Stroke::new(b, Tool::Brush, INK, 17);
+        assert!(pen.can_batch());
+        let (mut expected, mut actual) = (Vec::new(), Vec::new());
+        let mut start = 0;
+        for end in [1, 7, 9, 15, 16, 23] {
+            if start == 9 {
+                slow.start_segment();
+                pen.start_segment();
+            }
+            for &p in &points[start..end] {
+                slow.push_into(p, &mut gold, &mut expected);
+            }
+            pen.push_batch_into(&points[start..end], &mut fast, &mut actual);
+            assert_eq!(actual, expected);
+            assert!(fast.current.pixels == gold.pixels, "end={end} flow={flow}");
+            let (full, compact) = pen.coverage_bytes();
+            assert_eq!(full, 0);
+            assert!(compact > 0 && compact * 8 <= slow.coverage_bytes().0);
+            start = end;
+        }
+        let (&up, rest) = points[start..].split_last().unwrap();
+        for &p in rest {
+            slow.push_into(p, &mut gold, &mut expected);
+        }
+        slow.finish_at_into(up, &mut gold, &mut expected);
+        if terminal {
+            pen.finish_batch_at_into(rest, up, &mut fast, &mut actual);
+        } else {
+            pen.push_batch_into(rest, &mut fast, &mut actual);
+            pen.finish_at_into(up, &mut fast, &mut actual);
+        }
+        assert_eq!(actual, expected);
+        assert!(fast.current.pixels == gold.pixels, "lift flow={flow}");
+    }
+}
+
+#[test]
+#[ignore = "paired accounting for temporary coverage buffers on a real stroke"]
+fn synthetic_capped_contours() {
+    let base = Field {
+        pixels: (0..WIDTH * HEIGHT).map(pigment).collect(),
+        writes: 0,
+    };
+    let current = Field {
+        pixels: base.pixels.clone(),
+        writes: 0,
+    };
+    let mut surface = Painting {
+        original: &base,
+        current,
+        immutable: false,
+    };
+    let points = packet_fixture();
+    let (&up, moves) = points.split_last().unwrap();
+    for (size, soft) in [
+        (256., false),
+        (512., false),
+        (1024., false),
+        (256., true),
+        (512., true),
+        (960., true),
+        (1536., true),
+    ] {
+        let b = if soft {
+            super::round::brush(size, false)
+        } else {
+            Brush {
+                size,
+                opacity: 0.6,
+                ..Brush::studio_default(Tool::Brush)
+            }
+        }
+        .for_precision(true);
+        let mut gold = Field {
+            pixels: base.pixels.clone(),
+            writes: 0,
+        };
+        let mut reference = Stroke::new(b.clone(), Tool::Brush, INK, 17).scalar_reference();
+        let mut expected = Vec::new();
+        for &p in moves {
+            reference.push_into(p, &mut gold, &mut expected);
+        }
+        reference.finish_at_into(up, &mut gold, &mut expected);
+        let mut times = [Vec::new(), Vec::new()];
+        let mut bytes = [0; 2];
+        for cycle in 0..13 {
+            for k in [cycle % 2, 1 - cycle % 2] {
+                surface.immutable = k == 1;
+                surface.current.pixels.copy_from_slice(&base.pixels);
+                let mut dabs = Vec::new();
+                let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, 17);
+                let start = Instant::now();
+                if soft {
+                    pen.push_into(moves[0], &mut surface, &mut dabs);
+                    for packet in moves[1..].chunks(8) {
+                        pen.push_batch_into(packet, &mut surface, &mut dabs);
+                    }
+                } else {
+                    for &p in moves {
+                        pen.push_into(p, &mut surface, &mut dabs);
+                    }
+                }
+                let ns = start.elapsed().as_nanos();
+                let (full, compact) = pen.coverage_bytes();
+                assert_eq!(if k == 1 { full } else { compact }, 0);
+                bytes[k] = full + compact;
+                pen.finish_at_into(up, &mut surface, &mut dabs);
+                assert_eq!(dabs, expected);
+                assert!(gold.pixels == surface.current.pixels);
+                if cycle > 1 {
+                    times[k].push(ns);
+                }
+            }
+        }
+        for row in &mut times {
+            row.sort_unstable();
+        }
+        assert!(bytes[1] > 0 && bytes[0] >= 8 * bytes[1]);
+        println!(
+            "measurement capped_contours size={size} soft={soft} full_bytes={} compact_bytes={} full_p50_ns={} compact_p50_ns={}",
+            bytes[0], bytes[1], times[0][5], times[1][5]
+        );
+    }
+}

@@ -97,6 +97,28 @@ impl Motion {
         filtered
     }
 
+    /// Two successive velocities must agree in both direction and speed
+    /// before a display can safely compensate for sample delivery time.
+    pub(crate) fn steady(&self) -> bool {
+        let (Some(a), Some(b), Some(c)) = (self.older, self.previous, self.latest) else {
+            return false;
+        };
+        let left = b.time_us.saturating_sub(a.time_us);
+        let right = c.time_us.saturating_sub(b.time_us);
+        // A 60 Hz device produces alternating 16,666/16,667 µs
+        // intervals. Allow normal scheduling jitter at that cadence.
+        if !(1..=20_000).contains(&left) || !(1..=20_000).contains(&right) {
+            return false;
+        }
+        let velocity = |from: InkPoint, to: InkPoint, dt: u64| {
+            [(to.x - from.x) / dt as f32, (to.y - from.y) / dt as f32]
+        };
+        let [x, y] = velocity(a, b, left);
+        let [dx, dy] = velocity(b, c, right);
+        let slower = (x * x + y * y).min(dx * dx + dy * dy);
+        slower > 0. && 16. * ((x - dx).powi(2) + (y - dy).powi(2)) <= slower
+    }
+
     /// Pure preview. Reversals and abrupt corners shorten the extrapolation
     /// instead of pushing a long, stale tangent into the next frame.
     pub fn predict(&self, brush: &Brush, horizon_us: u64) -> Option<InkPoint> {

@@ -38,7 +38,11 @@ impl Brush {
         #[cfg(test)]
         let stationary = stationary && (!crate::tests::measurement::serial_scatter()
             || (b.count == 1 && b.scatter == 0.));
-        if !(128.0..=960.).contains(&b.size) || b.spacing > 0.35
+        // Plain round heads need one A16 scanline, even at the largest
+        // brush size. Keep the existing working-set limit for paper.
+        // The packet's actual extent is checked against SPAN below.
+        let maximum = if b.texture.is_none() { SPAN as f32 } else { 960. };
+        if !(128.0..=maximum).contains(&b.size) || b.spacing > 0.35
             || b.shape != TipShape::Round || b.ratio != 1. || b.angle != 0.
             || b.symmetry != Symmetry::None || b.paint_mode != Default::default()
             || b.tip.is_some() || b.dual.is_some() || b.sequence.is_some() || b.paper.is_some()
@@ -56,7 +60,10 @@ impl Brush {
             return false;
         }
         let cap = mul(unit(b.opacity), ink[3]);
-        cap != 0 && cap != u16::MAX
+        // Fine contacts always accumulate density against the original,
+        // even at full opacity. Standard contacts at full opacity composite
+        // directly after every impression and must keep that rounding.
+        cap != 0 && (cap != u16::MAX || (b.contact == Contact::Fine && b.texture.is_none()))
     }
 }
 
@@ -82,6 +89,7 @@ impl Raster {
         let make = |dab| Mark::fixed(dab, seed);
         let prepare = |dab| Head::new(b, make(dab), false, Arm::Original, [w,h]);
         let cap = mul(unit(b.opacity), ink[3]);
+        let compact = surface.immutable_pickup() && b.texture.is_none();
         for (index, group) in dabs.chunks(LIMIT).enumerate() {
             // Only the last group of a consumed stroke can omit persistence.
             // Dense, long segments may need several groups for one release.
@@ -124,7 +132,7 @@ impl Raster {
             let first = prepare(group[0]);
             let paper = first.texture();
             let fine = b.contact == Contact::Fine;
-            let prior = !self.pages.is_empty();
+            let prior = if compact { !self.coverage.is_empty() } else { !self.pages.is_empty() };
             let read_only = last && prior;
             #[cfg(test)]
             let read_only = read_only && !crate::tests::measurement::fill_terminal_cache();
@@ -162,7 +170,10 @@ impl Raster {
                     }
                     let line = &mut alpha[..(next-x) as usize];
                 line.fill(0);
-                if prior { self.load(x, y, line); }
+                if prior {
+                    if compact { self.coverage.load(x, y, line); }
+                    else { self.load(x, y, line); }
+                }
                 if let Some(texture) = paper {
                     let projected = &mut factors[..line.len()];
                     if last && !prior {
@@ -189,7 +200,9 @@ impl Raster {
                         a + mul(u16::MAX-a, r.textured(p, f))
                     });
                 }
-                if last {
+                if compact && (!last || prior) {
+                    self.present_coverage(surface, ink, cap, [x, y], line, last);
+                } else if last {
                     self.seal_row(surface, ink, cap, x, y, line, prior);
                 } else {
                     self.present(surface, ink, cap, x, y, line);
@@ -352,6 +365,18 @@ impl Raster {
     }
 }
 
+/// The same A16 update for a standalone impression and a packet. Keep
+/// the flat interior on its constant-density kernel, even at high hardness.
+pub(super) fn soft_row(row: &CircleRow<'_>, x: u32, line: &mut [u16]) {
+    if let Some((first, stop, area, flow)) = row.uniform_core(x, line.len()) {
+        row.add_fringe(x, &mut line[..first]);
+        uniform::fill::<true>(&mut line[first..stop], &[], area, flow);
+        row.add_fringe(x + stop as u32, &mut line[stop..]);
+    } else {
+        row.add_fringe(x, line);
+    }
+}
+
 #[inline]
 fn accumulate<const FINE: bool>(runs: &[Run<'_>], left: u32, line: &mut [u16], factors: &[f32],
     add: impl Fn(&CircleRow<'_>, f32, f32, u16) -> u16)
@@ -366,6 +391,10 @@ fn accumulate<const FINE: bool>(runs: &[Run<'_>], left: u32, line: &mut [u16], f
         if start >= end { continue; }
         let range = (start - left) as usize..(end - left) as usize;
         let density = &mut line[range.clone()];
+        if use_core && FINE && factors.is_empty() && run.row.soft_span(density.len()) {
+            soft_row(&run.row, start, density);
+            continue;
+        }
         if use_core && let Some((first, stop, area, flow)) = run.row.uniform_core(start, density.len()) {
             let texture = if factors.is_empty() { &[][..] } else { &factors[range] };
             for i in (0..first).chain(stop..density.len()) {

@@ -623,6 +623,31 @@ impl CircleRow<'_> {
         crate::color::unit(base * c.flow)
     }
 
+    pub(crate) fn soft_span(&self, len: usize) -> bool {
+        self.circle.analytic && len >= 32
+    }
+
+    // Wide, untextured fine contacts have a fixed flow within this row.
+    // Keep projection independent of the sparse destination so the compiler
+    // can evaluate a run of distances together. Endpoint tests must use the
+    // same squared distances as coverage(); never approximate the falloff.
+    pub(crate) fn add_fringe(&self, start: u32, values: &mut [u16]) {
+        let c = self.circle;
+        debug_assert!(c.analytic);
+        for (i, dst) in values.iter_mut().enumerate() {
+            let px = start as f32 + i as f32 + 0.5;
+            let u = (px - c.x) * c.inv;
+            let d = u * u + self.vertical_sq;
+            let grad = analytic_coverage(d.sqrt(), c.hardness, c.area);
+            let alpha = if d <= c.inner_sq { c.area } else { grad };
+            // Same lower cutoff as unit(alpha * flow) != 0.
+            let keep = (d < c.outer_sq) & (alpha * c.flow * f32::from(u16::MAX) + 0.5 >= 1.);
+            let fraction = if keep { alpha } else { 0. };
+            let density = f64::from(fraction) * f64::from(c.flow);
+            *dst = (f64::from(*dst) + f64::from(u16::MAX - *dst) * density + 0.5) as u16;
+        }
+    }
+
     /// Texture multiplies actual coverage before flow and the only
     /// conversion to a 16-bit deposit. Never quantize the intermediate.
     #[inline]

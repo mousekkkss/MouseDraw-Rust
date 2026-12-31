@@ -262,6 +262,72 @@ pub(super) fn packet_fixture() -> Vec<InkPoint> {
     }).collect()
 }
 
+#[test]
+fn wide_contours_keep_the_full_scalar_fringe_on_clipped_and_reversing_segments() {
+    let points: Vec<_> = [
+        (-51.3, 5.2, 0.87), (15.7, 0.49, 1.), (15.7, 0.5, 0.18),
+        (126.6, 51.5, 0.95), (23.3, 40.2, 0.36), (40.2, 28.9, 0.91),
+        (36.2, -54.4, 0.41), (-1.6, 35., 0.55), (39.77, -28., 0.),
+    ].into_iter().enumerate().map(|(i, (x, y, p))| InkPoint::new(x, y, p, i as u64*4167)).collect();
+    for (size, hardness, opacity) in [(86., 1., 1.), (137., 0.995, 0.64), (248., 1., 0.4)] {
+        let b = Brush { size, hardness, opacity, stabilization: 0., ..Brush::studio_default(Tool::Brush) };
+        assert!(b.continuous(Tool::Brush));
+        for high in [false, true] {
+            let b = b.clone().for_precision(high);
+            for case in 0..4 {
+                let mut reference = Grid::blank(79);
+                reference.pixels.iter_mut().enumerate().for_each(|(i,p)| *p = pigment(i));
+                match case {
+                    1 => reference.mask = Some((0..W*H).map(|i| pigment(i)[3]).collect()),
+                    2 => reference.locked = true,
+                    3 => reference.mask_paint = true,
+                    _ => {}
+                }
+                let mut fast = reference.clone();
+                fast.span = 13;
+                let mut a = Stroke::new(b.clone(), Tool::Brush, INK, 17).scalar_reference();
+                let mut z = Stroke::new(b.clone(), Tool::Brush, INK, 17);
+                for &point in &points[..points.len()-1] {
+                    a.push_into(point, &mut reference, &mut Vec::new());
+                    z.push_into(point, &mut fast, &mut Vec::new());
+                    assert_eq!(fast.pixels, reference.pixels);
+                }
+                a.finish_at_into(*points.last().unwrap(), &mut reference, &mut Vec::new());
+                z.finish_at_into(*points.last().unwrap(), &mut fast, &mut Vec::new());
+                assert_eq!(fast.pixels, reference.pixels);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "release CPU raster timing with a scalar reference"]
+fn synthetic_wide_contours() {
+    let base: Vec<_> = (0..WIDTH*HEIGHT).map(pigment).collect();
+    let points = packet_fixture();
+    for (size, opacity) in [(256., 1.), (512., 1.), (1024., 1.), (512., 0.6)] {
+        let brush = Brush { size, opacity, ..Brush::studio_default(Tool::Brush) }.for_precision(true);
+        assert!(brush.continuous(Tool::Brush));
+        let mut reference = Field { pixels: base.clone(), writes: 0 };
+        let dabs = paint(&mut reference, &brush, &points, 3);
+        let mut field = Field { pixels: base.clone(), writes: 0 };
+        let mut samples = Vec::new();
+        for cycle in 0..23 {
+            field.pixels.copy_from_slice(&base);
+            field.writes = 0;
+            let now = Instant::now();
+            let actual = paint(&mut field, &brush, &points, 2);
+            let ns = now.elapsed().as_nanos();
+            assert_eq!(actual, dabs);
+            assert!(field.pixels == reference.pixels);
+            if cycle > 1 { samples.push(ns); }
+        }
+        samples.sort_unstable();
+        println!("measurement wide_contours size={size} opacity={opacity} writes={} p50_ns={} p95_ns={}",
+            field.writes, samples[10], samples[19]);
+    }
+}
+
 fn packet_paint(s: &mut impl Surface, brush: &Brush, pts: &[InkPoint]) -> Vec<Dab> {
     let mut pen = Stroke::new(brush.clone(), Tool::Brush, INK, 17);
     assert!(pen.can_batch());

@@ -99,7 +99,8 @@ pub trait Surface {
         false
     }
 
-    /// Optional access to immutable pre-stroke color for wet pigment pickup.
+    /// Optional access to immutable pre-stroke color for pigment pickup
+    /// and recompositing a fixed-color pen from its accumulated coverage.
     fn baseline_row(&self, _x: u32, _y: u32) -> Option<&[Color]> {
         None
     }

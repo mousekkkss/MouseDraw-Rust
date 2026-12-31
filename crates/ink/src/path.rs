@@ -150,6 +150,11 @@ impl Stroke {
     }
 
     #[cfg(test)]
+    pub(crate) fn coverage_bytes(&self) -> (usize, usize) {
+        self.raster.coverage_bytes()
+    }
+
+    #[cfg(test)]
     pub(crate) fn previous_pull(mut self) -> Self {
         self.raster.previous_pull = true;
         self
@@ -875,6 +880,12 @@ impl PreviewSampler {
             return None;
         }
         self.motion.predict(&self.brush, horizon_us)
+    }
+
+    /// A preview can compensate for short delivery delays on a steady line.
+    /// Never change the sampling clock or the actual stroke to do this.
+    pub fn steady_motion(&self) -> bool {
+        self.motion.steady()
     }
 
     /// Write speculative impressions to a separate transient buffer. Neither
