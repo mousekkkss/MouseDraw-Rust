@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
+        options: [io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
         default: image
 permissions:
   contents: read
@@ -123,7 +123,9 @@ jobs:
         if: startsWith(inputs.suite, 'io-')
         run: |
           set -euo pipefail
-          if [[ "$CASE" == io-low-base ]]; then
+          if [[ "$CASE" == io-exchange ]]; then
+            python3 -u tools/file-pressure.py --compare --exchange
+          elif [[ "$CASE" == io-low-base ]]; then
             python3 -u tools/file-pressure.py --loaded 4
           elif [[ "$CASE" == io-low* ]]; then
             python3 -u tools/file-pressure.py --compare --loaded "${CASE#io-low}"

@@ -33,7 +33,10 @@ def main():
     cli.add_argument("--compare", action="store_true")
     cli.add_argument("--cold", action="store_true")
     cli.add_argument("--loaded", type=int, choices=[4, 8, 16])
+    cli.add_argument("--exchange", action="store_true")
     args = cli.parse_args()
+    if args.exchange:
+        assert args.compare and not args.loaded and not args.cold
     if args.loaded:
         os.environ["MOUSEDRAW_BUSY_EDGE"] = str(args.loaded * 1024)
     with tempfile.TemporaryDirectory() as temp:
@@ -57,6 +60,18 @@ def main():
             prepare(prior, path / "prior.bin", "mds")
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), path / "current.bin", "mds")
+        if args.exchange:
+            for start, other in (("prior", "current"), ("current", "prior")):
+                with tempfile.TemporaryDirectory(dir=path) as tmp:
+                    for step, label in enumerate((start, other, start, other), 1):
+                        cmd = [path / (label + ".bin"), "tests::io_pressure::interchange",
+                               "--exact", "--ignored", "--nocapture", "--test-threads=1"]
+                        out = subprocess.run(cmd, cwd=tmp, text=True, stdout=subprocess.PIPE,
+                                             stderr=subprocess.STDOUT,
+                                             env=dict(os.environ, MOUSEDRAW_EXCHANGE=str(step)))
+                        print(label, out.stdout[-1600:], flush=True)
+                        assert out.returncode == 0 and out.stdout.count("io_exchange ") == 3
+            return
         first = None
         for seq, label in enumerate(order):
             row = run(path / (label + ".bin"), label, seq, args.loaded)

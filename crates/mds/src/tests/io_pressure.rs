@@ -167,3 +167,42 @@ fn scheduled_pressure() {
         }).unwrap().join().unwrap();
     }
 }
+
+/// Alternating *separate executables* share the same generation chain.
+/// This opt-in fixture only writes inside the harness' empty temp directory.
+#[test]
+#[ignore = "requires the version exchange harness"]
+fn interchange() {
+    let round: u64 = std::env::var("MOUSEDRAW_EXCHANGE").unwrap().parse().unwrap();
+    assert!((1..=4).contains(&round));
+    let ctx = Context::standalone();
+    let apply = |d: &mut Document, generation: u64| {
+        let x = (generation * 53 % u64::from(d.width)) as u32;
+        let y = (generation * 47 % u64::from(d.height)) as u32;
+        let v = (generation as u16) * 1931;
+        d.layers[0].pixels.row_mut(x, y, d.width)[0] = [v, 3791, !v, 0];
+        d.metadata.insert("fixture.seq".into(), generation.to_string().into());
+    };
+    for (case, mut expected) in [scene(), generate(4096, 48, 3, true),
+                                 generate(8192, 128, 2, true)].into_iter().enumerate() {
+        let path = format!("generated-exchange-{case}.mds");
+        let (mut doc, stamp) = if round == 1 {
+            assert!(!Path::new(&path).exists());
+            (expected.clone(), None)
+        } else {
+            let (actual, stamp) = load_with_limit(&path, 256 << 20, &ctx).unwrap();
+            assert_eq!(stamp.generation, round - 1);
+            for step in 1..round { apply(&mut expected, step); }
+            assert_same(&expected, &actual);
+            assert_eq!(preview(&path).unwrap(), thumbnail::render(&expected, &ctx).unwrap().unwrap());
+            (actual, Some(stamp))
+        };
+        apply(&mut doc, round);
+        apply(&mut expected, round);
+        let saved = save(&path, &doc, stamp.as_ref(), round, &ctx).unwrap();
+        assert_eq!(saved.stamp.generation, round);
+        let (verified, _) = load_with_limit(&path, 256 << 20, &ctx).unwrap();
+        assert_same(&expected, &verified);
+        println!("io_exchange round={round} case={case} bytes={}", saved.stats.written_bytes);
+    }
+}
