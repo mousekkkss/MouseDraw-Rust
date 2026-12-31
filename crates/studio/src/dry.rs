@@ -178,6 +178,12 @@ impl Pair {
     pub fn active(&self) -> bool {
         self.active.is_some()
     }
+    pub fn pack_on_release(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.left.editor.pack_on_release();
+            active.right.editor.pack_on_release();
+        }
+    }
     pub fn reset(&mut self) {
         self.active = None;
     }

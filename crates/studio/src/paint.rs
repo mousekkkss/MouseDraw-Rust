@@ -270,6 +270,7 @@ fn begin(editor:&mut Editor,spec:StrokeSpec,history:Option<HistoryInk>)->bool{
 }
 struct Batch {
     parallel: bool,
+    compact: bool,
     submitted: Instant,
     id: u64,
     ticket: std::sync::Weak<()>,
@@ -307,6 +308,7 @@ impl Lane {
         // Both cases cause the same reset before the next live contact.
         let _ = self.tx.try_send(Batch {
             parallel: false,
+            compact: false,
             submitted: Instant::now(),
             id: 0, ticket: std::sync::Weak::new(), redirect: None,
             init: None, offset: 0, points: vec![], gaps: vec![], end: false, up: None,
@@ -351,12 +353,14 @@ impl Lane {
                         active = None;
                         if batch.parallel && history.is_none() && split.begin(&doc, &spec) {
                             split_id = batch.id;
+                            if batch.compact { split.pack_on_release(); }
                         } else {
                             let mut editor = Editor::new(doc);
                             editor.take_change();
                             if !begin(&mut editor,spec,history) {
                                 break;
                             }
+                            if batch.compact { editor.pack_on_release(); }
                             active = Some((batch.id, editor));
                         }
                     }
@@ -519,6 +523,7 @@ pub struct Paint {
     prefix_us: u64,
     urgent: bool,
     parallel: bool,
+    compact: bool,
     // Only the visible frame can arm this one-shot deadline. A stationary
     // pen without predicted dabs needs no extra frame.
     retract: Cell<Option<Instant>>,
@@ -571,6 +576,7 @@ impl Paint {
             prefix_us: pacing::prefix_us(60.),
             urgent: false,
             parallel: true,
+            compact: false,
             retract: Cell::new(None),
             serial: 0,
             committed: 0,
@@ -586,9 +592,10 @@ impl Paint {
         self.prefix_us = pacing::prefix_us(hz);
     }
 
-    pub(crate) fn set_workload(&mut self, urgent: bool, single_worker: bool) {
+    pub(crate) fn set_workload(&mut self, urgent: bool, single_worker: bool, compact: bool) {
         self.urgent = urgent;
         self.parallel = !single_worker;
+        self.compact = compact;
     }
 
     pub fn start(&mut self, editor: &mut Editor, spec: StrokeSpec, point: InkPoint) -> bool {
@@ -807,6 +814,7 @@ impl Paint {
             // Read only with init. A thermal event must never split or
             // recombine the tile ownership of an ongoing contact.
             parallel: self.parallel,
+            compact: self.compact,
             id: t.id,
             ticket: std::sync::Arc::downgrade(&t.ticket),
             redirect: lane.redirect.take(),
@@ -1166,6 +1174,7 @@ impl Paint {
 #[cfg(test)]
 mod tests {
     mod queued;
+    mod memory;
     use super::*;
     use mousedraw_canvas::Depth;
     use mousedraw_ink::Brush;

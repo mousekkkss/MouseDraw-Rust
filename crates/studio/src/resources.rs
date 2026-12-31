@@ -76,6 +76,19 @@ pub struct ColdHistory {
     repetitions: usize,
 }
 impl ColdHistory {
+    /// Use the same conservative charge as thaw_with_limit, including
+    /// aliased RGBA pages, masks and A16 selection. Run on the storage
+    /// worker so initiating a spill never scans the canvas on the UI.
+    pub(crate) fn check_restore(doc: &Document, limit: usize) -> Result<(), String> {
+        let charge = doc.stored_tiles().saturating_mul(mousedraw_canvas::tiles::BYTES)
+            .saturating_add(doc.selection.as_ref().map_or(0, |s| s.bytes()))
+            .saturating_add(MIB);
+        if charge > limit {
+            return Err("恢复所需空间超过工作内存上限，已保留内存原件".into());
+        }
+        Ok(())
+    }
+
     pub fn pause(&mut self) {
         self.reading = None;
         self.saving = None;
@@ -121,6 +134,7 @@ impl ColdHistory {
 pub struct Resources {
     pub limits: Budget,
     pub(crate) adaptive: adaptive::Adaptive,
+    device: Option<device::Device>,
     pub pool: Result<Scheduler, String>,
     pub spool: Option<(PathBuf, Spool)>,
     pub cold: ColdHistory,
@@ -146,6 +160,7 @@ impl Resources {
             pool,
             limits,
             adaptive: Default::default(),
+            device: None,
             spool: None,
             cold: Default::default(),
             standby: Default::default(),
@@ -168,6 +183,10 @@ impl Resources {
         if let Some((_, spool)) = &self.spool {
             spool.set_limit(u64::from(limits.scratch) << 20);
         }
+        if limits.scratch == 0 || limits.ram < self.limits.ram {
+            // An earlier snapshot may no longer fit the restore budget.
+            self.cold.saving = None;
+        }
         self.trim_gpu |= self.limits.vram > limits.vram || !limits.accelerated;
         self.limits = limits;
         self.cold.retry_at = 0.;
@@ -177,12 +196,13 @@ impl Resources {
         self.pool.clone()
     }
     pub fn active_budget(&self, low: bool) -> u64 {
+        let ceiling = self.device.map_or(self.limits.vram, |d| d.atlas_mib.min(self.limits.vram));
         let mib = if low {
-            self.limits.vram.min(24)
+            ceiling.min(24)
         } else if self.adaptive.limited() {
-            self.limits.vram.min(48)
+            ceiling.min(48)
         } else {
-            self.limits.vram
+            ceiling
         };
         u64::from(mib) << 20
     }
@@ -203,7 +223,9 @@ impl Resources {
         } else {
             Priority::Idle
         };
+        let restore_limit = self.limits.bytes();
         let task = self.queue()?.submit(priority, 2 * MIB, move |ctx| {
+            ColdHistory::check_restore(&snapshot, restore_limit)?;
             let disk = match spool {
                 Some(s) => s,
                 None => Spool::new(path, limit)?,
@@ -223,7 +245,7 @@ impl Desk {
     // Advisory pressure only constrains replaceable data. It cannot lower
     // the undo limit, invalidate a running save or refuse an explicit edit.
     pub(crate) fn limit_previews(&self) -> bool {
-        self.low_memory() || self.resources.adaptive.limited()
+        self.low_memory() || self.resources.adaptive.limited() || self.resources.compact()
     }
     pub(crate) fn composition_budget(&self) -> u64 {
         if self.gpu_enabled && self.resources.limits.accelerated {
@@ -364,9 +386,14 @@ impl Desk {
         }, self.memory.map_or(0, |m| m.1), self.paint.backlog());
         if !low && !limited && self.resources.adaptive.limited() {
             mousedraw_canvas::trim_layer_caches();
-            self.resources.trim_gpu |= self.resources.limits.vram > 48;
+            self.resources.trim_gpu |= self.resources.limits.vram > 48
+                && self.resources.device.is_none_or(|d| d.atlas_mib > 48);
         }
-        self.paint.set_workload(self.resources.adaptive.urgent(), self.resources.adaptive.single_worker(load));
+        self.paint.set_workload(
+            self.resources.adaptive.urgent(),
+            self.resources.adaptive.single_worker(load),
+            self.resources.compact() || low,
+        );
         let Ok(pool) = self.resources.queue() else {
             return;
         };
@@ -379,12 +406,7 @@ impl Desk {
         let limit = r.limits.bytes();
         // Protect active painting. The historical byte count estimates changed
         // planes; shared current pixels and other process allocations are separate.
-        let hot = if low {
-            (limit / 4).min(64 * MIB)
-        } else {
-            limit / 2
-        };
-        let hot=hot.min(self.history_tools.hot_limit(self.android));
+        let hot = r.hot_history(self.history_tools.hot_limit(self.android), low);
         let hard = if r.limits.scratch == 0 { hot } else { limit };
         self.editor.set_history_limit(hard, r.limits.steps as usize);
         if let Some(req) = &mut r.cold.saving
@@ -417,7 +439,8 @@ impl Desk {
                 && let Err(e) = r.begin_spill(
                     &self.editor,
                     &self.data,
-                    low || self.editor.history_bytes() > limit * 3 / 4,
+                    low || self.editor.history_bytes() > limit * 3 / 4
+                        || r.compact() && self.editor.history_bytes() > hot.saturating_mul(2),
                 )
             {
                 r.warning = e;
@@ -439,6 +462,7 @@ impl Desk {
     }
 }
 mod adaptive;
+mod device;
 mod panel;
 mod standby;
 #[cfg(test)]

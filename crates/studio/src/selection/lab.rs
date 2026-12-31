@@ -87,7 +87,7 @@ impl Workspace{
         let doc=desk.editor.doc().clone();
         let selected=desk.selected_layers();
         let (view,opacity)=(self.visible,self.opacity);
-        let side=if desk.low_memory(){448}else if desk.android{704}else{896};
+        let side=if desk.limit_previews(){448}else if desk.android{704}else{896};
         let budget=(desk.resources.limits.bytes()/3).min(128*MIB);
         self.dirty=false;
         match desk.resources.queue().and_then(|pool|pool.submit(Priority::Background,budget,move|ctx|{

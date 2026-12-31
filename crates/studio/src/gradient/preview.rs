@@ -26,7 +26,7 @@ fn geometry(d:&Desk,quality:bool)->Coord{
     // changes in the full-precision source or the final transaction.
     let planes=doc.layers.iter().filter(|l|l.visible).map(|l|1+u64::from(l.mask.is_some())).sum::<u64>().max(1);
     let bytes=(d.resources.limits.bytes()/4).min(92*MIB)as f64;
-    let pixels=(bytes/(12.*(planes as f64+5.))).min(if quality{460000.}else if d.low_memory(){48000.}else{118000.});
+    let pixels=(bytes/(12.*(planes as f64+5.))).min(if quality{460000.}else if d.limit_previews(){48000.}else{118000.});
     let pixels=if d.android{pixels.min(208000.)}else{pixels};
     let max=w.max(h);
     let side=((pixels/(w as f64*h as f64)).sqrt()*max as f64).floor().clamp(1.,1536.)as u32;

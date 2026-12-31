@@ -70,6 +70,9 @@ pub struct Stats {
     pub running: usize,
     pub running_bytes: usize,
     pub memory_limit: usize,
+    /// Advisory sum of concurrent reservations. One larger job may run
+    /// by itself, up to memory_limit.
+    pub parallel_limit: usize,
     pub drawing: bool,
     pub background_limit: usize,
     pub queued_by_priority: [usize; 4],
@@ -126,6 +129,7 @@ struct Queue {
     workers: usize,
     capacity: usize,
     hard_limit: usize,
+    device: Option<(usize, usize)>,
     jobs: [VecDeque<Job>; 4],
     active: [usize; 4],
     signals: Vec<(Weak<Flag>, Weak<AtomicBool>)>,
@@ -145,6 +149,7 @@ impl Queue {
             workers,
             capacity,
             hard_limit,
+            device: None,
             jobs: array::from_fn(|_| VecDeque::new()),
             active: [0; 4],
             signals: Vec::new(),
@@ -198,6 +203,10 @@ impl Queue {
         }
     }
 
+    fn parallel_limit(&self) -> usize {
+        self.device.map_or(self.hard_limit, |(bytes, _)| bytes.min(self.hard_limit))
+    }
+
     fn lanes(&self, now: Instant) -> Lanes {
         // Keep one worker free for a newly requested interactive restore.
         let full = self.workers.saturating_sub(1).max(1);
@@ -206,6 +215,7 @@ impl Queue {
             1 => full.div_ceil(2),
             _ => full,
         };
+        let steady = self.device.map_or(steady, |(_, jobs)| steady.min(jobs));
         if self.drawing {
             return Lanes {
                 ordinary: 0,
@@ -256,7 +266,11 @@ impl Queue {
             }
             // Do not let a stream of small jobs starve a higher priority or
             // older job waiting for another task to release working memory.
-            if job.bytes > self.hard_limit.saturating_sub(self.running_bytes) {
+            // The device target controls overlap only. Let an admitted
+            // operation larger than that target start when the pool empties.
+            let parallel = self.parallel_limit();
+            if self.running_bytes > parallel
+                || job.bytes > parallel - self.running_bytes && self.active.iter().any(|&n| n != 0) {
                 return None;
             }
             self.running_bytes += job.bytes;
@@ -273,6 +287,7 @@ impl Queue {
             running: self.active.iter().sum(),
             running_bytes: self.running_bytes,
             memory_limit: self.hard_limit,
+            parallel_limit: self.parallel_limit(),
             drawing: self.drawing,
             background_limit: self.lanes(Instant::now()).ordinary,
             queued_by_priority: array::from_fn(|i| self.jobs[i].len()),
@@ -371,6 +386,15 @@ pub struct Context {
 }
 
 impl Context {
+    /// Sample once at the beginning of a decode. Only influences the
+    /// resident representation of losslessly interchangeable pixels.
+    pub fn prefer_compact_tiles(&self) -> bool {
+        self.shared.as_ref().is_some_and(|shared| {
+            let queue = shared.lock();
+            queue.device.is_some() || queue.load.low_memory
+        })
+    }
+
     pub fn standalone() -> Self {
         Self {
             shared: None,
@@ -611,6 +635,22 @@ impl Scheduler {
         shared.wake.notify_all();
     }
 
+    /// Limit overlapping memory reservations and ordinary worker lanes on
+    /// small devices. Changing this hint leaves all accepted jobs intact.
+    /// Pass None to return to the user's normal resource policy.
+    pub fn set_parallel_limits(&self, limits: Option<(usize, usize)>) {
+        let shared = self.shared();
+        let next = limits.map(|(bytes, lanes)| (bytes.max(1), lanes.max(1)));
+        {
+            let mut queue = shared.lock();
+            if queue.device == next {
+                return;
+            }
+            queue.device = next;
+        }
+        shared.wake.notify_all();
+    }
+
     /// Already-running tasks are never killed. Pending jobs made impossible
     /// by a smaller ceiling are cancelled and return a visible error.
     pub fn set_memory_limit(&self, bytes: usize) {
@@ -730,7 +770,7 @@ impl Scheduler {
                 && state.active[Priority::Interactive as usize] == 0
                 && state.jobs[Priority::Interactive as usize].is_empty()
                 && state.jobs[Priority::Save as usize].is_empty()
-                && bytes <= state.hard_limit.saturating_sub(state.running_bytes) / 2
+                && bytes <= state.parallel_limit().saturating_sub(state.running_bytes) / 2
             {
                 job.priority = Priority::Interactive;
             }

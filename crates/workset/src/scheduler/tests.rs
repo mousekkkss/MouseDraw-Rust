@@ -4,6 +4,70 @@ use std::sync::mpsc::channel;
 const LIMIT: Duration = Duration::from_secs(5);
 
 #[test]
+fn a_device_hint_serializes_large_jobs_without_rejecting_or_cancelling_them() {
+    let pool = Scheduler::new(5, 12, 100).unwrap();
+    assert_eq!(pool.stats().background_limit, 4);
+    let (release, gate) = channel();
+    let (ready, rx) = channel();
+    let first = pool.submit(Priority::Background, 40, move |ctx| {
+        ready.send(ctx.prefer_compact_tiles()).unwrap();
+        gate.recv_timeout(LIMIT).map_err(|_| "等待超时".into())
+    }).unwrap();
+    assert!(!rx.recv_timeout(LIMIT).unwrap());
+    // Both operations were already admitted when the platform sample arrived.
+    let (continue_read, wait_read) = channel();
+    let (reading, got_read) = channel();
+    let read = pool.submit(Priority::Interactive, 80, move |ctx| {
+        reading.send(ctx.prefer_compact_tiles()).unwrap();
+        wait_read.recv_timeout(LIMIT).map_err(|_| "等待超时".into())
+    }).unwrap();
+    pool.set_parallel_limits(Some((32, 1)));
+    let save = pool.submit(Priority::Save, 10, |_| Ok(123)).unwrap();
+    let s = pool.stats();
+    assert_eq!((s.memory_limit, s.parallel_limit, s.background_limit), (100, 32, 1));
+    assert_eq!((s.running_bytes, s.queued), (40, 2));
+    release.send(()).unwrap();
+    first.join().unwrap();
+    assert!(got_read.recv_timeout(LIMIT).unwrap());
+    let s = pool.stats();
+    assert_eq!((s.running_bytes, s.queued, s.cancelled, s.rejected), (80, 1, 0, 0));
+    // Restore the normal ceiling while the large interactive job is running.
+    pool.set_parallel_limits(None);
+    assert_eq!(save.join().unwrap(), 123);
+    continue_read.send(()).unwrap();
+    read.join().unwrap();
+    assert_eq!(pool.stats().parallel_limit, 100);
+    assert!(!Context::standalone().prefer_compact_tiles());
+}
+
+#[test]
+fn speculative_preparation_and_ordinary_work_share_the_smaller_ceiling() {
+    let pool = Scheduler::new(4, 12, 100).unwrap();
+    pool.set_parallel_limits(Some((20, 2)));
+    pool.set_drawing(true);
+    let idle = pool.prepare_if_spare(11, |_| Ok(())).unwrap();
+    assert_eq!(pool.stats().queued_by_priority, [0, 0, 0, 1]);
+    drop(idle);
+    let (ready, rx) = channel();
+    let (release, gate) = channel();
+    let first = pool.submit(Priority::Interactive, 12, move |_| {
+        ready.send(()).unwrap();
+        gate.recv_timeout(LIMIT).map_err(|_| "等待超时".into())
+    }).unwrap();
+    rx.recv_timeout(LIMIT).unwrap();
+    let second = pool.submit(Priority::Save, 9, |_| Ok(())).unwrap();
+    let enough = pool.submit(Priority::Interactive, 8, |_| Ok(1)).unwrap();
+    assert_eq!(enough.join().unwrap(), 1);
+    assert_eq!((pool.stats().running_bytes, pool.stats().queued), (12, 1));
+    release.send(()).unwrap();
+    first.join().unwrap();
+    second.join().unwrap();
+    pool.set_memory_limit(10);
+    assert_eq!(pool.stats().parallel_limit, 10);
+    assert!(pool.submit(Priority::Interactive, 11, |_| Ok(())).is_err());
+}
+
+#[test]
 fn next_interaction_can_prepare_during_ui_cooldown_but_not_take_the_reserve() {
     let pool = Scheduler::new(2, 2, 32).unwrap();
     pool.set_drawing(true);

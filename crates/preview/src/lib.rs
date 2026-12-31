@@ -10,7 +10,7 @@ mod renderer;
 #[cfg(feature="diagnostics")]
 pub mod diagnostics;
 
-pub use dabs::{paint_dabs, paint_liquid, paint_liquid_with_baseline, supports_backdrop};
+pub use dabs::{paint_dabs, paint_liquid, paint_liquid_with_baseline, set_material_budget, supports_backdrop};
 pub use geometry::Point;
 pub use renderer::{install, trim};
 

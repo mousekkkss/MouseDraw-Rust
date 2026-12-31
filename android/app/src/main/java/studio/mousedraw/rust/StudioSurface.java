@@ -21,6 +21,7 @@ import android.view.inputmethod.InputMethodManager;
 final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2,
         DisplayManager.DisplayListener, DevicePolicy.RateTarget {
     private final RenderLoop renderer;
+    private final MemoryMonitor memory;
     private final PointerStream input;
     private final DisplayManager displays;
     private final PowerManager power;
@@ -41,9 +42,10 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         }
     };
 
-    StudioSurface(Context context, RenderLoop render) {
+    StudioSurface(Context context, RenderLoop render, MemoryMonitor memory) {
         super(context);
         renderer = render;
+        this.memory = memory;
         input = new PointerStream(render);
         displays = context.getSystemService(DisplayManager.class);
         power = context.getSystemService(PowerManager.class);
@@ -96,7 +98,6 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         renderer.controls(RenderLoop.PAUSE);
     }
 
-    boolean active() { return active; }
     void touchPolicy(int packed) { input.policy(packed); }
 
     void resetInput() {
@@ -294,6 +295,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
                 && !input.contact()) {
             releaseInterception();
+            memory.afterContact(e.getEventTime());
         }
         if (handled && input.contact()) boost(350);
         return handled;

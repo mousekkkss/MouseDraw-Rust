@@ -134,7 +134,7 @@ impl Lab{
         let doc=d.editor.doc().clone();
         let edit=self.history.edit.clone();
         let cache=self.cache.clone();
-        let side=if d.low_memory(){320}else if d.android{512}else{736};
+        let side=if d.limit_previews(){320}else if d.android{512}else{736};
         let lut=d.filters.display_lut(&doc);
         let budget=jobs::budget(d).min(86<<20);
         self.ticket=Some(d.resources.queue()?.submit(Priority::Interactive,budget,move|ctx|{

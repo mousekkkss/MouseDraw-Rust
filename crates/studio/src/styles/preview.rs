@@ -166,7 +166,7 @@ impl Preview{
         let doc=d.editor.doc().clone();
         let mut draft=edit.draft.clone();let link=edit.link;
         let limit=jobs::budget(d).min(144<<20);
-        let side=if d.low_memory(){304}else if d.android{444}else{570};
+        let side=if d.limit_previews(){304}else if d.android{444}else{570};
         let lut=d.filters.display_lut(&doc);
         self.loading=Some(d.resources.queue()?.submit(Priority::Interactive,limit,move|ctx|{
             let first=old.is_none();

@@ -91,9 +91,11 @@ impl Codec {
 
     pub(super) fn pixels(&mut self, tile: &Tile) -> Key {
         self.source.resize(BYTES, 0);
-        for (bytes, pixel) in self.source.chunks_exact_mut(8).zip(tile.read_pixels().iter()) {
-            for (channel, value) in bytes.chunks_exact_mut(2).zip(pixel) {
-                channel.copy_from_slice(&value.to_le_bytes());
+        for (y, row) in self.source.chunks_exact_mut(8 * SIDE).enumerate() {
+            for (bytes, pixel) in row.chunks_exact_mut(8).zip(tile.row(y)) {
+                for (channel, value) in bytes.chunks_exact_mut(2).zip(pixel) {
+                    channel.copy_from_slice(&value.to_le_bytes());
+                }
             }
         }
         Key {

@@ -77,7 +77,7 @@ impl Session{
         let doc=d.editor.doc().clone();
         let setup=self.setup.clone();
         let q=self.q.clone();
-        let side=if d.low_memory(){440}else if d.android{680}else{930};
+        let side=if d.limit_previews(){440}else if d.android{680}else{930};
         self.preview=Some(d.resources.queue()?.submit(Priority::Interactive,bytes,move|ctx|{
             let mut w=mousedraw_edits::Work::new(ctx,bytes);
             let frame=seams::preview(&doc,&setup,&q,side,&mut w)?;

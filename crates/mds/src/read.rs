@@ -740,6 +740,7 @@ struct Loader<'a, R> {
     input: &'a mut R,
     grid: Coord,
     repair: bool,
+    compact: bool,
     ctx: &'a Context,
     seen: HashMap<Block, Arc<Tile>>,
     planes: HashMap<Block, (Tiles, Arc<PlaneState>, bool)>,
@@ -760,6 +761,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             input,
             grid,
             repair,
+            compact: ctx.prefer_compact_tiles(),
             ctx,
             seen: HashMap::new(),
             planes: HashMap::new(),
@@ -823,7 +825,9 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             if self.repair && error==DAMAGED {self.damaged.insert(block);}
         })?;
         let decoded = decode_tile(&bytes)?;
-        let page = if cold { decoded.compact_rows().unwrap_or(decoded) } else { decoded };
+        // Pack during decode, before the loader retains this page. The
+        // admission check still reserves the full uncompressed worst case.
+        let page = if cold || self.compact { decoded.compact_rows().unwrap_or(decoded) } else { decoded };
         let tile = Arc::new(page);
         self.seen.insert(block, tile.clone());
         Ok(tile)

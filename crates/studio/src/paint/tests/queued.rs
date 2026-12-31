@@ -3,6 +3,70 @@ use super::*;
 use std::sync::{Arc, mpsc};
 
 #[test]
+fn compact_contacts_match_the_reference_through_undo_redo_and_a_change_of_worker_count() {
+    use mousedraw_canvas::tiles::BYTES;
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut d = crate::desk::Desk::new(Default::default(), true, None);
+        d.event(crate::Event::MemoryBudget { available_mib: 940, total_mib: 2048, low: false });
+        d.paint = Paint::paired_worker(3);
+        let mut doc = Document::new(518, 259, depth).unwrap();
+        doc.active_mut().pixels.row_mut(7, 45, 518)[0] = [257, 514, 771, 0];
+        d.editor = Editor::new(doc.clone());
+        let mut reference = Editor::new(doc);
+        let compare = |a: &Editor, b: &Editor| {
+            let actual = a.doc().current_plane();
+            let expected = b.doc().current_plane();
+            assert_eq!(actual.len(), expected.len());
+            for (key, page) in actual.iter() {
+                assert!(expected.tile(key).is_some_and(|p| page.read_pixels() == p.read_pixels()));
+            }
+        };
+        for (i, size) in [12., 254., 18.].into_iter().enumerate() {
+            d.event(crate::Event::ThermalLevel(if i == 2 { 3 } else { 0 }));
+            d.now += 3.;
+            d.poll_resources();
+            assert!(d.paint.compact);
+            assert_eq!(d.paint.parallel, i != 2);
+            let spec = StrokeSpec {
+                brush: Brush {
+                    size, hardness: 0.71, opacity: 0.65, spacing: 0.15, stabilization: 0.,
+                    ..Brush::studio_default(Tool::Brush)
+                },
+                seed: 98 + i as u64,
+                color: [311, 60703, 404, 65535],
+                tool: Tool::Brush,
+            };
+            let at = |t: u64| InkPoint::new(
+                7. + t as f32 * 25., [44., 151., 229.][i], 0.75, t * 4167,
+            );
+            assert!(reference.begin(spec.clone()));
+            assert!(d.paint.start(&mut d.editor, spec, at(0)));
+            reference.push(at(0));
+            for t in 1..20 {
+                reference.push(at(t));
+                d.paint.point(&mut d.editor, at(t));
+            }
+            assert!(reference.end_at(at(20)));
+            d.paint.release_at(&mut d.editor, at(20), Instant::now());
+            d.paint.finish_all(&mut d.editor, &mut d.timing);
+            compare(&d.editor, &reference);
+            if i == 0 {
+                assert!(d.editor.doc().current_plane().iter().all(|(_, p)| p.buffer_bytes() < BYTES / 3));
+            }
+        }
+        assert!(d.paint.worker_available());
+        for _ in 0..3 {
+            assert!(d.editor.undo() && reference.undo());
+            compare(&d.editor, &reference);
+        }
+        for _ in 0..3 {
+            assert!(d.editor.redo() && reference.redo());
+            compare(&d.editor, &reference);
+        }
+    }
+}
+
+#[test]
 fn adaptive_limits_leave_history_and_user_budgets_intact_and_recover_on_idle() {
     let mut d = crate::desk::Desk::new(Default::default(), true, None);
     d.editor

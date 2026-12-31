@@ -435,6 +435,7 @@ impl Archive {
         }
         context.checkpoint()?;
         let mut codec = Codec::new();
+        let compact = context.prefer_compact_tiles();
         let mut decoded = HashMap::<usize, Arc<Tile>>::new();
         let mut out = Vec::with_capacity(self.plane_count());
         for plane in &self.0.planes {
@@ -451,7 +452,10 @@ impl Archive {
                     block.load(&mut codec)?;
                     let tile = match block.original.upgrade() {
                         Some(tile) => tile,
-                        None => Arc::new(codec.tile()?),
+                        None => {
+                            let page = codec.tile()?;
+                            Arc::new(if compact { page.compact_rows().unwrap_or(page) } else { page })
+                        }
                     };
                     decoded.insert(id, Arc::clone(&tile));
                     tile

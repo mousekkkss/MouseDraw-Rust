@@ -996,11 +996,17 @@ fn ready_sheet_and_reused_preview_buffers_match_new_frames_after_every_handoff()
                 flat.brush.paper_projection(flat.brush.texture.as_ref().unwrap()).0);
             for count in [1, 2, marks.len(), marks.len(), 2, 1] {
                 let current = &marks[..count];
+                mousedraw_preview::set_material_budget(&mut gpu.renderer, None, false);
                 let reference = gpu.draw(|p| paint_dabs(p, &flat, &doc, VIEW, &[], current, &[]));
+                // Force the active tip and paper to exceed the idle budget.
+                mousedraw_preview::set_material_budget(&mut gpu.renderer, Some(1), true);
                 let prepared = gpu.draw(|p| paint_dabs(p, &s, &doc, VIEW, &[], current, &[]));
                 assert_eq!(prepared, reference, "depth {depth:?}, opacity {opacity}, count {count}");
                 let again = gpu.draw(|p| paint_dabs(p, &s, &doc, VIEW, &[], current, &[]));
                 assert_eq!(again, reference);
+                mousedraw_preview::set_material_budget(&mut gpu.renderer, Some(1), false);
+                let after = gpu.draw(|p| paint_dabs(p, &s, &doc, VIEW, &[], current, &[]));
+                assert_eq!(after, reference);
             }
         }
     }

@@ -17,12 +17,14 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PersistableBundle;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
 import android.window.OnBackInvokedDispatcher;
+import java.util.concurrent.ForkJoinPool;
 
 /** Owns Android lifecycle, display insets and user-mediated system interactions. */
 public final class StudioActivity extends Activity implements RenderLoop.Host {
@@ -32,6 +34,9 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
     private Integer originalBarBehavior;
     private StudioSurface surface;
     private RenderLoop render;
+    private final MemoryMonitor memory = new MemoryMonitor(SystemClock::uptimeMillis,
+            task -> ForkJoinPool.commonPool().execute(task), this::runOnUiThread,
+            this::readMemory, this::sendMemory);
     private Documents documents;
     private Runnable stopThermal;
     private Runnable releaseEditorBack;
@@ -54,7 +59,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         mode.restore(saved != null && saved.getBoolean(FULLSCREEN, false));
         render = new RenderLoop(getFilesDir().getAbsolutePath(), getApplicationContext(), this);
         documents = new Documents(this, render, saved);
-        surface = new StudioSurface(this, render);
+        surface = new StudioSurface(this, render, memory);
         FrameLayout wrapper = new FrameLayout(this);
         wrapper.addView(surface, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -122,7 +127,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
     @Override protected void onResume() {
         super.onResume();
         surface.resume();
-        memory(false);
+        memory.resume();
         resumed = true;
         applyWindowMode(isInMultiWindowMode(), false);
         if (resumeScan) {
@@ -133,6 +138,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
 
     @Override protected void onPause() {
         resumed = false;
+        memory.pause();
         if (scanner != null) scanner.cancel();
         if (activeEditor != 0) editSession(0, false);
         surface.pause();
@@ -204,34 +210,31 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
 
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (DevicePolicy.pressure(level)) memory(true);
+        if (DevicePolicy.pressure(level)) memory.pressure();
     }
 
     @Override public void onLowMemory() {
         super.onLowMemory();
-        memory(true);
+        memory.pressure();
     }
 
-    private void memory(boolean pressure) {
+    private MemoryMonitor.Reading readMemory() {
+        ActivityManager manager = getApplicationContext().getSystemService(ActivityManager.class);
+        if (manager == null) return null;
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(info);
+        int total = DevicePolicy.mib(info.totalMem);
+        if (total == 0) return null;
+        return new MemoryMonitor.Reading(DevicePolicy.mib(info.availMem), total, info.lowMemory);
+    }
+
+    private void sendMemory(MemoryMonitor.Reading sample, boolean pressure) {
         if (render == null) return;
-        if (surface != null && surface.active()) {
-            try {
-                ActivityManager manager = getSystemService(ActivityManager.class);
-                if (manager != null) {
-                    ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
-                    manager.getMemoryInfo(info);
-                    int total = DevicePolicy.mib(info.totalMem);
-                    int available = Math.min(total, DevicePolicy.mib(info.availMem));
-                    if (total > 0) {
-                        render.memoryBudget(available, total, info.lowMemory || pressure);
-                        return;
-                    }
-                }
-            } catch (RuntimeException unavailable) {
-                // The original trim signal remains useful without an estimate.
-            }
+        if (sample != null) {
+            render.memoryBudget(sample.available, sample.total, sample.low || pressure);
+        } else if (pressure) {
+            render.controls(RenderLoop.MEMORY);
         }
-        if (pressure) render.controls(RenderLoop.MEMORY);
     }
 
     @Override public void onBackPressed() {

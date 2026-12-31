@@ -50,7 +50,7 @@ impl Cache{
     pub fn tick(&mut self,d:&Desk){
         self.frame=d.frame_count;
         let mut total=0usize;
-        let cap=if d.low_memory(){6}else if d.android{24}else{48}*MIB;
+        let cap=if d.limit_previews(){6}else if d.android{24}else{48}*MIB;
         for tile in &mut self.list{
             if let Some(r)=tile.task.as_mut().and_then(Ticket::try_take){
                 tile.task=None;

@@ -494,7 +494,7 @@ impl Desk {
             // Published saves already notify the native loop. Keep a slow
             // safety check for discarded tasks that produce no callback.
             let quiet = self.wake.active()
-                && (self.low_memory() || self.thermal.unwrap_or(0) >= 3)
+                    && (self.low_memory() || self.resources.compact() || self.thermal.unwrap_or(0) >= 3)
                 && p.has_active_save();
             ctx.request_repaint_after(Duration::from_millis(if quiet { 250 } else { 32 }));
         } else if self.data.is_absolute() && p.any_dirty(&self.editor) {
@@ -504,10 +504,10 @@ impl Desk {
                 .map(|(f, _)| f.io.next_wake(self.now, p.delay_ms))
                 .fold(2_f64, f64::min);
             ctx.request_repaint_after(Duration::from_secs_f64(dt.clamp(0.025, 2.)));
-        } else if p.dormant_after > 0 && p.tabs.iter().any(Tab::resident)
+        } else if p.dormant_after > 0 && self.resources.limits.scratch != 0 && p.tabs.iter().any(Tab::resident)
             && (self.thermal.unwrap_or(0) < 5 || self.low_memory() || p.tabs.iter().any(|t| t.force))
         {
-            ctx.request_repaint_after(Duration::from_secs((p.dormant_after as u64).clamp(1, 30)));
+            ctx.request_repaint_after(Duration::from_secs((self.idle_tab_delay() as u64).clamp(1, 30)));
         }
     }
     fn reset_for_project(&mut self) {

@@ -128,6 +128,7 @@ impl Tab {
             None => (None, editor.snapshot().1),
         };
         let path = root.clone();
+        let restore_limit = pool.stats().memory_limit;
         let task = pool.submit(
             if urgent {
                 Priority::Background
@@ -136,6 +137,7 @@ impl Tab {
             },
             2 << 20,
             move |ctx| {
+                ColdHistory::check_restore(&doc, restore_limit)?;
                 let spool = match disk {
                     Some(v) => v,
                     None => Spool::new(path, limit)?,
@@ -147,7 +149,7 @@ impl Tab {
         self.pending = Some(Freeze { id, root, task, idle: !urgent });
         Ok(())
     }
-    fn accept(&mut self) -> Result<Option<(PathBuf, Spool)>, String> {
+    fn accept(&mut self, restore_limit: usize) -> Result<Option<(PathBuf, Spool)>, String> {
         let Some(job) = &mut self.pending else {
             return Ok(None);
         };
@@ -156,6 +158,9 @@ impl Tab {
         };
         let job = self.pending.take().unwrap();
         let (spool, snapshot) = result?;
+        if snapshot.raw_bytes().saturating_add(1 << 20) > restore_limit {
+            return Err("工作内存上限已改变，暂不休眠此工程".into());
+        }
         if let Some(key) = job.id {
             if let Some(editor) = self.body.editor_mut() {
                 self.cold.accept(editor, key, snapshot);
@@ -177,6 +182,15 @@ impl Tab {
 }
 
 impl Desk {
+    pub(super) fn idle_tab_delay(&self) -> u32 {
+        let seconds = self.projects.dormant_after;
+        if self.resources.compact() && self.resources.adaptive.limited() {
+            seconds.min(15)
+        } else {
+            seconds
+        }
+    }
+
     pub fn choose_tab(&mut self, key: u64) {
         if !self.can_leave_fill()||!self.selection_finish()||!self.actions_finish(){return;}
         if key == self.projects.current.key {
@@ -285,6 +299,7 @@ impl Desk {
     }
     pub(super) fn tick_hibernation(&mut self, pool: &Scheduler) {
         let low = self.low_memory();
+        let idle_seconds = self.idle_tab_delay();
         let idle_paused = self.thermal.unwrap_or(0) >= 5;
         let busy = self.paint.busy()
             || self.input.contact.is_some()
@@ -325,7 +340,12 @@ impl Desk {
         let p = &mut self.projects;
         for tab in &mut p.tabs {
             if tab.pending.is_some() {
-                match tab.accept() {
+                if r.limits.scratch == 0 {
+                    tab.pending = None;
+                    tab.force = false;
+                    continue;
+                }
+                match tab.accept(r.limits.bytes()) {
                     Ok(Some((root, spool))) => {
                         if r.limits.root(&self.data).ok().as_ref() == Some(&root) {
                             spool.set_limit(u64::from(r.limits.scratch) << 20);
@@ -373,8 +393,8 @@ impl Desk {
                 && self.now >= t.retry
                 && (t.force
                     || low
-                    || !idle_paused && p.dormant_after > 0
-                        && self.now - t.parked_at >= p.dormant_after as f64)
+                    || !idle_paused && idle_seconds > 0
+                        && self.now - t.parked_at >= idle_seconds as f64)
         }) else {
             return;
         };

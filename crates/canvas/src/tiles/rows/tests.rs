@@ -2,6 +2,65 @@ use super::*;
 use crate::{Blend, Depth, Document, Editor, Layer};
 
 #[test]
+fn partial_uploads_only_gather_the_requested_rows_and_keep_packed_pages_cold() {
+    let data = raw(7);
+    let source = Tile::from_pixels(data.clone()).unwrap();
+    let packed = source.compact_rows().unwrap();
+    let before = packed.buffer_bytes();
+    for range in [0..0, 0..1, 0..SIDE, 9..11, 33..58, 126..SIDE, SIDE..SIDE] {
+        let want = &data[range.start * SIDE..range.end * SIDE];
+        let direct = source.read_rows(range.clone());
+        assert!(matches!(direct, Cow::Borrowed(_)));
+        assert_eq!(direct.as_ref(), want);
+        assert_eq!(packed.read_rows(range).as_ref(), want);
+    }
+    assert!(matches!(packed.read_rows(13..14), Cow::Borrowed(_)));
+    assert!(matches!(packed.read_rows(0..SIDE), Cow::Owned(_)));
+    assert_eq!(packed.buffer_bytes(), before);
+    let _ = packed.pixels();
+    assert!(matches!(packed.read_rows(0..SIDE), Cow::Borrowed(_)));
+    assert_eq!(packed.read_rows(6..8).as_ref(), &data[6 * SIDE..8 * SIDE]);
+}
+
+#[test]
+fn pen_up_packs_exact_runs_with_a_fixed_page_limit_and_no_changes_to_aliases() {
+    let mut dirty = BTreeSet::new();
+    let mut tiles = Tiles::default();
+    for x in 0..36 {
+        let mut pixels = vec![[321, 61371, 2, 0]; PIXELS];
+        for y in 4..20 {
+            pixels[y * SIDE..(y + 1) * SIDE].fill([x as u16, y as u16 / 3, 5, 65433]);
+        }
+        pixels[39 * SIDE..40 * SIDE].fill([0, 0, 0, 16383]);
+        pixels[126 * SIDE + 7] = [9, 0, 0, 0];
+        tiles.set([x, 0], Some(Arc::new(Tile::from_pixels(pixels).unwrap())));
+        dirty.insert([x, 0]);
+    }
+    let before = tiles.clone();
+    tiles.pack_stroke(&dirty);
+    for (key, page) in tiles.iter() {
+        let old = before.tile(key).unwrap();
+        assert!(old.same_pixels(page));
+        assert!(page.same_pixels(old));
+        assert_eq!(old.buffer_bytes(), BYTES);
+        assert_eq!(page.buffer_bytes() < BYTES / 8, key[0] < 32);
+    }
+    tiles.row_mut(7, 126, EDGE)[0] = [8, 0, 0, 0];
+    assert!(!tiles.tile([0, 0]).unwrap().same_pixels(before.tile([0, 0]).unwrap()));
+    assert_eq!(before.pixel(7, 126), [9, 0, 0, 0]);
+    // Exactly 64 runs are accepted, 65 decline without retaining a copy.
+    for n in [64, 65] {
+        let mut data = vec![CLEAR; PIXELS];
+        for (y, row) in data.chunks_exact_mut(SIDE).enumerate() {
+            row[0][2] = y.min(n - 1) as u16;
+        }
+        let pack = Rows::pack_runs(&data);
+        assert_eq!(pack.is_some(), n == 64);
+        if let Some(rows) = pack { assert_eq!(rows.expand().as_ref(), data); }
+    }
+}
+
+#[test]
 fn coverage_follows_writable_and_shared_pages_without_expanding_rows() {
     let opaque = Tile::from_pixels(vec![[41, 5, 120, 65535]; PIXELS]).unwrap();
     let mut tile = opaque.compact_rows().unwrap();

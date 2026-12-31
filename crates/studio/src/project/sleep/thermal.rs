@@ -3,6 +3,43 @@ use mousedraw_canvas::Depth;
 use mousedraw_workset::Load;
 
 #[test]
+fn advisory_pressure_only_accelerates_enabled_hibernation_of_clean_inactive_tabs() {
+    let root = tempfile::tempdir().unwrap();
+    let mut d = Desk::new(root.path().to_owned(), true, None);
+    let pool = d.resources.queue().unwrap();
+    let project = Project::blank(&d.projects.root, &d.projects.store);
+    let mut doc = Document::new(96, 48, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels.row_mut(3, 1, 96)[0] = [654, 3, 41, 0];
+    d.projects.tabs.push(Tab::background(project, Editor::new(doc), 0.));
+    d.now = 17.;
+    let sample = |available_mib| crate::Event::MemoryBudget {
+        available_mib, total_mib: 3072, low: false,
+    };
+    d.event(sample(1000));
+    d.poll_resources();
+    d.tick_hibernation(&pool);
+    assert!(!d.projects.tabs[0].busy());
+    d.event(sample(230));
+    d.poll_resources();
+    assert!(!d.low_memory() && d.resources.adaptive.limited());
+    let original = d.projects.dormant_after;
+    d.projects.dormant_after = 0;
+    d.tick_hibernation(&pool);
+    assert!(!d.projects.tabs[0].busy());
+    d.projects.dormant_after = original;
+    assert_eq!(d.idle_tab_delay(), 15);
+    d.tick_hibernation(&pool);
+    assert!(d.projects.tabs[0].busy());
+    // A user disabling scratch while the task is in flight keeps the live tab.
+    d.resources.limits.scratch = 0;
+    d.tick_hibernation(&pool);
+    assert!(!d.projects.tabs[0].busy() && d.projects.tabs[0].resident());
+    d.event(sample(1000));
+    d.poll_resources();
+    assert_eq!(d.idle_tab_delay(), original);
+}
+
+#[test]
 fn thermal_suspension_quiets_idle_tabs_but_keeps_force_pressure_and_cooldown() {
     for trigger in ["force", "pressure", "cooldown"] {
         let root = tempfile::tempdir().unwrap();

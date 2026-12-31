@@ -1,5 +1,71 @@
 use super::*;
 use std::time::Instant;
+
+#[test]
+fn small_devices_keep_advisory_limits_separate_from_pressure_and_user_choices() {
+    for android in [true, false] {
+        let mut d = Desk::new(Default::default(), android, None);
+        let pool = Scheduler::new(6, 8, d.resources.limits.bytes()).unwrap();
+        d.resources.pool = Ok(pool.clone());
+        let user = d.resources.limits.clone();
+        let memory = |total_mib, available_mib, low| crate::Event::MemoryBudget {
+            available_mib,
+            total_mib,
+            low,
+        };
+        d.event(memory(0, 0, false));
+        assert!(!d.limit_previews());
+        for (total, atlas, parallel, lanes, history) in [
+            (4096, 64, 384, 2, 72),
+            (3584, 64, 384, 2, 72),
+            (3072, 48, 256, 2, 56),
+            (2048, 32, 160, 1, 36),
+            (1024, 24, 96, 1, 20),
+            (512, 16, 48, 1, 12),
+        ] {
+            d.event(memory(total, total * 3 / 4, false));
+            d.poll_resources();
+            assert!(d.limit_previews() && !d.low_memory() && !d.resources.adaptive.limited());
+            assert_eq!(d.resources.active_budget(false), atlas << 20);
+            assert_eq!(d.resources.hot_history(128 * MIB, false), history * MIB);
+            let s = pool.stats();
+            assert_eq!(s.memory_limit, user.bytes());
+            assert_eq!((s.parallel_limit, s.background_limit), (parallel * MIB, lanes));
+            assert_eq!(d.resources.limits, user);
+            d.resources.trim_gpu = false;
+            d.event(memory(total, total * 3 / 4, false));
+            d.event(memory(0, 0, false));
+            assert!(!d.resources.trim_gpu);
+            assert_eq!(d.resources.active_budget(false), atlas << 20);
+        }
+        d.event(memory(4096, 120, true));
+        d.poll_resources();
+        assert!(d.low_memory());
+        assert_eq!(d.resources.active_budget(d.low_memory()), 24 << 20);
+        d.now += 16.;
+        d.event(memory(4096, 1800, false));
+        d.poll_resources();
+        assert_eq!(d.resources.active_budget(d.low_memory()), 64 << 20);
+        d.event(memory(4097, 1800, false));
+        d.poll_resources();
+        assert!(!d.limit_previews());
+        assert_eq!(d.resources.limits, user);
+        assert_eq!(pool.stats().parallel_limit, user.bytes());
+        assert_eq!(pool.stats().background_limit, 5);
+        d.event(memory(4096, 1800, false));
+        let mut smaller = user;
+        smaller.ram = 128;
+        smaller.vram = 16;
+        smaller.scratch = 0;
+        d.resources.configure(smaller.clone());
+        assert_eq!(pool.stats().parallel_limit, 128 * MIB);
+        assert_eq!(d.resources.active_budget(false), 16 << 20);
+        d.event(memory(1024, 600, false));
+        assert_eq!(d.resources.hot_history(96 * MIB, false), 64 * MIB);
+        assert_eq!(d.resources.hot_history(16 * MIB, false), 16 * MIB);
+        assert_eq!(d.resources.limits, smaller);
+    }
+}
 fn drain(d: &mut Desk) {
     let start = Instant::now();
     while d.resources.cold.busy() {
@@ -11,6 +77,86 @@ fn drain(d: &mut Desk) {
         std::thread::sleep(Duration::from_millis(1));
     }
 }
+#[test]
+fn small_memory_spills_after_contact_then_restores_the_entire_chain() {
+    use mousedraw_canvas::{Brush, Depth, StrokeSpec, Tile, Tiles, Tool, tiles::{EDGE, PIXELS}};
+    use std::{collections::BTreeSet, sync::Arc};
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Desk::new(temp.path().to_owned(), true, None);
+    d.event(crate::Event::MemoryBudget { total_mib: 512, available_mib: 384, low: false });
+    d.editor = Editor::new(Document::new(24 * EDGE, EDGE, Depth::Sixteen).unwrap());
+    let keys: BTreeSet<_> = (0..24).map(|x| [x, 0]).collect();
+    for i in 1..=7 {
+        let tile = Tile::from_pixels(vec![[i, 61376, 158, 0]; PIXELS]).unwrap();
+        let page = Arc::new(tile.compact_rows().unwrap());
+        let mut pixels = Tiles::default();
+        for &key in &keys { pixels.set(key, Some(page.clone())); }
+        d.editor.edit_plane("行", pixels, keys.clone()).unwrap();
+    }
+    assert_eq!(d.editor.history_bytes(), 21 * MIB);
+    assert!(d.editor.begin(StrokeSpec {
+        brush: Brush::studio_default(Tool::Brush), tool: Tool::Brush,
+        seed: 33, color: [113, 12, 4, 65535],
+    }));
+    d.poll_resources();
+    assert!(!d.resources.cold.busy());
+    d.editor.cancel();
+    d.poll_resources();
+    assert!(d.resources.cold.busy());
+    drain(&mut d);
+    assert!(!d.low_memory() && d.resources.warning.is_empty());
+    assert_eq!(d.resources.cold.older.len(), 3);
+    assert_eq!(d.editor.history_bytes(), 12 * MIB);
+    assert_eq!(d.editor.history_len(), 8);
+    // Disabling new writes must not invalidate an existing cold entry.
+    let mut limits = d.resources.limits.clone();
+    limits.scratch = 0;
+    d.resources.configure(limits);
+    for i in (0..7).rev() {
+        d.step_history(false);
+        drain(&mut d);
+        assert_eq!(d.editor.doc().current_plane().pixel(3, 5)[0], i);
+    }
+    for i in 1..=7 {
+        d.step_history(true);
+        drain(&mut d);
+        assert_eq!(d.editor.doc().current_plane().pixel(3, 5), [i, 61376, 158, 0]);
+    }
+}
+
+#[test]
+fn automatic_spill_never_parks_an_entry_that_cannot_fit_a_later_restore() {
+    use mousedraw_canvas::{Depth, Selection, tiles::BYTES};
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Desk::new(temp.path().to_owned(), true, None);
+    let mut doc = Document::new(192, 130, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels.row_mut(3, 5, 192)[0] = [513, 15, 21, 0];
+    let mut selection = Selection::new(doc.dimensions(), 0);
+    selection.row_mut(11, 12)[0] = 37;
+    let charge = BYTES + selection.bytes() + MIB;
+    doc.selection = Some(selection);
+    assert!(ColdHistory::check_restore(&doc, charge).is_ok());
+    assert!(ColdHistory::check_restore(&doc, charge - 1).is_err());
+    d.editor = Editor::new(doc);
+    for _ in 0..5 { d.editor.add_layer().unwrap(); }
+    // Hold a previous request while its restore budget is changed.
+    let pool = d.resources.queue().unwrap();
+    pool.set_drawing(true);
+    d.resources.begin_spill(&d.editor, &d.data, false).unwrap();
+    assert!(d.resources.cold.busy());
+    let mut smaller = d.resources.limits.clone();
+    smaller.ram = 128;
+    d.resources.configure(smaller.clone());
+    assert!(!d.resources.cold.busy());
+    d.resources.begin_spill(&d.editor, &d.data, false).unwrap();
+    smaller.scratch = 0;
+    d.resources.configure(smaller);
+    assert!(!d.resources.cold.busy());
+    assert!(d.editor.parked().next().is_none());
+    for _ in 0..5 { assert!(d.editor.undo()); }
+    assert_eq!(d.editor.doc().current_plane().pixel(3, 5), [513, 15, 21, 0]);
+}
+
 #[test]
 fn old_steps_survive_while_the_document_stays_editable() {
     let tmp = tempfile::tempdir().unwrap();

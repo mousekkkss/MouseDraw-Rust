@@ -4,7 +4,7 @@ use super::*;
 use crate::paint;
 use std::sync::Arc;
 use egui::{Context, Pos2, Rect, pos2};
-use mousedraw_canvas::{Blend, Color, Depth, Document, Layer, Tiles, flatten_tile};
+use mousedraw_canvas::{Blend, Color, Depth, Document, Layer, Tiles, flatten_tile, tiles};
 
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 128;
@@ -523,6 +523,39 @@ fn atlas_growth_and_streamed_batches_preserve_distant_coordinates() {
     let warm = gpu.draw_budgeted(&doc, view, Rect::EVERYTHING, limit, Some(pos2(35., 2.)));
     assert_eq!(warm.stats.batches, 0);
     assert_eq!(warm.screen, many.screen);
+}
+
+#[test]
+#[ignore = "requires a Vulkan or DX12 adapter"]
+fn packed_paint_streams_only_changed_rows_at_each_small_device_budget() {
+    let mut gpu = pollster::block_on(Gpu::new());
+    let mut doc = Document::new(WIDTH, HEIGHT, Depth::Sixteen).unwrap();
+    doc.paper = None;
+    for x in 0..2 {
+        let tile = mousedraw_canvas::Tile::from_pixels(vec![[17737, 9472, 81, 65535]; tiles::PIXELS]).unwrap();
+        doc.active_mut().pixels.set([x, 0], Some(Arc::new(tile.compact_rows().unwrap())));
+    }
+    let first = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    check_words(&first, &doc, Blend::Normal);
+    for (row, cap) in [(0, 64), (17, 48), (73, 32), (96, 24), (125, 16)] {
+        let previous = doc.active_layer().pixels.clone();
+        let paint = &mut doc.active_mut().pixels;
+        paint.row_mut(8, row, WIDTH)[0] = [33980, 46, 22, 65535];
+        paint.row_mut(81, row + 2, WIDTH)[0] = [53008, 61122, 21, 65535];
+        let page = Arc::new(paint.tile([0, 0]).unwrap().compact_rows().unwrap());
+        paint.set([0, 0], Some(page.clone()));
+        let limit = cap << 20;
+        let changed = gpu.draw_budgeted(&doc, VIEW, Rect::EVERYTHING, limit, None);
+        assert!(changed.stats.resident_bytes <= limit);
+        assert_eq!(changed.stats.upload_bytes, 3 * EDGE as u64 * 8);
+        assert_eq!(changed.stats.reused_tiles, 1);
+        check_words(&changed, &doc, Blend::Normal);
+        assert!(page.buffer_bytes() < tiles::BYTES / 8);
+        let warm = gpu.draw_budgeted(&doc, VIEW, Rect::EVERYTHING, limit, None);
+        assert_eq!(warm.stats.upload_bytes, 0);
+        assert_eq!(warm.screen, changed.screen);
+        assert_eq!(previous.pixel(8, row), [17737, 9472, 81, 65535]);
+    }
 }
 
 #[test]

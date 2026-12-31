@@ -816,6 +816,35 @@ fn cancellation_during_encoding_never_publishes_an_uncommitted_block_address() {
 }
 
 #[test]
+fn constrained_load_packs_visible_layers_and_enabled_masks_before_the_first_frame() {
+    use mousedraw_canvas::tiles::BYTES;
+    use mousedraw_workset::{Priority, Scheduler};
+    let ctx = Context::standalone();
+    let mut original = scene();
+    original.layers[0].visible = true;
+    original.layers[1].mask_enabled = true;
+    original.layers[1].mask.as_mut().unwrap().row_mut(45, 3, 257)[0] = [0, 0, 0, 32368];
+    let bytes = encode(&original, 3, &ctx).unwrap();
+    let normal = decode(&bytes, &ctx).unwrap();
+    assert_eq!(normal.layers[0].pixels.tile([0, 0]).unwrap().buffer_bytes(), BYTES);
+    let pool = Scheduler::new(1, 4, 32 << 20).unwrap();
+    pool.set_parallel_limits(Some((8 << 20, 1)));
+    let mut compact = pool.submit(Priority::Interactive, 32 << 20, move |work| {
+        decode_with_limit(&bytes, 32 << 20, work)
+    }).unwrap().join().unwrap();
+    let paint = compact.layers[0].pixels.tile([0, 0]).unwrap();
+    let mask = compact.layers[1].mask.as_ref().unwrap().tile([0, 0]).unwrap();
+    assert!(Arc::ptr_eq(paint, compact.planes["channel"].tile([0, 0]).unwrap()));
+    assert!(paint.buffer_bytes() < 4096 && mask.buffer_bytes() < 4096);
+    let saved = encode(&compact, 4, &ctx).unwrap();
+    assert!(paint.buffer_bytes() < 4096 && mask.buffer_bytes() < 4096);
+    assert_same(&original, &decode(&saved, &ctx).unwrap());
+    compact.layers[0].pixels.row_mut(0, 0, 257)[0] = [13; 4];
+    assert_eq!(compact.planes["channel"].pixel(0, 0), [123, 411, 1, 0]);
+    assert!(compact.planes["channel"].tile([0, 0]).unwrap().buffer_bytes() < 4096);
+}
+
+#[test]
 fn hidden_and_disabled_pages_can_be_resaved_without_pinning_an_expansion() {
     let ctx = Context::standalone();
     let mut d = scene();

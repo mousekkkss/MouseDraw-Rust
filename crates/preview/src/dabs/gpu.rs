@@ -78,6 +78,14 @@ pub(crate) fn trim(renderer: &mut Renderer) {
     }
 }
 
+/// Bound the inactive GPU material cache between frames. This does not
+/// resample an active tip or change the preview or document pixels.
+pub fn set_material_budget(renderer: &mut Renderer, bytes: Option<usize>, painting: bool) {
+    if let Some(state) = renderer.callback_resources.get_mut::<State>() {
+        state.cache.set_budget(bytes, painting);
+    }
+}
+
 impl Programs {
     fn new(device: &Device, format: TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {

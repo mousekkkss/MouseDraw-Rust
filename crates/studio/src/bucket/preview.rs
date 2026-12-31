@@ -205,7 +205,7 @@ impl Dialog{
         let original=(!key.example&&cache.is_none()).then(||d.editor.doc().clone());
         let rows=if original.is_some(){self.selected.clone()}else{Vec::new()};
         let only=p.mask;
-        let bytes=(d.resources.limits.bytes()/4).min(if d.low_memory(){24}else{64}*MIB);
+        let bytes=(d.resources.limits.bytes()/4).min(if d.limit_previews(){24}else{64}*MIB);
         p.ticket=Some(d.resources.queue()?.submit(Priority::Interactive,bytes,move|ctx|{
             let mut w=edit::Work::new(ctx,bytes);
             let doc=if let Some(doc)=cache{doc}

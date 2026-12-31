@@ -533,7 +533,7 @@ impl Desk {
     pub(crate) fn begin_materials_frame(&mut self) {
         let active = self.materials.open;
         if !active{self.materials.choosing_pattern=false;}
-        let low = self.low_memory();
+        let low = self.limit_previews();
         let shelf = &mut self.materials;
         shelf.touch = self.android;
         shelf.viewports.clear();

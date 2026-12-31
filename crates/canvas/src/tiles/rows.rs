@@ -20,6 +20,43 @@ pub(super) struct Rows {
 }
 
 impl Rows {
+    // At pen-up compare only the preceding row and the first row (often
+    // blank). Stop at 50% occupancy. No hashing or temporary pixel buffer
+    // on a photographic page. The full idle scan can find other repeats.
+    fn pack_runs(source: &[Color]) -> Option<Box<Self>> {
+        let mut index = [0; SIDE];
+        let mut offsets = [0_u8; SIDE / 2];
+        let mut count = 1;
+        let first = &source[..SIDE];
+        let mut previous = first;
+        for (y, row) in source.chunks_exact(SIDE).enumerate().skip(1) {
+            index[y] = if row == previous {
+                index[y - 1]
+            } else if index[y - 1] != 0 && row == first {
+                0
+            } else {
+                if count == offsets.len() {
+                    return None;
+                }
+                offsets[count] = y as u8;
+                count += 1;
+                (count - 1) as u8
+            };
+            previous = row;
+        }
+        let mut data = Vec::with_capacity(count * SIDE);
+        for &y in &offsets[..count] {
+            let start = y as usize * SIDE;
+            data.extend_from_slice(&source[start..start + SIDE]);
+        }
+        Some(Box::new(Self {
+            index,
+            data: data.into_boxed_slice(),
+            full: OnceLock::new(),
+            source: None,
+        }))
+    }
+
     fn pack(source: &[Color]) -> Option<Box<Self>> {
         // The table and a possible source copy must pay for themselves.
         // Keep ordinary photos on the existing fast path.
@@ -72,6 +109,15 @@ impl Clone for Tile {
 }
 
 impl Tile {
+    /// Compare a committed page to the pre-stroke snapshot without
+    /// expanding either page or pinning a full-size allocation on undo.
+    pub(crate) fn same_pixels(&self, other: &Self) -> bool {
+        match (&self.storage, &other.storage) {
+            (Storage::Raw(a), Storage::Raw(b)) => a == b,
+            _ => (0..SIDE).all(|y| self.row(y) == other.row(y)),
+        }
+    }
+
     pub fn compact_rows(&self) -> Option<Self> {
         let Storage::Raw(source) = &self.storage else { return None; };
         Rows::pack(source).map(|packed| Self::new(Storage::Rows(packed)))
@@ -103,6 +149,31 @@ impl Tile {
                 Some(pixels) => Cow::Borrowed(pixels),
                 None => Cow::Owned(rows.expand().into_vec()),
             },
+        }
+    }
+
+    /// Contiguous upload data for complete rows. Only gather the changed
+    /// interval on a packed tile, borrowing runs already laid out in order.
+    pub fn read_rows(&self, range: std::ops::Range<usize>) -> Cow<'_, [Color]> {
+        assert!(range.start <= range.end && range.end <= SIDE);
+        if range.is_empty() { return Cow::Borrowed(&[]); }
+        let pixels = range.start * SIDE..range.end * SIDE;
+        match &self.storage {
+            Storage::Raw(raw) => Cow::Borrowed(&raw[pixels]),
+            Storage::Rows(rows) => {
+                if let Some(full) = rows.full.get() {
+                    return Cow::Borrowed(&full[pixels]);
+                }
+                let indexes = &rows.index[range.clone()];
+                let first = indexes[0] as usize;
+                if indexes.iter().enumerate().all(|(i, &id)| id as usize == first + i) {
+                    let start = first * SIDE;
+                    return Cow::Borrowed(&rows.data[start..start + pixels.len()]);
+                }
+                let mut out = Vec::with_capacity(pixels.len());
+                for y in range { out.extend_from_slice(rows.row(y)); }
+                Cow::Owned(out)
+            }
         }
     }
 
@@ -169,6 +240,18 @@ impl Tile {
 mod tests;
 
 impl Tiles {
+    /// Only call on the worker's final confirmed changes. Limit each
+    /// worker to 4 MiB of candidate pages, including on very wide strokes.
+    pub(crate) fn pack_stroke(&mut self, changed: &BTreeSet<Coord>) {
+        for &key in changed.iter().take(4 * 1024 * 1024 / BYTES) {
+            let Some(tile) = self.tile(key) else { continue };
+            let Storage::Raw(raw) = &tile.storage else { continue };
+            if let Some(rows) = Rows::pack_runs(raw) {
+                self.set(key, Some(Arc::new(Tile::new(Storage::Rows(rows)))));
+            }
+        }
+    }
+
     pub(crate) fn owners(&self) -> usize {
         Arc::strong_count(&self.0)
     }

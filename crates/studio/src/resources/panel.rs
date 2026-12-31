@@ -12,6 +12,8 @@ impl Desk {
         // Show the live renderer limit independently of the uncommitted sliders.
         let active_mib = self.composition_budget() >> 20;
         let r = &mut self.resources;
+        let compact = r.compact();
+        let hot = r.hot_history(self.history_tools.hot_limit(android), low) / MIB;
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
@@ -41,6 +43,9 @@ impl Desk {
                 if let Some((available, total, _)) = self.memory {
                     ui.label(format!("系统可用 {available} / {total} MiB"));
                 }
+                if compact {
+                    ui.label("轻量模式 · 已按设备内存调整缓存和后台并发");
+                }
                 if low {
                     ui.colored_label(
                         Color32::from_rgb(252, 168, 133),
@@ -63,7 +68,8 @@ impl Desk {
                         .text("合成显存缓存"),
                 );
                 if active_mib != 0 && active_mib < u64::from(r.limits.vram) {
-                    ui.label(format!("当前缓存上限 {active_mib} MiB，内存恢复后自动还原"));
+                    let reason = if compact { "随可用内存动态调整" } else { "内存恢复后自动还原" };
+                    ui.label(format!("当前缓存上限 {active_mib} MiB，{reason}"));
                 }
                 if let Some(s) = r.gpu {
                     ui.label(format!(
@@ -113,6 +119,9 @@ impl Desk {
                         "更改位置后，新的暂存数据会写到新目录。现有撤销记录在释放前保留原位置。",
                     );
                 }
+                if compact && r.limits.scratch != 0 {
+                    ui.small(format!("历史估算超过 {hot} MiB 时，空闲期间优先暂存较早的记录。"));
+                }
                 if d.scratch == 0 {
                     ui.small("不再写入磁盘暂存。达到内存限制时会淘汰较早的撤销记录。");
                 }
@@ -124,6 +133,9 @@ impl Desk {
                 match &r.pool {
                     Ok(pool) => {
                         let s = pool.stats();
+                        if s.parallel_limit < s.memory_limit {
+                            ui.small(format!("并行预留目标 {} MiB，较大任务将单独运行。", s.parallel_limit / MIB));
+                        }
                         ui.label(format!(
                             "正在运行 {} / {}　等待 {}　已完成 {}",
                             s.running, s.workers, s.queued, s.completed

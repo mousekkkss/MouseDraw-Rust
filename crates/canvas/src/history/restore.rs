@@ -170,15 +170,16 @@ pub fn restore_area(doc:&mut Document,source:&HistoryInk,keep:bool,cap:usize,
         let was=input.tile(coord);
         if (rule.mask||rule.lock)&&from.is_none(){continue;}
         if room<tiles::BYTES+512{return Err(LIMIT.into());}
-        let mut page=was.map_or_else(||vec![blank;PIXELS],|v|v.pixels().to_vec());
+        let mut page=was.map_or_else(||vec![blank;PIXELS],|v|v.read_pixels().into_owned());
         let mut touched=false;
         for j in 0..EDGE.min(height-y0){
             let y=y0+j;
+            let source_row=from.map(|t|t.row(j as usize));
             let select=doc.selection.as_ref().map(|s|s.row(x0,y));
             for i in 0..EDGE.min(width-x0){
                 let p=i as usize+SIDE*j as usize;
                 let coverage=select.map_or(65535,|m|m[i as usize]);
-                let mut color=rule.apply(page[p],from.map_or(CLEAR,|t|t.pixels()[p]),coverage,x0+i,y);
+                let mut color=rule.apply(page[p],source_row.map_or(CLEAR,|row|row[i as usize]),coverage,x0+i,y);
                 if doc.depth==Depth::Eight{color=rgba16(rgba8(color));}
                 touched|=color!=page[p];page[p]=color;
             }

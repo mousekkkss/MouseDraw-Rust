@@ -13,7 +13,7 @@ impl Panel{
         let scene=self.history.edit.scene.clone();
         let settings=self.settings;
         let backdrop=self.backdrop.clone();
-        let side=if d.low_memory(){448}else if d.android{684}else{1032};
+        let side=if d.limit_previews(){448}else if d.android{684}else{1032};
         let lut=d.filters.display_lut(&doc);
         let budget=jobs::budget(d).min(108<<20);
         self.ticket=Some(d.resources.queue()?.submit(Priority::Interactive,budget,move|ctx|{

@@ -27,6 +27,27 @@ fn noise() -> Tiles {
 }
 
 #[test]
+fn constrained_restore_keeps_packed_pages_shared_and_only_inflates_edited_pixels() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 10 << 20).unwrap();
+    let page = solid(621);
+    let alias = page.clone();
+    let data = spool.store(&[page, alias, noise()], &Context::standalone()).unwrap();
+    let pool = Scheduler::new(1, 4, 8 * BYTES).unwrap();
+    pool.set_parallel_limits(Some((2 * BYTES, 1)));
+    let mut planes = pool.submit(Priority::Interactive, 3 * BYTES, move |ctx| {
+        assert!(data.restore_with_limit(ctx, 3 * BYTES - 1).is_err());
+        data.restore_with_limit(ctx, 3 * BYTES)
+    }).unwrap().join().unwrap();
+    assert!(Arc::ptr_eq(planes[0].tile([0, 0]).unwrap(), planes[1].tile([0, 0]).unwrap()));
+    assert_eq!(planes[2].tile([1, 2]).unwrap().buffer_bytes(), BYTES);
+    planes[0].row_mut(1, 3, 128)[0] = [77; 4];
+    assert_eq!(planes[1].pixel(1, 3), [621, 39, 500, 65535]);
+    assert!(planes[1].tile([0, 0]).unwrap().buffer_bytes() < BYTES / 8);
+    assert_eq!(planes[0].tile([0, 0]).unwrap().buffer_bytes(), BYTES);
+}
+
+#[test]
 fn freezing_releases_pixels_and_restores_masks_selection_and_invisible_rgb() {
     let dir = tempdir().unwrap();
     let spool = Spool::new(dir.path(), 10 << 20).unwrap();

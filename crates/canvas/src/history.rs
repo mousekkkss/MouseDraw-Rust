@@ -73,6 +73,7 @@ struct Entry {
 }
 struct Live {
     before: Plane,
+    pack_stroke: bool,
     mask_row: Option<Box<[Color; tiles::SIDE]>>,
     stroke: Stroke,
     dirty: BTreeSet<Coord>,
@@ -438,6 +439,7 @@ impl Editor {
         let mask_default = layer.mask_default;
         self.live = Some(Live {
             before: self.capture_plane(),
+            pack_stroke: false,
             mask_row: mask.then(|| Box::new([[0, 0, 0, mask_default]; tiles::SIDE])),
             lower: (!mask && spec.brush.sample_lower && self.doc.active_index() != Some(0))
                 .then(|| Underlay::new(&self.doc)),
@@ -597,7 +599,11 @@ impl Editor {
         live.dirty.retain(|&key| {
             let old = prev.tile(key);
             let now = pixels.tile(key);
-            let changed = old.map(|p| p.read_pixels()) != now.map(|p| p.read_pixels());
+            let changed = match (old, now) {
+                (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b) && !a.same_pixels(b),
+                (None, None) => false,
+                _ => true,
+            };
             if !changed {
                 pixels.set(key, old.cloned());
             }
@@ -606,6 +612,9 @@ impl Editor {
         if live.dirty.is_empty() {
             live.before.revert(&mut self.doc);
             return (false,compatible);
+        }
+        if live.pack_stroke {
+            pixels.pack_stroke(&live.dirty);
         }
         let cost = live.dirty.len() * tiles::BYTES;
         if eight {

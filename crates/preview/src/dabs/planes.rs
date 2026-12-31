@@ -15,6 +15,7 @@ struct Key {
 }
 
 const MIB: u32 = 1024 * 1024;
+const DEFAULT_CACHE: usize = 64 * MIB as usize;
 
 // Keep the entire sequence resident even when the sampler visits every tip
 // in one frame. A 24-image set must not evict its own first tip on each dab.
@@ -106,6 +107,8 @@ struct Resident {
 #[derive(Default)]
 pub(super) struct Cache {
     frame: u64,
+    budget: Option<usize>,
+    painting: bool,
     white: Option<TextureView>,
     textures: HashMap<Key, Resident>,
 }
@@ -195,19 +198,39 @@ fn load(device: &Device, queue: &Queue, plane: &Plane, frame: u64) -> Resident {
 }
 
 impl Cache {
+    /// Brush tips used in this frame may exceed the idle budget. Reusing
+    /// them prevents a full texture upload on every point of the same line.
+    pub fn set_budget(&mut self, budget: Option<usize>, painting: bool) {
+        let next = budget.map(|n| n.min(DEFAULT_CACHE));
+        let finished = self.painting && !painting;
+        self.painting = painting;
+        if self.budget != next || finished && next.is_some() {
+            self.budget = next;
+            self.evict(painting);
+        }
+    }
+
     pub fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
     }
 
     pub fn end_frame(&mut self) {
+        self.evict(true);
+    }
+
+    fn evict(&mut self, protect_current: bool) {
         let mut total = 0;
+        let mut current = 0;
         self.textures.retain(|_, tex| {
             if tex.owner.strong_count() == 0 { return false; }
             total += tex.bytes;
+            if protect_current && tex.frame == self.frame {
+                current += tex.bytes;
+            }
             true
         });
-        const BUDGET: usize = 64 * 1024 * 1024;
-        if total > BUDGET {
+        let budget = self.budget.unwrap_or(DEFAULT_CACHE).max(current).min(DEFAULT_CACHE);
+        if total > budget {
             let mut age: Vec<_> = self
                 .textures
                 .iter()
@@ -215,7 +238,7 @@ impl Cache {
                 .collect();
             age.sort_unstable_by_key(|v| v.0);
             for (_, key) in age {
-                if total <= BUDGET {
+                if total <= budget {
                     break;
                 }
                 if let Some(old) = self.textures.remove(&key) {

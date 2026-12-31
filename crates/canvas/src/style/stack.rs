@@ -70,7 +70,11 @@ impl Scene<'_>{
         let r=tile(key);
         let mut out=blank(r);
         if l.group{self.scope(&node.children,r,&mut out,&blank);}
-        else if let Some(raw)=l.pixels.tile(key){out.colors.copy_from_slice(raw.pixels());}
+        else if let Some(raw)=l.pixels.tile(key){
+            for (y,row) in out.colors.chunks_exact_mut(tiles::SIDE).enumerate(){
+                row.copy_from_slice(raw.row(y));
+            }
+        }
         if !node.clips.is_empty(){
             let underneath=node.separate().then(||prefix(r));
             let mut alpha=Vec::with_capacity(PIXELS);
@@ -154,8 +158,9 @@ impl Scene<'_>{
                 }
             }else{
                 let group=source.group.map(|get|get(key));
+                let pixels;
                 let raw=if let Some(b)=&group{b.colors.as_slice()}
-                    else if let Some(t)=l.pixels.tile(key){t.pixels()}else{continue};
+                    else if let Some(t)=l.pixels.tile(key){pixels=t.read_pixels();pixels.as_ref()}else{continue};
                 let scale=mul(l.opacity,l.fill_opacity);
                 let mask=source.mask(key,false);
                 for (i,dst)in area.colors.iter_mut().enumerate(){

@@ -4,6 +4,14 @@
 use super::*;
 
 impl Editor {
+    /// Opt a raster worker into a bounded lossless conversion at pen-up.
+    /// This hint expires with the current contact, including cancellation.
+    pub fn pack_on_release(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.pack_stroke = true;
+        }
+    }
+
     /// Initial input for the ordered stroke writer, never a file snapshot.
     /// begin() already validated the real layer tree. A local stroke reads
     /// the pre-stroke plane and selection, and returns only the edited plane.

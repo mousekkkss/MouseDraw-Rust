@@ -313,6 +313,12 @@ impl App {
         if std::mem::take(&mut self.desk.resources.trim_gpu) {
             mousedraw_composite_gpu::trim(&mut target.gpu.renderer);
         }
+        let material_budget = self.desk.limit_previews().then(|| {
+            (self.desk.resources.active_budget(self.desk.low_memory()) / 2) as usize
+        });
+        mousedraw_preview::set_material_budget(
+            &mut target.gpu.renderer, material_budget, self.desk.paint.busy(),
+        );
         let view = frame.texture.create_view(&Default::default());
         target
             .gpu

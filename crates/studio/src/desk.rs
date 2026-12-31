@@ -377,6 +377,7 @@ impl Desk {
                 low,
             } => {
                 let already_low = self.memory.is_some_and(|m| m.2);
+                self.resources.observe_capacity(total_mib);
                 self.memory = Some((available_mib, total_mib, low));
                 if low && !already_low {
                     self.event(Event::MemoryPressure);

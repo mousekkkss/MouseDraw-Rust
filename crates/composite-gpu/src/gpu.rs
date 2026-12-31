@@ -6,7 +6,7 @@ use crate::{
 use bytemuck::{Pod, Zeroable};
 use egui::PaintCallbackInfo;
 use egui_wgpu::{CallbackResources, CallbackTrait, Renderer, ScreenDescriptor};
-use mousedraw_canvas::{Coord, EDGE, tiles};
+use mousedraw_canvas::{Coord, EDGE};
 use std::sync::atomic::Ordering;
 use wgpu::{
     BindGroup, BindGroupLayout, Buffer, CommandBuffer, CommandEncoder, Device, Queue, RenderPass,
@@ -540,9 +540,8 @@ impl Frame {
             let height = rows.end - rows.start;
             let mut origin = address(slot, EDGE);
             origin[1] += rows.start;
-            let data = tile.read_pixels();
-            let rows = rows.start as usize * tiles::SIDE..rows.end as usize * tiles::SIDE;
-            let pixels = bytemuck::cast_slice(&data[rows]);
+            let data = tile.read_rows(rows.start as usize..rows.end as usize);
+            let pixels = bytemuck::cast_slice(data.as_ref());
             write(queue, &self.sources.data, origin, [EDGE, height], EDGE * 8, pixels);
             bytes += pixels.len() as u64;
             uploads += 1;

@@ -170,6 +170,8 @@ mod tests {
         d.event(memory(2000, false));
         d.now += 60.;
         assert!(visible_limits(&mut d).is_empty());
+        d.event(Event::MemoryBudget { available_mib: 1980, total_mib: 4096, low: false });
+        assert_eq!(visible_limits(&mut d), ["当前缓存上限 64 MiB，随可用内存动态调整"]);
         assert_eq!(d.resources.limits, saved);
         assert_eq!(d.resources.draft.as_ref().unwrap().vram, 16);
     }
