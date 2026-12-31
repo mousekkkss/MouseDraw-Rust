@@ -120,6 +120,7 @@ def main():
     cli.add_argument("case", choices=CASES)
     cli.add_argument("--compare", action="store_true")
     cli.add_argument("--long", action="store_true")
+    cli.add_argument("--timed-verification", action="store_true")
     args = cli.parse_args()
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch)
@@ -135,6 +136,9 @@ def main():
                 base = "0b4ced8f9f8bd7c178b9e048e6d6f83f4ded7e31"
             if args.case.startswith("restore-"):
                 base = "f7f2ff1ddd4ded0458eb4272f223d3989befd60e"
+            if args.timed_verification:
+                assert args.case.startswith("restore-")
+                base = "378e6e9648609ce48c1c4d0784de7acf877d0ce2"
             if args.case.startswith("reclaim"):
                 base = "53bb98f32a9524b26f8b9f3e0fe4e88f06bfd261"
             prior = path / "prior"

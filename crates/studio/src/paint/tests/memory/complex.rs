@@ -325,6 +325,8 @@ fn synthetic_layered_brush() {
             "rss_hwm_kib":memory,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
             "switch_us":steps,"reclaim":reclaim,
+            "written_bytes":saved.stats.written_bytes,"encoded_tiles":saved.stats.encoded_tiles,
+            "shared_planes":saved.stats.shared_planes,"shared_tiles":saved.stats.shared_tiles,
             "storage":storage,"idle_us":idle_us,"parked":parked,"history":history,"restore_us":restore_us,
             "full":full,"burst":burst,"down_dispatch_us":dispatch,"peak_backlog":peak_backlog,
             "reopen_us":reopen_us,"samples":samples,"initial":initial,"painted":painted,

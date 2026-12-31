@@ -216,7 +216,7 @@ struct Writer<'a> {
     // History can have thousands of tiles. Throttle by a bounded working
     // unit, while still checking cancellation before every block.
     history: bool,
-    units: std::cell::Cell<u8>,
+    work: std::cell::Cell<std::time::Instant>,
     codec: Codec,
     files: Vec<Arc<Segment>>,
     created: Vec<Arc<Block>>,
@@ -233,7 +233,7 @@ impl<'a> Writer<'a> {
             disk,
             context,
             history: false,
-            units: std::cell::Cell::new(0),
+            work: std::cell::Cell::new(std::time::Instant::now()),
             codec: Codec::new(),
             files: Vec::new(),
             created: Vec::new(),
@@ -245,12 +245,18 @@ impl<'a> Writer<'a> {
     }
 
     fn step(&self) -> Result<(), String> {
-        let n = self.units.get();
-        self.units.set((n + 1) % 32);
-        if self.history && n != 0 && !self.context.cancelled() {
+        if !self.history { return self.context.checkpoint(); }
+        // A 16K document can have thousands of tiny compressed blocks, or
+        // very slow raw tiles. Keep the same cancellation boundaries while
+        // yielding by actual work, never by the number of empty directories.
+        if self.work.get().elapsed() < std::time::Duration::from_millis(2)
+            && !self.context.cancelled()
+        {
             return Ok(());
         }
-        self.context.checkpoint()
+        self.context.checkpoint()?;
+        self.work.set(std::time::Instant::now());
+        Ok(())
     }
 
     fn stage(&mut self, key: Key, original: Resident) -> Result<Arc<Block>, String> {

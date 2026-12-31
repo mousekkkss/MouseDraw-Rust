@@ -4,13 +4,13 @@ on:
     inputs:
       suite:
         type: choice
-        options: [cycle-check, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
+        options: [restore-pace, cycle-check, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
         default: image
 permissions:
   contents: read
 jobs:
   layered:
-    if: github.event.repository.visibility == 'public' && contains(fromJSON('["baseline","paired","layer-smoke","history","history-pair","burst","constrained","idle-pages","idle-pair","tower","cycle-check","cycle-long","reclaim-pair","restore-base","restore-pair"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && contains(fromJSON('["baseline","paired","layer-smoke","history","history-pair","burst","constrained","idle-pages","idle-pair","tower","restore-pace","cycle-check","cycle-long","reclaim-pair","restore-base","restore-pair"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.suite == 'cycle-long' && 140 || 55 }}
     strategy:
@@ -44,11 +44,12 @@ jobs:
         run: |
           set -euo pipefail
           opts=()
+          if [[ "$SUITE" == restore-pace ]]; then opts+=(--compare --timed-verification); fi
           if [[ "$SUITE" == cycle-long ]]; then opts+=(--long); fi
           if [[ "$SUITE" == paired || "$SUITE" == history-pair || "$SUITE" == idle-pair || "$SUITE" == restore-pair || "$SUITE" == reclaim-pair ]]; then opts+=(--compare); fi
           python3 -u tools/layered.py "$CASE" "${opts[@]}"
   compare:
-    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && !contains(fromJSON('["layer-math","spans","baseline","paired","layer-smoke","history","history-pair","burst","constrained","idle-pages","idle-pair","tower","cycle-check","cycle-long","reclaim-pair","restore-base","restore-pair"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && !contains(fromJSON('["layer-math","spans","baseline","paired","layer-smoke","history","history-pair","burst","constrained","idle-pages","idle-pair","tower","restore-pace","cycle-check","cycle-long","reclaim-pair","restore-base","restore-pair"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     env:
