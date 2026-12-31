@@ -27,6 +27,131 @@ fn noise() -> Tiles {
 }
 
 #[test]
+fn adjacent_history_steps_share_reloaded_pages_after_the_original_expires() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 4 << 20).unwrap();
+    let ctx = Context::standalone();
+    let shared = noise();
+    let origin = Arc::downgrade(shared.tile([1, 2]).unwrap());
+    let a = spool.store(&[shared.clone(), solid(1)], &ctx).unwrap();
+    let b = spool.store(&[shared, solid(2)], &ctx).unwrap();
+    assert!(origin.upgrade().is_none());
+    let mut earlier = a.restore(&ctx).unwrap();
+    let later = b.restore(&ctx).unwrap();
+    let page = earlier[0].tile([1, 2]).unwrap();
+    assert!(Arc::ptr_eq(page, later[0].tile([1, 2]).unwrap()));
+    assert_eq!(earlier[1].pixel(0, 0)[0], 1);
+    assert_eq!(later[1].pixel(0, 0)[0], 2);
+    let live = Arc::downgrade(page);
+    let expected = later[0].pixel(128, 256);
+    earlier[0].row_mut(128, 256, 256)[0] = [91, 23, 71, 0];
+    assert_eq!(later[0].pixel(128, 256), expected);
+    drop(later);
+    assert!(live.upgrade().is_none());
+    assert_eq!(a.restore(&ctx).unwrap()[0].pixel(128, 256), expected);
+}
+
+#[test]
+fn restored_selections_share_coverage_without_pinning_or_mutating_history() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 1 << 20).unwrap();
+    let ctx = Context::standalone();
+    let mut doc = Document::new(192, 128, Depth::Sixteen).unwrap();
+    let mut mask = Selection::new(doc.dimensions(), 0);
+    mask.row_mut(129, 1)[0] = 41177;
+    let original = Arc::downgrade(mask.shared_pages().next().unwrap().1);
+    doc.selection = Some(mask);
+    let first = spool.freeze(&doc, &ctx).unwrap();
+    doc.active_mut().pixels.row_mut(2, 1, 192)[0] = [99; 4];
+    let last = spool.freeze(&doc, &ctx).unwrap();
+    drop(doc);
+    assert!(original.upgrade().is_none());
+    let mut a = first.thaw(&ctx).unwrap().selection.unwrap();
+    let b = last.thaw(&ctx).unwrap().selection.unwrap();
+    let decoded = Arc::downgrade(b.shared_pages().next().unwrap().1);
+    assert!(std::ptr::eq(
+        a.page([1, 0]).unwrap(),
+        b.page([1, 0]).unwrap()
+    ));
+    a.invert();
+    assert_eq!(a.value(129, 1), !41177);
+    assert_eq!(b.value(129, 1), 41177);
+    drop(b);
+    assert!(decoded.upgrade().is_none());
+    let mut c = first.thaw(&ctx).unwrap().selection.unwrap();
+    c.row_mut(129, 1)[0] = 7;
+    assert_eq!(
+        last.thaw(&ctx).unwrap().selection.unwrap().value(129, 1),
+        41177
+    );
+    assert!(SelectionPage::new(vec![8; PIXELS - 1]).is_err());
+    let valid = Arc::new(SelectionPage::new(vec![0; PIXELS]).unwrap());
+    assert!(c.set_shared_page([2, 0], valid.clone()).is_err());
+    c.set_shared_page([1, 0], valid).unwrap();
+    assert_eq!(c.bytes(), 0);
+}
+
+#[test]
+fn concurrent_restores_reuse_one_page_and_release_it_after_the_last_reader() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 1 << 20).unwrap();
+    let archive = spool.store(&[noise()], &Context::standalone()).unwrap();
+    let start = std::sync::Barrier::new(4);
+    let readers = std::thread::scope(|workers| {
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                workers.spawn(|| {
+                    start.wait();
+                    let planes = archive.restore(&Context::standalone()).unwrap();
+                    Arc::clone(planes[0].tile([1, 2]).unwrap())
+                })
+            })
+            .collect();
+        readers
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let page = Arc::downgrade(&readers[0]);
+    assert!(readers.iter().all(|tile| Arc::ptr_eq(tile, &readers[0])));
+    drop(readers);
+    assert!(page.upgrade().is_none());
+    assert!(archive.restore(&Context::standalone()).is_ok());
+}
+
+#[test]
+fn reloading_a_live_page_still_verifies_its_backing_bytes() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 1 << 20).unwrap();
+    let ctx = Context::standalone();
+    let data = spool.store(&[solid(12)], &ctx).unwrap();
+    let first = data.restore(&ctx).unwrap();
+    let block = &data.0.planes[0][0].1;
+    lock(&block.segment.file).set_len(block.offset + 2).unwrap();
+    assert!(data.restore(&ctx).is_err());
+    assert_eq!(first[0].pixel(0, 0)[0], 12);
+}
+
+#[test]
+fn a_verified_replacement_is_reused_and_detached_before_the_next_mutation() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 1 << 20).unwrap();
+    let ctx = Context::standalone();
+    let a = spool.store(&[solid(26)], &ctx).unwrap();
+    let mut replaced = solid(26);
+    let b = spool.store(std::slice::from_ref(&replaced), &ctx).unwrap();
+    assert_eq!(spool.used_bytes(), HEADER as u64 + 8);
+    let previous = a.restore(&ctx).unwrap();
+    assert!(Arc::ptr_eq(
+        previous[0].tile([0, 0]).unwrap(),
+        replaced.tile([0, 0]).unwrap()
+    ));
+    drop(previous);
+    replaced.row_mut(0, 0, EDGE)[0] = [19; 4];
+    assert_eq!(b.restore(&ctx).unwrap()[0].pixel(0, 0)[0], 26);
+}
+
+#[test]
 fn constrained_restore_keeps_packed_pages_shared_and_only_inflates_edited_pixels() {
     let dir = tempdir().unwrap();
     let spool = Spool::new(dir.path(), 10 << 20).unwrap();

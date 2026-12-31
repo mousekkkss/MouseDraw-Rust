@@ -30,7 +30,7 @@ pub use composite::{flatten_tile, sample, sample_span};
 pub use history::{Change, Editor, HistoryId, StrokeSpec, Suspended};
 pub use mousedraw_ink::blend::{Blend, PaintMode, blend, blend_at, interpolate, mul};
 pub use mousedraw_ink::{Brush, Color, InkPoint, Tool};
-pub use selection::{Selection, SelectionToken};
+pub use selection::{Selection, SelectionPage, SelectionToken};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use tiles::{CLEAR, EDGE, PIXELS, SIDE, Tile, Tiles};

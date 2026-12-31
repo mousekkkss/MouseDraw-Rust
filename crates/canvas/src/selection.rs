@@ -2,7 +2,26 @@
 //! require no allocated pages. Missing pages inherit the background coverage.
 use crate::{Coord, EDGE, Layer, PIXELS, SIDE, Tiles, tiles};
 use std::{collections::BTreeMap, sync::Arc};
-type Page = Arc<[u16]>;
+// Keep the samples outside the Arc allocation. A weak handle in the scratch
+// directory must not keep 32 KiB of coverage allocated after the last edit
+// using it has been parked.
+#[derive(Clone)]
+pub struct SelectionPage(Box<[u16]>);
+
+impl SelectionPage {
+    pub fn new(values: Vec<u16>) -> Result<Self, String> {
+        if values.len() != PIXELS {
+            return Err("选区图块无效".into());
+        }
+        Ok(Self(values.into_boxed_slice()))
+    }
+
+    pub fn values(&self) -> &[u16] {
+        &self.0
+    }
+}
+
+type Page = Arc<SelectionPage>;
 #[derive(Clone, Debug)]
 pub struct SelectionToken {
     size: Coord,
@@ -57,7 +76,7 @@ impl Selection {
         let i = tiles::offset(x, y);
         self.pages
             .get(&tiles::coord(x, y))
-            .map_or(&self.base[..n], |p| &p[i..i + n])
+            .map_or(&self.base[..n], |p| &p.0[i..i + n])
     }
     pub fn row_mut(&mut self, x: u32, y: u32) -> &mut [u16] {
         if x >= self.size[0] || y >= self.size[1] {
@@ -68,29 +87,33 @@ impl Selection {
         let fill = self.base();
         let p = Arc::make_mut(&mut self.pages)
             .entry(tiles::coord(x, y))
-            .or_insert_with(|| vec![fill; PIXELS].into());
-        &mut Arc::make_mut(p)[i..i + n]
+            .or_insert_with(|| Arc::new(SelectionPage(vec![fill; PIXELS].into_boxed_slice())));
+        &mut Arc::make_mut(p).0[i..i + n]
     }
     pub fn value(&self, x: u32, y: u32) -> u16 {
         self.row(x, y).first().copied().unwrap_or(0)
     }
     pub fn iter(&self) -> impl Iterator<Item = (Coord, &[u16])> {
-        self.pages.iter().map(|(k, p)| (*k, p.as_ref()))
+        self.shared_pages().map(|(k, p)| (k, p.values()))
+    }
+    /// Immutable handles for sharing live coverage across scratch restores.
+    pub fn shared_pages(&self) -> impl Iterator<Item = (Coord, &Arc<SelectionPage>)> {
+        self.pages.iter().map(|(k, p)| (*k, p))
     }
     pub fn page(&self, key: Coord) -> Option<&[u16]> {
-        self.pages.get(&key).map(|t| t.as_ref())
+        self.pages.get(&key).map(|t| t.values())
     }
     pub fn set_page(&mut self, key: Coord, values: Vec<u16>) -> Result<(), String> {
-        if values.len() != PIXELS
-            || key[0] >= self.size[0].div_ceil(EDGE)
-            || key[1] >= self.size[1].div_ceil(EDGE)
-        {
+        self.set_shared_page(key, Arc::new(SelectionPage::new(values)?))
+    }
+    pub fn set_shared_page(&mut self, key: Coord, page: Arc<SelectionPage>) -> Result<(), String> {
+        if key[0] >= self.size[0].div_ceil(EDGE) || key[1] >= self.size[1].div_ceil(EDGE) {
             return Err("选区图块无效".into());
         }
-        if values.iter().all(|&a| a == self.base()) {
+        if page.values().iter().all(|&a| a == self.base()) {
             Arc::make_mut(&mut self.pages).remove(&key);
         } else {
-            Arc::make_mut(&mut self.pages).insert(key, values.into());
+            Arc::make_mut(&mut self.pages).insert(key, page);
         }
         Ok(())
     }
@@ -98,14 +121,14 @@ impl Selection {
         let fill = !self.base();
         self.base = Arc::new([fill; SIDE]);
         for page in Arc::make_mut(&mut self.pages).values_mut() {
-            for alpha in Arc::make_mut(page) {
+            for alpha in &mut Arc::make_mut(page).0 {
                 *alpha = !*alpha;
             }
         }
     }
     pub fn trim(&mut self) {
         let fill = self.base();
-        Arc::make_mut(&mut self.pages).retain(|_, p| p.iter().any(|&a| a != fill));
+        Arc::make_mut(&mut self.pages).retain(|_, p| p.values().iter().any(|&a| a != fill));
     }
     pub fn from_alpha(size: Coord, source: &Tiles, base: u16) -> Self {
         let mut out = Self::new(size, base);

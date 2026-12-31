@@ -2,7 +2,9 @@ use crate::{
     Context,
     codec::{Codec, Header, Key, Kind},
 };
-use mousedraw_canvas::{Coord, Document, EDGE, MAX_LAYERS, MAX_SIDE, Selection, Tile, Tiles};
+use mousedraw_canvas::{
+    Coord, Document, EDGE, MAX_LAYERS, MAX_SIDE, Selection, SelectionPage, Tile, Tiles,
+};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
@@ -127,8 +129,35 @@ struct Block {
     segment: Arc<Segment>,
     offset: u64,
     header: Header,
-    // Safe to share on thaw while the original immutable tile still exists.
-    original: Weak<Tile>,
+    // Consecutive undo snapshots usually share most blocks. Follow the
+    // currently live copy even when the original has long since been evicted.
+    resident: Mutex<Resident>,
+}
+
+enum Resident {
+    Rgba(Weak<Tile>),
+    Selection(Weak<SelectionPage>),
+}
+
+impl Resident {
+    fn expired(&self) -> bool {
+        match self {
+            Self::Rgba(page) => page.strong_count() == 0,
+            Self::Selection(page) => page.strong_count() == 0,
+        }
+    }
+}
+
+fn reuse<T>(
+    live: &mut Weak<T>,
+    decode: impl FnOnce() -> Result<T, String>,
+) -> Result<Arc<T>, String> {
+    if let Some(page) = live.upgrade() {
+        return Ok(page);
+    }
+    let page = Arc::new(decode()?);
+    *live = Arc::downgrade(&page);
+    Ok(page)
 }
 
 impl Drop for Block {
@@ -149,6 +178,31 @@ impl Block {
             codec.read(&mut *file, self.header)?;
         }
         codec.decode(self.header)
+    }
+
+    fn tile(&self, codec: &mut Codec, compact: bool) -> Result<Arc<Tile>, String> {
+        // Check the backing bytes on every restore, even on a cache hit.
+        // File I/O is outside this block's short allocation lock.
+        self.load(codec)?;
+        let Resident::Rgba(live) = &mut *lock(&self.resident) else {
+            return Err(BAD.into());
+        };
+        reuse(live, || {
+            let page = codec.tile()?;
+            Ok(if compact {
+                page.compact_rows().unwrap_or(page)
+            } else {
+                page
+            })
+        })
+    }
+
+    fn selection(&self, codec: &mut Codec) -> Result<Arc<SelectionPage>, String> {
+        self.load(codec)?;
+        let Resident::Selection(live) = &mut *lock(&self.resident) else {
+            return Err(BAD.into());
+        };
+        reuse(live, || SelectionPage::new(codec.selection()?))
     }
 }
 
@@ -191,7 +245,7 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn stage(&mut self, key: Key, original: Weak<Tile>) -> Result<Arc<Block>, String> {
+    fn stage(&mut self, key: Key, original: Resident) -> Result<Arc<Block>, String> {
         let candidate = self
             .local
             .get(&key)
@@ -201,6 +255,11 @@ impl<'a> Writer<'a> {
             // Always verify the bytes of cached pages against the live input.
             // A collision or a stale damaged page falls back to a fresh write.
             if block.load(&mut self.codec).is_ok() && self.codec.same() {
+                let mut live = lock(&block.resident);
+                if live.expired() {
+                    *live = original;
+                }
+                drop(live);
                 return Ok(block);
             }
         }
@@ -218,7 +277,7 @@ impl<'a> Writer<'a> {
             segment,
             offset,
             header,
-            original,
+            resident: Mutex::new(original),
         });
         self.local.insert(key, Arc::clone(&block));
         self.created.push(Arc::clone(&block));
@@ -258,7 +317,7 @@ impl<'a> Writer<'a> {
                 Arc::clone(block)
             } else {
                 let key = self.codec.pixels(tile);
-                let block = self.stage(key, Arc::downgrade(tile))?;
+                let block = self.stage(key, Resident::Rgba(Arc::downgrade(tile)))?;
                 self.aliases.insert(id, Arc::clone(&block));
                 block
             };
@@ -270,10 +329,10 @@ impl<'a> Writer<'a> {
     }
 
     fn selection(&mut self, selection: &Selection) -> Result<(), String> {
-        for (coord, values) in selection.iter() {
+        for (coord, page) in selection.shared_pages() {
             self.context.checkpoint()?;
-            let key = self.codec.mask(values)?;
-            let block = self.stage(key, Weak::new())?;
+            let key = self.codec.mask(page.values())?;
+            let block = self.stage(key, Resident::Selection(Arc::downgrade(page)))?;
             self.page(coord, &block)?;
             self.directory.selection.push((coord, block));
         }
@@ -449,14 +508,7 @@ impl Archive {
                 let tile = if let Some(tile) = decoded.get(&id) {
                     Arc::clone(tile)
                 } else {
-                    block.load(&mut codec)?;
-                    let tile = match block.original.upgrade() {
-                        Some(tile) => tile,
-                        None => {
-                            let page = codec.tile()?;
-                            Arc::new(if compact { page.compact_rows().unwrap_or(page) } else { page })
-                        }
-                    };
+                    let tile = block.tile(&mut codec, compact)?;
                     decoded.insert(id, Arc::clone(&tile));
                     tile
                 };
@@ -516,8 +568,7 @@ impl FrozenDocument {
                 if block.header.key.kind != Kind::Selection {
                     return Err(BAD.into());
                 }
-                block.load(&mut codec)?;
-                selection.set_page(*coord, codec.selection()?)?;
+                selection.set_shared_page(*coord, block.selection(&mut codec)?)?;
             }
             doc.selection = Some(selection);
         }
