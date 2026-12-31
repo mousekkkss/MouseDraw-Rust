@@ -5,7 +5,8 @@ import sys
 import tempfile
 from layered import prepare
 
-BASE = "7b0f4a14dc8aa7ce51fdf14c9727bc47ca4af7a2"
+PREDICT = "--predict" in sys.argv
+BASE = "13704129faeb8639450cedfb3778e0d28f2933db" if PREDICT else "7b0f4a14dc8aa7ce51fdf14c9727bc47ca4af7a2"
 
 
 def main(paired):
@@ -19,8 +20,9 @@ def main(paired):
             test = Path("crates/workset/src/spool/tests/dense_pages.rs")
             (old / test).parent.mkdir(parents=True, exist_ok=True)
             (old / test).write_bytes(test.read_bytes())
-            with (old / test.parent.with_suffix(".rs")).open("a", encoding="utf-8") as f:
-                f.write("\nmod dense_pages;\n")
+            if not PREDICT:
+                with (old / test.parent.with_suffix(".rs")).open("a", encoding="utf-8") as f:
+                    f.write("\nmod dense_pages;\n")
             prepare(old, folder / "prior.bin", "workset")
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), folder / "current.bin", "workset")
@@ -33,13 +35,13 @@ def main(paired):
                 raise RuntimeError(run.stdout[-1000:])
             rows = [line.split("disk_sample ")[1] for line in run.stdout.splitlines()
                     if "disk_sample " in line]
-            assert len(rows) == 8
+            assert len(rows) == 11
             for row in rows:
                 mode, size, charge, digest, *_ = row.split()
                 baseline = reference.setdefault(mode, (int(size), charge, digest))
                 assert (charge, digest) == baseline[1:] and int(size) <= baseline[0], (row, baseline)
                 print("disk_result", i, rev, row, flush=True)
-            assert len(reference) == 8
+            assert len(reference) == 11
 
 
 if __name__ == "__main__":
