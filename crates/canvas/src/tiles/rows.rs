@@ -15,7 +15,9 @@ pub(super) enum Storage {
 }
 
 pub(super) struct Rows {
-    index: [u8; SIDE],
+    // Both encoders always put the first row at offset zero. Store just
+    // the remaining indices so the GPU constant hint needs no extra word.
+    index: [u8; SIDE - 1],
     data: Box<[Color]>,
     solid: bool,
     full: OnceLock<Box<[Color]>>,
@@ -60,7 +62,7 @@ impl Rows {
             data.extend_from_slice(&source[start..start + SIDE]);
         }
         Some(Box::new(Self {
-            index,
+            index: index[1..].try_into().unwrap(),
             solid: Self::constant(&data),
             data: data.into_boxed_slice(),
             full: OnceLock::new(),
@@ -113,12 +115,17 @@ impl Rows {
         let mut data = Vec::with_capacity(unique.len() * SIDE);
         for row in unique { data.extend_from_slice(row); }
         let solid = Self::constant(&data);
-        Some(Box::new(Self { index, solid, data: data.into_boxed_slice(), full: OnceLock::new(), source: Default::default() }))
+        Some(Box::new(Self { index: index[1..].try_into().unwrap(), solid, data: data.into_boxed_slice(), full: OnceLock::new(), source: Default::default() }))
+    }
+
+    #[inline]
+    fn row_id(&self, y: usize) -> usize {
+        if y == 0 { 0 } else { self.index[y - 1] as usize }
     }
 
     #[inline]
     fn row(&self, y: usize) -> &[Color] {
-        let lo = self.index[y] as usize * SIDE;
+        let lo = self.row_id(y) * SIDE;
         &self.data[lo..lo + SIDE]
     }
 
@@ -249,9 +256,8 @@ impl Tile {
                 if let Some(full) = rows.full.get() {
                     return Cow::Borrowed(&full[pixels]);
                 }
-                let indexes = &rows.index[range.clone()];
-                let first = indexes[0] as usize;
-                if indexes.iter().enumerate().all(|(i, &id)| id as usize == first + i) {
+                let first = rows.row_id(range.start);
+                if range.clone().enumerate().all(|(i, y)| rows.row_id(y) == first + i) {
                     let start = first * SIDE;
                     return Cow::Borrowed(&rows.data[start..start + pixels.len()]);
                 }
