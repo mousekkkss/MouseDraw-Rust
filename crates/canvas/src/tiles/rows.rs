@@ -99,9 +99,13 @@ impl Rows {
         seen.try_reserve(LIMIT).ok()?;
         let mut last = None;
         for (y, row) in source.chunks_exact(SIDE).enumerate() {
-            let id = if last == Some(row) {
+            // A contiguous u16 slice hashes in one bulk operation. Hashing
+            // each four-word color as an array costs a call per pixel.
+            // Full equality still covers every word under transparency.
+            let words = row.as_flattened();
+            let id = if last == Some(words) {
                 index[y-1]
-            } else if let Some(&found) = seen.get(row) {
+            } else if let Some(&found) = seen.get(words) {
                 found
             } else {
                 if unique.len() == LIMIT {
@@ -109,10 +113,10 @@ impl Rows {
                 }
                 let id = unique.len() as u8;
                 unique.push(row);
-                seen.insert(row, id);
+                seen.insert(words, id);
                 id
             };
-            last = Some(row);
+            last = Some(words);
             index[y] = id;
         }
         let mut data = Vec::new();
