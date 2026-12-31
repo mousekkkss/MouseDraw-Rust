@@ -29,6 +29,7 @@ fn add(hash: &mut Sha256, pixels: &[Color]) {
 #[test]
 #[ignore = "paired immutable bitmap packets on a hosted runner"]
 fn bitmap_material_cost() {
+    let singles = std::env::var_os("MD_MEASURE_SINGLES").is_some();
     let points = packet_fixture();
     let original = Layer(Field { pixels: (0..WIDTH * HEIGHT).map(pigment).collect(), writes: 0 });
     for size in [256u32, 512, 1024, 2048, 4096] {
@@ -72,21 +73,30 @@ fn bitmap_material_cost() {
                 for span in [0..8, 8..24] {
                     dabs.clear();
                     let at = Instant::now();
-                    pen.push_batch_into(&points[span], &mut image, &mut dabs);
+                    if singles {
+                        for &point in &points[span] { pen.push_into(point, &mut image, &mut dabs); }
+                    } else {
+                        pen.push_batch_into(&points[span], &mut image, &mut dabs);
+                    }
                     total += at.elapsed().as_nanos();
                     marks += dabs.len();
                     add(&mut hash, &image.current.0.pixels);
                 }
                 dabs.clear();
                 let at = Instant::now();
-                pen.finish_batch_at_into(&points[24..49], points[49], &mut image, &mut dabs);
+                if singles {
+                    for &point in &points[24..49] { pen.push_into(point, &mut image, &mut dabs); }
+                    pen.finish_at_into(points[49], &mut image, &mut dabs);
+                } else {
+                    pen.finish_batch_at_into(&points[24..49], points[49], &mut image, &mut dabs);
+                }
                 total += at.elapsed().as_nanos();
                 marks += dabs.len();
                 add(&mut hash, &image.current.0.pixels);
                 assert_ne!(image.current.0.writes, 0);
                 let (packed, inside) = (COATED.get(), INTERIOR.get());
                 println!("coat_visits {kind} {size} {high} {packed} {inside}");
-                assert!(packed > 0, "the unmasked packet kernel must run");
+                assert_eq!(packed == 0, singles, "wrong path for the benchmark");
                 assert!(marks > 1);
                 println!("coat_case {kind} {size} {high} {marks} {total} {:x}", hash.finalize());
             }

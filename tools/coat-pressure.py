@@ -1,5 +1,6 @@
 """Build isolated baseline and current binaries, alternate the exact same workload."""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,11 @@ from layered import prepare
 BASE = "0f17af484838735f60e4922e20f33cb939e25f8c"
 if "--interior" in sys.argv:
     BASE = "a685ae2a482e6fc041b95aaa027aa8aa1c875c88"
+if "--singles" in sys.argv:
+    BASE = "ba6e527a56894d32b204c2ea71f3987e40f4eb65"
+    os.environ["MD_MEASURE_SINGLES"] = "1"
+else:
+    os.environ.pop("MD_MEASURE_SINGLES", None)
 
 
 def main(paired):
