@@ -670,7 +670,9 @@ impl Paint {
     // motion dispatches inside that synchronous callback. Down, release,
     // cancellation, and lifecycle flushes keep their own paths.
     pub(crate) fn begin_native_history(&mut self, records: usize) -> bool {
-        self.native_history = if (8..=64).contains(&records) { records } else { 0 };
+        // A long suffix may itself take multiple frame intervals. Let its
+        // first real prefix start immediately, even at a low refresh rate.
+        self.native_history = if (6..=12).contains(&records) { records } else { 0 };
         self.native_history != 0
     }
 

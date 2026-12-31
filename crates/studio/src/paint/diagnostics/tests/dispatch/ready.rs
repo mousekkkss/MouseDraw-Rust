@@ -30,7 +30,7 @@ impl Notifications {
             events: 0, forwarded: 0, callback_us: Vec::new() }
     }
     pub(super) fn hold_packet(&mut self, records: usize) -> bool {
-        let hold = self.grouped && (8..=64).contains(&records);
+        let hold = self.grouped && (6..=12).contains(&records);
         self.groups += usize::from(hold);
         hold
     }
@@ -105,26 +105,27 @@ fn coalesced_wake_sends_a_waiting_hardware_lift_once_without_a_mid_callback_comm
 }
 
 #[test]
-fn history_candidate_preserves_23_moves_and_uses_the_second_slot_for_the_real_lift() {
+fn resident_history_preserves_11_moves_and_uses_the_second_slot_for_the_real_lift() {
     let (tx, inbox) = sync_channel(2);
     let (_out, rx) = sync_channel(2);
     let mut paint = Paint::with_lane(Some(WorkerLane { tx, rx, redirect: None }));
     let mut n = Notifications::new(true);
     n.grouped = true;
-    assert!(!n.hold_packet(2) && !n.hold_packet(7) && !n.hold_packet(65));
+    assert!(!n.hold_packet(2) && !n.hold_packet(5) && !n.hold_packet(13));
+    for count in [0, 5, 13, 24, 65] { assert!(!paint.begin_native_history(count)); }
     let mut editor = Editor::new(Document::new(640, 384, Depth::Sixteen).unwrap());
-    assert!(n.hold_packet(24) && paint.begin_native_history(24));
-    let input: [InkPoint; 25] = std::array::from_fn(point);
+    assert!(n.hold_packet(12) && paint.begin_native_history(12));
+    let input: [InkPoint; 13] = std::array::from_fn(point);
     assert!(paint.start(&mut editor, stroke(), input[0]));
     assert_eq!(inbox.try_recv().unwrap().points, [input[0]]);
-    for &sample in &input[1..24] { paint.point(&mut editor, sample); }
+    for &sample in &input[1..12] { paint.point(&mut editor, sample); }
     assert!(inbox.try_recv().is_err());
     // The down is still unacknowledged. Do not wait for its reply.
-    paint.release_at(&mut editor, input[24], Instant::now());
+    paint.release_at(&mut editor, input[12], Instant::now());
     let batch = inbox.try_recv().unwrap();
     assert_eq!(batch.offset, 1);
-    assert_eq!(batch.points.as_slice(), &input[1..24]);
-    assert_eq!(batch.up, Some(input[24]));
+    assert_eq!(batch.points.as_slice(), &input[1..12]);
+    assert_eq!(batch.up, Some(input[12]));
     assert!(batch.end && inbox.try_recv().is_err());
 }
 
@@ -133,10 +134,10 @@ fn history_candidate_preserves_23_moves_and_uses_the_second_slot_for_the_real_li
 fn real_worker_wake_16bit_ab() {
     let doc = Document::new(640, 384, Depth::Sixteen).unwrap();
     let reference = expected(&doc);
-    for packet in [2, 24] {
+    for packet in [2, 12] {
         let variants = [(false, false), (true, false), (false, true), (true, true)];
         // Two-point traffic has no history group to defer.
-        let count = if packet < 8 { 2 } else { 4 };
+        let count = if packet < 6 { 2 } else { 4 };
         let mut arms = variants[..count].iter().map(|&(replenish, grouped)| {
             let mut n = Notifications::new(replenish);
             n.grouped = grouped;
@@ -185,7 +186,7 @@ fn real_worker_cadence_16bit_ab() {
     let doc = Document::new(640, 384, Depth::Sixteen).unwrap();
     let reference = expected(&doc);
     for hz in [60, 90, 120, 144, 165, 240] {
-        for packet in [8, 24] {
+        for packet in [6, 8, 12] {
             let mut arms = [false, true].map(|grouped| {
                 let mut notify = Notifications::new(true);
                 notify.grouped = grouped;
