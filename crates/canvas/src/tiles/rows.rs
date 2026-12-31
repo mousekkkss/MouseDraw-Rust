@@ -65,6 +65,23 @@ impl Rows {
         // The table and a possible source copy must pay for themselves.
         // Keep ordinary photos on the existing fast path.
         const LIMIT: usize = SIDE / 2;
+        // The number of distinct buckets is a lower bound on the number
+        // of distinct complete rows. Dense photos can bypass two full
+        // hashes per line. A collision can only send us to the exact path.
+        let mut occupied = [0_u64; 4];
+        for row in source.chunks_exact(SIDE) {
+            let fold = |[r, g, b, a]: Color| {
+                (u32::from(r) | u32::from(g) << 16) ^
+                    (u32::from(b) | u32::from(a) << 16).rotate_left(9)
+            };
+            let tag = fold(row[0]) ^ fold(row[SIDE/2]).rotate_left(13)
+                ^ fold(row[SIDE-1]).rotate_left(19);
+            let slot = (tag.wrapping_mul(0x9e37_79b9) >> 24) as usize;
+            occupied[slot >> 6] |= 1_u64 << (slot & 63);
+        }
+        if occupied.into_iter().map(u64::count_ones).sum::<u32>() > LIMIT as u32 {
+            return None;
+        }
         let mut index = [0; SIDE];
         let mut unique = Vec::with_capacity(LIMIT);
         let mut seen = HashMap::with_capacity(LIMIT);

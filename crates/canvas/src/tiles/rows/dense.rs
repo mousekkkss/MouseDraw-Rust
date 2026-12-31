@@ -152,7 +152,18 @@ impl Tile {
     /// for dense photos and masks. This never changes the on-disk format.
     pub fn compact_for_memory(&self) -> Option<Self> {
         let Storage::Raw(src) = &self.storage else { return None; };
-        self.compact_rows().or_else(|| Dense::pack(src).map(|d| Self::new(Storage::Dense(d))))
+        Self::compact_samples(src, true)
+    }
+
+    /// Try to store a verified, decoded tile without taking ownership of
+    /// its reusable input buffer. A raw tile can instead take that buffer.
+    pub fn compact_samples(src: &[Color], dense: bool) -> Option<Self> {
+        if src.len() != PIXELS { return None; }
+        if let Some(rows) = Rows::pack(src) {
+            return Some(Self::new(Storage::Rows(rows)));
+        }
+        if !dense { return None; }
+        Dense::pack(src).map(|d| Self::new(Storage::Dense(d)))
     }
 
     /// Borrow an addressable strip or unpack just this strip into caller
@@ -264,6 +275,25 @@ mod tests {
             assert!(!page.is_opaque());
             assert_eq!(page.pixel(75), values[75]);
         }
+    }
+
+    #[test]
+    fn sparse_row_probes_only_reject_provably_incompressible_pages() {
+        let mut samples = vec![CLEAR; PIXELS];
+        assert!(Tile::compact_samples(&samples[1..], true).is_none());
+        // All probe positions collide, with 64 genuinely different rows.
+        for y in 0..SIDE {
+            samples[y * SIDE + 37] = [(y % (SIDE / 2)) as u16, 513, 813, 0];
+        }
+        let page = Tile::compact_samples(&samples, false).unwrap();
+        assert_eq!(page.read_pixels().as_ref(), samples);
+        samples[37] = [91, 513, 813, 0];
+        assert!(Tile::compact_samples(&samples, false).is_none());
+        // A large number of distinct probe values cannot hide a duplicate.
+        for y in 0..SIDE {
+            samples[y * SIDE] = [y as u16, 401, 173, 0];
+        }
+        assert!(Tile::compact_samples(&samples, false).is_none());
     }
 
     #[test]

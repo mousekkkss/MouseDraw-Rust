@@ -749,6 +749,8 @@ struct Loader<'a, R> {
     compact: bool,
     ctx: &'a Context,
     seen: HashMap<Block, Arc<Tile>>,
+    samples: Vec<mousedraw_canvas::Color>,
+    compressed: Vec<u8>,
     planes: HashMap<Block, (Tiles, Arc<PlaneState>, bool)>,
     pages_left: usize,
     retained_left: Option<usize>,
@@ -771,6 +773,8 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             compact: ctx.prefer_compact_tiles(),
             ctx,
             seen: HashMap::new(),
+            samples: Vec::new(),
+            compressed: Vec::new(),
             planes: HashMap::new(),
             pages_left: usize::MAX,
             retained_left: None,
@@ -829,18 +833,24 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         }
         if self.damaged.contains(&block){return Err(DAMAGED.into());}
         self.pages_left=self.pages_left.checked_sub(1).ok_or(BUDGET)?;
-        let bytes=self.block(block).inspect_err(|error|{
-            if self.repair && error==DAMAGED {self.damaged.insert(block);}
-        })?;
-        let decoded = decode_tile(&bytes)?;
-        // Pack during decode, before the loader retains this page. The
-        // admission check still reserves the full uncompressed worst case.
-        let page = if self.compact {
-            decoded.compact_for_memory().unwrap_or(decoded)
-        } else if cold {
-            decoded.compact_rows().unwrap_or(decoded)
-        } else {
-            decoded
+        // A raw page keeps the destination of the verified read. A
+        // compact page leaves it for the next iteration. A damaged read
+        // cannot escape this scratch buffer or enter the shared ledger.
+        block.check(RGBA, u64::MAX)?;
+        self.samples.resize(mousedraw_canvas::PIXELS, [0; 4]);
+        block.read_into(self.input, 0, bytemuck::cast_slice_mut(&mut self.samples),
+            &mut self.compressed).inspect_err(|error| {
+                if self.repair && error == DAMAGED { self.damaged.insert(block); }
+            })?;
+        self.remember(block);
+        #[cfg(target_endian = "big")]
+        for v in self.samples.iter_mut().flatten() { *v = u16::from_le(*v); }
+        let compressed = if self.compact || cold {
+            Tile::compact_samples(&self.samples, self.compact)
+        } else { None };
+        let page = match compressed {
+            Some(page) => page,
+            None => Tile::from_pixels(std::mem::take(&mut self.samples)).ok_or(DAMAGED)?,
         };
         if let Some(remaining) = &mut self.retained_left {
             // The index reserves the decode workspace and reference maps.

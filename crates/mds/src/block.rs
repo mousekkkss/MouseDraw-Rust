@@ -112,40 +112,50 @@ impl Block {
     }
 
     pub fn read(self, input: &mut (impl Read + Seek)) -> Result<Vec<u8>> {
-        self.read_shifted(input, 0)
+        self.check(self.kind, u64::MAX)?;
+        let mut raw = vec![0; self.raw as usize];
+        self.read_into(input, 0, &mut raw, &mut Vec::new())?;
+        Ok(raw)
     }
 
-    pub fn read_shifted(self, input: &mut (impl Read + Seek), origin: u64) -> Result<Vec<u8>> {
+    /// Decode directly into the caller's final words or bounded validation
+    /// buffer. Never expose an unchecked payload, even for raw pages.
+    pub fn read_into(
+        self, input: &mut (impl Read + Seek), origin: u64, raw: &mut [u8],
+        packed: &mut Vec<u8>,
+    ) -> Result<()> {
         self.check(self.kind, u64::MAX)?;
+        if raw.len() != self.raw as usize { return Err(INVALID.into()); }
         let position = self.at.checked_sub(origin).ok_or(INVALID)?;
         input.seek(SeekFrom::Start(position)).map_err(io)?;
-        let mut bytes = vec![0; self.stored as usize];
-        input
-            .read_exact(&mut bytes)
-            .map_err(|_| DAMAGED.to_string())?;
-        let raw = match self.codec {
-            0 => bytes,
+        let mut read = |dst: &mut [u8]| input.read_exact(dst).map_err(|_| DAMAGED.to_string());
+        match self.codec {
+            0 => read(raw)?,
             1 => {
-                let n = self.raw as usize;
-                if snap::raw::decompress_len(&bytes).map_err(|_| DAMAGED)? != n {
+                let stored = self.stored as usize;
+                if packed.len() < stored { packed.resize(stored, 0); }
+                let encoded = &mut packed[..stored];
+                read(encoded)?;
+                if snap::raw::decompress_len(encoded).map_err(|_| DAMAGED)? != raw.len() {
                     return Err(DAMAGED.into());
                 }
-                let mut raw = vec![0; n];
                 let actual = snap::raw::Decoder::new()
-                    .decompress(&bytes, &mut raw)
+                    .decompress(encoded, raw)
                     .map_err(|_| DAMAGED)?;
-                if actual != n {
-                    return Err(DAMAGED.into());
-                }
-                raw
+                if actual != raw.len() { return Err(DAMAGED.into()); }
             }
-            2 => bytes.repeat(self.raw as usize / bytes.len()),
+            2 => {
+                let unit = self.stored as usize;
+                let (value, tail) = raw.split_at_mut(unit);
+                read(value)?;
+                for pixel in tail.chunks_exact_mut(unit) { pixel.copy_from_slice(value); }
+            }
             _ => return Err(INVALID.into()),
-        };
-        if digest(self.kind, &raw) != self.digest {
+        }
+        if digest(self.kind, raw) != self.digest {
             return Err(DAMAGED.into());
         }
-        Ok(raw)
+        Ok(())
     }
 }
 

@@ -37,9 +37,19 @@ impl Staged {
     pub fn verify(&self, input: &mut (impl Read + Seek), shift: u64, ctx: &Context) -> Result<()> {
         let mut blocks: Vec<_> = self.fresh.values().copied().collect();
         blocks.sort_unstable_by_key(|b| b.at);
+        let mut raw = Vec::new();
+        let mut compressed = Vec::new();
         for (index, block) in blocks.into_iter().enumerate() {
             tick(ctx, index)?;
-            block.read_shifted(input, shift)?;
+            block.check(block.kind, u64::MAX)?;
+            let n = block.raw as usize;
+            if n <= mousedraw_canvas::tiles::BYTES {
+                if raw.len() < n { raw.resize(n, 0); }
+                block.read_into(input, shift, &mut raw[..n], &mut compressed)?;
+            } else {
+                // A large asset or root must not grow the page scratch.
+                block.read_into(input, shift, &mut vec![0; n], &mut Vec::new())?;
+            }
         }
         Ok(())
     }
@@ -107,6 +117,7 @@ struct Writer<'a, W> {
 struct CapturePages {
     pages: HashMap<*const Tile,Block>,
     first: HashMap<*const Tile,Arc<PlaneState>>,
+    samples: Vec<mousedraw_canvas::Color>,
 }
 
 impl<W: Write> Writer<'_, W> {
@@ -296,9 +307,15 @@ impl<W: Write> Writer<'_, W> {
                 self.stats.deduplicated_blocks+=1;
                 block
             } else {
-                let view = tile.read_pixels();
+                let view = if let Some(pixels) = tile.contiguous_pixels() {
+                    pixels
+                } else {
+                    shared.samples.resize(mousedraw_canvas::PIXELS, [0;4]);
+                    tile.copy_pixels(&mut shared.samples);
+                    shared.samples.as_slice()
+                };
                 #[cfg(target_endian = "little")]
-                let bytes = bytemuck::cast_slice(view.as_ref());
+                let bytes = bytemuck::cast_slice(view);
                 #[cfg(target_endian = "big")]
                 let bytes = &view
                     .iter()
