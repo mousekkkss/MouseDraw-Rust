@@ -127,11 +127,6 @@ struct Lanes {
 
 struct Queue {
     workers: usize,
-    // Reopen jobs may allocate hundreds of MiB in one thread's arena.
-    // Prefer that thread for the next exclusive decode only if it is
-    // already asleep. Neither this hint nor the bitset owns any pixels.
-    sleeping: u32,
-    last_decode: Option<usize>,
     capacity: usize,
     hard_limit: usize,
     device: Option<(usize, usize)>,
@@ -152,8 +147,6 @@ impl Queue {
     fn new(workers: usize, capacity: usize, hard_limit: usize) -> Self {
         Self {
             workers,
-            sleeping: 0,
-            last_decode: None,
             capacity,
             hard_limit,
             device: None,
@@ -208,20 +201,6 @@ impl Queue {
             }
             Priority::Background | Priority::Idle => false,
         }
-    }
-
-    fn exclusive_decode(&self, priority: Priority, bytes: usize) -> bool {
-        self.device.is_some() && priority == Priority::Interactive
-            && bytes >= 32 << 20 && bytes >= self.parallel_limit()
-    }
-
-    fn prefer_sleeper(&self, me: usize) -> bool {
-        self.last_decode.is_some_and(|owner| {
-            owner != me && self.sleeping & (1 << owner) != 0
-        }) && self.active == [0; 4]
-            && self.jobs[Priority::Interactive as usize].front().is_some_and(|j| {
-                self.exclusive_decode(j.priority, j.bytes)
-            })
     }
 
     fn parallel_limit(&self) -> usize {
@@ -331,32 +310,17 @@ impl Shared {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn poll(&self, worker: usize) -> Option<Job> {
+    fn poll(&self) -> Option<Job> {
         let mut state = self.lock();
-        let mut yielded = false;
         loop {
             if state.closed {
                 return None;
             }
             let lanes = state.lanes(Instant::now());
-            let prefer = !yielded && state.prefer_sleeper(worker);
-            if !prefer && let Some(job) = state.next(lanes) {
-                if state.exclusive_decode(job.priority, job.bytes) {
-                    state.last_decode = Some(worker);
-                }
+            if let Some(job) = state.next(lanes) {
                 return Some(job);
             }
-            // Enqueue and completion always broadcast. If the preferred
-            // worker is descheduled, another can take the job after one
-            // short wait. No timers remain when the queue is empty.
-            let delay = if prefer {
-                yielded = true;
-                Some(Duration::from_micros(300))
-            } else {
-                lanes.retry.filter(|_| state.len() > 0)
-            };
-            state.sleeping |= 1 << worker;
-            state = if let Some(delay) = delay {
+            state = if let Some(delay) = lanes.retry.filter(|_| state.len() > 0) {
                 self.wake
                     .wait_timeout(state, delay)
                     .unwrap_or_else(|e| e.into_inner())
@@ -364,17 +328,16 @@ impl Shared {
             } else {
                 self.wake.wait(state).unwrap_or_else(|e| e.into_inner())
             };
-            state.sleeping &= !(1 << worker);
         }
     }
 
-    fn work(self: Arc<Self>, worker: usize) {
+    fn work(self: Arc<Self>) {
         while let Some(Job {
             flag,
             priority,
             bytes,
             run,
-        }) = self.poll(worker)
+        }) = self.poll()
         {
             let context = Context {
                 shared: Some(Arc::clone(&self)),
@@ -650,7 +613,7 @@ impl Scheduler {
             let shared = Arc::clone(&state);
             thread::Builder::new()
                 .name(format!("MouseDraw-job-{i}"))
-                .spawn(move || shared.work(i))
+                .spawn(move || shared.work())
                 .map_err(|e| format!("无法启动后台线程（{e}）"))?;
         }
         Ok(handle)

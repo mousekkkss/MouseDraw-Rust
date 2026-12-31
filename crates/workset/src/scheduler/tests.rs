@@ -312,39 +312,3 @@ fn a_failed_or_panicked_job_does_not_poison_the_worker() {
     assert!(Scheduler::new(3, 0, 10).is_err());
     assert!(Scheduler::new(1, 4, 0).is_err());
 }
-
-#[test]
-fn exclusive_compact_load_hint_never_waits_for_busy_or_unavailable_workers() {
-    let cap = 48 << 20;
-    let pool = Scheduler::new(4, 16, cap).unwrap();
-    pool.set_parallel_limits(Some((32 << 20, 1)));
-    let mut tickets = Vec::new();
-    for i in 0..12 {
-        tickets.push(pool.submit(Priority::Interactive, cap, move |_| Ok(i)).unwrap());
-    }
-    for (i, ticket) in tickets.into_iter().enumerate() {
-        assert_eq!(ticket.join().unwrap(), i);
-    }
-    let q = pool.shared().lock();
-    assert!(q.last_decode.is_some());
-    assert!(q.exclusive_decode(Priority::Interactive, cap));
-    assert!(!q.exclusive_decode(Priority::Save, cap));
-    assert!(!q.exclusive_decode(Priority::Interactive, 1 << 20));
-    drop(q);
-    pool.set_parallel_limits(None);
-    assert!(!pool.shared().lock().exclusive_decode(Priority::Interactive, cap));
-
-    let mut state = Queue::new(32, 8, cap);
-    state.last_decode = Some(31);
-    state.device = Some((32 << 20, 1));
-    state.jobs[0].push_back(Job {
-        flag: Arc::new(Flag::default()), bytes: cap, priority: Priority::Interactive,
-        run: Box::new(|_| Box::new(|| {})),
-    });
-    assert!(!state.prefer_sleeper(0));
-    state.sleeping = 1 << 31;
-    assert!(state.prefer_sleeper(0));
-    assert!(!state.prefer_sleeper(31));
-    state.active[1] = 1;
-    assert!(!state.prefer_sleeper(0));
-}
