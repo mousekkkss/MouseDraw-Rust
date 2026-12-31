@@ -46,7 +46,7 @@ CASES = {
 }
 
 
-def prepare(root, binary, package="studio"):
+def prepare(root, binary, package="studio", example=None):
     target = str(Path("target").resolve())
     def cargo(*args, **opts):
         return subprocess.run(["cargo", *args], check=True, cwd=root,
@@ -55,10 +55,12 @@ def prepare(root, binary, package="studio"):
     packages = json.loads(cargo("metadata", "--format-version=1", "--locked", "--no-deps",
                                 stdout=subprocess.PIPE).stdout)["packages"]
     cargo("clean", "--release", *[f'-p{p["name"]}' for p in packages])
-    output = cargo("test", "--release", "--locked", "--lib", "-p", f"mousedraw-{package}",
-                   "--no-run", "--message-format=json-render-diagnostics", stdout=subprocess.PIPE)
+    action = ("build", "--example", example) if example else ("test", "--lib", "--no-run")
+    output = cargo(*action, "--release", "--locked", "-p", f"mousedraw-{package}",
+                   "--message-format=json-render-diagnostics", stdout=subprocess.PIPE)
     bins = [row["executable"] for line in output.stdout.splitlines()
-            if (row := json.loads(line)).get("executable") and row["profile"]["test"]]
+            if (row := json.loads(line)).get("executable") and
+            (row["target"]["name"] == example if example else row["profile"]["test"])]
     assert len(bins) == 1
     shutil.copy(bins[0], binary)
 
@@ -105,7 +107,7 @@ def run(binary, label, case, seq, seed, single):
             assert info["groups"] == int(env["MD_TEST_CYCLES"])
             assert info["pens"] == info["groups"] * 8 and info["samples"] == info["groups"] * 426
             assert info["sleeps"] and info["memory"] == mem
-            info.update(limit_mib=limit, peak_kib=usage.ru_maxrss)
+            info.update(limit_mib=limit, peak_kib=usage.ru_maxrss, rev=label, seq=seq)
             print("a2_cycle", json.dumps(info, separators=(",", ":")), flush=True)
             return (info["final"],)
         info = json.loads("{" + result.split("layered_brush {", 1)[1].splitlines()[0])
@@ -137,6 +139,8 @@ def main():
                 base = "0b4ced8f9f8bd7c178b9e048e6d6f83f4ded7e31"
             if args.case.startswith("restore-"):
                 base = "f7f2ff1ddd4ded0458eb4272f223d3989befd60e"
+            if args.case.startswith("cycle"):
+                base = "1b68975f1a8928ee32198a32599d54ff4d7e527c"
             if args.verify_live:
                 assert args.case.startswith("restore-")
                 base = "1b68975f1a8928ee32198a32599d54ff4d7e527c"
@@ -155,7 +159,7 @@ def main():
                 text = source.read_text()
                 if base.startswith("987dde0"):
                     text = text.replace("mds::load_for_editing(", "mds::load_with_limit(")
-                if name == "memory.rs":
+                if name == "memory.rs" and not args.case.startswith("cycle"):
                     text = text.replace("mod sustain;", "")
                 (prior / source).write_text(text)
             prepare(prior, path / "prior.bin")
@@ -163,8 +167,7 @@ def main():
         prepare(Path.cwd(), path / "current.bin")
         failures = []
         if args.case.startswith("cycle"):
-            assert not args.compare
-            os.environ["MD_TEST_CYCLES"] = "120" if args.long else "4"
+            os.environ["MD_TEST_CYCLES"] = "120" if args.long else "28" if args.compare else "4"
         if args.case in ("idle8", "idle16"):
             os.environ["MD_TEST_PACK"] = "1"
             os.environ["MD_TEST_STANDBY"] = "440"
