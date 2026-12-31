@@ -20,7 +20,7 @@ fn wash_material_cost() {
                         ..Brush::studio_default(Tool::Smudge) }.for_precision(high), Tool::Smudge)
                 } else { (wet_brush(high,size as f32,true,true), Tool::Brush) };
                 let mut g = field(base.clone());
-                let mut pen = Stroke::new(b,tool,INK,17);
+                let mut pen = Some(Stroke::new(b,tool,INK,17));
                 let mut hash = Sha256::new();
                 let mut total = 0;
                 let mut marks = 0;
@@ -29,14 +29,14 @@ fn wash_material_cost() {
                     dabs.clear();
                     let now = Instant::now();
                     if kind == "smudge" {
-                        for &p in &pts[range.clone()] { pen.push_into(p,&mut g,&mut dabs); }
-                        if range.end == 49 { pen.finish_at_into(pts[49], &mut g, &mut dabs); }
+                        for &p in &pts[range.clone()] { pen.as_mut().unwrap().push_into(p,&mut g,&mut dabs); }
+                        if range.end == 49 { pen.take().unwrap().finish_at_into(pts[49], &mut g, &mut dabs); }
                     } else {
                         let mut image = Snapshot { image: &mut g, before: &base, complete: true };
                         if range.end == 49 {
-                            pen.finish_batch_at_into(&pts[range],pts[49],&mut image,&mut dabs);
+                            pen.take().unwrap().finish_batch_at_into(&pts[range],pts[49],&mut image,&mut dabs);
                         } else {
-                            pen.push_batch_into(&pts[range], &mut image, &mut dabs);
+                            pen.as_mut().unwrap().push_batch_into(&pts[range], &mut image, &mut dabs);
                         }
                     }
                     total += now.elapsed().as_nanos();
@@ -49,7 +49,7 @@ fn wash_material_cost() {
                         hash.update(bytes);
                     }
                 }
-                assert!(marks > 0 && g.pixels != base, "{size} {high} {kind}");
+                assert!(pen.is_none() && marks > 0 && g.pixels != base, "{size} {high} {kind}");
                 println!("wash_case {kind} {size} {high} {marks} {total} {:x}", hash.finalize());
             }
         }
