@@ -1,7 +1,16 @@
 use super::*;
 use std::sync::{Arc,OnceLock};
 type Triple=[f64;3];
-type Table=Vec<OnceLock<Box<[Rgb]>>>;
+type Pages<T> = Vec<OnceLock<Box<[T]>>>;
+
+enum Table {
+    Shared(Pages<u16>),
+    Separate(Pages<Rgb>),
+}
+
+fn pages<T>() -> Pages<T> {
+    (0..256).map(|_| OnceLock::new()).collect()
+}
 pub struct Program{
     pub settings:Arc<Adjustment>,
     channels:Option<Table>,
@@ -13,9 +22,15 @@ impl Program{
         a.validate()?;
         // Build a 256-code page on first access. A flat brush stroke touching
         // a few channels need not populate a dense 3 x 65536 curve table.
-        let channels=matches!(a.command,78|79|83..=85|90).then(||
-            (0..256).map(|_|OnceLock::new()).collect()
-        );
+        let channels = match a.command {
+            78 if a.values[5..10] == a.values[10..15] && a.values[5..10] == a.values[15..20]
+                => Some(Table::Shared(pages())),
+            79 if a.curves[1] == a.curves[2] && a.curves[1] == a.curves[3]
+                => Some(Table::Shared(pages())),
+            78 | 79 => Some(Table::Separate(pages())),
+            84 | 85 | 90 => Some(Table::Shared(pages())),
+            _ => None,
+        };
         let band_table=(a.command==80&&!a.colorize&&a.bands.iter().any(|b|b.shift!=[0.;3])).then(||
             (0..=360).map(|angle|{
                 let mut entry=[0.;3];
@@ -43,6 +58,16 @@ impl Program{
         }
         Ok(Self{settings:a,channels,band_table,match_coefficients:(scale,offset)})
     }
+    /// Upper bound on the channel values themselves. Descriptor admission
+    /// separately reserves fixed space for page headers and curve controls.
+    pub fn channel_bytes(&self) -> usize {
+        match &self.channels {
+            Some(Table::Separate(_)) => 65536 * size_of::<Rgb>(),
+            Some(Table::Shared(_)) => 65536 * size_of::<u16>(),
+            None => 0,
+        }
+    }
+
     fn evaluate_curve(&self,input:u16)->Rgb{
         let a=&self.settings;let v=&a.values;let x=input as f64;
         let apply=|i:usize,n:f64|{
@@ -65,13 +90,22 @@ impl Program{
     }
     pub fn apply(&self,p:Pixel,x:u32,y:u32)->Pixel{
         if p[3]==0{return p}
+        if self.settings.command == 83 { return [!p[0], !p[1], !p[2], p[3]]; }
         if let Some(table)=&self.channels{
             let mut out=p;
-            for (k,n) in out[..3].iter_mut().enumerate(){
-                let start=*n&0xff00;
-                let page=table[(start>>8) as usize].get_or_init(||
-                    (0..=255).map(|i|self.evaluate_curve(start+i)).collect::<Vec<_>>().into_boxed_slice());
-                *n=page[(*n&255) as usize][k];
+            match table {
+                Table::Separate(rgb) => for (k, n) in out[..3].iter_mut().enumerate() {
+                    let start = *n & 0xff00;
+                    let page = rgb[(start >> 8) as usize].get_or_init(||
+                        (0..=255).map(|i| self.evaluate_curve(start + i)).collect());
+                    *n = page[(*n & 255) as usize][k];
+                },
+                Table::Shared(one) => for n in &mut out[..3] {
+                    let start = *n & 0xff00;
+                    let page = one[(start >> 8) as usize].get_or_init(||
+                        (0..=255).map(|i| self.evaluate_curve(start + i)[0]).collect());
+                    *n = page[(*n & 255) as usize];
+                },
             }
             if !self.settings.alpha_curve.is_empty(){
                 out[3]=word(curve(&self.settings.alpha_curve,p[3]as f64));
@@ -216,4 +250,34 @@ fn coverage(rgb:Triple,samples:&[Sample],tolerance:f64)->f64{
         t*t*(3.-2.*t)
     });
     yes*(1.-no)
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    #[test]
+    fn channel_page_size_and_equal_transfer_are_exact_across_all_words() {
+        for code in [78,79,83,84,85,90,178,179] {
+            let mut a = Adjustment::new(code % 100, [3,6,9], [251,243,221]).unwrap();
+            match code {
+                78 => { a.values[1] = 1.92; a.values[11] = 1.07; }
+                178 => { a.values[1] = 1.11; }
+                79 => a.curves[2].insert(1, Knot { input: 2000, output: 16777 }),
+                179 => a.curves[0].insert(1, Knot { input: 619, output: 557 }),
+                84 => a.values[0] = 12.,
+                85 => a.values[2] = 1.14,
+                90 => a.values[0] = 21.,
+                _ => {}
+            }
+            let p = Program::compile(Arc::new(a)).unwrap();
+            let kib = match code { 78 | 79 => 384, 83 => 0, _ => 128 };
+            assert_eq!(p.channel_bytes(), kib << 10);
+            for i in 0..=65535u16 {
+                let [r,g,b] = p.evaluate_curve(i);
+                assert_eq!(p.apply([i,i,i,511],0,0), [r,g,b,511]);
+            }
+            assert_eq!(p.apply([155,151,2,0],0,0),[155,151,2,0]);
+        }
+    }
 }

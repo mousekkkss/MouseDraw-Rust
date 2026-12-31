@@ -81,14 +81,9 @@ fn cached(data: &Arc<str>, old: bool) -> Memo {
     CACHE.with(|cache| {
         cache.borrow_mut().resolve(data, old, || {
             let item = parse(data, old);
-            // Each channel program can populate 256 pages of 256 RGB16 words.
+            // Account even for channel pages that have yet to be visited.
             let bytes = item.program.as_ref().map_or(0, |p| {
-                let fixed = if matches!(p.settings.command, 78 | 79 | 83..=85 | 90) {
-                    408 << 10
-                } else {
-                    24 << 10
-                };
-                data.len().saturating_add(fixed)
+                data.len().saturating_add((24 << 10) + p.channel_bytes())
             });
             (item, bytes)
         })

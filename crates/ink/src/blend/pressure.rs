@@ -73,3 +73,20 @@ fn paired_deep_layer_words() {
         }
     }
 }
+
+#[test]
+fn equal_alpha_adjustments_match_premultiplied_interpolation() {
+    for fade in 0..=65535u16 {
+        for alpha in [0,1,2,5799,32768,65534,65535] {
+            let a = [0, 65535, fade.rotate_left(5), alpha];
+            let b = [65535, 0, fade.rotate_right(3), alpha];
+            let lo = u64::from(alpha) * (65535 - u64::from(fade));
+            let hi = u64::from(alpha) * u64::from(fade);
+            let total = lo + hi;
+            let ch = |i: usize| ((lo * u64::from(a[i]) + hi * u64::from(b[i]) + total / 2) / total) as u16;
+            let expected = if fade == 65535 { b } else if total == 0 { a }
+                else { [ch(0),ch(1),ch(2),alpha] };
+            assert_eq!(interpolate(a, b, fade), expected);
+        }
+    }
+}

@@ -413,6 +413,11 @@ pub fn interpolate(a: Color, b: Color, fade: u16) -> Color {
     if fade == u16::MAX {
         return b;
     }
+    // Equal nonzero alpha cancels exactly. HIGH is odd, so division by
+    // it cannot land on a half word. Preserve hidden words at alpha zero.
+    if a[3] == b[3] {
+        return if a[3] == 0 { a } else { crate::color::mix_rgb(a, b, fade) };
+    }
     let lo = u64::from(a[3]) * (HIGH - u64::from(fade));
     let hi = u64::from(b[3]) * u64::from(fade);
     let total = lo + hi;
