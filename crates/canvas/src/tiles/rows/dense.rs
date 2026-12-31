@@ -5,17 +5,49 @@
 use super::*;
 use std::sync::RwLock;
 
+#[derive(Clone, Copy)]
+struct Tint {
+    rgb: [u16; 3],
+    // A clean paper edge can mix transparent black and one visible
+    // pigment. Do not infer the RGB at zero alpha from a format flag.
+    clear_zero: bool,
+}
+
+impl Tint {
+    fn detect(src: &[Color]) -> Option<Self> {
+        let [r, g, b, _] = src[0];
+        let rgb = [r, g, b];
+        if src.iter().all(|p| p[..3] == rgb) {
+            return Some(Self { rgb, clear_zero: false });
+        }
+        let &[r, g, b, _] = src.iter().find(|p| p[3] != 0)?;
+        let rgb = [r, g, b];
+        src.iter().all(|p| if p[3] == 0 { *p == CLEAR } else { p[..3] == rgb })
+            .then_some(Self { rgb, clear_zero: true })
+    }
+
+    #[inline]
+    fn pixel(self, alpha: u16) -> Color {
+        if self.clear_zero && alpha == 0 { return CLEAR; }
+        let [r, g, b] = self.rgb;
+        [r, g, b, alpha]
+    }
+}
+
 enum Samples {
     Rgba8(Box<[[u8; 4]]>),
-    Alpha(Color, Box<[u16]>),
+    Alpha(Tint, Box<[u16]>),
+    Alpha8(Tint, Box<[u8]>),
     Opaque(Box<[[u16; 3]]>),
 }
 
 impl Samples {
     fn encode(src: &[Color]) -> Option<Self> {
-        let first = src[0];
-        if src.iter().all(|p| p[..3] == first[..3]) {
-            return Some(Self::Alpha(first, src.iter().map(|p| p[3]).collect()));
+        if let Some(tint) = Tint::detect(src) {
+            if src.iter().all(|p| p[3] as u8 == (p[3] >> 8) as u8) {
+                return Some(Self::Alpha8(tint, src.iter().map(|p| p[3] as u8).collect()));
+            }
+            return Some(Self::Alpha(tint, src.iter().map(|p| p[3]).collect()));
         }
         if src.iter().all(|&p| p.into_iter().all(|v| v as u8 == (v >> 8) as u8)) {
             return Some(Self::Rgba8(src.iter().map(|p| p.map(|v| v as u8)).collect()));
@@ -30,6 +62,7 @@ impl Samples {
         match self {
             Self::Rgba8(v) => std::mem::size_of_val(&**v),
             Self::Alpha(_, v) => std::mem::size_of_val(&**v),
+            Self::Alpha8(_, v) => v.len(),
             Self::Opaque(v) => std::mem::size_of_val(&**v),
         }
     }
@@ -43,9 +76,14 @@ impl Samples {
                     *p = q.map(|v| u16::from(v) * 257);
                 }
             }
-            Self::Alpha([r, g, b, _], src) => {
+            Self::Alpha(tint, src) => {
                 for (p, &a) in out.iter_mut().zip(&src[range]) {
-                    *p = [*r, *g, *b, a];
+                    *p = tint.pixel(a);
+                }
+            }
+            Self::Alpha8(tint, src) => {
+                for (p, &a) in out.iter_mut().zip(&src[range]) {
+                    *p = tint.pixel(u16::from(a) * 257);
                 }
             }
             Self::Opaque(src) => {
@@ -119,6 +157,11 @@ impl Dense {
         let range = start..start + dst.len();
         match &*guard {
             Some(Samples::Alpha(_, src)) => dst.copy_from_slice(&src[range]),
+            Some(Samples::Alpha8(_, src)) => {
+                for (v, &a) in dst.iter_mut().zip(&src[range]) {
+                    *v = u16::from(a) * 257;
+                }
+            }
             Some(Samples::Opaque(_)) => dst.fill(u16::MAX),
             Some(Samples::Rgba8(src)) => {
                 for (a, p) in dst.iter_mut().zip(&src[range]) {
@@ -196,10 +239,17 @@ impl Tile {
         {
             let guard = page.encoded.read().unwrap_or_else(|e| e.into_inner());
             match &*guard {
-                Some(Samples::Alpha([r, g, b, _], src)) => {
+                Some(Samples::Alpha(tint, src)) => {
                     for &col in columns {
                         let i = usize::from(col);
-                        scratch[i] = [*r, *g, *b, src[at + i]];
+                        scratch[i] = tint.pixel(src[at + i]);
+                    }
+                    &scratch[..]
+                }
+                Some(Samples::Alpha8(tint, src)) => {
+                    for &col in columns {
+                        let i = usize::from(col);
+                        scratch[i] = tint.pixel(u16::from(src[at + i]) * 257);
                     }
                     &scratch[..]
                 }
@@ -440,5 +490,44 @@ mod tests {
         tile.writable()[7] = CLEAR;
         assert_eq!(tile.buffer_bytes(), BYTES);
         assert_eq!(tile.pixel(7), CLEAR);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tint_edges_keep_hidden_words_and_admit_only_exact_alpha_bytes() {
+    for byte_alpha in [true, false] {
+        for hidden in [true, false] {
+            let mut data = Vec::with_capacity(PIXELS);
+            for i in 0..PIXELS {
+                let a = if i % 15 == 0 { 0 } else if byte_alpha {
+                    ((i.wrapping_mul(313) >> 6) as u8 as u16) * 257
+                } else {
+                    (i * 73) as u16
+                };
+                data.push(if !hidden && a == 0 { CLEAR } else { [711, 14, 29911, a] });
+            }
+            let tile = Tile::compact_samples(&data, true).unwrap();
+            let unit = if byte_alpha { 1 } else { 2 };
+            assert!(tile.buffer_bytes() <= unit * PIXELS + 256);
+            let mut alpha = Vec::new();
+            let read = tile.alpha_reader(13, 468, &mut alpha);
+            for i in 0..468 {
+                assert_eq!(data[13 + i][3], read(i));
+            }
+            for row in [0, 17, SIDE - 1] {
+                let mut scratch = [CLEAR; SIDE];
+                let cols = [0, 60, 100, 127, 0];
+                let sample = tile.sample_row(row, &cols, &mut scratch);
+                for (j, col) in cols.iter().enumerate() {
+                    assert_eq!(sample(j), data[row * SIDE + *col as usize]);
+                }
+            }
+            assert!(tile.matches_pixels(&data));
+            assert!(tile.contiguous_pixels().is_none());
+            data[0] = [7, 0, 997, 0];
+            // One different hidden colour prevents single-pigment packing.
+            assert!(Tile::compact_samples(&data, true).is_none());
+        }
     }
 }
