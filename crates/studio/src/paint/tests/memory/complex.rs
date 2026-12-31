@@ -331,19 +331,45 @@ fn synthetic_layered_brush() {
     let saved = mds::save_with_limit(&path, desk.editor.doc(), Some(&base), 2, cap, &ctx).unwrap();
     let save_us = start.elapsed().as_micros();
     memory.push(rss());
+    let rounds = arg("MD_TEST_REOPEN", 1);
+    let tracked = (rounds > 1).then(|| desk.editor.doc().layers.iter()
+        .flat_map(|layer| layer.pixels.iter().map(|(_, t)| Arc::downgrade(t)))
+        .collect::<Vec<_>>());
     drop(desk);
+    let mut churn = Vec::new();
+    if let Some(tracked) = tracked {
+        let live = tracked.iter().filter(|p| p.strong_count() > 0).count();
+        eprintln!("released desk {} retained of {} page references", live, tracked.len());
+        drop(tracked);
+        churn.push((0, rss()));
+    }
     let start = Instant::now();
     let (fresh, stamp) = open();
     let reopen_us = start.elapsed().as_micros();
     memory.push(rss());
     assert_eq!(stamp.generation, saved.stamp.generation);
     assert_eq!(fingerprint(&fresh).0, painted);
+    if rounds > 1 {
+        churn.push((reopen_us, rss()));
+        drop((fresh, stamp, saved, base));
+        churn.push((0, rss()));
+        for _ in 1..rounds {
+            let start = Instant::now();
+            let (next, generation) = open();
+            let us = start.elapsed().as_micros();
+            assert_eq!(generation.generation, 2);
+            assert_eq!(fingerprint(&next).0, painted);
+            churn.push((us, rss()));
+            drop((next, generation));
+            churn.push((0, rss()));
+        }
+    }
     eprintln!(
         "layered_brush {}",
         serde_json::json!({
             "edge": edge,"layers": layers, "total_mib":total_mib,"dense":dense,"size":size,
             "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
-            "rss_hwm_kib":memory,"pages_open":pages_open,"pages_finish":pages_finish,
+            "rss_hwm_kib":memory,"churn":churn,"pages_open":pages_open,"pages_finish":pages_finish,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
             "switch_us":steps,"reclaim":reclaim,
             "written_bytes":saved.stats.written_bytes,"encoded_tiles":saved.stats.encoded_tiles,

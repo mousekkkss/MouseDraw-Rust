@@ -23,6 +23,14 @@ CASES = {
     "four": [(4096, 1408, 8192, 128, 16, 1024, 1, 0), (4096, 1408, 16384, 128, 8, 512, 0, 0)],
     "wide": [(4096, 1664, 4096, 48, 16, 2048, 0, 0), (4096, 1408, 4096, 48, 16, 4096, 0, 0)],
     "burst": [(1024, 672, 4096, 48, 16, 1024, 0, 0), (4096, 1600, 8192, 128, 16, 4096, 0, 0)],
+    "churn512": [(512, 320, 4096, 48, 8, 512, 0, 1)],
+    "churn3072": [(3072, 1024, 4096, 128, 8, 2048, 1, 4)],
+    "churn-alias": [(3072, 1024, 4096, 128, 8, 2048, 1, 4)],
+    "repeat512": [(512, 300, 4096, 48, 16, 512, 0, 0)],
+    "repeat1024": [(1024, 560, 8192, 128, 16, 1024, 0, 0)],
+    "repeat2048": [(2048, 940, 8192, 128, 16, 2048, 0, 0)],
+    "repeat3072": [(3072, 1100, 4096, 128, 8, 2048, 1, 2)],
+    "repeat4096": [(4096, 1480, 8192, 128, 16, 4096, 0, 0)],
     "h2": [(2048, 1320, 4096, 48, 16, 4096, 0, 0)],
     "h4": [(4096, 1408, 8192, 128, 16, 4096, 0, 0)],
     "idle8": [(1024, 640, 4096, 48, 8, 1024, 0, 0), (4096, 1540, 8192, 128, 8, 4096, 0, 0)],
@@ -148,7 +156,7 @@ def main():
                 base = "6a360c27180a703945c56975f03f46839df096c8"
             if args.case in ("idle8", "idle16"):
                 base = "0b4ced8f9f8bd7c178b9e048e6d6f83f4ded7e31"
-            if args.case.startswith(("dense","distinct")):
+            if args.case.startswith(("dense","distinct","churn")):
                 base = "d68477b23027d56a3445b5111affd99ebdec82ec"
             if args.case.startswith("restore-"):
                 base = "f7f2ff1ddd4ded0458eb4272f223d3989befd60e"
@@ -188,9 +196,13 @@ def main():
             os.environ["MD_TEST_PACK"] = "1"
             if args.case == "reclaim512":
                 os.environ["MD_TEST_FREE"] = "220"
-        if args.case.startswith("distinct"):
+        if args.case.startswith("churn"):
+            os.environ["MD_TEST_REOPEN"] = "6"
+        if args.case.startswith("repeat"):
+            os.environ["MD_TEST_BRUSHES"] = "grain,paper,mono,color,multiply,grain,color,mono,paper,multiply,mono,grain"
+        if args.case.startswith("distinct") or args.case in ("churn512", "churn3072", "repeat3072"):
             os.environ["MD_TEST_UNIQUE_PLANES"] = "1"
-        if args.case == "burst" or args.case.startswith(("stack", "restore-", "dense", "distinct")):
+        if args.case == "burst" or args.case.startswith(("stack", "restore-", "dense", "distinct", "churn", "repeat")):
             os.environ["MD_TEST_BURST"] = "1"
         for ix, case in enumerate(CASES[args.case]):
             # Keep the 5-contact, all-history stress separate. The unmodified
