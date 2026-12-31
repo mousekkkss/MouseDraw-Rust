@@ -2,6 +2,7 @@
 //! the unquantized-to-8-bit integer atlas. No saved projects or presets.
 use super::*;
 use crate::paint;
+mod flat;
 use std::sync::Arc;
 use egui::{Context, Pos2, Rect, pos2};
 use mousedraw_canvas::{Blend, Color, Depth, Document, Layer, Tiles, flatten_tile, tiles};
