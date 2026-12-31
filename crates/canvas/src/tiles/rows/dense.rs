@@ -88,10 +88,13 @@ impl Tint {
 }
 
 mod sparse;
+mod palette;
 use sparse::Sparse;
+use palette::Palette;
 
 enum Samples {
     Sparse(Box<Sparse>),
+    Palette(Box<Palette>),
     Rgba8(Box<[[u8; 4]]>),
     Alpha(Tint, Box<[u16]>),
     Alpha8(Tint, Box<[u8]>),
@@ -123,21 +126,26 @@ impl Samples {
         if src.iter().all(|p| p[3] == alpha) {
             if src.iter().all(|p| p[..3].iter().all(|&v| v as u8 == (v >> 8) as u8)) {
                 if alpha == 0 && let Some(page) = Sparse::pack(src, PIXELS*3, true) { return Some(Self::Sparse(page)); }
+                if let Some(page) = Palette::pack(src) { return Some(Self::Palette(page)); }
                 return Some(Self::Rgb8(alpha, packed_words(src, |p| [p[0] as u8, p[1] as u8, p[2] as u8])?));
             }
             if alpha == 0 && let Some(page) = Sparse::pack(src, PIXELS*6, false) { return Some(Self::Sparse(page)); }
+            if let Some(page) = Palette::pack(src) { return Some(Self::Palette(page)); }
             return Some(Self::Rgb16(alpha, packed_words(src, |p| [p[0], p[1], p[2]])?));
         }
         if src.iter().all(|&p| p.into_iter().all(|v| v as u8 == (v >> 8) as u8)) {
             if let Some(page) = Sparse::pack(src, PIXELS*4, true) { return Some(Self::Sparse(page)); }
+            if let Some(page) = Palette::pack(src) { return Some(Self::Palette(page)); }
             return Some(Self::Rgba8(packed_words(src, |p| p.map(|v| v as u8))?));
         }
         Sparse::pack(src, BYTES, false).map(Self::Sparse)
+            .or_else(|| Palette::pack(src).map(Self::Palette))
     }
 
     fn bytes(&self) -> usize {
         match self {
             Self::Sparse(v) => v.bytes(),
+            Self::Palette(v) => v.bytes(),
             Self::Rgba8(v) => std::mem::size_of_val(&**v),
             Self::Alpha(_, v) => std::mem::size_of_val(&**v),
             Self::Alpha8(_, v) => v.len(),
@@ -151,6 +159,7 @@ impl Samples {
         let range = at..at + out.len();
         match self {
             Self::Sparse(v) => v.fill(at, out),
+            Self::Palette(v) => v.fill(at, out),
             Self::Rgba8(src) => {
                 for (p, q) in out.iter_mut().zip(&src[range]) {
                     *p = q.map(|v| u16::from(v) * 257);
@@ -242,6 +251,7 @@ impl Dense {
         let range = start..start + dst.len();
         match &*guard {
             Some(Samples::Sparse(v)) => v.alpha(start,dst),
+            Some(Samples::Palette(v)) => v.alpha(start,dst),
             Some(Samples::Alpha(_, src)) => dst.copy_from_slice(&src[range]),
             Some(Samples::Alpha8(_, src)) => {
                 for (v, &a) in dst.iter_mut().zip(&src[range]) {
@@ -326,6 +336,13 @@ impl Tile {
         {
             let guard = page.encoded.read().unwrap_or_else(|e| e.into_inner());
             match &*guard {
+                Some(Samples::Palette(v)) => {
+                    for &col in columns {
+                        let x = usize::from(col);
+                        scratch[x] = v.pixel(at + x);
+                    }
+                    &scratch[..]
+                }
                 Some(Samples::Sparse(v)) => {
                     for &col in columns {
                         let x = usize::from(col);
