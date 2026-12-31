@@ -1,5 +1,5 @@
 //! First small contact, subsequent zoom and simultaneous preview reads.
-use super::{Instant, Pyramid, Texture, equal, fresh, pattern, previous};
+use super::{Instant, Pyramid, equal, fresh, pattern, previous};
 
 fn retained(levels: &Pyramid) -> usize {
     levels.iter().map(|l| l.data.len() * 2 + l.rgb.as_ref().map_or(0, |rgb| rgb.len() * 6)).sum()
