@@ -2332,7 +2332,9 @@ dependencies = [
 name = "mousedraw-mds"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "adler2",
  "bytemuck",
+ "crc32fast",
  "fs2",
  "image",
  "mousedraw-canvas",

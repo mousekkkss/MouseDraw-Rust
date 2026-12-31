@@ -9,6 +9,7 @@ use crate::directory::Metadata;
 use std::collections::BTreeMap;
 
 mod flat;
+mod stored;
 
 /// Yield for actual work rather than every (mostly empty) layer of every
 /// thumbnail band. A Save checkpoint can wait 1–3 ms while ink or memory
@@ -163,9 +164,19 @@ pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
     // Allow for filters, block framing and the chunk headers. Reserve
     // separately from the uncompressed source and the staging encoder.
     bytes.try_reserve_exact(pixels.len() + 32*1024).map_err(|_|crate::write::LOW_MEMORY)?;
-    PngEncoder::new(&mut bytes)
-        .write_image(&pixels, w, h, ExtendedColorType::Rgba8)
-        .map_err(|_| "工程封面编码失败")?;
+    // The fast PNG encoder grows a private IDAT vector even if its output
+    // is preallocated. Probe space for that workspace without initializing
+    // or holding a second image. The allocation is not a concurrency lock.
+    let room = Vec::<u8>::new().try_reserve_exact(2 * pixels.len() + 128 * 1024).is_ok();
+    if room {
+        PngEncoder::new(&mut bytes)
+            .write_image(&pixels, w, h, ExtendedColorType::Rgba8)
+            .map_err(|_| "工程封面编码失败")?;
+    } else {
+        #[cfg(test)]
+        if std::env::var_os("MD_PRESSURE_MODE").is_some() { eprintln!("bounded_cover {w} {h}"); }
+        stored::encode(&mut bytes, &pixels, w, h)?;
+    }
     validate(&bytes)?;
     Ok(Some(bytes))
 }

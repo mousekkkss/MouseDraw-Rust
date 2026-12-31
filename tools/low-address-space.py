@@ -75,6 +75,8 @@ def run(target, fixture, mode, extra, base, trace=False):
         if shutil.which("gdb") and mode in WRITES:
             run(target, fixture, mode, extra, base, trace=True)
         return
+    if "bounded_cover " in output:
+        print("pressure_bounded_preview", mode, extra)
     status = "declined"
     if mode in WRITES and f"memory_recovery {mode} completed 2" in output:
         status = "completed"
