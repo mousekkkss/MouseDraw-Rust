@@ -14,6 +14,7 @@ pub(super) struct Span<'a> {
     pub x: u32,
     pub y: u32,
     pub pixels: &'a [Color],
+    pub original: Option<&'a [Color]>,
     pub ink: Color,
     pub cap: u16,
 }
@@ -128,6 +129,7 @@ impl Raster {
             let range = start..start + count;
             let block = Block {
                 pixels: &mut self.changes[range],
+                original: span.original.map(|row| &row[start..start + count]),
                 ink,
                 cap,
                 key,
@@ -178,6 +180,7 @@ impl Raster {
 
 struct Block<'a> {
     pixels: &'a mut [Color],
+    original: Option<&'a [Color]>,
     ink: Color,
     cap: u16,
     key: Key,
@@ -241,11 +244,11 @@ impl Block<'_> {
         if let Some(epoch) = self.epoch {
             epoch.save_coverage(self.pages, self.key);
         }
-        let page = self.pages.entry(self.key).or_insert_with(|| Page::new(PEAK));
-        let deposits = &mut page.data[self.offset..self.offset + self.pixels.len()];
+        let page = self.pages.entry(self.key)
+            .or_insert_with(|| Page::for_layer(PEAK, self.original.is_some()));
         let mut begin = self.pixels.len();
         let mut end = 0;
-        for (i, (pixel, d)) in self.pixels.iter_mut().zip(deposits).enumerate().skip(first) {
+        for (i, pixel) in self.pixels.iter_mut().enumerate().skip(first) {
             if i != first {
                 alpha = amount(i);
                 if alpha.empty() {
@@ -262,12 +265,13 @@ impl Block<'_> {
                 (self.cap, false)
             };
             let ink = alpha.color(self.ink);
-            if !raised && d.paint[3] == u16::MAX && d.paint[..3] == ink[..3] {
-                continue;
-            }
-            // Liquid colour and colour jitter may change between dabs.
-            alpha.deposit(d, *pixel, ink);
-            let color = over_span(d.original, d.paint, mul(d.paint[3], limit));
+            let Some(color) = page.deposit(self.offset + i, self.original, i, |d| {
+                if !raised && d.paint[3] == u16::MAX && d.paint[..3] == ink[..3] {
+                    return None;
+                }
+                alpha.deposit(d, *pixel, ink);
+                Some(over_span(d.original, d.paint, mul(d.paint[3], limit)))
+            }) else { continue; };
             if color != *pixel {
                 *pixel = color;
                 begin = begin.min(i);

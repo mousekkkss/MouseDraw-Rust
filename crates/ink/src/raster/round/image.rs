@@ -27,7 +27,7 @@ impl<A: Alpha> Alpha for Stamp<A> {
 impl Raster {
     pub(in crate::raster) fn image_row<const PEAK: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, pixels: &[Color],
-        dab: &Dab, cap: u16, fine: bool, cache: bool,
+        dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
     ) -> (usize, usize) {
         self.changes.clear();
         self.changes.extend_from_slice(pixels);
@@ -79,7 +79,7 @@ impl Raster {
             let at = x + start as u32;
             let n = (SIDE - at as usize % SIDE).min(pixels.len() - start);
             if let Some((first, end)) = self.image_block::<PEAK>(
-                row, at, y, start, n, dab, cap, fine, cache,
+                row, at, y, start, n, dab, cap, fine, cache, original,
             ) {
                 changed.0 = changed.0.min(start + first);
                 changed.1 = start + end;
@@ -92,7 +92,7 @@ impl Raster {
     #[inline]
     fn image_block<const PEAK: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, start: usize, n: usize,
-        dab: &Dab, cap: u16, fine: bool, cache: bool,
+        dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
     ) -> Option<(usize, usize)> {
         let px = |i: usize| x as f32 + i as f32 + 0.5;
         let key = (x / SIDE as u32, y / SIDE as u32);
@@ -118,6 +118,7 @@ impl Raster {
         };
         let block = Block {
             pixels: &mut self.changes[start..start + n],
+            original: original.map(|line| &line[start..start + n]),
             ink: dab.color, cap, key,
             offset: (y as usize % SIDE) * SIDE + ix,
             pages: &mut self.pages,

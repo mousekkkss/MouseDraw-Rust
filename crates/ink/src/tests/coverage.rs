@@ -363,3 +363,61 @@ fn contour_memory(textured: bool) {
         );
     }
 }
+#[test]
+fn dry_material_bitmap_and_special_blend_keep_exact_pigment_without_the_second_original() {
+    use crate::{PaintMode, Paper, Texture, blend::Blend};
+    let path: Vec<_> = (0..14u64).map(|i| {
+        let theta = i as f32 * 1.3;
+        InkPoint::new(40. + 58. * theta.sin(), 15. + 32. * (theta * 1.4).cos(),
+            0.13 + 0.84 * (theta * 0.22).sin().abs(), i * 4167)
+    }).collect();
+    for fine in [false, true] {
+        for masked in [false, true] {
+            for kind in 0..5 {
+                let mut brush = super::round::brush(if kind == 4 { 2048. } else { 153. }, true);
+                brush.opacity = 0.76;
+                brush.flow = if kind == 1 { 0.0037 } else { 0.52 };
+                brush.hardness = 0.63;
+                brush.spacing = 0.052;
+                brush.stabilization = 0.;
+                if kind != 0 {
+                    brush.tip = Some(if kind == 1 {
+                        Texture::new(13, 17, (0..13*17).map(|i| pigment(i)[3]).collect()).unwrap()
+                    } else {
+                        Texture::colored(13, 17, (0..13*17).map(pigment).collect()).unwrap()
+                    });
+                    brush.angle = 0.43;
+                    brush.ratio = 0.82;
+                }
+                if kind == 3 {
+                    brush.paint_mode = PaintMode::Color(Blend::Multiply);
+                } else if kind != 4 {
+                    brush.paper = Some(Paper { depth: 0.71, stretch: 1.25 });
+                }
+                let mut source = Grid::blank(13);
+                for (i, p) in source.pixels.iter_mut().enumerate() {
+                    *p = if i % 3 == 1 { [400, 131, 33, 0] } else { pigment(i) };
+                }
+                if masked {
+                    source.mask = Some((0..W * H).map(|i| pigment(7 * i)[3]).collect());
+                }
+                let mut gold = source.clone();
+                let mut fast = Painting { original: &source, current: source.clone(), immutable: true };
+                fast.current.span = 47;
+                let b = brush.for_precision(fine);
+                let mut a = Stroke::new(b.clone(), Tool::Brush, INK, 123).scalar_reference();
+                let mut z = Stroke::new(b, Tool::Brush, INK, 123);
+                let (up, moves) = path.split_last().unwrap();
+                for (i, &p) in moves.iter().enumerate() {
+                    assert_eq!(a.push(p, &mut gold), z.push(p, &mut fast));
+                    assert!(gold.pixels == fast.current.pixels, "{kind} {fine} {masked} move {i}");
+                }
+                let bytes = z.coverage_bytes().0;
+                assert!(bytes != 0 && bytes * 9 <= a.coverage_bytes().0 * 5,
+                    "{kind} {fine} {masked} resident {bytes} vs {:?}", a.coverage_bytes());
+                assert_eq!(a.finish_at(*up, &mut gold), z.finish_at(*up, &mut fast));
+                assert!(gold.pixels == fast.current.pixels, "{kind} {fine} {masked} lift");
+            }
+        }
+    }
+}

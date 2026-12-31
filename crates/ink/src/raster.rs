@@ -28,19 +28,41 @@ pub(crate) struct Deposit {
 #[derive(Clone)]
 struct Page {
     data: Box<[Deposit]>,
+    pigment: Box<[Color]>,
     peaks: Option<Box<[u16]>>,
 }
 
 impl Page {
     fn new(dynamic: bool) -> Self {
+        Self::for_layer(dynamic, false)
+    }
+
+    fn for_layer(dynamic: bool, shared: bool) -> Self {
         Self {
-            data: vec![Deposit::default(); SIDE * SIDE].into_boxed_slice(),
+            data: if shared { Box::default() } else { vec![Deposit::default(); SIDE * SIDE].into_boxed_slice() },
+            pigment: if shared { vec![[0; 4]; SIDE * SIDE].into_boxed_slice() } else { Box::default() },
             peaks: dynamic.then(|| vec![0; SIDE * SIDE].into_boxed_slice()),
+        }
+    }
+
+    // Reconstruct only the current register value. The old pixel comes
+    // from the editor's immutable snapshot, never the last painted row.
+    #[inline]
+    fn deposit<R>(&mut self, index: usize, original: Option<&[Color]>, i: usize,
+                  update: impl FnOnce(&mut Deposit) -> R) -> R {
+        if let Some(row) = original {
+            let mut d = Deposit { original: row[i], paint: self.pigment[index] };
+            let result = update(&mut d);
+            self.pigment[index] = d.paint;
+            result
+        } else {
+            update(&mut self.data[index])
         }
     }
 
     fn bytes(&self) -> usize {
         std::mem::size_of_val(&self.data[..])
+            + std::mem::size_of_val(&self.pigment[..])
             + self.peaks.as_deref().map_or(0, std::mem::size_of_val)
     }
 }
@@ -454,6 +476,16 @@ impl Raster {
         let dry = !continuous && tool == Tool::Brush && circle.is_some()
             && surface.immutable_pickup()
             && self.can_batch(brush, dab.color);
+        // The choice is stable for the whole stroke. These dry brushes
+        // cannot use the fixed-color packet path. The pressure ceiling
+        // remains a separate exact word. Independent masks, wet edges,
+        // taper checkpoints and reads from a live surface keep full pages.
+        let reuse = tool == Tool::Brush && !continuous && brush.size >= 128.
+            && (brush.tip.is_some() || custom || dynamic)
+            && (dynamic || custom || fine || unit(brush.opacity) != u16::MAX)
+            && !self.scalar && !wet && !locked && !mask_paint && brush.dual.is_none()
+            && !self.capture && self.epochs.is_empty() && !brush.needs_length()
+            && !brush.uses_liquid() && surface.immutable_pickup();
         let solid = if (compact || opaque)
             && prior.is_none_or(|p| p.hardness == 1.) && dab.ratio == 1.
         {
@@ -508,6 +540,11 @@ impl Raster {
                 if let Some(values) = mask {
                     n = n.min(values.len());
                 }
+                let original = if reuse {
+                    let before = surface.baseline_row(x, y).expect("immutable pickup requires a baseline");
+                    n = n.min(before.len());
+                    Some(before)
+                } else { None };
                 let base = if compact || dry {
                     let row = surface.baseline_row(x, y).expect("immutable pickup requires a baseline");
                     n = n.min(row.len());
@@ -553,9 +590,9 @@ impl Raster {
                     }
                     assert!(n > 0, "empty image scanline");
                     let (first, end) = if dynamic {
-                        self.image_row::<true>(row, x, y, &pixels[..n], &dab, cap, fine, cache)
+                        self.image_row::<true>(row, x, y, &pixels[..n], &dab, cap, fine, cache, original)
                     } else {
-                        self.image_row::<false>(row, x, y, &pixels[..n], &dab, cap, fine, cache)
+                        self.image_row::<false>(row, x, y, &pixels[..n], &dab, cap, fine, cache, original)
                     };
                     self.flush(surface, x, y, first, end);
                     x += n as u32;
@@ -566,7 +603,7 @@ impl Raster {
                 {
                     assert!(n > 0, "empty round scanline");
                     if capped_round {
-                        let span = round::Span { row, x, y, pixels: &pixels[..n], ink: dab.color, cap };
+                        let span = round::Span { row, x, y, pixels: &pixels[..n], ink: dab.color, cap, original };
                         let (first, end) = if material_round {
                             let paper = head.texture().expect("material circle");
                             self.material_row(span, paper, cache, fine, dab.ceiling)
@@ -654,7 +691,7 @@ impl Raster {
                             if let Some(epoch) = self.epochs.last_mut() {
                                 epoch.save_coverage(pages, key);
                             }
-                            pages.entry(key).or_insert_with(|| Page::new(dynamic))
+                            pages.entry(key).or_insert_with(|| Page::for_layer(dynamic, reuse))
                         });
                         let index = (y as usize % SIDE) * SIDE + (x as usize % SIDE) + i;
                         if continuous {
@@ -676,17 +713,18 @@ impl Raster {
                             }
                             // Even a saturated constant-color pixel may
                             // become more opaque if the pen presses harder.
-                            if !self.scalar && !raised
-                                && tile.data[index].paint[3] == u16::MAX
-                                && tile.data[index].paint[..3] == ink[..3]
-                            {
-                                continue;
-                            }
-                            if fine {
-                                tile.data[index].add_density(src,ink,f64::from(coverage)*f64::from(flow))
-                            } else {
-                                tile.data[index].add(src, ink, amount)
-                            }
+                            let Some(pair) = tile.deposit(index, original, i, |d| {
+                                if !self.scalar && !raised && d.paint[3] == u16::MAX
+                                    && d.paint[..3] == ink[..3] {
+                                    return None;
+                                }
+                                Some(if fine {
+                                    d.add_density(src, ink, f64::from(coverage) * f64::from(flow))
+                                } else {
+                                    d.add(src, ink, amount)
+                                })
+                            }) else { continue; };
+                            pair
                         }
                     } else {
                         let mut paint = ink;
