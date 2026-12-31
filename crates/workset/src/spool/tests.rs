@@ -534,3 +534,5 @@ fn alias_budget_survives_expired_sources_revised_planes_and_partial_live_reads()
     restored.active_mut().pixels.row_mut(128, 260, 256)[3] = [73; 4];
     assert_eq!(restored.layers[1].pixels.pixel(131, 260), expected);
 }
+
+mod dense_pages;

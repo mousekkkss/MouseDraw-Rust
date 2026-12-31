@@ -1,0 +1,46 @@
+"""Build isolated baseline and current binaries, alternate the exact same workload."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from layered import prepare
+
+BASE = "7b0f4a14dc8aa7ce51fdf14c9727bc47ca4af7a2"
+
+
+def main(paired):
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        old = folder / "prior"
+        order = ["current"]
+        if paired:
+            subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
+            subprocess.run(["git", "worktree", "add", "--detach", old, BASE], check=True)
+            test = Path("crates/workset/src/spool/tests/dense_pages.rs")
+            (old / test).parent.mkdir(parents=True, exist_ok=True)
+            (old / test).write_bytes(test.read_bytes())
+            with (old / test.parent.with_suffix(".rs")).open("a", encoding="utf-8") as f:
+                f.write("\nmod dense_pages;\n")
+            prepare(old, folder / "prior.bin", "workset")
+            order = ["prior", "current", "current", "prior", "current", "prior"]
+        prepare(Path.cwd(), folder / "current.bin", "workset")
+        reference = {}
+        for i, rev in enumerate(order):
+            run = subprocess.run([folder / (rev + ".bin"), "dense_scratch_pages", "--ignored",
+                                  "--nocapture", "--test-threads=1"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+            if run.returncode or "test result: ok. 1 passed" not in run.stdout:
+                raise RuntimeError(run.stdout[-1000:])
+            rows = [line.split("disk_sample ")[1] for line in run.stdout.splitlines()
+                    if "disk_sample " in line]
+            assert len(rows) == 8
+            for row in rows:
+                mode, size, charge, digest, *_ = row.split()
+                baseline = reference.setdefault(mode, (int(size), charge, digest))
+                assert (charge, digest) == baseline[1:] and int(size) <= baseline[0], (row, baseline)
+                print("disk_result", i, rev, row, flush=True)
+            assert len(reference) == 8
+
+
+if __name__ == "__main__":
+    main("--compare" in sys.argv)
