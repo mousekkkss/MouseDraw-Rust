@@ -7,6 +7,8 @@ pub mod clipboard;
 pub mod clip;
 mod container;
 mod ora;
+mod png_plan;
+pub use png_plan::png_deflate;
 mod svg;
 #[cfg(test)]
 mod tests;

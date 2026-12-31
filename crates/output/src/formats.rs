@@ -27,6 +27,7 @@ pub(super) fn png<W:Write>(sink:W,doc:&Document,s:&Settings,budget:usize,ctx:&Co
     let reserve=size[0] as usize*64+(1<<20);
     let cap=budget.checked_sub(reserve).ok_or(LIMIT)?;
     let mut enc=encoder(sink,doc,s,size)?;
+    enc.set_deflate_compression(interchange::png_deflate(interchange::direct(doc,true),doc.dimensions()));
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(if high{png::BitDepth::Sixteen}else{png::BitDepth::Eight});
     let mut writer=enc.write_header().map_err(err)?;

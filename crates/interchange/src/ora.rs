@@ -398,6 +398,15 @@ fn image<W:Write+Seek>(zip:&mut ZipWriter<W>,key:&str,src:Source<'_>,doc:&Docume
         info.icc_profile=Some(icc.as_ref().into());
     }
     let mut encoder=png::Encoder::with_info(&mut writer,info).map_err(err)?;
+    let hint=match src{
+        Source::Plane(l,_)|Source::Shifted(l,_)=>Some(&l.pixels),
+        Source::Mask(l,..)=>l.mask.as_ref(),
+        Source::Merged=>crate::direct(doc,true),
+        _=>None,
+    };
+    if !matches!(src,Source::Paper(_)|Source::Preview){
+        encoder.set_deflate_compression(crate::png_deflate(hint,doc.dimensions()));
+    }
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(if high{png::BitDepth::Sixteen}else{png::BitDepth::Eight});
     let mut png=encoder.write_header().map_err(err)?;
