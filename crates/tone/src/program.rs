@@ -14,6 +14,7 @@ fn pages<T>() -> Pages<T> {
 pub struct Program{
     pub settings:Arc<Adjustment>,
     channels:Option<Table>,
+    alpha: Option<Pages<u16>>,
     band_table:Option<Vec<Triple>>,
     match_coefficients:(Triple,Triple),
 }
@@ -56,16 +57,18 @@ impl Program{
                 scale[k]=1.+weight*(factor*scale[k]-1.);
             }
         }
-        Ok(Self{settings:a,channels,band_table,match_coefficients:(scale,offset)})
+        let alpha = (!a.alpha_curve.is_empty()).then(pages);
+        Ok(Self{settings:a,channels,alpha,band_table,match_coefficients:(scale,offset)})
     }
     /// Upper bound on the channel values themselves. Descriptor admission
     /// separately reserves fixed space for page headers and curve controls.
     pub fn channel_bytes(&self) -> usize {
-        match &self.channels {
+        let color = match &self.channels {
             Some(Table::Separate(_)) => 65536 * size_of::<Rgb>(),
             Some(Table::Shared(_)) => 65536 * size_of::<u16>(),
             None => 0,
-        }
+        };
+        color + if self.alpha.is_some() { 65536 * size_of::<u16>() } else { 0 }
     }
 
     fn evaluate_curve(&self,input:u16)->Rgb{
@@ -107,8 +110,13 @@ impl Program{
                     *n = page[(*n & 255) as usize];
                 },
             }
-            if !self.settings.alpha_curve.is_empty(){
-                out[3]=word(curve(&self.settings.alpha_curve,p[3]as f64));
+            if let Some(alpha) = &self.alpha {
+                let start = p[3] & 0xff00;
+                let page = alpha[(start >> 8) as usize].get_or_init(|| {
+                    (0..=255).map(|i| word(curve(&self.settings.alpha_curve,
+                        f64::from(start + i)))).collect()
+                });
+                out[3] = page[(p[3] & 255) as usize];
             }
             return out
         }
@@ -255,6 +263,19 @@ fn coverage(rgb:Triple,samples:&[Sample],tolerance:f64)->f64{
 #[cfg(test)]
 mod lookup_tests {
     use super::*;
+
+    #[test]
+    fn partial_curve_coverage_never_reinterprets_hidden_rgb() {
+        let mut a = Adjustment::new(79, [0;3], [255;3]).unwrap();
+        a.alpha_curve = vec![Knot { input: 0, output: 231 },
+            Knot { input: 41412, output: 15223 }, Knot { input: 65535, output: 65517 }];
+        let p = Program::compile(Arc::new(a)).unwrap();
+        assert_eq!(p.channel_bytes(), 256 << 10);
+        for alpha in 0..=65535u16 {
+            let v = if alpha == 0 { 0 } else { word(curve(&p.settings.alpha_curve, f64::from(alpha))) };
+            assert_eq!(p.apply([6,11,19,alpha],11,77), [6,11,19,v]);
+        }
+    }
 
     #[test]
     fn channel_page_size_and_equal_transfer_are_exact_across_all_words() {

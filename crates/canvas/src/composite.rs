@@ -197,8 +197,8 @@ impl Region<'_> {
             if use_runs && matches!(l.blend, Blend::Normal | Blend::Multiply) {
                 use mousedraw_ink::blend::blend_span;
                 if matte.is_none() && vector.is_none() && base.is_empty() {
-                    if blend_span(out, source, l.blend, |_, _| constant) { continue; }
-                } else if blend_span(out, source, l.blend, |i, src_alpha| {
+                    if blend_span::<true>(out, source, l.blend, |_, _| constant) { continue; }
+                } else if blend_span::<false>(out, source, l.blend, |i, src_alpha| {
                     let factor = matte.as_ref().map_or(constant, |read| {
                         mul(alpha, l.mask_strength(read(i)))
                     });

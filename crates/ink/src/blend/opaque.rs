@@ -48,17 +48,19 @@ fn partial(d: Color, s: Color, opacity: u16) -> Color {
 }
 
 /// Normal over arbitrary layers, or multiply over opaque layers.
+/// For a variable mask with clipping, let the original loop handle
+/// translucent destinations to avoid a second coverage traversal.
 /// The callback receives the
 /// index and original source alpha in scan order, including zeroes, so
 /// clipping state can be updated. On rejection neither it nor dst is touched.
 #[inline]
-pub fn blend_span(dst: &mut [Color], src: &[Color], mode: Blend,
+pub fn blend_span<const PARTIAL: bool>(dst: &mut [Color], src: &[Color], mode: Blend,
                    mut opacity: impl FnMut(usize, u16) -> u16) -> bool {
     if !matches!(mode, Blend::Normal | Blend::Multiply) || src.len() != dst.len() {
         return false;
     }
     if !dst.iter().all(|p| p[3] == u16::MAX) {
-        if mode == Blend::Multiply { return false; }
+        if !PARTIAL || mode == Blend::Multiply { return false; }
         for (i, (d, &s)) in dst.iter_mut().zip(src).enumerate() {
             *d = partial(*d, s, opacity(i, s[3]));
         }
@@ -127,7 +129,7 @@ mod tests {
                 let mut actual = dst.clone();
                 let mut calls = 0;
                 let factor = |i:usize| if i % 2 == 0 { w } else { (i as u16).wrapping_mul(10539) };
-                assert!(blend_span(&mut actual, &src, m, |i,a| {
+                assert!(blend_span::<true>(&mut actual, &src, m, |i,a| {
                     assert_eq!((i,a), (calls, src[i][3]));
                     calls += 1;
                     factor(i)
@@ -141,10 +143,11 @@ mod tests {
         }
         let refuse = |_,_| panic!("partial mutation");
         let intact = dst.clone();
-        assert!(!blend_span(&mut dst, &src, Blend::Dissolve, refuse));
-        assert!(!blend_span(&mut dst, &src[1..], Blend::Normal, refuse));
+        assert!(!blend_span::<true>(&mut dst, &src, Blend::Dissolve, refuse));
+        assert!(!blend_span::<true>(&mut dst, &src[1..], Blend::Normal, refuse));
         dst[65535][3] = 65534;
-        assert!(!blend_span(&mut dst, &src, Blend::Multiply, refuse));
+        assert!(!blend_span::<true>(&mut dst, &src, Blend::Multiply, refuse));
+        assert!(!blend_span::<false>(&mut dst, &src, Blend::Normal, refuse));
         dst[65535][3] = 65535;
         assert!(intact == dst);
     }
