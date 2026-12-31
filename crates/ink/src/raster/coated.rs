@@ -90,6 +90,27 @@ impl Line {
         self.touched[i] = true;
     }
 
+    #[inline]
+    fn image<const FINE: bool, const PEAK: bool, const COLOR: bool, const INNER: bool>(
+        &mut self, row: &ImageRow<'_>, dab: &Dab, x: u32, indices: std::ops::Range<usize>,
+        material: bool, per_tip: bool,
+    ) {
+        for i in indices {
+            let px = (x + i as u32) as f32 + 0.5;
+            let factor = if per_tip { self.sheet[i] } else { 1. };
+            let (word, coverage, ink) = row.coated::<FINE, PEAK, COLOR, INNER>(
+                px, dab.flow, dab.color, factor);
+            if if FINE { coverage == 0. || dab.flow == 0. } else { word == 0 } {
+                continue;
+            }
+            if PEAK {
+                let factor = if material { self.sheet[i] } else { 1. };
+                self.peak[i] = self.peak[i].max(unit(dab.ceiling * factor));
+            }
+            self.ink::<FINE, COLOR>(i, ink, word, f64::from(coverage) * f64::from(dab.flow));
+        }
+    }
+
     fn merge<const FINE: bool, const PEAK: bool, const COLOR: bool>(
         &mut self, runs: &[Run<'_>], x: u32, n: usize, material: bool, per_tip: bool,
     ) {
@@ -101,19 +122,10 @@ impl Line {
             let indices = (a - x) as usize..(b - x) as usize;
             match &run.stamp {
                 Stamp::Image(row) => {
-                    for i in indices {
-                        let px = (x + i as u32) as f32 + 0.5;
-                        let factor = if per_tip { self.sheet[i] } else { 1. };
-                        let (word, coverage, ink) = row.coated::<FINE, PEAK, COLOR>(
-                            px, dab.flow, dab.color, factor);
-                        if if FINE { coverage == 0. || dab.flow == 0. } else { word == 0 } {
-                            continue;
-                        }
-                        if PEAK {
-                            let factor = if material { self.sheet[i] } else { 1. };
-                            self.peak[i] = self.peak[i].max(unit(dab.ceiling * factor));
-                        }
-                        self.ink::<FINE, COLOR>(i, ink, word, f64::from(coverage) * f64::from(dab.flow));
+                    if row.interior(a, b) {
+                        self.image::<FINE, PEAK, COLOR, true>(row, dab, x, indices, material, per_tip);
+                    } else {
+                        self.image::<FINE, PEAK, COLOR, false>(row, dab, x, indices, material, per_tip);
                     }
                 }
                 Stamp::Round(row) => {

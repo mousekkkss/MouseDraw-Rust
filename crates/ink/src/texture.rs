@@ -692,6 +692,30 @@ impl View<'_> {
         Stamp { rgb: self.rgb, indices, words, tx, ty }
     }
 
+    #[inline]
+    pub(crate) fn interior(&self, u: f32, v: f32) -> bool {
+        let axis = |coord: f32, n: u32| {
+            let p = coord * n as f32 - 0.5;
+            p >= 0. && p < (n - 1) as f32
+        };
+        axis(u, self.w) && axis(v, self.h)
+    }
+
+    /// Both bilinear neighbours exist on each axis. Called only inside
+    /// a span whose endpoints were projected using the exact same f32 ops.
+    #[inline(always)]
+    pub(crate) fn interior_stamp(&self, u: f32, v: f32) -> Stamp<'_> {
+        debug_assert!(self.interior(u, v));
+        let x = u * self.w as f32 - 0.5;
+        let y = v * self.h as f32 - 0.5;
+        let (col, row) = (x as u32, y as u32);
+        let a = (row * self.w + col) as usize;
+        let c = a + self.w as usize;
+        let indices = [a, a + 1, c, c + 1];
+        let words = indices.map(|i| self.data[i]);
+        Stamp { rgb: self.rgb, indices, words, tx: x - col as f32, ty: y - row as f32 }
+    }
+
     pub(crate) fn repeat_mode(&self, reference: bool) -> Address {
         if reference { return Address::Repeat; }
         if self.w.is_power_of_two() && self.h.is_power_of_two() {
@@ -904,4 +928,31 @@ fn preview_witness_does_not_retain_source_or_mapped_pixel_allocations() {
     drop(next);
     assert_eq!(token.strong_count(), 0);
     assert_eq!(mapped.strong_count(), 0);
+}
+
+#[test]
+fn inner_bilinear_coordinates_include_exact_boundary_neighbours() {
+    for (w,h) in [(1,1), (1,9), (2,2), (3,31), (19,13), (97,89), (512,7)] {
+        let data: Vec<_> = (0..w*h).map(|i:u32| i.wrapping_mul(5171) as u16).collect();
+        let colors: Vec<_> = data.iter().map(|&c| [c, !c, c.rotate_left(3)]).collect();
+        let view = View { w, h, data: &data, rgb: Some(&colors) };
+        let mut count = 0;
+        for i in 0..w.max(h) * 3 {
+            let k = i as f32 / (w.max(h) * 3) as f32;
+            let a = (0.5 + (i % w) as f32) / w as f32;
+            let b = (0.5 + (i % h) as f32) / h as f32;
+            for u in [0., k, a.next_down(), a, a.next_up(), 1.] {
+                for v in [0., 1. - k, b.next_down(), b, b.next_up(), 1.] {
+                    if !view.interior(u,v) { continue; }
+                    count += 1;
+                    let fast = view.interior_stamp(u,v);
+                    let base = view.stamp(u,v);
+                    assert_eq!(fast.indices, base.indices);
+                    assert_eq!(fast.coverage().to_bits(), base.coverage().to_bits());
+                    assert_eq!(fast.ink([5291;4]), base.ink([5291;4]));
+                }
+            }
+        }
+        assert_eq!(count > 0, w > 1 && h > 1);
+    }
 }

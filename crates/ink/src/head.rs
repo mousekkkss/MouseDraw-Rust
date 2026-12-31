@@ -399,14 +399,41 @@ impl ImageRow<'_> {
         Some((edge, tap))
     }
 
+    /// With y fixed both texture coordinates are monotone along a row.
+    /// The narrower of the two full-coverage regions works for either
+    /// dominant axis. Test both ends without advancing by a rounded delta.
+    #[inline]
+    pub(crate) fn interior(&self, left: u32, right: u32) -> bool {
+        if right.saturating_sub(left) < 16 { return false; }
+        let p = &self.head.primary;
+        let full = 1. - 0.5 * p.inv_x.max(p.inv_y);
+        let inside = |x: u32| {
+            let dx = (x as f32 + 0.5) - p.x;
+            let u = (dx * p.cos + self.sin_y) * p.inv_x;
+            let v = (self.cos_y - dx * p.sin) * p.inv_y;
+            u.abs() <= full && v.abs() <= full
+                && self.view.interior(0.5 * (p.orient_u(u) + 1.), 0.5 * (v + 1.))
+        };
+        inside(left) && inside(right - 1)
+    }
+
     /// For stationary sheets the entire pressure-independent transfer has
     /// already been sampled at this pixel. The packet gate excludes dual,
     /// head depth, grain and motion. Do not change arithmetic order here.
     #[inline]
-    pub(crate) fn coated<const FINE: bool, const PEAK: bool, const RGB: bool>(
+    pub(crate) fn coated<const FINE: bool, const PEAK: bool, const RGB: bool, const INNER: bool>(
         &self, x: f32, flow: f32, ink: crate::Color, factor: f32,
     ) -> (u16, f32, crate::Color) {
-        let Some((edge, tap)) = self.project(x) else { return (0, 0., ink); };
+        let (edge, tap) = if INNER {
+            let p = &self.head.primary;
+            let dx = x - p.x;
+            let u = (dx * p.cos + self.sin_y) * p.inv_x;
+            let v = (self.cos_y - dx * p.sin) * p.inv_y;
+            (p.area, self.view.interior_stamp(0.5 * (p.orient_u(u) + 1.), 0.5 * (v + 1.)))
+        } else {
+            let Some(sample) = self.project(x) else { return (0, 0., ink); };
+            sample
+        };
         debug_assert!(self.head.depth == 0. && self.head.grain == 0. && self.head.secondary.is_none());
         debug_assert_eq!(FINE, self.head.fine);
         debug_assert_eq!(RGB, self.view.colored());

@@ -6,6 +6,8 @@ import tempfile
 from layered import prepare
 
 BASE = "0f17af484838735f60e4922e20f33cb939e25f8c"
+if "--interior" in sys.argv:
+    BASE = "a685ae2a482e6fc041b95aaa027aa8aa1c875c88"
 
 
 def main(paired):
@@ -19,8 +21,10 @@ def main(paired):
             test = Path("crates/ink/src/tests/coverage/throughput.rs")
             (old / test).parent.mkdir(parents=True, exist_ok=True)
             (old / test).write_bytes(test.read_bytes())
-            with (old / test.parent.with_suffix(".rs")).open("a", encoding="utf-8") as f:
-                f.write("\nmod throughput;\n")
+            parent = old / test.parent.with_suffix(".rs")
+            if "mod throughput;" not in parent.read_text(encoding="utf-8"):
+                with parent.open("a", encoding="utf-8") as f:
+                    f.write("\nmod throughput;\n")
             prepare(old, folder / "prior.bin", "ink")
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), folder / "current.bin", "ink")
