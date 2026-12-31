@@ -461,12 +461,16 @@ fn append(
                     return Err(DISK.into());
                 }
                 appended += written as u64;
+                #[cfg(all(test, any(target_os = "linux", windows)))]
+                crate::tests::termination::barrier(1);
                 part = &part[written..];
             }
             left -= length as u64;
             n += 1;
         }
         file.sync_data().map_err(io)?;
+        #[cfg(all(test, any(target_os = "linux", windows)))]
+        crate::tests::termination::barrier(2);
         staged.verify(&mut file, 0, ctx)?;
         writable_path(path, &file)?;
         if file.metadata().map_err(io)?.len() != staged.head.root.end()?
@@ -478,8 +482,12 @@ fn append(
         // No cancellation past this point: the active slot stays readable
         // until a complete, checksummed successor has reached the medium.
         header_started = true;
+        #[cfg(all(test, any(target_os = "linux", windows)))]
+        crate::tests::termination::barrier(3);
         staged.head.write(&mut file)?;
         file.sync_all().map_err(io)?;
+        #[cfg(all(test, any(target_os = "linux", windows)))]
+        crate::tests::termination::barrier(4);
         if Head::read(&mut file)? != staged.head {
             return Err(INVALID.into());
         }

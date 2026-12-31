@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [peer, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [termination, peer, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -43,6 +43,10 @@ jobs:
         run: |
           set -euo pipefail
           case "$GROUP" in
+            termination)
+              cargo test --locked -p mousedraw-mds --lib tests::termination::interrupted_save_is_transactional -- --exact --nocapture 2>&1 | tee term.log
+              test "$(grep -c 'verified_interruption' term.log)" -eq 8
+              ;;
             peer)
               cargo test --locked -p mousedraw-studio --lib lan::tests::process::separate_host -- --ignored --exact --nocapture
               ;;

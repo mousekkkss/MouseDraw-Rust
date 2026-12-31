@@ -14,6 +14,8 @@ mod layered;
 mod io_pressure;
 mod protection;
 mod incomplete;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) mod termination;
 mod reservation;
 mod shared;
 mod styled;

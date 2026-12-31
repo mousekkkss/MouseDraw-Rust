@@ -188,5 +188,7 @@ fn separate_host() {
         .and_then(|v| v.parse::<u64>().ok()).expect("missing guest timing");
     let sent = state(&d).sent;
     let received = state(&d).received;
+    // Offline work must not trigger another full seed in either direction.
+    assert!(initial >= 512 * 1024 && sent - initial < initial / 2 && received < initial / 2);
     println!("lan_process avd={avd} initial={initial} sent={sent} received={received} resume_us={reconnect}");
 }
