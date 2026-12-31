@@ -399,7 +399,7 @@ fn dry_material_bitmap_and_special_blend_keep_exact_pigment_without_the_second_o
                     *p = if i % 3 == 1 { [400, 131, 33, 0] } else { pigment(i) };
                 }
                 if masked {
-                    source.mask = Some((0..W * H).map(|i| pigment(7 * i)[3]).collect());
+                    source.mask = Some((0..W * H).map(|i| pigment(11 * i)[3]).collect());
                 }
                 let mut gold = source.clone();
                 let mut fast = Painting { original: &source, current: source.clone(), immutable: true };
@@ -412,6 +412,7 @@ fn dry_material_bitmap_and_special_blend_keep_exact_pigment_without_the_second_o
                     assert_eq!(a.push(p, &mut gold), z.push(p, &mut fast));
                     assert!(gold.pixels == fast.current.pixels, "{kind} {fine} {masked} move {i}");
                 }
+                assert!(gold.pixels != source.pixels, "empty fixture {kind} {fine} {masked}");
                 let bytes = z.coverage_bytes().0;
                 assert!(bytes != 0 && bytes * 9 <= a.coverage_bytes().0 * 5,
                     "{kind} {fine} {masked} resident {bytes} vs {:?}", a.coverage_bytes());
