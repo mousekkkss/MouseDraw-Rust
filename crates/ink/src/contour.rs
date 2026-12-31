@@ -17,7 +17,11 @@ pub(crate) struct Contour {
 impl Contour {
     pub fn new(a: Dab, b: Dab) -> Self {
         let (x, y) = (b.x - a.x, b.y - a.y);
-        let length = x.hypot(y);
+        // hypotf may round the sum of squares to f32 before taking the
+        // root. Even one bit changes the edge of a remote replay. Both
+        // products of finite f32 coordinates fit exactly in f64.
+        let (dx, dy) = (f64::from(x), f64::from(y));
+        let length = (dx * dx + dy * dy).sqrt() as f32;
         if length <= (b.radius - a.radius).abs() + 1.0e-5 {
             let larger = if a.radius > b.radius { a } else { b };
             return Self {

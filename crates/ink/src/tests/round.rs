@@ -263,6 +263,24 @@ pub(super) fn packet_fixture() -> Vec<InkPoint> {
 }
 
 #[test]
+fn hard_round_edges_use_the_same_segment_length_across_math_libraries() {
+    // Narrowing the squared distance before sqrt changes the alpha of
+    // pixel (8, 8) from 21849 to 21850, even with no pressure dynamics.
+    let points = [point(0., 0.), InkPoint::new(20., 7.1, 1., 4167)];
+    for high in [false, true] {
+        let brush = Brush {
+            size: 10.,
+            stabilization: 0.,
+            pressure_size: false,
+            ..Brush::studio_default(Tool::Brush)
+        }.for_precision(high);
+        let mut grid = Grid::blank(13);
+        run(&mut grid, Tool::Brush, brush, &points);
+        assert_eq!(grid.at(8, 8)[3], 21849);
+    }
+}
+
+#[test]
 fn wide_contours_keep_the_full_scalar_fringe_on_clipped_and_reversing_segments() {
     let points: Vec<_> = [
         (-51.3, 5.2, 0.87), (15.7, 0.49, 1.), (15.7, 0.5, 0.18),
