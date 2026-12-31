@@ -43,11 +43,27 @@ pub(super) fn pack(raw: &[u8], dst: &mut [u8], limit: usize) -> Option<(Encoding
             }
             return Some((Rgb8,n));
         }
-        for (to,p) in dst[2..n].chunks_exact_mut(6).zip(src) {to.copy_from_slice(&p[..6]);}
+        // Separate 32- and 16-bit runs instead of interleaving six-byte
+        // records. Both streams remain naturally aligned in the common case.
+        dst[n-2..n].copy_from_slice(&first[6..]);
+        let (rg,b) = dst[..n-2].split_at_mut(PIXELS*4);
+        for ((a,d), p) in rg.chunks_exact_mut(4).zip(b.chunks_exact_mut(2)).zip(src) {
+            a.copy_from_slice(&p[..4]);
+            d.copy_from_slice(&p[4..6]);
+        }
         return Some((Rgb16,n));
     }
     let n=4*PIXELS;
-    if n<limit && raw.chunks_exact(2).all(exact_byte) {
+    if n<limit && raw[..16].chunks_exact(2).all(exact_byte) {
+        #[cfg(target_endian="little")]
+        if let (Ok(pairs), Ok(words)) = (bytemuck::try_cast_slice::<u8,u64>(raw),
+                                        bytemuck::try_cast_slice::<u8,u16>(raw)) {
+            let mismatch=pairs.iter().fold(0u64,|v,&word|v | (word ^ (word>>8)));
+            if mismatch & 0x00ff_00ff_00ff_00ff != 0 { return None; }
+            for (to,&v) in dst[..n].iter_mut().zip(words){*to=v as u8;}
+            return Some((Rgba8,n));
+        }
+        if !raw.chunks_exact(2).all(exact_byte) {return None;}
         for (to,p) in dst[..n].iter_mut().zip(raw.chunks_exact(2)) {*to=p[0];}
         return Some((Rgba8,n));
     }
@@ -78,10 +94,23 @@ pub(super) fn expand(encoding: Encoding, data: &[u8], raw: &mut [u8]) -> Result<
             }
         }
         Rgb16 if data.len()==2+6*PIXELS => {
-            let pairs:&[[u8;6]]=bytemuck::cast_slice(&data[2..]);
-            let [a,b]=[data[0],data[1]];
-            for (to,&[r,s,g,h,u,v]) in out.iter_mut().zip(pairs) {
-                *to=[r,s,g,h,u,v,a,b];
+            let end=data.len()-2;
+            let (rg,blue)=data[..end].split_at(PIXELS*4);
+            let [a,b]=[data[end],data[end+1]];
+            #[cfg(target_endian="little")]
+            if let (Ok(words),Ok(low),Ok(high)) = (
+                bytemuck::try_cast_slice_mut::<[u8;8],u64>(out),
+                bytemuck::try_cast_slice::<u8,u32>(rg),
+                bytemuck::try_cast_slice::<u8,u16>(blue),
+            ) {
+                let mask=u64::from(u16::from_le_bytes([a,b]))<<48;
+                for ((to,&u),&v) in words.iter_mut().zip(low).zip(high) {
+                    *to=mask | u64::from(u) | (u64::from(v)<<32);
+                }
+                return Ok(());
+            }
+            for ((to,p),q) in out.iter_mut().zip(rg.chunks_exact(4)).zip(blue.chunks_exact(2)) {
+                *to=[p[0],p[1],p[2],p[3],q[0],q[1],a,b];
             }
         }
         Tint8 | Tint16 => {
