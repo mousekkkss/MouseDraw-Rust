@@ -38,23 +38,55 @@ struct Disk {
     account: Mutex<Account>,
     // Only weak handles live in the deduplication index. The cache can
     // never retain a tile's pixels or keep unwanted disk data alive.
-    blocks: Mutex<HashMap<Key, Weak<Block>>>,
+    blocks: Mutex<HashMap<Key, Location>>,
     stale: AtomicUsize,
+}
+
+// During undo a restored version can leave the archive directory before
+// entering the opposite history queue. Some of its bytes are then still
+// paid for by a sibling in the same segment. Keep only a weak location.
+// A lookup is a candidate for Writer::stage, never a pixel or a proof.
+struct Location {
+    block: Weak<Block>,
+    segment: Weak<Segment>,
+    offset: u64,
+    header: Header,
 }
 
 impl Disk {
     fn find(&self, key: Key) -> Option<Arc<Block>> {
-        lock(&self.blocks).get(&key).and_then(Weak::upgrade)
+        let mut index = lock(&self.blocks);
+        let entry = index.get_mut(&key)?;
+        if let Some(block) = entry.block.upgrade() { return Some(block); }
+        let block = Arc::new(Block {
+            segment: entry.segment.upgrade()?,
+            offset: entry.offset,
+            header: entry.header,
+            // Expired live identity. Always read, decode, check the raw
+            // CRC and compare every byte with the new input before reuse.
+            proof: None,
+            resident: Mutex::new(match key.kind {
+                Kind::Rgba => Resident::Rgba(Weak::new()),
+                Kind::Selection => Resident::Selection(Weak::new()),
+            }),
+        });
+        entry.block = Arc::downgrade(&block);
+        Some(block)
     }
 
     fn publish(&self, blocks: &[Arc<Block>]) {
         let mut index = lock(&self.blocks);
         if self.stale.load(Ordering::Relaxed) > (index.len() / 3).max(128) {
             self.stale.store(0, Ordering::Relaxed);
-            index.retain(|_, block| block.strong_count() > 0);
+            index.retain(|_, entry| entry.segment.strong_count() > 0);
         }
         for block in blocks {
-            index.insert(block.header.key, Arc::downgrade(block));
+            index.insert(block.header.key, Location {
+                block: Arc::downgrade(block),
+                segment: Arc::downgrade(&block.segment),
+                offset: block.offset,
+                header: block.header,
+            });
         }
     }
 }
@@ -485,7 +517,7 @@ impl Spool {
     pub fn collect(&self) {
         let mut blocks = lock(&self.disk.blocks);
         self.disk.stale.store(0, Ordering::Relaxed);
-        blocks.retain(|_, handle| handle.strong_count() > 0);
+        blocks.retain(|_, entry| entry.segment.strong_count() > 0);
         blocks.shrink_to_fit();
     }
 

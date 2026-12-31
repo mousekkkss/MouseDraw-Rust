@@ -536,3 +536,41 @@ fn alias_budget_survives_expired_sources_revised_planes_and_partial_live_reads()
 }
 
 mod dense_pages;
+
+#[test]
+fn expired_version_reclaims_only_verified_bytes_already_charged_to_a_sibling() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 1 << 20).unwrap();
+    let ctx = Context::standalone();
+    let first = spool.store(&[solid(19), solid(37)], &ctx).unwrap();
+    let used = spool.used_bytes();
+    let entry = &first.0.planes[1][0].1;
+    let gone = Arc::downgrade(entry);
+    let offset = entry.offset;
+    let sibling = spool.store(&[solid(19)], &ctx).unwrap();
+    drop(first);
+    assert!(gone.upgrade().is_none());
+    spool.collect();
+    spool.set_limit(used);
+    for _ in 0..5 {
+        let back = spool.store(&[solid(37)], &ctx).unwrap();
+        assert_eq!(back.restore(&ctx).unwrap()[0].pixel(0, 0)[0], 37);
+        assert_eq!(spool.used_bytes(), used);
+    }
+    {
+        let segment = &sibling.0.planes[0][0].1.segment;
+        let mut file = lock(&segment.file);
+        file.seek(SeekFrom::Start(offset + HEADER as u64)).unwrap();
+        file.write_all(&[0xff]).unwrap();
+    }
+    assert!(matches!(spool.store(&[solid(37)], &ctx), Err(e) if e == FULL));
+    assert_eq!(sibling.restore(&ctx).unwrap()[0].pixel(0, 0)[0], 19);
+    spool.set_limit(1 << 20);
+    let fresh = spool.store(&[solid(37)], &ctx).unwrap();
+    assert_eq!(fresh.restore(&ctx).unwrap()[0].pixel(0, 0)[0], 37);
+    assert!(spool.used_bytes() > used);
+    drop((sibling, fresh));
+    assert_eq!(spool.used_bytes(), 0);
+    spool.collect();
+    assert!(lock(&spool.disk.blocks).is_empty());
+}
