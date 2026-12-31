@@ -149,6 +149,7 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("case", choices=CASES)
     cli.add_argument("--compare", action="store_true")
+    cli.add_argument("--locality", action="store_true")
     cli.add_argument("--arenas", action="store_true")
     cli.add_argument("--long", action="store_true")
     cli.add_argument("--verify-live", action="store_true")
@@ -168,6 +169,9 @@ def main():
                 base = "0b4ced8f9f8bd7c178b9e048e6d6f83f4ded7e31"
             if args.case.startswith(("dense","distinct","churn")):
                 base = "d68477b23027d56a3445b5111affd99ebdec82ec"
+            if args.locality:
+                assert args.case.startswith("churn")
+                base = "329c36bec063e7e969eabb37956642ea8fc142ef"
             if args.case.startswith("restore-"):
                 base = "f7f2ff1ddd4ded0458eb4272f223d3989befd60e"
             if args.case.startswith("cycle"):
