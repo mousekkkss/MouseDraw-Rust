@@ -119,3 +119,51 @@ fn disk_pressure() {
         Ok(())
     }).unwrap().join().unwrap();
 }
+
+/// Measure the actual save lane. Standalone verification cannot hide
+/// per-layer throttling in either cover generation or publication.
+#[test]
+#[ignore = "scheduled low-memory save with an active or idle pen"]
+fn scheduled_pressure() {
+    let edge: u32 = std::env::var("MOUSEDRAW_BUSY_EDGE").unwrap().parse().unwrap();
+    let layers = if edge == 4096 { 48 } else { 128 };
+    assert!(matches!(edge, 4096 | 8192 | 16384));
+    let pool = Scheduler::new(2, 4, 256 << 20).unwrap();
+    pool.set_parallel_limits(Some((96 << 20, 1)));
+    for drawing in [false, true] {
+        pool.set_drawing(drawing);
+        pool.adapt(mousedraw_workset::Load {
+            low_memory: true, available_mib: 160, ..Default::default()
+        });
+        pool.submit(Priority::Save, 48 << 20, move |ctx| {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("active.mds");
+            let plain = Context::standalone();
+            let mut doc = generate(edge, layers, 2, true);
+            let base = checkpoint(&path, &doc, None, 1, &plain)?;
+            doc.layers[0].pixels.row_mut(0, 0, edge)[0] = [31, 24321, 1234, 34121];
+            let start = Instant::now();
+            let journal = checkpoint_log(&path, &doc, Some(&base.stamp), 2, ctx)?;
+            let journal_us = start.elapsed().as_micros();
+            doc.layers[0].pixels.row_mut(0, 0, edge)[0][0] += 1;
+            let start = Instant::now();
+            let saved = save(&path, &doc, Some(&journal.stamp), 3, ctx)?;
+            let save_us = start.elapsed().as_micros();
+            assert_eq!(saved.stats.encoded_tiles, 1);
+            let start = Instant::now();
+            let (again, stamp) = load_with_limit(&path, 256 << 20, &plain)?;
+            let reopen_us = start.elapsed().as_micros();
+            assert_eq!(stamp.generation, 3);
+            assert_same(&doc, &again);
+            let expected = thumbnail::render(&doc, &plain)?.unwrap();
+            let actual = preview(&path)?;
+            assert_eq!(expected, actual);
+            println!("io_phase {}", serde_json::json!({
+                "edge": edge, "layers": layers, "drawing": drawing, "journal_us": journal_us,
+                "save_us": save_us, "reopen_us": reopen_us, "bytes": saved.stats.written_bytes,
+                "cover": block::digest(block::THUMB, &expected), "after": block::digest(block::THUMB, &actual)
+            }));
+            Ok(())
+        }).unwrap().join().unwrap();
+    }
+}

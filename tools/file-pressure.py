@@ -1,6 +1,7 @@
 """Alternating whole-file fixture, using the same test against the old entry points."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,9 +9,10 @@ import tempfile
 from layered import prepare
 
 
-def run(binary, case, seq):
+def run(binary, case, seq, loaded):
+    test = "scheduled_pressure" if loaded else "disk_pressure"
     with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
-        out = subprocess.run([binary, "tests::io_pressure::disk_pressure", "--exact",
+        out = subprocess.run([binary, f"tests::io_pressure::{test}", "--exact",
                               "--ignored", "--nocapture", "--test-threads=1"],
                              cwd=tmp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if out.returncode or "test result: ok. 1 passed" not in out.stdout:
@@ -18,7 +20,7 @@ def run(binary, case, seq):
         raise RuntimeError("disk pressure failed")
     records = [json.loads(s.split("io_phase ")[1]) for s in out.stdout.splitlines()
                if "io_phase " in s]
-    assert len(records) == 3
+    assert len(records) == (2 if loaded else 3)
     result = []
     for row in records:
         result.append((row["edge"], row.pop("cover"), row.pop("after")))
@@ -30,7 +32,10 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--compare", action="store_true")
     cli.add_argument("--cold", action="store_true")
+    cli.add_argument("--loaded", type=int, choices=[4, 8, 16])
     args = cli.parse_args()
+    if args.loaded:
+        os.environ["MOUSEDRAW_BUSY_EDGE"] = str(args.loaded * 1024)
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp)
         order = ["current"]
@@ -38,6 +43,8 @@ def main():
             base = "987dde0351204d3a8ed8443ccc55defd63cb4b2f"
             if args.cold:
                 base = "c890e8d2bf5f115b93db6d5747c183f7fd1a510e"
+            if args.loaded:
+                base = "881738a7fba5a284dbcf4dda3f8b55f314cb42f4"
             prior = path / "prior"
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
@@ -52,7 +59,7 @@ def main():
         prepare(Path.cwd(), path / "current.bin", "mds")
         first = None
         for seq, label in enumerate(order):
-            row = run(path / (label + ".bin"), label, seq)
+            row = run(path / (label + ".bin"), label, seq, args.loaded)
             if first is None:
                 first = row
             if row != first:
