@@ -15,6 +15,8 @@ pub(super) struct Notifications {
     grouped: bool,
     extended: bool,
     pub(super) terminal: bool,
+    pub(super) fixed_lift: bool,
+    pub(super) lifts: usize,
     groups: usize,
     events: usize,
     forwarded: usize,
@@ -28,7 +30,7 @@ impl Notifications {
         // Drop the initial bind notification, not a worker reply.
         receiver.try_recv().unwrap();
         wake.begin();
-        Self { wake, receiver, replenish, grouped: false, extended: false, terminal: false, groups: 0,
+        Self { wake, receiver, replenish, grouped: false, extended: false, terminal: false, fixed_lift: false, lifts: 0, groups: 0,
             events: 0, forwarded: 0, callback_us: Vec::new() }
     }
     pub(super) fn hold_packet(&mut self, records: usize) -> bool {
@@ -224,13 +226,17 @@ fn real_worker_cadence_16bit_ab() {
 // variant permits the normal prefix policy at packet completion.
 #[test]
 #[ignore="release 16-bit input above the normal history window"]
-fn long_packet_cadence_ab() { replay_long(false); }
+fn long_packet_cadence_ab() { replay_long(false, false); }
 
 #[test]
 #[ignore="paired delivery with only verified final packets grouped"]
-fn released_packet_cadence_ab() { replay_long(true); }
+fn released_packet_cadence_ab() { replay_long(true, false); }
 
-fn replay_long(terminal:bool) {
+#[test]
+#[ignore="exact terminal size, one real seal and every pixel checked"]
+fn fixed_lift_cadence_ab() { replay_long(true, true); }
+
+fn replay_long(terminal:bool, fixed:bool) {
     let doc = Document::new(640,384,Depth::Sixteen).unwrap();
     let reference = expected(&doc);
     for hz in [60,90,120,144,240] {
@@ -240,9 +246,11 @@ fn replay_long(terminal:bool) {
                 notify.grouped = true;
                 notify.extended = extended && !terminal;
                 notify.terminal = extended && terminal;
+                notify.fixed_lift = fixed;
                 let mut worker = Paint::with_wake(notify.wake.clone());
                 at_refresh(&mut worker,&doc,&reference,packet,Some(&mut notify),hz);
                 notify.groups=0;
+                notify.lifts=0;
                 worker.diagnostics.begin();
                 (worker,notify)
             });
@@ -261,8 +269,9 @@ fn replay_long(terminal:bool) {
                 assert_eq!(row.point_progress_dropped,0);
                 assert_eq!(row.changes,TRIALS as u64);
                 assert_eq!(row.batch_seal_compute.n,row.changes);
-                println!("latency_ab hz={hz} packet={packet} group={} callbacks={} host_clock=true simulated_frame=true gpu=false exact=true {}",
-                    n.extended||n.terminal,n.groups,serde_json::to_string(row).unwrap());
+                if fixed { assert_eq!(n.lifts, if n.terminal { TRIALS } else { 0 }); }
+                println!("latency_ab hz={hz} packet={packet} group={} callbacks={} lifts={} fixed={fixed} host_clock=true simulated_frame=true gpu=false exact=true {}",
+                    n.extended||n.terminal,n.groups,n.lifts,serde_json::to_string(row).unwrap());
             }
         }
     }

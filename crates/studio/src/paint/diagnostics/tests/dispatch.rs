@@ -70,12 +70,22 @@ fn at_refresh(worker: &mut Paint, doc: &Document, reference: &Editor, packet: us
         }
         let prior = next;
         let available = tick * 240 / hz;
-        if next == 0 || available >= next + packet - 1 || available >= MOVES {
+        // A nominal dispatch threshold does not determine how many
+        // records are left when the lift arrives. The controlled arm
+        // explicitly keeps the last k samples in that hardware callback.
+        let fixed = notifications.as_ref().is_some_and(|n| n.fixed_lift);
+        let available = if fixed && (available < MOVES || next <= MOVES - packet) {
+            available.min(MOVES - packet)
+        } else { available };
+        if next == 0 || (fixed && available >= next) || available >= next + packet - 1 || available >= MOVES {
             let records = (available.min(MOVES) + 1).saturating_sub(next);
             if available >= MOVES && notifications.as_ref().is_some_and(|n|n.terminal)
                 && (13..=48).contains(&records)
             {
                 assert!(worker.begin_lift_history(records));
+                let notify = notifications.as_deref_mut().unwrap();
+                notify.lifts += 1;
+                if fixed { assert_eq!(records, packet); }
             } else if notifications.as_deref_mut().is_some_and(|n| n.hold_packet(records)) {
                 if records <= 12 {
                     assert!(worker.begin_native_history(records));
