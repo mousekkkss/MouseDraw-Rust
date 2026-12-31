@@ -39,6 +39,11 @@ CASES = {
     "dense2048": [(2048, 864, 4096, 48, 16, 2048, 1, 3)],
     "dense3072": [(3072, 1024, 4096, 128, 8, 2048, 1, 4)],
     "dense4096": [(4096, 1480, 4096, 128, 16, 4096, 0, 4)],
+    "distinct512": [(512, 320, 4096, 48, 8, 512, 0, 1)],
+    "distinct1024": [(1024, 540, 4096, 48, 16, 1024, 0, 2)],
+    "distinct2048": [(2048, 864, 4096, 48, 16, 2048, 1, 2)],
+    "distinct3072": [(3072, 1024, 4096, 128, 8, 2048, 1, 4)],
+    "distinct4096": [(4096, 1480, 4096, 128, 16, 4096, 0, 3)],
     "stack512": [(512, 320, 16384, 128, 16, 512, 0, 0), (512, 384, 16384, 256, 8, 256, 0, 0)],
     "stack1024": [(1024, 512, 16384, 256, 16, 1024, 0, 0)],
     "stack2048": [(2048, 864, 16384, 256, 16, 2048, 0, 0)],
@@ -181,7 +186,9 @@ def main():
             os.environ["MD_TEST_PACK"] = "1"
             if args.case == "reclaim512":
                 os.environ["MD_TEST_FREE"] = "220"
-        if args.case == "burst" or args.case.startswith(("stack", "restore-", "dense")):
+        if args.case.startswith("distinct"):
+            os.environ["MD_TEST_UNIQUE_PLANES"] = "1"
+        if args.case == "burst" or args.case.startswith(("stack", "restore-", "dense", "distinct")):
             os.environ["MD_TEST_BURST"] = "1"
         for ix, case in enumerate(CASES[args.case]):
             # Keep the 5-contact, all-history stress separate. The unmodified

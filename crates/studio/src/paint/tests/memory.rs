@@ -22,6 +22,7 @@ fn layered_fixture(edge: u32, layers: u32, depth: Depth, textured: bool, full: u
     let mut doc = Document::new(edge, edge, depth).unwrap();
     let active = doc.layers.pop().unwrap();
     let grid = edge / EDGE;
+    let independent = std::env::var_os("MD_TEST_UNIQUE_PLANES").is_some();
     let word = |n: u32| match depth {
         Depth::Eight => (n as u8 as u16) * 257,
         Depth::Sixteen => n as u16,
@@ -39,13 +40,22 @@ fn layered_fixture(edge: u32, layers: u32, depth: Depth, textured: bool, full: u
         for i in 0..pages {
             let slot = if entire { i } else { (k * 7 + i * 17) % (grid * grid) };
             let key = [slot % grid, slot / grid];
-            let id = (k * 41 + i + 1) * 31;
+            let id = (k * if independent {1031} else {41} + i + 1) * 31;
             let mut rng = id;
             let pixels = (0..PIXELS)
                 .map(|p| {
                     let x = (p % SIDE) as u32;
                     let y = (p / SIDE) as u32;
                     if entire || textured || id % 8 == 0 {
+                        if independent {
+                            let mut sample = || {
+                                rng ^= rng << 13;
+                                rng ^= rng >> 17;
+                                rng ^= rng << 5;
+                                word(rng)
+                            };
+                            return [sample(), sample(), sample(), 65535];
+                        }
                         rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
                         return [word(rng >> 8), word(rng >> 16), word(rng >> 24), 65535];
                     }

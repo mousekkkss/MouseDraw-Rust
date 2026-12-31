@@ -152,6 +152,22 @@ fn synthetic_layered_brush() {
     memory.push(rss());
     assert_eq!(doc.layers.len(), layers as usize);
     let (before, loaded_bytes) = fingerprint(&doc);
+    let audit = |doc: &Document| {
+        let mut unique = std::collections::HashSet::new();
+        let mut links = 0usize;
+        let mut resident = 0usize;
+        for layer in &doc.layers {
+            for t in std::iter::once(&layer.pixels).chain(layer.mask.iter()) {
+                for (_, page) in t.iter() {
+                    links += 1;
+                    if unique.insert(Arc::as_ptr(page)) { resident += page.buffer_bytes(); }
+                }
+            }
+        }
+        [links, unique.len(), resident, mousedraw_workset::Spool::restore_charge(doc), cap]
+    };
+    let pages_open = audit(&doc);
+    if full>0 {eprintln!("dense_open {pages_open:?}");}
     assert_eq!(before, initial);
     desk.editor = Editor::new(doc);
     // Reattach the configured budget after replacing the empty editor.
@@ -266,6 +282,8 @@ fn synthetic_layered_brush() {
     assert_eq!(desk.paint.committed as usize, samples.len());
     let (painted, painted_bytes) = fingerprint(desk.editor.doc());
     assert_ne!(painted, initial);
+    let pages_finish = audit(desk.editor.doc());
+    if full>0 {eprintln!("dense_finish {pages_finish:?}");}
     // Advancing the idle clock can spill smaller pens too. Never
     // inspect the cursor while a cold step still has a live ticket.
     let cold = burst || check_idle || size == 4096;
@@ -322,7 +340,7 @@ fn synthetic_layered_brush() {
         serde_json::json!({
             "edge": edge,"layers": layers, "total_mib":total_mib,"dense":dense,"size":size,
             "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
-            "rss_hwm_kib":memory,
+            "rss_hwm_kib":memory,"pages_open":pages_open,"pages_finish":pages_finish,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
             "switch_us":steps,"reclaim":reclaim,
             "written_bytes":saved.stats.written_bytes,"encoded_tiles":saved.stats.encoded_tiles,

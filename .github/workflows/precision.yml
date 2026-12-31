@@ -4,20 +4,20 @@ on:
     inputs:
       suite:
         type: choice
-        options: [view-grid, dense-pages, edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
+        options: [dense-unique, dense-all, dense-four, view-grid, dense-pages, edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
         default: image
 permissions:
   contents: read
 jobs:
   layered:
-    if: github.event.repository.visibility == 'public' && contains(fromJSON('["baseline","paired","layer-smoke","history","history-pair","burst","constrained","idle-pages","idle-pair","tower","dense-pages","restore-live","restore-pace","cycle-check","cycle-pair","cycle-long","reclaim-pair","restore-base","restore-pair"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && contains(fromJSON('["baseline","paired","layer-smoke","history","history-pair","burst","constrained","idle-pages","idle-pair","tower","dense-pages","dense-unique","dense-all","dense-four","restore-live","restore-pace","cycle-check","cycle-pair","cycle-long","reclaim-pair","restore-base","restore-pair"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.suite == 'cycle-long' && 140 || 55 }}
     strategy:
       fail-fast: false
       max-parallel: 7
       matrix:
-        case: ${{ fromJSON(startsWith(inputs.suite, 'cycle-') && '["cycle512","cycle1024","cycle2048","cycle3072","cycle4096"]' || inputs.suite == 'reclaim-pair' && '["reclaim512","reclaim8","reclaim16"]' || startsWith(inputs.suite, 'restore-') && '["restore-small","restore-medium","restore-large"]' || inputs.suite == 'dense-pages' && '["dense512","dense1024","dense2048","dense3072","dense4096"]' || inputs.suite == 'tower' && '["stack512","stack1024","stack2048","stack3072","stack4096"]' || (inputs.suite == 'idle-pages' || inputs.suite == 'idle-pair') && '["idle8","idle16"]' || inputs.suite == 'history-pair' && '["h2","h4"]' || inputs.suite == 'constrained' && '["tight512","tight1024","tight2048"]' || inputs.suite == 'burst' && '["burst"]' || inputs.suite == 'history' && '["history"]' || inputs.suite == 'layer-smoke' && '["two"]' || '["tiny","one","two","three","four","wide","full"]') }}
+        case: ${{ fromJSON(startsWith(inputs.suite, 'cycle-') && '["cycle512","cycle1024","cycle2048","cycle3072","cycle4096"]' || inputs.suite == 'reclaim-pair' && '["reclaim512","reclaim8","reclaim16"]' || startsWith(inputs.suite, 'restore-') && '["restore-small","restore-medium","restore-large"]' || inputs.suite == 'dense-four' && '["dense4096"]' || inputs.suite == 'dense-all' && '["dense4096","dense3072","distinct4096","distinct3072"]' || inputs.suite == 'dense-unique' && '["distinct512","distinct1024","distinct2048","distinct3072","distinct4096","dense4096"]' || inputs.suite == 'dense-pages' && '["dense512","dense1024","dense2048","dense3072","dense4096"]' || inputs.suite == 'tower' && '["stack512","stack1024","stack2048","stack3072","stack4096"]' || (inputs.suite == 'idle-pages' || inputs.suite == 'idle-pair') && '["idle8","idle16"]' || inputs.suite == 'history-pair' && '["h2","h4"]' || inputs.suite == 'constrained' && '["tight512","tight1024","tight2048"]' || inputs.suite == 'burst' && '["burst"]' || inputs.suite == 'history' && '["history"]' || inputs.suite == 'layer-smoke' && '["two"]' || '["tiny","one","two","three","four","wide","full"]') }}
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: never
@@ -51,7 +51,7 @@ jobs:
           if [[ "$SUITE" == paired || "$SUITE" == history-pair || "$SUITE" == idle-pair || "$SUITE" == restore-pair || "$SUITE" == reclaim-pair ]]; then opts+=(--compare); fi
           python3 -u tools/layered.py "$CASE" "${opts[@]}"
   compare:
-    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && !contains(fromJSON('["adjacent-base","adjacent-pair","coat-base","coat-pair","layer-math","spans","baseline","paired","layer-smoke","history","history-pair","burst","constrained","idle-pages","idle-pair","tower","dense-pages","restore-live","restore-pace","cycle-check","cycle-pair","cycle-long","reclaim-pair","restore-base","restore-pair"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && !contains(fromJSON('["adjacent-base","adjacent-pair","coat-base","coat-pair","layer-math","spans","baseline","paired","layer-smoke","history","history-pair","burst","constrained","idle-pages","idle-pair","tower","dense-pages","dense-unique","dense-all","dense-four","restore-live","restore-pace","cycle-check","cycle-pair","cycle-long","reclaim-pair","restore-base","restore-pair"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     env:
