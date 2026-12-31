@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 mod complex;
+mod profile;
 mod sustain;
 
 fn fixture(edge: u32, layers: u32, depth: Depth, textured: bool) -> Document {

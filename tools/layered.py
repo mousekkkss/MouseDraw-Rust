@@ -28,6 +28,9 @@ CASES = {
     "churn-alias": [(3072, 1024, 4096, 128, 8, 2048, 1, 4)],
     "repeat512": [(512, 300, 4096, 48, 16, 512, 0, 0)],
     "repeat1024": [(1024, 560, 8192, 128, 16, 1024, 0, 0)],
+    # Diagnostic headroom only. The contacts suite keeps production quotas.
+    "quota2048": [(2048, 940, 8192, 128, 16, 2048, 0, 0)],
+    "quota4096": [(4096, 1480, 8192, 128, 16, 4096, 0, 0)],
     "repeat2048": [(2048, 940, 8192, 128, 16, 2048, 0, 0)],
     "repeat3072": [(3072, 1100, 4096, 128, 8, 2048, 1, 2)],
     "repeat4096": [(4096, 1480, 8192, 128, 16, 4096, 0, 0)],
@@ -117,6 +120,10 @@ def run(binary, label, case, seq, seed, single):
                 _, status, usage = os.wait4(process.pid, 0)
                 process.returncode = os.waitstatus_to_exitcode(status)
         result = log.read_text()
+        if os.environ.get("MD_TEST_SCRATCH_TRACE"):
+            for line in result.splitlines():
+                if "trace_pages" in line or "trace_final " in line:
+                    print(line[line.index("trace_"):], flush=True)
         print("profile", label, case, seq, process.returncode, usage.ru_maxrss, flush=True)
         if process.returncode or "test result: ok. 1 passed" not in result:
             print(result[-2900:], flush=True)
@@ -173,7 +180,7 @@ def main():
             prior = path / "prior"
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
-            for name in ("memory.rs", "memory/complex.rs"):
+            for name in ("memory.rs", "memory/complex.rs", "memory/profile.rs"):
                 source = Path("crates/studio/src/paint/tests") / name
                 (prior / source.parent).mkdir(parents=True, exist_ok=True)
                 # Only the application entry point differs for an old checkout.
@@ -198,11 +205,13 @@ def main():
                 os.environ["MD_TEST_FREE"] = "220"
         if args.case.startswith("churn"):
             os.environ["MD_TEST_REOPEN"] = "6"
-        if args.case.startswith("repeat"):
+        if args.case.startswith("quota"):
+            os.environ["MD_TEST_SCRATCH_TRACE"] = "1"
+        if args.case.startswith(("repeat", "quota")):
             os.environ["MD_TEST_BRUSHES"] = "grain,paper,mono,color,multiply,grain,color,mono,paper,multiply,mono,grain"
         if args.case.startswith("distinct") or args.case in ("churn512", "churn3072", "repeat3072"):
             os.environ["MD_TEST_UNIQUE_PLANES"] = "1"
-        if args.case == "burst" or args.case.startswith(("stack", "restore-", "dense", "distinct", "churn", "repeat")):
+        if args.case == "burst" or args.case.startswith(("stack", "restore-", "dense", "distinct", "churn", "repeat", "quota")):
             os.environ["MD_TEST_BURST"] = "1"
         for ix, case in enumerate(CASES[args.case]):
             # Keep the 5-contact, all-history stress separate. The unmodified

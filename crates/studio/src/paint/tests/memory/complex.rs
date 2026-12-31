@@ -134,6 +134,10 @@ fn synthetic_layered_brush() {
         available_mib: arg("MD_TEST_FREE", total_mib * 2 / 3),
         low: false,
     });
+    let trace = arg("MD_TEST_SCRATCH_TRACE", 0) == 1;
+    // The isolated diagnostic measures how many bytes would be needed
+    // beyond the production cap. The acceptance run never changes this.
+    if trace { desk.resources.limits.scratch = 2048; }
     desk.poll_resources();
     let pool = desk.resources.queue().unwrap();
     let cap = desk.resources.limits.bytes();
@@ -276,6 +280,10 @@ fn synthetic_layered_brush() {
             assert_eq!(before[2..], after[2..]);
             storage.push([before, after]);
         }
+        if trace {
+            idle_us += settle_history(&mut desk);
+            profile::layers(&desk, i + 1);
+        }
         for (xy, p) in desk.editor.doc().current_plane().iter() {
             progress.update(bytemuck::bytes_of(&xy));
             progress.update(bytemuck::cast_slice(p.read_pixels().as_ref()));
@@ -325,6 +333,8 @@ fn synthetic_layered_brush() {
         jump(&mut desk, true, i);
     }
     let restore_us = restore.elapsed().as_micros();
+    let scratch = desk.resources.spool.as_ref().map_or(0, |(_, disk)| disk.used_bytes());
+    if trace { eprintln!("trace_final {scratch}"); }
     memory.push(rss());
     assert_eq!(fingerprint(desk.editor.doc()).0, painted);
     let start = Instant::now();
@@ -368,7 +378,7 @@ fn synthetic_layered_brush() {
     eprintln!(
         "layered_brush {}",
         serde_json::json!({
-            "edge": edge,"layers": layers, "total_mib":total_mib,"dense":dense,"size":size,
+            "scratch":scratch,"edge": edge,"layers": layers, "total_mib":total_mib,"dense":dense,"size":size,
             "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
             "rss_hwm_kib":memory,"churn":churn,"pages_open":pages_open,"pages_finish":pages_finish,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
