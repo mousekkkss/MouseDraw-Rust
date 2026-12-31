@@ -148,6 +148,8 @@ def main():
                 base = "6a360c27180a703945c56975f03f46839df096c8"
             if args.case in ("idle8", "idle16"):
                 base = "0b4ced8f9f8bd7c178b9e048e6d6f83f4ded7e31"
+            if args.case.startswith(("dense","distinct")):
+                base = "d68477b23027d56a3445b5111affd99ebdec82ec"
             if args.case.startswith("restore-"):
                 base = "f7f2ff1ddd4ded0458eb4272f223d3989befd60e"
             if args.case.startswith("cycle"):

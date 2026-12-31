@@ -91,7 +91,10 @@ enum Samples {
     Rgba8(Box<[[u8; 4]]>),
     Alpha(Tint, Box<[u16]>),
     Alpha8(Tint, Box<[u8]>),
-    Opaque(Box<[[u16; 3]]>),
+    // Never infer alpha from depth or opacity metadata. Even a transparent
+    // hidden channel and a non-8-bit fixed alpha must round-trip exactly.
+    Rgb8(u16, Box<[[u8; 3]]>),
+    Rgb16(u16, Box<[[u16; 3]]>),
 }
 
 impl Samples {
@@ -102,11 +105,15 @@ impl Samples {
             }
             return Some(Self::Alpha(tint, src.iter().map(|p| p[3]).collect()));
         }
+        let alpha = src[0][3];
+        if src.iter().all(|p| p[3] == alpha) {
+            if src.iter().all(|p| p[..3].iter().all(|&v| v as u8 == (v >> 8) as u8)) {
+                return Some(Self::Rgb8(alpha, src.iter().map(|p| [p[0] as u8, p[1] as u8, p[2] as u8]).collect()));
+            }
+            return Some(Self::Rgb16(alpha, src.iter().map(|p| [p[0], p[1], p[2]]).collect()));
+        }
         if src.iter().all(|&p| p.into_iter().all(|v| v as u8 == (v >> 8) as u8)) {
             return Some(Self::Rgba8(src.iter().map(|p| p.map(|v| v as u8)).collect()));
-        }
-        if src.iter().all(|p| p[3] == u16::MAX) {
-            return Some(Self::Opaque(src.iter().map(|p| [p[0], p[1], p[2]]).collect()));
         }
         None
     }
@@ -116,7 +123,8 @@ impl Samples {
             Self::Rgba8(v) => std::mem::size_of_val(&**v),
             Self::Alpha(_, v) => std::mem::size_of_val(&**v),
             Self::Alpha8(_, v) => v.len(),
-            Self::Opaque(v) => std::mem::size_of_val(&**v),
+            Self::Rgb8(_, v) => std::mem::size_of_val(&**v),
+            Self::Rgb16(_, v) => std::mem::size_of_val(&**v),
         }
     }
 
@@ -139,9 +147,14 @@ impl Samples {
                     *p = tint.pixel(u16::from(a) * 257);
                 }
             }
-            Self::Opaque(src) => {
+            Self::Rgb8(a, src) => {
+                for (p, &[r,g,b]) in out.iter_mut().zip(&src[range]) {
+                    *p = [u16::from(r)*257, u16::from(g)*257, u16::from(b)*257, *a];
+                }
+            }
+            Self::Rgb16(a, src) => {
                 for (p, &[r, g, b]) in out.iter_mut().zip(&src[range]) {
-                    *p = [r, g, b, u16::MAX];
+                    *p = [r, g, b, *a];
                 }
             }
         }
@@ -215,7 +228,7 @@ impl Dense {
                     *v = u16::from(a) * 257;
                 }
             }
-            Some(Samples::Opaque(_)) => dst.fill(u16::MAX),
+            Some(Samples::Rgb8(a, _) | Samples::Rgb16(a, _)) => dst.fill(*a),
             Some(Samples::Rgba8(src)) => {
                 for (a, p) in dst.iter_mut().zip(&src[range]) {
                     *a = u16::from(p[3]) * 257;
@@ -307,11 +320,19 @@ impl Tile {
                     }
                     &scratch[..]
                 }
-                Some(Samples::Opaque(src)) => {
+                Some(Samples::Rgb8(a, src)) => {
                     for &col in columns {
                         let i = usize::from(col);
                         let [r, g, b] = src[at + i];
-                        scratch[i] = [r, g, b, u16::MAX];
+                        scratch[i] = [u16::from(r)*257, u16::from(g)*257, u16::from(b)*257, *a];
+                    }
+                    &scratch[..]
+                }
+                Some(Samples::Rgb16(a, src)) => {
+                    for &col in columns {
+                        let i = usize::from(col);
+                        let [r, g, b] = src[at + i];
+                        scratch[i] = [r, g, b, *a];
                     }
                     &scratch[..]
                 }
@@ -425,24 +446,32 @@ mod tests {
             0 => [v, x, v >> 6, x >> 8].map(|c| (c as u8 as u16) * 257),
             1 => [5413, 111, 21025, x],
             2 => [v, x, x.rotate_left(4), 65535],
-            _ => [v, x, x.rotate_left(4), 61337],
+            3 => [v, x, x.rotate_left(4), 61337],
+            5 | 6 | 7 => {
+                let [r,g,b] = [v,x,x>>4].map(|c| (c as u8 as u16)*257);
+                [r,g,b,match kind {5=>65535,6=>3987,_=>0}]
+            }
+            _ => [v, x, x.rotate_left(4), x.wrapping_add(19)],
         }
     }
 
     #[test]
     fn cold_decoding_is_exact_and_never_promotes_during_bulk_reads() {
-        for (kind, bytes) in [(0, 4), (1, 2), (2, 6), (3, 8)] {
+        for (kind, bytes) in [(0, 4), (1, 2), (2, 6), (3, 6), (4, 8), (5, 3), (6, 3), (7, 3)] {
             let values: Vec<_> = (0..PIXELS).map(|i| fixture(i, kind)).collect();
             let original = Tile::from_pixels(values.clone()).unwrap();
             let candidate = original.compact_for_memory();
-            if kind == 3 {
+            if kind == 4 {
                 assert!(candidate.is_none());
                 continue;
             }
             let mut page = candidate.unwrap();
             let stored = page.buffer_bytes();
             assert!(stored >= bytes * PIXELS && stored <= bytes * PIXELS + 256);
-            assert_eq!(page.is_opaque(), kind == 2);
+            assert_eq!(page.is_opaque(), matches!(kind, 2 | 5));
+            let mut alpha = [0; SIDE];
+            page.copy_alpha_span(11 * SIDE, &mut alpha);
+            assert!(alpha.iter().zip(&values[11 * SIDE..]).all(|(&a,p)|a == p[3]));
             assert!(!page.is_empty() && page.same_pixels(&original));
             assert!(page.matches_pixels(&values));
             assert_eq!(&*page.read_pixels(), &values);
@@ -469,7 +498,7 @@ mod tests {
     #[test]
     fn sampled_rows_match_promoted_pixels_without_pin_or_alias() {
         let mut scratch = [CLEAR; SIDE];
-        for kind in 0..=3 {
+        for kind in 0..=7 {
             let values: Vec<_> = (0..PIXELS).map(|i| fixture(i, kind)).collect();
             let original = Tile::from_pixels(values.clone()).unwrap();
             let tile = original.compact_for_memory().unwrap_or(original);
@@ -494,7 +523,7 @@ mod tests {
     #[test]
     fn rectangular_uploads_use_tight_rows_and_do_not_promote_any_encoding() {
         let mut staging = Vec::new();
-        for kind in 0..5 {
+        for kind in 0..8 {
             let src: Vec<_> = (0..PIXELS).map(|i| fixture(if kind == 4 { i % (3 * SIDE) } else { i }, kind)).collect();
             let raw = Tile::from_pixels(src.clone()).unwrap();
             let tile = raw.compact_for_memory().unwrap_or(raw);
