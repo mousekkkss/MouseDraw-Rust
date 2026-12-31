@@ -66,6 +66,8 @@ def run(target, fixture, mode, extra, base, trace=False):
         for item in lines:
             if item.startswith("#") or "memory allocation of" in item:
                 print("pressure_trace", mode, extra, item.strip()[:240])
+        if not any(item.startswith("#") for item in lines):
+            print("pressure_trace", mode, extra, "no_frames", output[-480:])
         return
     if base and code == -signal.SIGABRT and "memory allocation of " in output:
         reason = next(s.strip() for s in lines if "memory allocation of " in s)

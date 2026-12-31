@@ -127,6 +127,13 @@ jobs:
           PY
             )
           done
+      - name: Recover allocation call sites in the baseline process only
+        if: inputs.suite == 'io-write-base'
+        run: |
+          if ! command -v gdb >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install --no-install-recommends -y gdb
+          fi
       - name: Separate file generation, validation, journaling and cover costs
         if: startsWith(inputs.suite, 'io-')
         run: |
