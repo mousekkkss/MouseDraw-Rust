@@ -56,6 +56,13 @@ pub(super) fn fill<const FINE: bool>(alpha: &mut [u16], texture: &[f32], area: f
     if texture.is_empty() {
         let amount = unit(area * flow);
         if amount == 0 { return; }
+        // Every previous density reaches the same maximum in one step.
+        // Test the factors, not the rounded amount: a near-opaque fine
+        // contact must still apply both factors before rounding.
+        if area == 1. && flow == 1. {
+            alpha.fill(u16::MAX);
+            return;
+        }
         if FINE {
             solid_fine(alpha, f64::from(area) * f64::from(flow));
         } else {
@@ -85,6 +92,7 @@ fn packet_core_integer_and_fine_lanes_cover_every_old_alpha() {
     for (area, flow) in [
         (1., 1.), (0.78, 0.4017), (0.1395, 0.007), (1., 0.5 / 65535.),
         (0.4999999, 1. / 65535.), (1., 1.0e-10), (0., 0.7),
+        (1., 1. - 0.5 / 65535.), (1. - 0.5 / 65535., 1.),
     ] {
         for textured in [false, true] {
             let factors = if textured { texture.as_slice() } else { &[] };

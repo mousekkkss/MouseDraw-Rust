@@ -6,6 +6,10 @@ use super::{Color, HashMap, Head, Key, Raster, SIDE, Surface, erase, mul, over_s
 use crate::head::CircleRow;
 use std::collections::hash_map::Entry;
 
+// The editor returns spans up to one tile wide. Other surfaces may
+// return longer slices, so chunk the baseline check independently.
+const TILE_ROW: usize = 128;
+
 #[derive(Default)]
 pub(super) struct Coverage(HashMap<Key, Box<[u16]>>);
 
@@ -88,12 +92,15 @@ impl Coverage {
     ) -> (usize, usize) {
         let x = row.x as f32;
         let n = row.pixels.len();
-        // One editor tile row. Other surfaces may return longer slices.
-        const TILE_ROW: usize = 128;
         if fine && n <= TILE_ROW && arc.soft_span(n) {
             let mut line = [0; TILE_ROW];
             let line = &mut line[..n];
             self.load(row.x, row.y, line);
+            // Once saturated, a fixed-colour contact cannot change again.
+            const FULL: [u16; TILE_ROW] = [u16::MAX; TILE_ROW];
+            if *line == FULL[..n] {
+                return (0, 0);
+            }
             super::packet::soft_row(arc, row.x, line);
             return self.accumulated(out, row, false, line);
         }
@@ -119,7 +126,12 @@ impl Coverage {
         line: &[u16],
     ) -> (usize, usize) {
         debug_assert!(!row.erase && row.pixels.len() == line.len());
-        if row.mask.is_some() || !row.base[..line.len()].iter().all(|p| *p == [0; 4]) {
+        const BLANK: [Color; TILE_ROW] = [[0; 4]; TILE_ROW];
+        if row.mask.is_some()
+            || !row.base[..line.len()]
+                .chunks(TILE_ROW)
+                .all(|chunk| *chunk == BLANK[..chunk.len()])
+        {
             return self.apply(out, row, terminal, |i, _| line[i]);
         }
         if !terminal {
@@ -274,5 +286,55 @@ impl Raster {
             .map(|p| std::mem::size_of_val(p.as_ref()))
             .sum();
         (full, compact)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accumulated_spans_check_hidden_rgb_beyond_the_first_tile() {
+        const LEN: usize = 2 * TILE_ROW + 3;
+        let mut line = [u16::MAX; LEN];
+        for i in [TILE_ROW - 1, TILE_ROW, 2 * TILE_ROW] {
+            line[i] = 0;
+        }
+        let ink = [30, 40, 50, u16::MAX];
+        for hidden in [None, Some(TILE_ROW - 1), Some(TILE_ROW), Some(2 * TILE_ROW)] {
+            let mut base = [[0; 4]; LEN];
+            if let Some(i) = hidden {
+                base[i] = [420, 230, 510, 0];
+            }
+            let mut coverage = Coverage::default();
+            let mut pixels = Vec::new();
+            let row = Span {
+                x: 17,
+                y: 33,
+                pixels: &base,
+                base: &base,
+                mask: None,
+                ink,
+                erase: false,
+                cap: 19021,
+            };
+            assert_eq!(
+                coverage.accumulated(&mut pixels, row, false, &line),
+                (0, LEN)
+            );
+            for i in 0..LEN {
+                assert_eq!(
+                    pixels[i],
+                    if line[i] == 0 {
+                        base[i]
+                    } else {
+                        [30, 40, 50, 19021]
+                    }
+                );
+            }
+            let mut saved = [0; LEN];
+            coverage.load(17, 33, &mut saved);
+            assert_eq!(saved, line);
+        }
     }
 }
