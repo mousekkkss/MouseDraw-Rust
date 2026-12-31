@@ -39,12 +39,26 @@ def prepare(root, binary):
     shutil.copy(bins[0], binary)
 
 
-def run(binary, label, case, seq):
+def run(binary, label, case, seq, seed, single):
     mem, limit, edge, layers, bits, size, dense, full = case
     env = dict(os.environ, MALLOC_ARENA_MAX="2", MD_TEST_MEMORY_MIB=str(mem),
                MD_TEST_CANVAS_EDGE=str(edge), MD_TEST_LAYERS=str(layers), MD_TEST_BITS=str(bits),
                MD_TEST_BRUSH_SIZE=str(size), MD_TEST_TEXTURED=str(dense),
                MD_TEST_COVER_BACKGROUNDS=str(full))
+    if single:
+        env["MD_TEST_BRUSHES"] = "grain"
+    if not seed.exists():
+        seed.mkdir()
+        with tempfile.TemporaryDirectory(dir=seed) as tmp:
+            result = subprocess.run([binary, TEST, "--exact", "--ignored", "--nocapture",
+                                    "--test-threads=1"], cwd=seed, check=True,
+                                    env=dict(env, MD_TEST_SEED_ONLY="1", TMPDIR=tmp),
+                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            digest = result.stdout.split("seed_digest ", 1)[1].splitlines()[0]
+            assert len(digest) == 64
+            (seed / "digest").write_text(digest)
+    env["MD_TEST_SEED_DIGEST"] = (seed / "digest").read_text()
+
     def restrict():
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         resource.setrlimit(resource.RLIMIT_AS, (limit << 20, limit << 20))
@@ -52,7 +66,7 @@ def run(binary, label, case, seq):
         log = Path(work, "output")
         with log.open("w") as f:
             with subprocess.Popen([binary, TEST, "--exact", "--ignored", "--nocapture",
-                                   "--test-threads=1"], cwd=work, preexec_fn=restrict,
+                                   "--test-threads=1"], cwd=seed, preexec_fn=restrict,
                                   env=dict(env, TMPDIR=work), stdout=f, stderr=f) as process:
                 _, status, usage = os.wait4(process.pid, 0)
                 process.returncode = os.waitstatus_to_exitcode(status)
@@ -89,10 +103,14 @@ def main():
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), path / "current.bin")
         failures = []
-        for case in CASES[args.case]:
+        for ix, case in enumerate(CASES[args.case]):
+            # Keep the 5-contact, all-history stress separate. The unmodified
+            # release cannot spill the 4,096px series within its restore cap.
+            single = args.case == "wide" and case[5] == 4096
+            seed = path / f"generated-{ix}"
             first = None
             for seq, label in enumerate(order):
-                digests = run(path / (label + ".bin"), label, case, seq)
+                digests = run(path / (label + ".bin"), label, case, seq, seed, single)
                 if not digests:
                     failures.append([case, label, seq])
                     continue

@@ -64,7 +64,7 @@ fn preset(kind: &str, size: u32) -> Brush {
 
 // Let the real history spool complete between large contacts. Waiting for
 // disk is outside the measured contact, and is timed separately.
-fn idle(desk: &mut crate::desk::Desk) -> u128 {
+fn settle_history(desk: &mut crate::desk::Desk) -> u128 {
     let start = Instant::now();
     desk.now += 1.;
     desk.poll_resources();
@@ -75,6 +75,15 @@ fn idle(desk: &mut crate::desk::Desk) -> u128 {
     }
     assert!(desk.resources.warning.is_empty(), "{}", desk.resources.warning);
     start.elapsed().as_micros()
+}
+
+// Only available on the Linux replay runner. Record working set and the
+// process high-water mark separately, never the memory of fixture creation.
+fn rss() -> [u64; 2] {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    ["VmRSS:", "VmHWM:"].map(|key| status.lines()
+        .find_map(|line| line.strip_prefix(key)?.split_whitespace().next()?.parse().ok())
+        .unwrap_or(0))
 }
 
 #[test]
@@ -99,11 +108,25 @@ fn synthetic_layered_brush() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("ink.mds");
     let ctx = Context::standalone();
-    let initial = {
+    let initial = if let Ok(expected) = std::env::var("MD_TEST_SEED_DIGEST") {
+        // The harness prepares a fresh directory. Always save into this
+        // test's own temporary copy, never mutate the reference fixture.
+        assert_eq!(expected.len(), 64);
+        std::fs::copy("generated.mds", &path).unwrap();
+        expected
+    } else {
         let doc = layered_fixture(edge, layers, depth, dense, full);
         mds::checkpoint(&path, &doc, None, 1, &ctx).unwrap();
-        fingerprint(&doc).0
+        let digest = fingerprint(&doc).0;
+        if std::env::var_os("MD_TEST_SEED_ONLY").is_some() {
+            let mut file = std::fs::File::create_new("generated.mds").unwrap();
+            std::io::copy(&mut std::fs::File::open(path).unwrap(), &mut file).unwrap();
+            eprintln!("seed_digest {digest}");
+            return;
+        }
+        digest
     };
+    let mut memory = vec![rss()];
     let mut desk = crate::desk::Desk::new(root.path().to_owned(), true, None);
     desk.event(crate::Event::MemoryBudget {
         total_mib,
@@ -125,6 +148,7 @@ fn synthetic_layered_brush() {
     let start = Instant::now();
     let (doc, base) = open();
     let open_us = start.elapsed().as_micros();
+    memory.push(rss());
     assert_eq!(doc.layers.len(), layers as usize);
     let (before, loaded_bytes) = fingerprint(&doc);
     assert_eq!(before, initial);
@@ -173,13 +197,14 @@ fn synthetic_layered_brush() {
             start.elapsed().as_micros(),
             release.elapsed().as_micros(),
         ));
+        memory.push(rss());
         assert!(desk.paint.worker_available());
         history.push(desk.editor.history_bytes());
         assert_eq!(desk.editor.history_cursor(), i + 1,
             "after {name}, committed={}, resident={history:?}, parked={parked}, limit={cap}",
             desk.paint.committed);
         if size == 4096 {
-            idle_us += idle(&mut desk);
+            idle_us += settle_history(&mut desk);
             parked = parked.max(desk.editor.parked().count());
         }
         for (xy, p) in desk.editor.doc().current_plane().iter() {
@@ -194,24 +219,27 @@ fn synthetic_layered_brush() {
     let restore = Instant::now();
     for i in (0..samples.len()).rev() {
         desk.step_history(false);
-        if size == 4096 { idle(&mut desk); }
+        if size == 4096 { settle_history(&mut desk); }
         assert_eq!(desk.editor.history_cursor(), i);
     }
     assert_eq!(fingerprint(desk.editor.doc()).0, initial);
     for i in 1..=samples.len() {
         desk.step_history(true);
-        if size == 4096 { idle(&mut desk); }
+        if size == 4096 { settle_history(&mut desk); }
         assert_eq!(desk.editor.history_cursor(), i);
     }
     let restore_us = restore.elapsed().as_micros();
+    memory.push(rss());
     assert_eq!(fingerprint(desk.editor.doc()).0, painted);
     let start = Instant::now();
     let saved = mds::save_with_limit(&path, desk.editor.doc(), Some(&base), 2, cap, &ctx).unwrap();
     let save_us = start.elapsed().as_micros();
+    memory.push(rss());
     drop(desk);
     let start = Instant::now();
     let (fresh, stamp) = open();
     let reopen_us = start.elapsed().as_micros();
+    memory.push(rss());
     assert_eq!(stamp.generation, saved.stamp.generation);
     assert_eq!(fingerprint(&fresh).0, painted);
     eprintln!(
@@ -219,6 +247,7 @@ fn synthetic_layered_brush() {
         serde_json::json!({
             "edge": edge,"layers": layers, "total_mib":total_mib,"dense":dense,"size":size,
             "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
+            "rss_hwm_kib":memory,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
             "idle_us":idle_us,"parked":parked,"history":history,"restore_us":restore_us,
             "full":full,"down_dispatch_us":dispatch,"peak_backlog":peak_backlog,
