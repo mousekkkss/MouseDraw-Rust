@@ -3,7 +3,7 @@
 use super::*;
 
 fn barrier(kind: &str) {
-    println!("memory_barrier {kind}");
+    println!("memory_barrier {kind} {}", std::process::id());
     std::io::stdout().flush().unwrap();
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).unwrap();
