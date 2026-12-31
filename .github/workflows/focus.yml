@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   regression:
-    if: inputs.group != 'leaks' && inputs.group != 'brush-leaks' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
+    if: inputs.group != 'leaks' && inputs.group != 'brush-leaks' && github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance')
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
@@ -104,7 +104,7 @@ jobs:
           if-no-files-found: error
           path: target/menus/*.png
   leaks:
-    if: (inputs.group == 'leaks' || inputs.group == 'brush-leaks') && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
+    if: (inputs.group == 'leaks' || inputs.group == 'brush-leaks') && github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance')
     name: Lifetime / ${{ matrix.packages }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20

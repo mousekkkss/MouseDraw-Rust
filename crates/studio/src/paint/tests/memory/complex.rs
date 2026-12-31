@@ -62,6 +62,21 @@ fn preset(kind: &str, size: u32) -> Brush {
     b
 }
 
+// Let the real history spool complete between large contacts. Waiting for
+// disk is outside the measured contact, and is timed separately.
+fn idle(desk: &mut crate::desk::Desk) -> u128 {
+    let start = Instant::now();
+    desk.now += 1.;
+    desk.poll_resources();
+    while desk.resources.cold.busy() {
+        assert!(start.elapsed().as_secs() < 90, "spool stalled");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        desk.poll_resources();
+    }
+    assert!(desk.resources.warning.is_empty(), "{}", desk.resources.warning);
+    start.elapsed().as_micros()
+}
+
 #[test]
 #[ignore = "run in a dedicated process for comparable peak resident memory"]
 fn synthetic_layered_brush() {
@@ -114,6 +129,11 @@ fn synthetic_layered_brush() {
     let (before, loaded_bytes) = fingerprint(&doc);
     assert_eq!(before, initial);
     desk.editor = Editor::new(doc);
+    // Reattach the configured budget after replacing the empty editor.
+    desk.poll_resources();
+    let mut idle_us = 0;
+    let mut parked = 0;
+    let mut history = Vec::new();
     let mut samples = Vec::new();
     let mut peak_backlog = 0;
     let mut dispatch = Vec::new();
@@ -154,7 +174,14 @@ fn synthetic_layered_brush() {
             release.elapsed().as_micros(),
         ));
         assert!(desk.paint.worker_available());
-        assert_eq!(desk.editor.history_cursor(), i + 1);
+        history.push(desk.editor.history_bytes());
+        assert_eq!(desk.editor.history_cursor(), i + 1,
+            "after {name}, committed={}, resident={history:?}, parked={parked}, limit={cap}",
+            desk.paint.committed);
+        if size == 4096 {
+            idle_us += idle(&mut desk);
+            parked = parked.max(desk.editor.parked().count());
+        }
         for (xy, p) in desk.editor.doc().current_plane().iter() {
             progress.update(bytemuck::bytes_of(&xy));
             progress.update(bytemuck::cast_slice(p.read_pixels().as_ref()));
@@ -164,13 +191,19 @@ fn synthetic_layered_brush() {
     assert_eq!(desk.paint.committed as usize, samples.len());
     let (painted, painted_bytes) = fingerprint(desk.editor.doc());
     assert_ne!(painted, initial);
-    for _ in &samples {
-        assert!(desk.editor.undo());
+    let restore = Instant::now();
+    for i in (0..samples.len()).rev() {
+        desk.step_history(false);
+        if size == 4096 { idle(&mut desk); }
+        assert_eq!(desk.editor.history_cursor(), i);
     }
     assert_eq!(fingerprint(desk.editor.doc()).0, initial);
-    for _ in &samples {
-        assert!(desk.editor.redo());
+    for i in 1..=samples.len() {
+        desk.step_history(true);
+        if size == 4096 { idle(&mut desk); }
+        assert_eq!(desk.editor.history_cursor(), i);
     }
+    let restore_us = restore.elapsed().as_micros();
     assert_eq!(fingerprint(desk.editor.doc()).0, painted);
     let start = Instant::now();
     let saved = mds::save_with_limit(&path, desk.editor.doc(), Some(&base), 2, cap, &ctx).unwrap();
@@ -187,6 +220,7 @@ fn synthetic_layered_brush() {
             "edge": edge,"layers": layers, "total_mib":total_mib,"dense":dense,"size":size,
             "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
+            "idle_us":idle_us,"parked":parked,"history":history,"restore_us":restore_us,
             "full":full,"down_dispatch_us":dispatch,"peak_backlog":peak_backlog,
             "reopen_us":reopen_us,"samples":samples,"initial":initial,"painted":painted,
             "progress":format!("{:x}",progress.finalize())
