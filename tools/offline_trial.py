@@ -122,8 +122,11 @@ def exercise(emulator, apk, report, failed):
         command("shell", "input", "keyevent", "KEYCODE_HOME")
     actual = playback(emulator, report, failed, False)
     if paired:
-        if not expected or expected != actual:
-            raise failed("Generated reference and candidate document contents differ")
+        if not expected[0] or expected[0] != actual[0]:
+            raise failed("Generated pen trajectories differ between engines")
+        if not expected[1] or expected[1] != actual[1]:
+            mismatch = [depth for depth, a, b in zip((8, 16), expected[1], actual[1]) if a != b]
+            raise failed(f"Generated reference and candidate document contents differ at {mismatch}")
         report("Both isolated engines matched after every generated sheet")
 
 
@@ -236,7 +239,7 @@ def playback(emulator, report, failed, reference):
     else:
         report("Both 6K depths passed generated imports, pen contacts, undo, redo and exact MDS reload")
     report("Two-finger pan, rotation and scaling passed without adding a stroke or changing revision")
-    return counts.get("generated")
+    return counts.get("generated_paths"), counts.get("generated")
 
 
 if __name__ == "__main__":

@@ -72,6 +72,8 @@ struct Counts {
     // Only generated artwork. Never emit content fingerprints for imports.
     #[serde(skip_serializing_if = "Option::is_none")]
     generated: Option<[[u8; 32]; 2]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    generated_paths: Vec<u64>,
     gpu_peak_bytes: u64,
     max_upload_bytes: u64,
     gesture_pairs: usize,
@@ -377,9 +379,29 @@ impl Trial {
                 app.begin_pointer_batch((through - next + 1) as usize);
                 while next <= through {
                     let at = origin + Duration::from_micros(next * STEP);
-                    let us = at.duration_since(self.started_at).as_micros() as u64;
+                    // The simulated sensor and the host frame scheduler have
+                    // different clocks. Keep every point, including the time
+                    // delta for the 180 Hz airbrush, independent of render cost.
+                    let us = if self.layered {
+                        (self.sheet as u64 * 1024 + self.line as u64) * 300_000 + next * STEP
+                    } else {
+                        at.duration_since(self.started_at).as_micros() as u64
+                    };
                     let point = pointer(&app.desk, self.line, next, us + 1_000_000);
+                    if self.layered {
+                        if next == 0 { self.counts.generated_paths.push(0); }
+                        let key = self.counts.generated_paths.last_mut().ok_or("path")?;
+                        *key = key.rotate_left(11) ^ u64::from(point.x.to_bits())
+                            ^ (u64::from(point.y.to_bits()) << 32);
+                    }
                     app.pointer_at(point, at);
+                    if self.layered && next == 0 {
+                        // All motion is already known, down to the last
+                        // sample. Never invent a stationary dwell on a late
+                        // software-rendered frame. The brush still deposits
+                        // every timed pulse between the supplied samples.
+                        app.desk.input.spray = None;
+                    }
                     if next == 0 && app.desk.input.contact != Some((point.source, point.id)) {
                         return Err("down");
                     }

@@ -181,6 +181,7 @@ fn synthetic_import_uses_native_contacts_and_reopens_both_sheets() {
     }
     let raw = fs::read_to_string(root.join("result.json")).unwrap();
     assert!(!raw.contains("sentinel-name") && !raw.contains("prbr"));
+    assert!(!raw.contains("generated_paths") && !raw.contains("\"generated\""));
     let report: Value = serde_json::from_str(&raw).unwrap();
     let counts = &report["counts"];
     assert_eq!(report["status"], "ok", "{counts}");
@@ -278,5 +279,36 @@ fn generated_full_playback() {
     assert!(counts["pages"].as_u64().unwrap() > 0);
     if !reference {
         assert_eq!(counts["changed_imported"], imports);
+    }
+}
+
+#[test]
+#[ignore = "two generated sheets at two different frame cadences"]
+fn generated_motion_is_independent_of_frame_delivery() {
+    let mut paths = None;
+    let mut digests = None;
+    for period in [5, 31] {
+        let (_temp, data) = setup();
+        let root = data.join("bench");
+        fs::write(root.join("scenario"), b"layers\n").unwrap();
+        fs::write(root.join("ready"), b"8\n").unwrap();
+        let mut app = App::new(data, true, None);
+        app.resize(1280, 800, 1.);
+        app.event(crate::Event::Focus(true));
+        while app.trial.is_some() {
+            assert!(app.start.elapsed() < Duration::from_secs(180));
+            app.step_trial();
+            let _ = app.desk.run(app.start.elapsed());
+            app.publish_layout();
+            thread::sleep(Duration::from_millis(period));
+        }
+        let report: Value = serde_json::from_slice(&fs::read(root.join("result.json")).unwrap()).unwrap();
+        assert_eq!(report["status"], "ok");
+        let counts = &report["counts"];
+        assert_eq!(counts["samples"], 41 * 32);
+        assert_eq!(counts["generated_paths"].as_array().unwrap().len(), 32);
+        assert_eq!(counts["generated"].as_array().unwrap().len(), 2);
+        assert_eq!(&*paths.get_or_insert_with(|| counts["generated_paths"].clone()), &counts["generated_paths"]);
+        assert_eq!(&*digests.get_or_insert_with(|| counts["generated"].clone()), &counts["generated"]);
     }
 }

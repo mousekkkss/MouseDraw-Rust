@@ -62,7 +62,8 @@ jobs:
             pages) cargo test --locked -p mousedraw-canvas -p mousedraw-mds -p mousedraw-workset --lib --no-fail-fast ;;
             ink-bench) cargo test --locked --release -p mousedraw-ink --lib --no-fail-fast
                        cargo test --locked --release -p mousedraw-ink --lib contours -- --ignored --nocapture --test-threads=1 ;;
-            trial) cargo test --locked -p mousedraw-studio --lib --features device-trial trial:: ;;
+            trial) cargo test --locked --release -p mousedraw-studio --lib --features device-trial trial::
+                   cargo test --locked --release -p mousedraw-studio --lib --features device-trial generated_motion_is_independent -- --ignored --nocapture ;;
             images) cargo test --locked -p mousedraw-interchange -p mousedraw-gallery -p mousedraw-smart -p mousedraw-edits --lib --no-fail-fast ;;
             storage) cargo test --locked -p mousedraw-workset -p mousedraw-mds -p mousedraw-legacy --lib --no-fail-fast
                      cargo test --locked -p mousedraw-studio --lib -- project:: resources:: ;;
