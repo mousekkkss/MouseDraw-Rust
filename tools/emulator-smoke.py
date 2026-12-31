@@ -232,7 +232,7 @@ class Emulator:
         for phase in ("open_tap", "open_key"):
             self.command("shell", "am", "force-stop", APP)
             output = self.command("shell", "am", "instrument", "-w", "-r", "--no-window-animation",
-                                  "-e", "mdPhase", phase, RUNNER, timeout=170, required=False)
+                                  "-e", "mdPhase", phase, RUNNER, timeout=330, required=False)
             checks = re.findall(r"(?m)^INSTRUMENTATION_STATUS: mdSmoke=([a-z_]{1,36})\.(\d{1,9})\s*$", output)
             times = {k: int(v) for k, v in checks if k not in ("started", "alive")}
             report(f"layered_open {phase} {times}")
@@ -245,9 +245,14 @@ class Emulator:
             self.app_errors(checks[0][1])
             keys = ["activate", "admit", "read", "decoded", "adopt", "installed", "presented"]
             stages = [times["trace_" + k] for k in keys]
+            keys = (["original", "painted", "undone", "redone", "saved", "verified_save"]
+                    if phase == "open_tap" else ["verified_reopen"])
+            stages += [times["trace_" + k] for k in keys]
+            if phase == "open_tap" and times.get("contacts") != 24:
+                raise Failed("Expected 24 pressure-varying test strokes")
             if stages != sorted(stages):
                 raise Failed("Invalid gallery milestone order")
-            report(f"Single activation passed {phase}, activate-to-submit {stages[-1]-stages[0]} us, "
+            report(f"Single activation passed {phase}, activate-to-submit {stages[6]-stages[0]} us, "
                    f"read and validate {stages[3]-stages[2]} us")
 
     def exercise(self, app: Path, tests: Path) -> None:

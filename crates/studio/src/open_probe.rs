@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io::Write,
     path::Path,
-    sync::{Mutex, OnceLock, atomic::{AtomicBool, Ordering}},
+    sync::{Mutex, OnceLock, atomic::{AtomicBool, AtomicUsize, Ordering}},
     time::Instant,
 };
 
@@ -14,6 +14,8 @@ struct Trace {
     ready: AtomicBool,
     installed: AtomicBool,
     shown: AtomicBool,
+    prior: AtomicUsize,
+    phase: AtomicUsize,
 }
 
 static TRACE: OnceLock<Trace> = OnceLock::new();
@@ -25,6 +27,7 @@ pub fn start(data: &Path, android: bool) {
         let _ = TRACE.set(Trace {
             start: Instant::now(), sink: Mutex::new(file),
             ready: false.into(), installed: false.into(), shown: false.into(),
+            prior: 0.into(), phase: 0.into(),
         });
         event("created");
     }
@@ -39,13 +42,89 @@ pub fn event(label: &'static str) {
     }
 }
 
-pub fn presented(gallery: bool, ready: bool) {
-    if let Some(t) = TRACE.get() {
-        if gallery && ready && !t.ready.swap(true, Ordering::Relaxed) {
+pub fn presented(desk: &crate::desk::Desk) {
+    let Some(t) = TRACE.get() else { return };
+    if desk.gallery.open {
+        if desk.gallery.probe_ready() && !t.ready.swap(true, Ordering::Relaxed) {
             event("card");
         }
-        if !gallery && t.installed.load(Ordering::Acquire) && !t.shown.swap(true, Ordering::Relaxed) {
-            event("presented");
+        return;
+    }
+    if !t.installed.load(Ordering::Acquire) { return; }
+    if !t.shown.swap(true, Ordering::Relaxed) {
+        event("presented");
+        verify(desk, false);
+    }
+    if desk.paint.busy() || desk.editor.drawing() { return; }
+    let n = desk.editor.history_cursor();
+    if t.prior.swap(n, Ordering::Relaxed) != n {
+        if let Ok(mut file) = t.sink.lock() {
+            let _ = writeln!(file, "cursor {n}");
+        }
+        match (t.phase.load(Ordering::Relaxed), n) {
+            (0, 24) => { t.phase.store(1, Ordering::Relaxed); event("painted"); }
+            (1, 23) => { t.phase.store(2, Ordering::Relaxed); event("undone"); }
+            (2, 24) => { t.phase.store(3, Ordering::Relaxed); event("redone"); }
+            _ => {}
         }
     }
+    if t.phase.load(Ordering::Relaxed) == 3 && !desk.editor.committed_unsaved() {
+        t.phase.store(4, Ordering::Relaxed);
+        event("saved");
+        verify(desk, true);
+    }
+}
+
+// Re-read every layer and mask, not just a recognizable color on screen.
+// Only the disposable AVD sees these temporary digests. The log receives
+// fixed pass markers. Work begins after presentation and off the UI thread.
+fn verify(desk: &crate::desk::Desk, saving: bool) {
+    use sha2::{Digest, Sha256};
+    let doc = desk.editor.doc().clone();
+    let root = desk.data.clone();
+    std::thread::spawn(move || {
+        let outcome = || -> Option<&'static str> {
+            let (count, masks) = match doc.width {
+                2048 => (24, 5),
+                4096 => (48, 9),
+                8192 => (128, 25),
+                _ => return None,
+            };
+            if doc.height != doc.width || doc.layers.len() != count ||
+                doc.layers.iter().filter(|l| l.mask.is_some()).count() != masks { return None; }
+            let (mut static_layers, mut active) = (Sha256::new(), Sha256::new());
+            for layer in &doc.layers {
+                let hash = if layer.id == doc.active { &mut active } else { &mut static_layers };
+                hash.update(layer.id.to_le_bytes());
+                hash.update([layer.mask_enabled as u8, layer.visible as u8]);
+                hash.update(layer.opacity.to_le_bytes());
+                hash.update(layer.mask_default.to_le_bytes());
+                for plane in std::iter::once(&layer.pixels).chain(layer.mask.iter()) {
+                    hash.update((plane.len() as u64).to_le_bytes());
+                    for (xy, tile) in plane.iter() {
+                        hash.update(bytemuck::bytes_of(&xy));
+                        hash.update(bytemuck::cast_slice(tile.read_pixels().as_ref()));
+                    }
+                }
+            }
+            let layers = root.join("probe.layers");
+            let drawn = root.join("probe.drawn");
+            let background = static_layers.finalize().to_vec();
+            let ink = active.finalize().to_vec();
+            if !saving && !layers.exists() {
+                if !doc.current_plane().is_empty() { return None; }
+                File::create_new(layers).ok()?.write_all(&background).ok()?;
+                return Some("original");
+            }
+            if std::fs::read(layers).ok()? != background || doc.current_plane().is_empty() { return None; }
+            if saving {
+                let mut f = File::create_new(drawn).ok()?;
+                f.write_all(&ink).ok()?;
+                f.sync_all().ok()?;
+                return Some("verified_save");
+            }
+            (std::fs::read(drawn).ok()? == ink).then_some("verified_reopen")
+        };
+        event(outcome().unwrap_or("mismatch"));
+    });
 }

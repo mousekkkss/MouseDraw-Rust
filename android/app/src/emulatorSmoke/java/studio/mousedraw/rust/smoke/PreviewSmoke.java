@@ -177,8 +177,69 @@ public final class PreviewSmoke extends Instrumentation {
         return new String(Files.readAllBytes(traceFile.toPath()), StandardCharsets.US_ASCII);
     }
 
+    private void waitTrace(String key) throws Exception {
+        long until = SystemClock.uptimeMillis() + 45000;
+        while (SystemClock.uptimeMillis() < until) {
+            String events = trace();
+            check(!events.contains("mismatch "));
+            if (events.contains(key)) return;
+            SystemClock.sleep(60);
+        }
+        throw new AssertionError();
+    }
+
+    private void control(int key) {
+        long when = SystemClock.uptimeMillis();
+        for (int action : new int[] { KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP }) {
+            sendKeySync(new KeyEvent(when, SystemClock.uptimeMillis(), action, key,
+                    0, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON));
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void paintLayers(Frame frame) throws Exception {
+        stage = "original";
+        waitTrace("original ");
+        stage = "layered_ink";
+        long start = SystemClock.uptimeMillis();
+        for (int i = 0; i < 24; i++) {
+            // During each of eight independent contacts send an actual
+            // Activity trim callback. Never re-send or skip a stroke.
+            float y = frame.top + frame.height * (.265f + .020f * i);
+            float x = frame.left + frame.width * .395f;
+            long down = SystemClock.uptimeMillis();
+            point(down, MotionEvent.ACTION_DOWN, true, x, y, .6f);
+            for (int j = 1; j <= 12; j++) {
+                SystemClock.sleep(12);
+                point(down, MotionEvent.ACTION_MOVE, true, x + frame.width * .017f * j, y,
+                        1f - Math.abs(6 - j) * .07f);
+                if (j == 5 && i % 3 == 1) {
+                    runOnMainSync(() -> activity.onTrimMemory(
+                        android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW));
+                }
+            }
+            SystemClock.sleep(12);
+            point(down, MotionEvent.ACTION_UP, true, x + frame.width * .22f, y, 0f);
+            waitTrace("cursor " + (i + 1) + "\n");
+            if ((i + 1) % 8 == 0) progress("contacts", i + 1);
+        }
+        waitTrace("painted ");
+        progress("painting_ms", (int)(SystemClock.uptimeMillis() - start));
+        progress("pss_painted_kib", (int) android.os.Debug.getPss());
+        stage = "undo";
+        control(KeyEvent.KEYCODE_Z);
+        waitTrace("undone ");
+        stage = "redo";
+        control(KeyEvent.KEYCODE_Y);
+        waitTrace("redone ");
+        stage = "save_ink";
+        control(KeyEvent.KEYCODE_S);
+        waitTrace("verified_save ");
+    }
+
     private void openOnce(Frame gallery) throws Exception {
         stage = "open_probe";
+        waitTrace("card ");
         Frame card = await(true, f -> f.openX > 0 && f.openY > 0);
         progress("old_ready", card.projectCard() ? 1 : 0);
         progress("old_paper", card.paper);
@@ -188,6 +249,7 @@ public final class PreviewSmoke extends Instrumentation {
         else tap(card.openX, card.openY);
         progress("dispatch_ms", (int)(SystemClock.uptimeMillis() - begin));
         boolean shown = false;
+        Frame opened = null;
         boolean wouldRetry = false;
         boolean tracked = false;
         long firstChanged = -1;
@@ -207,6 +269,7 @@ public final class PreviewSmoke extends Instrumentation {
                 progress("observed_ms", (int)elapsed);
                 progress("old_loaded", !frame.projectCard() && frame.paper > 75
                         && frame.middle >= 150 && frame.lower >= 150 && frame.bands >= 6 ? 1 : 0);
+                opened = frame;
                 shown = true;
                 break;
             }
@@ -214,11 +277,17 @@ public final class PreviewSmoke extends Instrumentation {
         if (firstChanged >= 0) progress("changed_ms", (int)firstChanged);
         progress("would_retry", wouldRetry ? 1 : 0);
         progress("pss_after_kib", (int) android.os.Debug.getPss());
+        check(shown && opened != null);
+        if ("open_tap".equals(phase)) paintLayers(opened);
+        else {
+            stage = "reopen_ink";
+            waitTrace("verified_reopen ");
+        }
         int activated = 0, decoded = 0, presented = 0;
         for (String line : trace().split("\n")) {
             if (!line.matches("[a-z_]{1,20} [0-9]{1,9}")) continue;
             String[] fields = line.split(" ");
-            progress("trace_" + fields[0], Integer.parseInt(fields[1]));
+            if (!"cursor".equals(fields[0])) progress("trace_" + fields[0], Integer.parseInt(fields[1]));
             if (fields[0].equals("activate")) activated++;
             if (fields[0].equals("decoded")) decoded++;
             if (fields[0].equals("presented")) presented++;
@@ -409,19 +478,11 @@ public final class PreviewSmoke extends Instrumentation {
         boolean keyboard = "verify".equals(phase);
         if (keyboard) sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
         else tap(card.openX, card.openY);
-        long retryAt = SystemClock.uptimeMillis() + 2500;
-        boolean[] retried = {false};
-        Frame loaded = await(true, f -> {
-            if (f.differsFrom(card) && !f.projectCard() && f.paper > 75
-                    && f.middle >= 150 && f.lower >= 150 && f.bands >= 6) return true;
-            if (!retried[0] && SystemClock.uptimeMillis() >= retryAt
-                    && f.projectCard() && !f.differsFrom(card)) {
-                retried[0] = true;
-                if (keyboard) sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
-                else tap(f.openX, f.openY);
-            }
-            return false;
-        });
+        // One action only. A second input can hide a dropped first
+        // activation and can hit a newly opened canvas. This color check
+        // is specific to the synthetic red-line fixture.
+        Frame loaded = await(true, f -> f.differsFrom(card) && !f.projectCard() && f.paper > 75
+                && f.middle >= 150 && f.lower >= 150 && f.bands >= 6);
         progress(stage, loaded.middle + loaded.lower);
         stage = "latest";
         check(loaded.upper >= 150 && loaded.upperBands >= 6);

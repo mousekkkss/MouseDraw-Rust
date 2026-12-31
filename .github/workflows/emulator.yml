@@ -154,7 +154,7 @@ jobs:
         run: python3 tools/emulator-smoke.py
       - name: Check the native gallery, pen strokes and window recovery
         if: inputs.trial != true
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           MOUSEDRAW_LOCK_TEST: '1'
           MOUSEDRAW_EXTENDED_TEST: ${{ inputs.extended && '1' || '0' }}
