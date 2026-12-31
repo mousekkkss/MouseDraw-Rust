@@ -235,7 +235,7 @@ jobs:
           rustc -Vv
           opts=()
           if [[ "$SUITE" == tone-pair ]]; then opts+=(--compare); fi
-          python3 -u tools/tone-pressure.py "${{opts[@]}"
+          python3 -u tools/tone-pressure.py "${opts[@]}"
       - name: Compare 24, 48 and 128 independent layers at full precision
         if: inputs.suite == 'render-pass'
         run: |
