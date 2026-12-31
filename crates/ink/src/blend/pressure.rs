@@ -26,8 +26,8 @@ fn samples(n: usize, opaque: bool) -> Vec<(Color, Color, u16)> {
 fn deep_layers_keep_exact_words_at_opacity_boundaries() {
     for opaque in [false, true] {
         for (d, s, f) in samples(16384, opaque) {
-            for mode in [Blend::Normal, Blend::Multiply, Blend::Screen] {
-                for strength in [1., 0.37] {
+            for &mode in Blend::ALL {
+                for strength in [1., 0.37, 0.] {
                     assert_eq!(compute::<false>(d, s, f, mode, 0, 0, strength),
                                compute::<true>(d, s, f, mode, 0, 0, strength));
                 }

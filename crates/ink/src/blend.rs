@@ -390,20 +390,21 @@ fn compute<const FAST: bool>(d: Color, s: Color, opacity: u16, mode: Blend,
     let sa = (f64::from(s[3]) * f64::from(opacity)) / (WHITE * WHITE);
     let a = rgb(d);
     let b = rgb(s);
-    let mixed = if FAST && mode == Blend::Multiply {
-        std::array::from_fn(|i| a[i] * b[i])
-    } else if FAST && mode == Blend::Screen {
-        std::array::from_fn(|i| 1. - (1. - a[i]) * (1. - b[i]))
-    } else {
-        intersection(mode, a, b)
-    };
+    let mixed = intersection(mode, a, b);
     let remain = da * (1. - sa);
     let cov = remain + sa;
     // Only the intersecting pigment changes. Coverage and the alpha of
     // the untouched layer retain their full precision until the final word.
     let influence = da * strength;
-    let c = |i: usize| word((a[i] * remain + sa * ((1. - influence) * b[i] + influence * mixed[i])) / cov);
-    [c(0), c(1), c(2), word(cov)]
+    // Float-to-u16 conversion already saturates. Preserve the previous
+    // operation order, including the final half-unit before truncation.
+    let pack = |v: f64| if FAST { (v * WHITE + 0.5) as u16 } else { word(v) };
+    if FAST && influence == 1. && cov == 1. {
+        let c = |i: usize| pack(a[i] * remain + sa * mixed[i]);
+        return [c(0), c(1), c(2), 65535];
+    }
+    let c = |i: usize| pack((a[i] * remain + sa * ((1. - influence) * b[i] + influence * mixed[i])) / cov);
+    [c(0), c(1), c(2), pack(cov)]
 }
 /// Cross-fade premultiplied results to avoid a dark fringe at group borders.
 pub fn interpolate(a: Color, b: Color, fade: u16) -> Color {
