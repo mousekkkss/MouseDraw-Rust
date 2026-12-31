@@ -142,6 +142,7 @@ fn build(
     }
     let mut guards = BTreeSet::new();
     let mut edits = Vec::with_capacity(changed.len());
+    let mut packer = wire::Packer::new();
     for &key in &changed {
         let before = prior.get(key).copied();
         let mut old = if let Some(doc) = source
@@ -157,12 +158,12 @@ fn build(
             if let Some(data) = &mut old {
                 xor(data, &raw);
             }
-            Some(Block::make(key, *hash, &raw, &mut limit)?)
+            Some(packer.make(key, *hash, raw, &mut limit)?)
         } else {
             None
         };
         let undo = old
-            .map(|bytes| Block::make(key, cells::hash(&bytes), &bytes, &mut limit))
+            .map(|bytes| packer.make(key, cells::hash(&bytes), Cow::Owned(bytes), &mut limit))
             .transpose()?;
         edits.push(Edit {
             key: key.clone(),

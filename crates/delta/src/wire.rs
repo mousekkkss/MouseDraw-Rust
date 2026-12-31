@@ -91,8 +91,19 @@ pub(super) struct Block {
     bytes: Vec<u8>,
 }
 
-impl Block {
-    pub fn make(key: &Key, hash: Digest, raw: &[u8], limit: &mut Limit) -> Result<Self> {
+/// One scratch area per patch. Keeping compress_vec's worst-case allocation
+/// on every small edit can pin more memory than all transmitted pages.
+pub(super) struct Packer {
+    encoder: snap::raw::Encoder,
+    packed: Vec<u8>,
+}
+
+impl Packer {
+    pub fn new() -> Self {
+        Self { encoder: snap::raw::Encoder::new(), packed: Vec::new() }
+    }
+
+    pub fn make(&mut self, key: &Key, hash: Digest, raw: Cow<'_, [u8]>, limit: &mut Limit) -> Result<Block> {
         key.check_len(raw.len())?;
         limit.charge(raw.len())?;
         let unit = match key {
@@ -100,33 +111,40 @@ impl Block {
             Key::Coverage(_) => 2,
             _ => 0,
         };
+        let n = raw.len() as u32;
         let (codec, bytes) = if unit != 0 && raw.chunks_exact(unit).all(|s| s == &raw[..unit]) {
             (2, raw[..unit].to_vec())
         } else if raw.len() > 32 {
-            let packed = snap::raw::Encoder::new()
-                .compress_vec(raw)
-                .map_err(|_| INVALID)?;
+            let size = snap::raw::max_compress_len(raw.len());
+            if self.packed.len() < size {
+                self.packed.try_reserve_exact(size - self.packed.len()).map_err(|_| LARGE)?;
+                self.packed.resize(size, 0);
+            }
+            let used = self.encoder.compress(&raw, &mut self.packed).map_err(|_| INVALID)?;
+            let packed = &self.packed[..used];
             if key.is_page()
-                && let Some(runs) = sparse(raw, packed.len().min(raw.len()))
+                && let Some(runs) = sparse(&raw, packed.len().min(raw.len()))
             {
                 (3, runs)
             } else if packed.len() < raw.len() {
-                (1, packed)
+                (1, packed.to_vec())
             } else {
-                (0, raw.to_vec())
+                (0, raw.into_owned())
             }
         } else {
-            (0, raw.to_vec())
+            (0, raw.into_owned())
         };
-        Ok(Self {
+        Ok(Block {
             hash,
-            raw: raw.len() as u32,
+            raw: n,
             codec,
             crc: crc32fast::hash(&bytes),
             bytes,
         })
     }
+}
 
+impl Block {
     pub fn checked_raw<'a>(&'a self, key: &Key, limit: &mut Limit) -> Result<Cow<'a, [u8]>> {
         let n = self.raw as usize;
         key.check_len(n)?;
