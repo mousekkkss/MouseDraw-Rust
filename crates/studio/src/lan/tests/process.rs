@@ -3,7 +3,9 @@
 //! external downloads, logging of invitations or coordinate recording.
 use super::*;
 use egui::{Rect, pos2, vec2};
-use std::{io::Write, process::{Command, Stdio}};
+use std::{io::Write, process::Stdio};
+
+mod bridge;
 
 const GUEST: &str = "lan::tests::process::replica";
 const SIZE: [u32; 2] = [2048, 1536];
@@ -76,7 +78,11 @@ fn replica() {
         && d.editor.doc().dimensions() == SIZE && state(d).connected == 1);
     layout(&mut d, true);
     let key = d.projects.current.key;
+    d.brush_mut().size = 47.;
+    d.color = [79, 201, 65];
     receive(&mut d, 1);
+    assert_eq!(d.brush().size, 47.);
+    assert_eq!(d.color, [79, 201, 65]);
     assert_eq!(d.editor.doc().layer(1).unwrap().pixels.pixel(44, 11), RED);
     assert!(d.view.mirror && !d.view.fitted);
     assert_eq!(d.view.radians, -0.75);
@@ -96,6 +102,8 @@ fn replica() {
     until(&mut d, "final stroke", |d| stable(d, 3)
         && d.editor.doc().layer(2).unwrap().pixels.pixel(44, 50) == GREEN);
     assert_eq!(d.projects.current.key, key);
+    assert_eq!(d.brush().size, 47.);
+    assert_eq!(d.color, [79, 201, 65]);
     println!("{}", proof(&d));
     println!("resume_us={reconnect}");
 }
@@ -140,23 +148,7 @@ fn separate_host() {
     let endpoint = d.lan.invitation.split('|').nth(1).unwrap()
         .parse::<std::net::SocketAddr>().unwrap();
     assert!(endpoint.ip().is_loopback());
-    let mut cmd = if avd {
-        assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(), Ok("github-hosted"));
-        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
-        let adb = || {
-            let mut c = Command::new(PathBuf::from(std::env::var_os("ANDROID_HOME").unwrap())
-                .join("platform-tools/adb"));
-            c.args(["-s", "emulator-5578"]);
-            c
-        };
-        let port = format!("tcp:{}", endpoint.port());
-        assert!(adb().args(["reverse", "--no-rebind", &port, &port]).status().unwrap().success());
-        let mut c = adb();
-        c.args(["shell", "-T", "env", "TMPDIR=/data/local/tmp", "/data/local/tmp/md-lan-checks"]);
-        c
-    } else {
-        Command::new(std::env::current_exe().unwrap())
-    };
+    let (mut cmd, _tunnel) = bridge::guest(avd, endpoint.port());
     let mut child = Child(cmd.args([GUEST, "--exact", "--ignored", "--nocapture"])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
     writeln!(child.0.stdin.take().unwrap(), "{}", d.lan.invitation.as_str()).unwrap();
@@ -165,6 +157,8 @@ fn separate_host() {
         stable(d, 0)
     });
     layout(&mut d, false);
+    d.brush_mut().size = 31.;
+    d.color = [131, 191, 173];
     let initial = state(&d).sent;
     ink(&mut d, 11., RED);
     assert!(d.editor.activate(2) && d.editor.edit_mask(true));
@@ -175,7 +169,10 @@ fn separate_host() {
     d.view.pan = vec2(17., -36.);
     send(&mut d, 1);
     receive(&mut d, 2);
-    assert!(d.view.fitted && !d.editor.doc().edit_mask);
+    assert!(d.view.fitted && d.view.mirror && !d.editor.doc().edit_mask);
+    assert_eq!(d.view.radians, 0.);
+    assert_eq!(d.brush().size, 31.);
+    assert_eq!(d.color, [131, 191, 173]);
     assert_eq!(d.editor.doc().active, 2);
     assert_eq!(d.editor.doc().layer(2).unwrap().mask.as_ref().unwrap().pixel(44, 21)[3], 0);
     ink(&mut d, 50., GREEN);
