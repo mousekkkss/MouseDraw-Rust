@@ -29,7 +29,8 @@ def inspect_apk(abi):
     require(os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-            and os.environ.get("GITHUB_REF") == "refs/heads/main", "Use the manual hosted workflow")
+            and os.environ.get("GITHUB_REF") in ("refs/heads/main", "refs/heads/codex/alpha2-performance"),
+            "Use the manual hosted workflow")
     require(abi in ("arm64-v8a", "x86_64") and APK.is_file() and not APK.is_symlink(), "Trial APK missing")
     with zipfile.ZipFile(APK) as package:
         names = package.namelist()

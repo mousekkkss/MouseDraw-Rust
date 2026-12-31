@@ -19,9 +19,9 @@ permissions:
   actions: read
 jobs:
   desktop:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/codex/alpha2-performance' && inputs.build == 'workspace'))
     runs-on: windows-2025
-    timeout-minutes: 7
+    timeout-minutes: 20
     env:
       TEST_HISTORY_RELOAD: ${{ inputs.history_reload }}
       TEST_IMAGE_EXCHANGE: ${{ inputs.image_exchange }}

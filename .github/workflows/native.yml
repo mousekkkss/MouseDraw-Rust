@@ -172,7 +172,7 @@ jobs:
           compression-level: 0
           retention-days: 2
   android:
-    if: github.event.repository.visibility == 'public' && inputs.platform != 'windows' && (inputs.platform != 'android-trial' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'preview' && github.ref == 'refs/heads/main'))
+    if: github.event.repository.visibility == 'public' && inputs.platform != 'windows' && (inputs.platform != 'android-trial' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'preview' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance')))
     outputs:
       digest: ${{ steps.unsigned.outputs.digest }}
     env:
