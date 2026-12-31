@@ -188,11 +188,12 @@ public final class PreviewSmoke extends Instrumentation {
         throw new AssertionError();
     }
 
-    private void control(int key) {
+    private void control(int key, boolean shift) {
+        int modifiers = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
+        if (shift) modifiers |= KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
         long when = SystemClock.uptimeMillis();
         for (int action : new int[] { KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP }) {
-            sendKeySync(new KeyEvent(when, SystemClock.uptimeMillis(), action, key,
-                    0, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON));
+            sendKeySync(new KeyEvent(when, SystemClock.uptimeMillis(), action, key, 0, modifiers));
         }
     }
 
@@ -227,13 +228,15 @@ public final class PreviewSmoke extends Instrumentation {
         progress("painting_ms", (int)(SystemClock.uptimeMillis() - start));
         progress("pss_painted_kib", (int) android.os.Debug.getPss());
         stage = "undo";
-        control(KeyEvent.KEYCODE_Z);
+        control(KeyEvent.KEYCODE_Z, false);
         waitTrace("undone ");
         stage = "redo";
-        control(KeyEvent.KEYCODE_Y);
+        // Both supported profiles use Ctrl+Shift+Z. Ctrl+Y is proof
+        // colors in the default profile.
+        control(KeyEvent.KEYCODE_Z, true);
         waitTrace("redone ");
         stage = "save_ink";
-        control(KeyEvent.KEYCODE_S);
+        control(KeyEvent.KEYCODE_S, false);
         waitTrace("verified_save ");
     }
 
