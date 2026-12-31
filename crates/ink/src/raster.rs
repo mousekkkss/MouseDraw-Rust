@@ -30,28 +30,72 @@ pub(crate) struct Deposit {
 struct Page {
     data: Box<[Deposit]>,
     pigment: Box<[Color]>,
+    mono: Option<Mono>,
     peaks: Option<Box<[u16]>>,
+}
+
+// A dry foreground-colour contact only changes coverage. Preserve its
+// exact A16 union and the (optional) separate pressure peak. The first
+// second colour expands just this 32x32 page before doing the blend.
+#[derive(Clone)]
+struct Mono {
+    tint: Color,
+    alpha: Box<[u16]>,
+}
+
+impl Mono {
+    #[inline]
+    fn color(&self, i: usize) -> Color {
+        let a = self.alpha[i];
+        if a == 0 { return [0; 4]; }
+        let [r, g, b, _] = self.tint;
+        [r, g, b, a]
+    }
 }
 
 impl Page {
     fn new(dynamic: bool) -> Self {
-        Self::for_layer(dynamic, false)
+        Self::for_layer(dynamic, false, None)
     }
 
-    fn for_layer(dynamic: bool, shared: bool) -> Self {
+    fn for_layer(dynamic: bool, shared: bool, ink: Option<Color>) -> Self {
+        let mono = ink.filter(|_| shared).map(|tint| Mono {
+            tint,
+            alpha: vec![0; SIDE * SIDE].into_boxed_slice(),
+        });
         Self {
             data: if shared { Box::default() } else { vec![Deposit::default(); SIDE * SIDE].into_boxed_slice() },
-            pigment: if shared { vec![[0; 4]; SIDE * SIDE].into_boxed_slice() } else { Box::default() },
+            pigment: if shared && mono.is_none() {
+                vec![[0; 4]; SIDE * SIDE].into_boxed_slice()
+            } else { Box::default() },
+            mono,
             peaks: dynamic.then(|| vec![0; SIDE * SIDE].into_boxed_slice()),
+        }
+    }
+
+    #[cold]
+    fn expand_pigment(&mut self) {
+        if let Some(mono) = self.mono.take() {
+            self.pigment = (0..SIDE * SIDE).map(|i| mono.color(i)).collect();
         }
     }
 
     // Reconstruct only the current register value. The old pixel comes
     // from the editor's immutable snapshot, never the last painted row.
     #[inline]
-    fn deposit<R>(&mut self, index: usize, original: Option<&[Color]>, i: usize,
+    fn deposit<R>(&mut self, index: usize, original: Option<&[Color]>, i: usize, ink: Color,
                   update: impl FnOnce(&mut Deposit) -> R) -> R {
         if let Some(row) = original {
+            if let Some(mono) = &mut self.mono {
+                if mono.tint[..3] == ink[..3] {
+                    let mut d = Deposit { original: row[i], paint: mono.color(index) };
+                    let result = update(&mut d);
+                    debug_assert!(d.paint[3] == 0 || d.paint[..3] == ink[..3]);
+                    mono.alpha[index] = d.paint[3];
+                    return result;
+                }
+                self.expand_pigment();
+            }
             let mut d = Deposit { original: row[i], paint: self.pigment[index] };
             let result = update(&mut d);
             self.pigment[index] = d.paint;
@@ -64,9 +108,28 @@ impl Page {
     fn bytes(&self) -> usize {
         std::mem::size_of_val(&self.data[..])
             + std::mem::size_of_val(&self.pigment[..])
+            + self.mono.as_ref().map_or(0, |m| std::mem::size_of_val(&m.alpha[..]))
             + self.peaks.as_deref().map_or(0, std::mem::size_of_val)
     }
 }
+#[test]
+fn tinted_page_expands_on_the_first_real_color_change() {
+    let red = [63535, 213, 33, 4251];
+    let blue = [512, 123, 62778, 64005];
+    let mut page = Page::for_layer(true, true, Some(red));
+    let mut plain = Page::new(true);
+    let row = [[4214, 46113, 517, 0], [65535, 65535, 22145, 61241]];
+    assert_eq!(page.bytes(), 4 * SIDE * SIDE);
+    for (i, tint, amount) in [(1, red, 4411), (0, red, 1), (0, red, 189),
+                              (0, blue, 31577), (1, red, 8135), (1, blue, 100)] {
+        let expected = plain.deposit(i, None, i, tint, |d| d.add(row[i], tint, amount));
+        let got = page.deposit(i, Some(&row), i, tint, |d| d.add(row[i], tint, amount));
+        assert_eq!(got, expected);
+    }
+    assert!(page.mono.is_none());
+    assert_eq!(page.bytes(), 10 * SIDE * SIDE);
+}
+
 type Key = (u32, u32);
 
 /// A continuous line uses the maximum coverage of its segments. For a
@@ -694,7 +757,8 @@ impl Raster {
                             if let Some(epoch) = self.epochs.last_mut() {
                                 epoch.save_coverage(pages, key);
                             }
-                            pages.entry(key).or_insert_with(|| Page::for_layer(dynamic, reuse))
+                            pages.entry(key).or_insert_with(|| Page::for_layer(dynamic, reuse,
+                                (ink[..3] == dab.color[..3]).then_some(ink)))
                         });
                         let index = (y as usize % SIDE) * SIDE + (x as usize % SIDE) + i;
                         if continuous {
@@ -716,7 +780,7 @@ impl Raster {
                             }
                             // Even a saturated constant-color pixel may
                             // become more opaque if the pen presses harder.
-                            let Some(pair) = tile.deposit(index, original, i, |d| {
+                            let Some(pair) = tile.deposit(index, original, i, ink, |d| {
                                 if !self.scalar && !raised && d.paint[3] == u16::MAX
                                     && d.paint[..3] == ink[..3] {
                                     return None;

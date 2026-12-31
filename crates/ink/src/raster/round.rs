@@ -254,7 +254,8 @@ impl Block<'_> {
             epoch.save_coverage(self.pages, self.key);
         }
         let page = self.pages.entry(self.key)
-            .or_insert_with(|| Page::for_layer(PEAK, self.original.is_some()));
+            .or_insert_with(|| Page::for_layer(PEAK, self.original.is_some(),
+                (alpha.color(self.ink)[..3] == self.ink[..3]).then_some(self.ink)));
         let mut begin = self.pixels.len();
         let mut end = 0;
         for (i, pixel) in self.pixels.iter_mut().enumerate().skip(first) {
@@ -274,7 +275,7 @@ impl Block<'_> {
                 (self.cap, false)
             };
             let ink = alpha.color(self.ink);
-            let Some(color) = page.deposit(self.offset + i, self.original, i, |d| {
+            let Some(color) = page.deposit(self.offset + i, self.original, i, ink, |d| {
                 if !raised && d.paint[3] == u16::MAX && d.paint[..3] == ink[..3] {
                     return None;
                 }

@@ -233,7 +233,13 @@ impl Raster {
                     parts(x, y, n, |key, at, range| {
                         if let Some(page) = self.pages.get(&key) {
                             let span = at..at + range.len();
-                            line.paint[range.clone()].copy_from_slice(&page.pigment[span.clone()]);
+                            if let Some(mono) = &page.mono {
+                                for (dst, i) in line.paint[range.clone()].iter_mut().zip(span.clone()) {
+                                    *dst = mono.color(i);
+                                }
+                            } else {
+                                line.paint[range.clone()].copy_from_slice(&page.pigment[span.clone()]);
+                            }
                             if let Some(v) = &page.peaks {
                                 line.peak[range].copy_from_slice(&v[span]);
                             }
@@ -250,9 +256,21 @@ impl Raster {
                     if !last {
                         parts(x, y, n, |key, at, range| {
                             if !line.touched[range.clone()].contains(&true) { return; }
-                            let page = self.pages.entry(key).or_insert_with(|| Page::for_layer(peak, true));
+                            let page = self.pages.entry(key).or_insert_with(||
+                                Page::for_layer(peak, true, (!color).then_some(ink)));
                             let dst = at..at + range.len();
-                            page.pigment[dst.clone()].copy_from_slice(&line.paint[range.clone()]);
+                            if page.mono.as_ref().is_some_and(|m| color || m.tint[..3] != ink[..3]) {
+                                page.expand_pigment();
+                            }
+                            let fresh = &line.paint[range.clone()];
+                            if let Some(mono) = &mut page.mono {
+                                for (a, p) in mono.alpha[dst.clone()].iter_mut().zip(fresh) {
+                                    debug_assert!(p[3] == 0 || mono.tint[..3] == p[..3]);
+                                    *a = p[3];
+                                }
+                            } else {
+                                page.pigment[dst.clone()].copy_from_slice(fresh);
+                            }
                             if let Some(v) = &mut page.peaks {
                                 v[dst].copy_from_slice(&line.peak[range]);
                             }

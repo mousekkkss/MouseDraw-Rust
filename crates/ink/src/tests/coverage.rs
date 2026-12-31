@@ -415,6 +415,9 @@ fn dry_material_bitmap_and_special_blend_keep_exact_pigment_without_the_second_o
                 }
                 assert!(gold.pixels != source.pixels, "empty fixture {kind} {fine} {masked}");
                 let bytes = z.coverage_bytes().0;
+                if kind <= 1 {
+                    assert!(bytes * 9 <= a.coverage_bytes().0 * 2, "A16 + A16, no duplicated RGB");
+                }
                 assert!(bytes != 0 && bytes * 9 <= a.coverage_bytes().0 * 5,
                     "{kind} {fine} {masked} resident {bytes} vs {:?}", a.coverage_bytes());
                 assert_eq!(a.finish_at(*up, &mut gold), z.finish_at(*up, &mut fast));
