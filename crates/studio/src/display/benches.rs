@@ -117,8 +117,12 @@ fn cold_navigation_frame() {
                 for pass in 0..2 {
                     let mode=(round+pass)%2;
                     let t=Instant::now();
-                    let frames:Vec<ColorImage>=keys.iter().map(|&key|
-                        texture(&d,key,level,None,None)).collect();
+                    let frames:Vec<ColorImage>=if mode==0 {
+                        keys.iter().map(|&key|texture(&d,key,level,None,None)).collect()
+                    } else {
+                        let mut frame=grid::Frame::new(&d,level,keys.iter().copied());
+                        keys.iter().map(|&key|frame.image(key,level,None,None)).collect()
+                    };
                     let elapsed=t.elapsed().as_micros();
                     if round>0 {times[mode].push(elapsed);}
                     if let Some(ref other)=images {

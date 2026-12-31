@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod benches;
 mod isolated;
+mod grid;
 mod channels;
 mod flash;
 use crate::{View, desk::Desk};
@@ -85,14 +86,10 @@ fn texture(doc:&Document,c:Coord,level:u32,lut:Option<&Lut>,matte:Option<LayerMa
     let mut rows = CompositeRows::new(doc);
     texture_using(doc, c, level, lut, matte, |x, y, line| rows.sample(x, y, true, line))
 }
-fn texture_using(doc:&Document,c:Coord,level:u32,lut:Option<&Lut>,matte:Option<LayerMatte>,
-                 mut sample: impl FnMut(u32, u32, &mut [Color])) -> ColorImage {
-    let tile = flatten_tile(doc, c, true);
+fn texel<'a>(doc: &'a Document, [ox,oy]: Coord, level: u32, lut: Option<&'a Lut>,
+             matte: Option<LayerMatte>) -> impl Fn(Color,usize,usize)->Color32 + 'a {
     let block = 1usize << level.min(7);
-    let side = SIDE / block + 2;
-    let mut image = ColorImage::new([side, side], Color32::TRANSPARENT);
-    let [ox,oy] = c.map(|v|v.saturating_mul(EDGE));
-    let color=|p:Color,x:usize,y:usize|{
+    move |p:Color,x:usize,y:usize|{
         let p=in_proof(p,lut);
         if let Some(m)=matte {
             let at=|origin:u32,n:usize,limit:u32|origin.saturating_add((n*block)as u32)
@@ -102,7 +99,17 @@ fn texture_using(doc:&Document,c:Coord,level:u32,lut:Option<&Lut>,matte:Option<L
         } else {
             display_color(p)
         }
-    };
+    }
+}
+
+fn texture_using(doc:&Document,c:Coord,level:u32,lut:Option<&Lut>,matte:Option<LayerMatte>,
+                 mut sample: impl FnMut(u32, u32, &mut [Color])) -> ColorImage {
+    let tile = flatten_tile(doc, c, true);
+    let block = 1usize << level.min(7);
+    let side = SIDE / block + 2;
+    let mut image = ColorImage::new([side, side], Color32::TRANSPARENT);
+    let [ox,oy] = c.map(|v|v.saturating_mul(EDGE));
+    let color = texel(doc, [ox,oy], level, lut, matte);
     let x0 = ox.saturating_sub(block as u32).min(doc.width-1);
     let x1 = ox.saturating_add(EDGE + block as u32).min(doc.width);
     let left = block.saturating_sub(ox as usize);
@@ -299,6 +306,11 @@ impl Projection {
             );
             mid.distance_sq(tip).to_bits()
         });
+        let cold = keys.iter().copied().filter(|&k| {
+            self.draw_level(k, level) == level
+                && self.tiles.get(&(k,level)).is_none_or(|v|v.dirty)
+        });
+        let mut frame = grid::Frame::new(doc, level, cold);
         let mut mesh = Mesh::default();
         for key in keys {
             let [x, y] = key;
@@ -307,7 +319,7 @@ impl Projection {
             let points = view.corners(to_view(origin), to_view(origin + vec2(w as f32, h as f32)));
             let draw_level = self.draw_level(key,level);
             let n = (EDGE >> draw_level) as f32;
-            let image = self.ensure(ui.ctx(), doc, key, draw_level);
+            let image = self.ensure_frame(ui.ctx(), &mut frame, key, draw_level);
             mesh.texture_id = image.id();
             let s = 1. / (n + 2.);
             let u = (1. + w as f32 / EDGE as f32 * n) * s;
@@ -368,13 +380,16 @@ impl Projection {
         }
         requested
     }
+    #[cfg(test)]
     fn ensure(&mut self, ctx: &Context, doc: &Document, key: Coord, level: u32) -> &TextureHandle {
+        let mut frame = grid::Frame::new(doc, level, std::iter::empty());
+        self.ensure_frame(ctx, &mut frame, key, level)
+    }
+    fn ensure_frame(&mut self, ctx: &Context, frame: &mut grid::Frame<'_>, key: Coord,
+                    level: u32) -> &TextureHandle {
         use std::collections::hash_map::Entry;
         let matte=self.board.as_ref().map(|b|b.matte);
-        let bitmap=||match matte {
-            Some(m)=>texture(doc,key,level,self.lut.as_ref(),Some(m)),
-            None=>pixels(doc,key,level,self.lut.as_ref()),
-        };
+        let mut bitmap = || frame.image(key, level, self.lut.as_ref(), matte);
         let tile = match self.tiles.entry((key, level)) {
             Entry::Vacant(e) => e.insert(Cached {
                 image: ctx.load_texture("canvas", bitmap(), TextureOptions::LINEAR),
