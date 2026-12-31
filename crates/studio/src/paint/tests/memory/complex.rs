@@ -163,6 +163,8 @@ fn synthetic_layered_brush() {
     let mut peak_backlog = 0;
     let mut dispatch = Vec::new();
     let mut progress = Sha256::new();
+    let check_idle = arg("MD_TEST_PACK", 0) == 1;
+    let mut storage = Vec::new();
     for (i, name) in names.split(',').enumerate() {
         let spec = StrokeSpec {
             brush: preset(name, size),
@@ -217,6 +219,39 @@ fn synthetic_layered_brush() {
             idle_us += settle_history(&mut desk);
             parked = parked.max(desk.editor.parked().count());
         }
+        if check_idle {
+            // Advance the simulated idle clock separately from the timed input.
+            // Never artificially trigger an operating-system trim.
+            let measure = |d: &crate::desk::Desk| {
+                let mut data = [0usize; 6];
+                for (_, tile) in d.editor.doc().current_plane().iter() {
+                    data[0] += 1;
+                    data[1] += tile.buffer_bytes();
+                    let p = tile.read_pixels();
+                    let Some(ink) = p.iter().find(|v| **v != [0; 4]) else { continue; };
+                    let single = p.iter().all(|v| v[..3] == ink[..3]);
+                    let edge = !single && p.iter().all(|v| *v == [0; 4] || v[..3] == ink[..3]);
+                    data[2] += single as usize;
+                    data[3] += edge as usize;
+                    data[4] += p.iter().all(|v| v.iter().all(|c| *c % 257 == 0)) as usize;
+                    data[5] += p.iter().all(|v| v[3] == u16::MAX) as usize;
+                }
+                data
+            };
+            let rev = desk.editor.revision();
+            let before = measure(&desk);
+            desk.raw.focused = true;
+            desk.gallery.open = false;
+            for _ in 0..140 {
+                desk.now += 0.25;
+                desk.poll_resources();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let after = measure(&desk);
+            assert_eq!(desk.editor.revision(), rev);
+            assert_eq!(before[2..], after[2..]);
+            storage.push([before, after]);
+        }
         for (xy, p) in desk.editor.doc().current_plane().iter() {
             progress.update(bytemuck::bytes_of(&xy));
             progress.update(bytemuck::cast_slice(p.read_pixels().as_ref()));
@@ -263,7 +298,7 @@ fn synthetic_layered_brush() {
             "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
             "rss_hwm_kib":memory,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
-            "idle_us":idle_us,"parked":parked,"history":history,"restore_us":restore_us,
+            "storage":storage,"idle_us":idle_us,"parked":parked,"history":history,"restore_us":restore_us,
             "full":full,"burst":burst,"down_dispatch_us":dispatch,"peak_backlog":peak_backlog,
             "reopen_us":reopen_us,"samples":samples,"initial":initial,"painted":painted,
             "progress":format!("{:x}",progress.finalize())

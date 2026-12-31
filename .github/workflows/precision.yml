@@ -4,20 +4,20 @@ on:
     inputs:
       suite:
         type: choice
-        options: [layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
+        options: [idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
         default: image
 permissions:
   contents: read
 jobs:
   layered:
-    if: github.event.repository.visibility == 'public' && contains(fromJSON('["baseline","paired","layer-smoke","history","history-pair","burst","constrained"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && contains(fromJSON('["baseline","paired","layer-smoke","history","history-pair","burst","constrained","idle-pages"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     strategy:
       fail-fast: false
       max-parallel: 7
       matrix:
-        case: ${{ fromJSON(inputs.suite == 'history-pair' && '["h2","h4"]' || inputs.suite == 'constrained' && '["tight512","tight1024","tight2048"]' || inputs.suite == 'burst' && '["burst"]' || inputs.suite == 'history' && '["history"]' || inputs.suite == 'layer-smoke' && '["two"]' || '["tiny","one","two","three","four","wide","full"]') }}
+        case: ${{ fromJSON(inputs.suite == 'idle-pages' && '["idle8","idle16"]' || inputs.suite == 'history-pair' && '["h2","h4"]' || inputs.suite == 'constrained' && '["tight512","tight1024","tight2048"]' || inputs.suite == 'burst' && '["burst"]' || inputs.suite == 'history' && '["history"]' || inputs.suite == 'layer-smoke' && '["two"]' || '["tiny","one","two","three","four","wide","full"]') }}
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: never
@@ -47,7 +47,7 @@ jobs:
           if [[ "$SUITE" == paired || "$SUITE" == history-pair ]]; then opts+=(--compare); fi
           python3 -u tools/layered.py "$CASE" "${opts[@]}"
   compare:
-    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && !contains(fromJSON('["layer-math","spans","baseline","paired","layer-smoke","history","history-pair","burst","constrained"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && !contains(fromJSON('["layer-math","spans","baseline","paired","layer-smoke","history","history-pair","burst","constrained","idle-pages"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     env:
