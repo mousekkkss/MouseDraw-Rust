@@ -9,7 +9,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, preparation, jump, backdrop, hatch, quantize, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, ora, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
+        options: [ink, preparation, jump, backdrop, hatch, quantize, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, ora, smoke, matrix, mixed, soak, archive, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
         default: ink
       rounds:
         description: Soak rounds (1 through 60)
@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && contains(fromJSON('["ui","tryout","backdrop","hatch","quantize","feather","descriptors","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && contains(fromJSON('["ui","tryout","backdrop","hatch","quantize","feather","descriptors","smoke","matrix","mixed","soak","archive","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
@@ -141,7 +141,7 @@ jobs:
           cargo test --release --locked -p mousedraw-studio --lib synthetic_three_way_raster_relay -- --ignored --nocapture
           python3 -m json.tool crates/studio/relay-report.json >/dev/null
       - name: Replay document input, snapshots, editing and deferred jobs
-        if: contains(fromJSON('["smoke","matrix","mixed","soak","sheets","dense"]'), inputs.suite)
+        if: contains(fromJSON('["smoke","matrix","mixed","soak","archive","sheets","dense"]'), inputs.suite)
         run: |
           cargo test --release --locked -p mousedraw-studio --lib synthetic_document_acceptance -- --ignored --nocapture
           test -s crates/studio/acceptance-groups.jsonl

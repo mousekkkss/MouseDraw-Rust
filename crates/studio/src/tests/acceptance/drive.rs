@@ -119,7 +119,19 @@ impl Session{
             assert!(log.generation>1);
             if config.dense(){assert!(new_write<log_len/2);}
         }
-        assert!(log_len+d.projects.current.base.as_ref().unwrap().len()<=config.disk());
+        let saved = d.projects.current.base.as_ref().unwrap().len();
+        if matches!(config.suite.as_str(), "soak" | "archive") && (case.epoch % 20 == 0
+            || case.epoch + 1 == config.rounds * super::ALL.len())
+        {
+            eprintln!("storage_step group={} saved={saved} log={log_len} appended={new_write} generation={}",
+                case.epoch + 1, log.generation);
+        }
+        if config.suite == "archive" {
+            assert!(log_len <= 64 << 20, "recovery journal grew to {log_len} bytes");
+        }
+        assert!(log_len + saved <= config.disk(),
+            "group {}: {saved} bytes in saved revisions plus {log_len} journal, cap {}",
+            case.epoch + 1, config.disk());
         // Advance the document clock only after the journal has caught up.
         // No user save action is queued. Measure the real launch timer in
         // Project::process separately from polling the durable completion.

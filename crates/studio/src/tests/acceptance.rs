@@ -34,17 +34,26 @@ struct Config{
 impl Config{
     fn read()->Self{
         let suite=std::env::var("MOUSEDRAW_CASE").unwrap_or_else(|_|"smoke".into());
-        assert!(matches!(suite.as_str(),"smoke"|"matrix"|"mixed"|"soak"|"sheets"|"dense"));
-        let rounds=if suite=="soak"{
+        assert!(matches!(suite.as_str(),"smoke"|"matrix"|"mixed"|"soak"|"archive"|"sheets"|"dense"));
+        let rounds=if matches!(suite.as_str(),"soak"|"archive"){
             let n=std::env::var("MOUSEDRAW_ROUNDS").unwrap_or_else(|_|"6".into())
                 .parse::<usize>().expect("expected a positive soak round count");
             assert!((1..=60).contains(&n));n
         }else{1};
-        let paced=suite=="soak"&&!matches!(std::env::var("MOUSEDRAW_PACED").as_deref(),Ok("0"));
+        let paced=matches!(suite.as_str(),"soak"|"archive")&&!matches!(std::env::var("MOUSEDRAW_PACED").as_deref(),Ok("0"));
         Self{suite,rounds,paced}
     }
     fn dense(&self)->bool{self.suite=="dense"}
-    fn disk(&self)->u64{if self.dense(){dense::DISK}else{DISK_CAP}}
+    // The original soak limit is an independent test. Archive retains
+    // all 600 production generations and applies a second, smaller bound
+    // to the live journal. Neither test compacts user revisions.
+    fn disk(&self)->u64{
+        match self.suite.as_str() {
+            "dense" => dense::DISK,
+            "archive" => 2 << 30,
+            _ => DISK_CAP,
+        }
+    }
     fn load(&self)->usize{if self.dense(){dense::LOAD}else{REOPEN}}
     fn sessions(&self)->Vec<Vec<Case>>{
         let mut sessions=Vec::new();
@@ -82,7 +91,7 @@ impl Config{
                         Case{sheet:None,tool,zoom:ZOOM[epoch%ZOOM.len()],depth,mixed,epoch}).collect());
                 }
             },
-            "soak"=>{
+            "soak"|"archive"=>{
                 let mut cases=Vec::new();
                 for round in 0..self.rounds{
                     for (i,tool) in ALL.into_iter().enumerate(){
