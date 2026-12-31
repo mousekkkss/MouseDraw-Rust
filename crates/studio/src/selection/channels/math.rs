@@ -144,7 +144,7 @@ impl Calculator{
                 let mut value=Selection::new(d.dimensions(),0);
                 for (key,page) in pixels.iter(){
                     w.check()?;w.reserve(value.bytes()+mask::PAGE_BYTES)?;
-                    value.set_page(key,page.pixels().iter().copied().map(|p|Component::Luma.covered(p)).collect())?;
+                    value.set_page(key,page.rows().flatten().copied().map(|p|Component::Luma.covered(p)).collect())?;
                 }
                 match output{
                     Output::Selection=>return Ok(Answer::Selection(Some(value))),

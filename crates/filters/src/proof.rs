@@ -78,7 +78,7 @@ pub(crate) fn shrink(d:&Document,j:&Job,target:Coord,ctx:&Context)->Result<Tiles
             }else if j.target_mask {
                 let t=j.source.tile(key);
                 for (i,p) in line[..w].iter_mut().enumerate(){
-                    let v=t.map_or(d.active_layer().mask_default,|t|t.pixels()[k*SIDE+i][3]);
+                    let v=t.map_or(d.active_layer().mask_default,|t|t.pixel(k*SIDE+i)[3]);
                     *p=[v,v,v,65535]
                 }
                 reduction.row(x,y,&line[..w]);
@@ -123,8 +123,8 @@ fn shrink_mask(m:&Mask,from:Coord,to:Coord,ctx:&Context)->Result<Mask,String>{
     };
     match m {
         Mask::Coverage(s)=>for (k,v) in s.iter(){page(k,&|i|v[i])?},
-        Mask::Luma(t)=>for (k,v) in t.iter(){page(k,&|i|Mask::luma(v.pixels()[i]))?},
-        Mask::Plane(t,_)=>for (k,v) in t.iter(){page(k,&|i|v.pixels()[i][3])?}
+        Mask::Luma(t)=>for (k,v) in t.iter(){page(k,&|i|Mask::luma(v.pixel(i)))?},
+        Mask::Plane(t,_)=>for (k,v) in t.iter(){page(k,&|i|v.pixel(i)[3])?}
     }
     let area=from[0] as f64*from[1] as f64;
     let mut reduced=Selection::new(to,m.base());

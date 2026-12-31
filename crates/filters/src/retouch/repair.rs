@@ -142,7 +142,7 @@ fn apply(doc:&Document,o:Repair,window:&Window,result:&[Color],out:&mut Repaired
                 let mut temp=[CLEAR;SIDE];
                 let mut changed=false;
                 for i in 0..n{
-                    let original=old.map_or(empty,|p|p.pixels()[off+i]);
+                    let original=old.map_or(empty,|p|p.pixel(off+i));
                     let src=result[start+i];
                     let a=mul(row[i],o.opacity);
                     let mut value=if a==0||src[3]==0{original}

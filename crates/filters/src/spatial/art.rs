@@ -61,7 +61,7 @@ fn quadrants(src:Input<'_>,r:usize,ctx:&Context)->Result<Tiles,String>{
                 for k in 0..5{prefix[h][k]=prefix[h-n][k]+row[k]}
             }
         }
-        let mut output=page.pixels().to_vec();
+        let mut output=page.read_pixels().into_owned();
         for j in 0..height{for i in 0..width{
             let dst=&mut output[j*SIDE+i];if dst[3]==0{continue}
             let mut least=f64::INFINITY;

@@ -270,3 +270,50 @@ fn invalid_roots_proofs_and_decompression_budgets_are_rejected() {
     s.marks[0].hash[5] ^= 1;
     assert!(repair(&b, &s, B).is_err());
 }
+
+#[test]
+fn synchronizing_rows_preserves_wire_bytes_without_retaining_flat_copies() {
+    fn compact(doc: &mut Document) -> Vec<Arc<mousedraw_canvas::Tile>> {
+        let mut originals = Vec::new();
+        let mut pack = |pages: &mut Tiles| {
+            let source = pages.clone();
+            for (key, tile) in source.iter() {
+                let packed = Arc::new(tile.compact_rows().unwrap());
+                pages.set(key, Some(packed.clone()));
+                originals.push(packed);
+            }
+        };
+        for layer in &mut doc.layers {
+            pack(&mut layer.pixels);
+            if let Some(mask) = &mut layer.mask {
+                pack(mask);
+            }
+        }
+        for plane in doc.planes.values_mut() {
+            pack(plane);
+        }
+        originals
+    }
+    let raw = full();
+    let mut updated = raw.clone();
+    paint(&mut updated, 10, 11, [13, 513, 333, 0]);
+    updated.active_mut().mask.as_mut().unwrap().row_mut(5, 7, 513)[0] = BLUE;
+    updated.planes.get_mut("extra").unwrap().row_mut(127, 6, 513)[0] = RED;
+    let mut a = raw.clone();
+    let mut b = updated.clone();
+    let mut pages = compact(&mut a);
+    pages.extend(compact(&mut b));
+    let bytes = || pages.iter().map(|t| t.buffer_bytes()).sum::<usize>();
+    let before = bytes();
+    assert!(before < pages.len() * tiles::BYTES / 8);
+    assert_eq!(context(&raw).unwrap(), context(&a).unwrap());
+    assert_eq!(summary(&updated, B).unwrap(), summary(&b, B).unwrap());
+    assert_eq!(diff(&raw, &updated, B).unwrap(), diff(&a, &b, B).unwrap());
+    let remote = summary(&a, B).unwrap();
+    let patch = repair(&b, &remote, B).unwrap();
+    assert_eq!(patch, repair(&updated, &remote, B).unwrap());
+    let restored = strict(&a, &patch, B).unwrap();
+    assert_eq!(digest(&restored).unwrap(), digest(&updated).unwrap());
+    assert_eq!(digest(&roundtrip(&b, &a)).unwrap(), digest(&raw).unwrap());
+    assert_eq!(bytes(), before);
+}

@@ -88,11 +88,11 @@ impl Input<'_>{
                 let y=key[1]*EDGE+j as u32;
                 for i in 0..w{
                     let k=j*SIDE+i;
-                    let original=page.map_or(CLEAR,|p|p.pixels()[k]);
+                    let original=page.map_or(CLEAR,|p|p.pixel(k));
                     pixels[k]=f(key[0]*EDGE+i as u32,y,original);
                 }
             }
-            if let Some(prior)=page&&pixels==prior.pixels(){
+            if let Some(prior)=page&&prior.matches_pixels(&pixels){
                 out.set(key,Some(prior.clone()));
             }else{put(&mut out,key,pixels)}
         }

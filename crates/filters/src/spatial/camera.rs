@@ -192,7 +192,7 @@ pub(super) fn execute(src:Input<'_>,d:&Develop,scale:f64,ctx:&Context)->Result<T
         ctx.checkpoint()?;
         let [w,h]=valid(src.size,key);
         let [ox,oy]=key.map(|n|n*EDGE);
-        let mut pixels=page.pixels().to_vec();
+        let mut pixels=page.read_pixels().into_owned();
         let neighbors=(halo>0).then(||Neighbors::new(src,key,halo,final_color.table));
         for j in 0..h{
             if j&15==0{ctx.checkpoint()?}
@@ -231,7 +231,7 @@ pub(super) fn execute(src:Input<'_>,d:&Develop,scale:f64,ctx:&Context)->Result<T
             let a=pixels[k][3];
             if a!=0{pixels[k]=final_color.pixel(base[k],[ox+i as u32,oy+j as u32],src.size,a)}
         }}
-        if pixels==page.pixels(){out.set(key,Some(page.clone()));}else{put(&mut out,key,pixels)}
+        if page.matches_pixels(&pixels){out.set(key,Some(page.clone()));}else{put(&mut out,key,pixels)}
     }
     Ok(out)
 }

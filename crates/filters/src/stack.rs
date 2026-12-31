@@ -27,7 +27,7 @@ impl Mask {
     }
     pub fn value(&self,x:u32,y:u32)->u16 {
         match self{ Self::Coverage(s)=>s.value(x,y),Self::Luma(t)=>Self::luma(t.pixel(x,y)),
-            Self::Plane(t,base)=>t.tile(tiles::coord(x,y)).map_or(*base,|p|p.pixels()[tiles::offset(x,y)][3]) }
+            Self::Plane(t,base)=>t.tile(tiles::coord(x,y)).map_or(*base,|p|p.pixel(tiles::offset(x,y))[3]) }
     }
     pub(crate) fn luma(p:[u16;4])->u16{
         let linear=2126.*p[0] as f64+7152.*p[1] as f64+722.*p[2] as f64;
@@ -39,7 +39,7 @@ impl Mask {
             Self::Luma(t)=>{
                 let mut result=Tiles::default();
                 for (k,page) in t.iter(){
-                    let values=page.pixels().iter().map(|&p|[0,0,0,Self::luma(p)]).collect();
+                    let values=page.rows().flatten().map(|&p|[0,0,0,Self::luma(p)]).collect();
                     let tile=Tile::from_pixels(values).expect("luma page size");
                     result.set(k,Some(Arc::new(tile)))
                 }
@@ -63,7 +63,7 @@ impl Mask {
             Self::Plane(t,base)=>{
                 let mut s=Selection::new(size,*base);
                 for (key,page) in t.iter(){
-                    s.set_page(key,page.pixels().iter().map(|c|c[3]).collect())?;
+                    s.set_page(key,page.rows().flatten().map(|c|c[3]).collect())?;
                 }
                 Ok(s)
             }

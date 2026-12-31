@@ -116,7 +116,7 @@ impl Atlas{
             ctx.checkpoint()?;
             for y in j*EDGE..((j+1)*EDGE).min(h){
                 let start=(y%EDGE)as usize*SIDE;
-                let row=&tile.pixels()[start..start+tiles::span(i*EDGE,w)];
+                let row=tile.span(start,tiles::span(i*EDGE,w));
                 if !row.iter().any(|c|c[3]!=0){continue}
                 let dest=self.pixels.row_mut(i*EDGE,y,w);
                 for (k,&color) in row.iter().enumerate(){
@@ -152,7 +152,7 @@ impl Correction{
             ctx.checkpoint()?;
             for y in j*EDGE..((j+1)*EDGE).min(h){
                 let from=(y%EDGE)as usize*SIDE;
-                let row=&tile.pixels()[from..from+tiles::span(i*EDGE,w)];
+                let row=tile.span(from,tiles::span(i*EDGE,w));
                 for (k,fg) in row.iter().enumerate(){
                     if fg[3]==0{continue}
                     let x=i*EDGE+k as u32;

@@ -146,7 +146,7 @@ pub fn paper_color(d:&Document,w:&Work<'_>)->Result<Color>{
         let tile=bg.pixels.tile(key).ok_or(error)?;
         let [x,y]=d.tile_size(key);
         if !seen.insert((Arc::as_ptr(tile),x,y)){continue;}
-        for row in tile.pixels().chunks_exact(SIDE).take(y as usize){
+        for row in tile.rows().take(y as usize){
             if row[..x as usize].iter().any(|&v|v!=p){return Err(error.into());}
         }
     }

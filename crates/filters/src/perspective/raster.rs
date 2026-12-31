@@ -91,7 +91,7 @@ fn project(sheets:&[Sheet],size:Coord,depth:Depth,quality:Quality,budget:usize,c
         let bit=1u64<<index;
         for ([cx,cy],tile) in sheet.atlas.pixels.iter(){
             ctx.checkpoint()?;
-            if tile.pixels().iter().all(|v|v[3]==0){continue}
+            if tile.rows().flatten().all(|v|v[3]==0){continue}
             let range=|cell:u32,n:u32|[(cell*EDGE).saturating_sub(2)as f64/n as f64,((cell+1)*EDGE+2).min(n)as f64/n as f64];
             let (xs,ys)=(range(cx,w),range(cy,h));
             let mut low=Point::new(f64::INFINITY,f64::INFINITY);let mut high=Point::default();

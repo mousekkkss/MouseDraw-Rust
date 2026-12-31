@@ -2,7 +2,7 @@
 //! page. Two concurrent misses may hash the same immutable content safely.
 use crate::{
     Digest, LARGE, Result,
-    cells::{MAX_PARTS, PART, color_bytes, coverage_bytes, hash},
+    cells::{MAX_PARTS, PART, tile_bytes, coverage_bytes, hash},
 };
 use mousedraw_canvas::{Coord, Selection, SelectionToken, Tile, Tiles, tiles::TilesToken};
 use sha2::{Digest as _, Sha256};
@@ -64,7 +64,7 @@ pub(super) fn plane(tiles: &Tiles) -> Pages {
         }
     }
     for &(i, page) in &missing {
-        marks[i].1 = hash(&color_bytes(page.pixels()));
+        marks[i].1 = hash(&tile_bytes(page));
     }
     let marks = Arc::new(marks);
     let mut state = lock();

@@ -142,3 +142,17 @@ fn mid_operation_budget_failure_is_atomic_and_eight_bit_is_quantized_only_on_pub
     assert_eq!(pixel(&d,275,63),rgba16(rgba8(HALF)));
     assert_eq!(pixel(&d,2,4),HALF);
 }
+
+#[test]
+fn sparse_repeats_read_indexed_source_and_leave_no_flat_copy() {
+    let mut d = scene(259,259,&[(230,129,HALF)]);
+    let page = Arc::new(d.active_layer().pixels.tile([1,1]).unwrap().compact_rows().unwrap());
+    d.active_mut().pixels.set([1,1],Some(page.clone()));
+    let (source,mut options) = start(&d,Kind::Symmetry);
+    options.planes = 4;
+    assert!(apply(&mut d,&source,&options,CAP,&Context::standalone()).unwrap());
+    for (x,y) in [(230,129),(129,230),(28,129),(129,28)] {
+        assert_eq!(pixel(&d,x,y),HALF);
+    }
+    assert!(page.contiguous_pixels().is_none());
+}

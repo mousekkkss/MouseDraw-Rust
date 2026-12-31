@@ -76,16 +76,16 @@ impl<'a> Reader<'a>{
         match self.read{
             Read::Merged(doc,paper)=>sample(doc,p[0],p[1],paper),
             Read::Pixels(tiles)=>tiles.pixel(p[0],p[1]),
-            Read::Mask(tiles)=>tiles.tile(tiles::coord(p[0],p[1])).map_or(self.base,|t|[0,0,0,t.pixels()[tiles::offset(p[0],p[1])][3]]),
+            Read::Mask(tiles)=>tiles.tile(tiles::coord(p[0],p[1])).map_or(self.base,|t|[0,0,0,t.pixel(tiles::offset(p[0],p[1]))[3]]),
             Read::Selection(s)=>[0,0,0,s.value(p[0],p[1])],
         }
     }
     pub fn tile(self,key:Coord)->Vec<Color>{
         match self.read{
             Read::Merged(doc,paper)=>flatten_tile(doc,key,paper),
-            Read::Pixels(tiles)=>tiles.tile(key).map_or_else(||vec![CLEAR;PIXELS],|t|t.pixels().to_vec()),
+            Read::Pixels(tiles)=>tiles.tile(key).map_or_else(||vec![CLEAR;PIXELS],|t|t.read_pixels().into_owned()),
             Read::Mask(tiles)=>tiles.tile(key).map_or_else(||vec![self.base;PIXELS],
-                |t|t.pixels().iter().map(|p|[0,0,0,p[3]]).collect()),
+                |t|t.rows().flatten().map(|p|[0,0,0,p[3]]).collect()),
             Read::Selection(s)=>s.page(key).map_or_else(||vec![self.base;PIXELS],
                 |v|v.iter().map(|&a|[0,0,0,a]).collect()),
         }

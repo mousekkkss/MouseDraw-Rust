@@ -80,7 +80,7 @@ pub(super) fn recursive(src:Input<'_>,r:&Recipe,scale:f64,ctx:&Context)->Result<
                     let n=(src.size[axis]-page*EDGE).min(EDGE) as usize;
                     for pos in 0..n{
                         let i=if axis==0{k*SIDE+pos}else{pos*SIDE+k};
-                        let p=tile.pixels()[i];
+                        let p=tile.pixel(i);
                         if p[3]==0{flush(&mut line)}
                         else{line.push((base+i,p))}
                     }
@@ -109,7 +109,7 @@ pub(super) fn skin(src:Input<'_>,level:f64,restrict:bool,scale:f64,ctx:&Context)
         ctx.checkpoint()?;
         let [w,h]=valid(src.size,k);
         for y in 0..h{for x in 0..w{
-            if t.pixels()[y*SIDE+x][3]!=0&&skin_color(src,k[0]*EDGE+x as u32,k[1]*EDGE+y as u32){selected+=1}
+            if t.pixel(y*SIDE+x)[3]!=0&&skin_color(src,k[0]*EDGE+x as u32,k[1]*EDGE+y as u32){selected+=1}
         }}
     }
     if restrict&&selected==0{return Ok(src.tex.clone())}
@@ -138,7 +138,7 @@ pub(super) fn skin(src:Input<'_>,level:f64,restrict:bool,scale:f64,ctx:&Context)
                 for k in 0..7{prefix[n][k]=prefix[n-stride][k]+line[k]}
             }
         }
-        let mut pixels=t.pixels().to_vec();
+        let mut pixels=t.read_pixels().into_owned();
         for y in 0..h{for x in 0..w{
             let p=&mut pixels[y*SIDE+x];
             if p[3]==0||restrict&&!skin_color(src,x0+x as u32,y0+y as u32){continue}

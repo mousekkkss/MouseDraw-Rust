@@ -16,7 +16,7 @@ impl<'a> Plane<'a>{
             locked:!mask&&l.alpha_lock,selection:if q.scope==Scope::Selection{d.selection.as_ref()}else{None},q,field}
     }
     fn original(&self,x:u32,y:u32)->Color{
-        self.data.tile(tiles::coord(x,y)).map_or(self.base,|t|t.pixels()[tiles::offset(x,y)])
+        self.data.tile(tiles::coord(x,y)).map_or(self.base,|t|t.pixel(tiles::offset(x,y)))
     }
     fn sample(&self,point:Point)->Sample{
         let [x,y]=point;
@@ -207,7 +207,7 @@ pub(super) fn preview(d:&Document,q:&State,field:&Field,grid:Grid,side:u32,w:&mu
                 let [a,b]=if move_vector{
                     q.source.at(field.source(q.target.uv([x as f64+0.5,y as f64+0.5]))).map(|n|n.floor()as u32)
                 }else{[x,y]};
-                let value=tiles.tile(tiles::coord(a,b)).map_or(blank,|p|p.pixels()[tiles::offset(a,b)][3]);
+                let value=tiles.tile(tiles::coord(a,b)).map_or(blank,|p|p.pixel(tiles::offset(a,b))[3]);
                 weight=mul(weight,value);
             }
             result.extend(display(sample.pixel,mask,weight));

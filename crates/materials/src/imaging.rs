@@ -174,15 +174,13 @@ pub fn capture(
         ctx.checkpoint()?;
         for cx in left / EDGE..right.div_ceil(EDGE) {
             let key = [cx, cy];
-            let flattened;
             let pixels = if source == Capture::Layer {
                 let Some(tile) = active.pixels.tile(key) else {
                     continue;
                 };
-                tile.pixels()
+                tile.read_pixels()
             } else {
-                flattened = flatten_tile(doc, key, false);
-                flattened.as_slice()
+                std::borrow::Cow::Owned(flatten_tile(doc, key, false))
             };
             for y in (cy * EDGE).max(top)..((cy + 1) * EDGE).min(bottom) {
                 for x in (cx * EDGE).max(left)..((cx + 1) * EDGE).min(right) {

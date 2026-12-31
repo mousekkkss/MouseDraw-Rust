@@ -92,14 +92,14 @@ fn pixels(doc:&mut Document,recipe:&Recipe,pattern:Option<&Tiles>,w:&mut Work<'_
                 let k=j as usize*SIDE+i as usize;
                 let strength=mul(pass.opacity,coverage.map_or(default,|a|a[k]));
                 if strength==0{continue;}
-                let p=old.map_or(base,|v|v.pixels()[k]);
+                let p=old.map_or(base,|v|v.pixel(k));
                 if locked&&p[3]==0{continue;}
                 let x=key[0]*EDGE+i;let y=key[1]*EDGE+j;
                 pass.paint=Paint::Solid(source.pixel(x,y));
                 let value=quantize(super::pixels::over(p,pass,strength,mask,x,y),doc.depth);
                 if p!=value{
                     if page.is_none(){w.page()?;}
-                    page.get_or_insert_with(||old.map_or_else(||vec![base;PIXELS],|t|t.pixels().to_vec()))[k]=value;
+                    page.get_or_insert_with(||old.map_or_else(||vec![base;PIXELS],|t|t.read_pixels().into_owned()))[k]=value;
                 }
             }
         }

@@ -62,7 +62,7 @@ pub(crate) fn analyze(src:&Tiles,image:&Tiles,size:Coord,ctx:&Context)->Result<A
         ctx.checkpoint()?;
         let [w,h]=super::render::valid(size,key);
         for y in 0..h{for x in 0..w{
-            let p=tile.pixels()[y*SIDE+x];
+            let p=tile.pixel(y*SIDE+x);
             if p[3]==0{continue}
             let c=linear(p);
             source.push(c,clipping(p));
@@ -78,7 +78,7 @@ pub(crate) fn analyze(src:&Tiles,image:&Tiles,size:Coord,ctx:&Context)->Result<A
         ctx.checkpoint()?;
         let [w,h]=super::render::valid(size,key);
         for y in 0..h{for x in 0..w{
-            let p=tile.pixels()[y*SIDE+x];
+            let p=tile.pixel(y*SIDE+x);
             if p[3]==0{continue}
             let clip=clipping(p);
             clipped[(key[1] as usize*SIDE+y)*size[0] as usize+key[0] as usize*SIDE+x]=clip;

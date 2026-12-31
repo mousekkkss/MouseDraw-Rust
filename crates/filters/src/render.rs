@@ -25,7 +25,7 @@ pub(crate) fn source(d:&Document,job:&Job,ctx:&Context)->Result<Tiles,String>{
             if job.visible{sample_span(d,key[0]*EDGE,key[1]*EDGE+y as u32,false,&mut line[..w]);}
             else{
                 for (x,p) in line[..w].iter_mut().enumerate(){
-                    let v=input.map_or(base,|t|t.pixels()[y*SIDE+x][3]);
+                    let v=input.map_or(base,|t|t.pixel(y*SIDE+x)[3]);
                     *p=[v,v,v,65535]
                 }
             }
@@ -47,7 +47,7 @@ pub(crate) fn pack_alpha(image:&Tiles,size:Coord,ctx:&Context)->Result<Tiles,Str
         let [w,h]=valid(size,key);
         let mut pix=vec![CLEAR;PIXELS];
         for y in 0..h{for i in y*SIDE..y*SIDE+w{
-            let p=page.pixels()[i];pix[i][3]=mul(word(luma(p)),p[3]);
+            let p=page.pixel(i);pix[i][3]=mul(word(luma(p)),p[3]);
         }}
         put(&mut t,key,pix);
     }
@@ -95,13 +95,11 @@ pub(crate) fn run(image:&Tiles,size:Coord,depth:Depth,step:&Step,scale:f64,selec
     for (key,page) in image.iter(){
         ctx.checkpoint()?;
         let [w,h]=valid(size,key);
-        let src=page.pixels();
         let mut diff:Option<Vec<Color>>=None;
         for j in 0..h{
             let y=key[1]*EDGE+j as u32;
-            for i in 0..w{
+            for (i,&p) in page.row(j)[..w].iter().enumerate(){
                 let k=j*SIDE+i;
-                let p=src[k];
                 if p[3]==0{continue}
                 let x=key[0]*EDGE+i as u32;
                 let strength=mask.map_or(step.opacity,|m|mul(step.opacity,m.value(x,y)));
@@ -109,7 +107,7 @@ pub(crate) fn run(image:&Tiles,size:Coord,depth:Depth,step:&Step,scale:f64,selec
                 if strength==0{continue}
                 let mut c=mix(p,shader.apply(p,x,y),strength,step.blend,x,y,size[0]);
                 if depth==Depth::Eight{c=rgba16(rgba8(c))}
-                if c!=p{diff.get_or_insert_with(||src.to_vec())[k]=c}
+                if c!=p{diff.get_or_insert_with(||page.read_pixels().into_owned())[k]=c}
             }
         }
         if let Some(pix)=diff{

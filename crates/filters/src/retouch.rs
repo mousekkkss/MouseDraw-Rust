@@ -91,7 +91,7 @@ impl Surface for Field{
 }
 fn set_page(out:&mut Tiles,original:&Tiles,key:Coord,pixels:Vec<Color>,empty:Color){
     if pixels.iter().all(|&p|p==empty){out.set(key,None)}
-    else if let Some(p)=original.tile(key)&&p.pixels()==pixels{out.set(key,Some(p.clone()))}
+    else if let Some(p)=original.tile(key)&&p.matches_pixels(&pixels){out.set(key,Some(p.clone()))}
     else{out.set(key,Some(Arc::new(Tile::from_pixels(pixels).expect("retouch page"))))}
 }
 struct Target{
@@ -124,13 +124,13 @@ impl Target{
                 self.output.set(key,src.cloned())
             }else{
                 let [w,h]=self.doc.tile_size(key);
-                let mut result=dst.map_or_else(||vec![self.empty;PIXELS],|p|p.pixels().to_vec());
+                let mut result=dst.map_or_else(||vec![self.empty;PIXELS],|p|p.read_pixels().into_owned());
                 for y in 0..h{
                     let span=selection.map(|s|s.row(key[0]*EDGE,key[1]*EDGE+y));
                     for x in 0..w as usize{
                         let k=y as usize*SIDE+x;
                         let old=result[k];
-                        let mut p=src.map_or(self.empty,|t|t.pixels()[k]);
+                        let mut p=src.map_or(self.empty,|t|t.pixel(k));
                         if p==old{continue}
                         if self.lock{
                             if p[3]==0||old[3]==0{continue}
@@ -159,8 +159,8 @@ impl Target{
         self.touched.iter().any(|&key|{
             let a=self.base.tile(key);let b=self.output.tile(key);
             match (a,b){
-                (None,None)=>false,(Some(x),Some(y))=>!Arc::ptr_eq(x,y)&&x.pixels()!=y.pixels(),
-                (Some(t),None)|(None,Some(t))=>t.pixels().iter().any(|p|*p!=self.empty),
+                (None,None)=>false,(Some(x),Some(y))=>!Arc::ptr_eq(x,y)&&!x.same_pixels(y),
+                (Some(t),None)|(None,Some(t))=>t.rows().flatten().any(|p|*p!=self.empty),
             }
         })
     }
@@ -189,14 +189,14 @@ impl Stamp{
             let Some(mask)=self.coverage.tiles.tile(key)else{
                 target.work.set(key,original.cloned());continue
             };
-            let mut pixels=original.map_or_else(||vec![target.empty;PIXELS],|p|p.pixels().to_vec());
+            let mut pixels=original.map_or_else(||vec![target.empty;PIXELS],|p|p.read_pixels().into_owned());
             let [w,h]=target.doc.tile_size(key);
             for y in 0..h{
                 if y&15==0{ctx.checkpoint()?}
                 let gy=key[1]*EDGE+y;
                 for x in 0..w{
                     let k=y as usize*SIDE+x as usize;
-                    let opacity=mask.pixels()[k][3];if opacity==0{continue}
+                    let opacity=mask.pixel(k)[3];if opacity==0{continue}
                     let gx=key[0]*EDGE+x;
                     let mut p=self.source.get(gx as f64,gy as f64);
                     if p[3]==0{continue}

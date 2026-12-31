@@ -1,9 +1,10 @@
 use super::*;
+use mousedraw_canvas::Tile;
 
 /// A compact table of native sparse page references. No full-size input
 /// copy, even when a mask and a separate reference have different sizes.
 struct Grid<'a>{
-    tiles:Vec<Option<&'a [Color]>>,
+    tiles:Vec<Option<&'a Tile>>,
     cols:usize,
     size:[u32;2],
     step:[f64;2],
@@ -14,16 +15,16 @@ impl<'a> Grid<'a>{
         let [width,height]=input(p)?;
         let cols=width.div_ceil(EDGE)as usize;
         let count=cols*height.div_ceil(EDGE)as usize;
-        *remaining=left(*remaining,count*size_of::<Option<&[Color]>>())?;
+        *remaining=left(*remaining,count*size_of::<Option<&Tile>>())?;
         let mut tiles=buffer(count,None)?;
-        for ([x,y],tile) in p.pixels.iter(){tiles[y as usize*cols+x as usize]=Some(tile.pixels());}
+        for ([x,y],tile) in p.pixels.iter(){tiles[y as usize*cols+x as usize]=Some(tile.as_ref());}
         Ok(Self{tiles,cols,size:[width,height],step:[width as f64/size[0]as f64,height as f64/size[1]as f64],
             direct:[width,height]==size})
     }
     #[inline]
     fn get(&self,x:u32,y:u32)->Rgba{
         let [col,row]=tiles::coord(x,y);
-        self.tiles[row as usize*self.cols+col as usize].map_or([0.;4],|data|linear(data[tiles::offset(x,y)]))
+        self.tiles[row as usize*self.cols+col as usize].map_or([0.;4],|data|linear(data.pixel(tiles::offset(x,y))))
     }
     #[inline]
     fn sample(&self,x:u32,y:u32)->Rgba{

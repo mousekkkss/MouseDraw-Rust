@@ -27,7 +27,7 @@ pub(super) struct Surface<'a>{
 impl Surface<'_>{
     #[inline]
     pub fn sample(&self,x:u32,y:u32)->Color{
-        let mut p=self.data.tile(tiles::coord(x,y)).map_or(self.base,|t|t.pixels()[tiles::offset(x,y)]);
+        let mut p=self.data.tile(tiles::coord(x,y)).map_or(self.base,|t|t.pixel(tiles::offset(x,y)));
         if let Some(mask)=self.selection{
             let v=mask.value(x,y);
             if v==0{return CLEAR;}

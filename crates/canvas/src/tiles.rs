@@ -123,7 +123,7 @@ impl Tiles {
     #[inline]
     pub fn pixel_or(&self, x: u32, y: u32, blank: Color) -> Color {
         self.tile(coord(x, y))
-            .map_or(blank, |t| t.span(offset(x, y), 1)[0])
+            .map_or(blank, |t| t.pixel(offset(x, y)))
     }
     pub fn row(&self, x: u32, y: u32, width: u32) -> &[Color] {
         let n = span(x, width);

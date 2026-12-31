@@ -138,3 +138,25 @@ fn clipped_merge_rejects_locks_then_roundtrips_in_one_edit(){
     assert_eq!(e.doc().layers.len(),2);
     assert!(e.doc().active_layer().clip);
 }
+
+#[test]
+fn selection_copy_and_fill_keep_packed_undo_tiles_cold() {
+    let mut d = sheet();
+    let original = d.active_layer().pixels.clone();
+    for (key, tile) in original.iter() {
+        d.active_mut().pixels.set(key, Some(Arc::new(tile.compact_rows().unwrap())));
+    }
+    let prior = d.active_layer().pixels.clone();
+    let ctx = Context::standalone();
+    let mut w = Work::new(&ctx, 8 << 20);
+    d.selection = Some(Selection::rectangle(d.dimensions(), [125,127], [132,130]));
+    let saved = copy(&d, false, &mut w).unwrap();
+    fill(&mut d, Pass::clear(false), &mut w).unwrap();
+    assert_eq!(saved.pixels.pixel(128,128), original.pixel(128,128));
+    for (key, page) in prior.iter() {
+        assert!(page.same_pixels(original.tile(key).unwrap()));
+        assert!(page.contiguous_pixels().is_none());
+    }
+    assert_eq!(d.active_layer().pixels.pixel(128,128), CLEAR);
+    assert_eq!(d.active_layer().pixels.pixel(134,128), original.pixel(134,128));
+}

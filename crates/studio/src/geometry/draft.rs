@@ -21,7 +21,7 @@ fn crop_plane(data:&mut Tiles,clip:&Selection,budget:&mut usize,ctx:&WorkContext
         if mask.is_none()&&clip.base()==u16::MAX{data.set(key,None);continue;}
         let Some(v)=data.tile(key)else{continue;};
         *budget=budget.checked_sub(tiles::BYTES).ok_or("移动预览超出工作内存")?;
-        let mut values=v.pixels().to_vec();
+        let mut values=v.read_pixels().into_owned();
         for (i,p) in values.iter_mut().enumerate(){
             p[3]=mul(p[3],!mask.map_or(clip.base(),|a|a[i]));
         }

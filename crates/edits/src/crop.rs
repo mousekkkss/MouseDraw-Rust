@@ -63,13 +63,13 @@ fn join(current:&mut Tiles,other:&Tiles,bases:[Color;2],size:Coord,old:[i32;4],k
             current.set(key,other.tile(key).cloned());continue;
         }
         work.page()?;
-        let mut block=current.tile(key).map_or_else(||vec![bases[0];PIXELS],|v|v.pixels().to_vec());
+        let mut block=current.tile(key).map_or_else(||vec![bases[0];PIXELS],|v|v.read_pixels().into_owned());
         let tile=other.tile(key);
         for j in y..b{
             for i in x..r{
                 if intersect(keep,i,j)||!intersect(old,i,j){continue;}
                 let n=(j-y) as usize*SIDE+(i-x) as usize;
-                block[n]=tile.map_or(bases[1],|p|p.pixels()[n]);
+                block[n]=tile.map_or(bases[1],|p|p.pixel(n));
             }
         }
         store(current,key,block,bases[0]);
@@ -194,12 +194,11 @@ impl Trim{
                 if all{bounds=[bounds[0].min(x),bounds[1].min(y),bounds[2].max(x+w),bounds[3].max(y+h)];}
                 continue;
             }
-            let composite;
             let block=if self.current{
                 let Some(tile)=layer.tile(k)else{continue;};
-                tile.pixels()
+                tile.read_pixels()
             }else{
-                composite=flatten_tile(d,k,false);&composite
+                std::borrow::Cow::Owned(flatten_tile(d,k,false))
             };
             for row in 0..h{
                 let span=&block[row as usize*SIDE..row as usize*SIDE+w as usize];

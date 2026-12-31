@@ -82,11 +82,10 @@ pub(super) fn extract(doc:&Document,def:Definition,name:String,side:u32,budget:u
         for (tx,xs)in columns.iter().enumerate().filter(|(_,v)|!v.is_empty()){
             ctx.checkpoint()?;
             let key=[tx as u32,ty as u32];
-            let buffer;
             let data=if let Some(set)=&coords{
                 if !set.contains(&key){continue}
-                buffer=canvas::flatten_tile(doc,key,false);buffer.as_slice()
-            }else if let Some(page)=doc.active_layer().pixels.tile(key){page.pixels()}else{continue};
+                std::borrow::Cow::Owned(canvas::flatten_tile(doc,key,false))
+            }else if let Some(page)=doc.active_layer().pixels.tile(key){page.read_pixels()}else{continue};
             for &(source_y,dest_y)in ys{
                 let mut pos=0;
                 while pos<xs.len(){

@@ -57,7 +57,7 @@ impl<'a> SourcePixels<'a>{
             for (i,sx)in wx.into_iter().enumerate(){
                 if sx==0.{continue}
                 let bx=x+i as i64-1;
-                let p=if let Some(page)=local{page.pixels()[tiles::offset(bx as u32,by as u32)]}
+                let p=if let Some(page)=local{page.pixel(tiles::offset(bx as u32,by as u32))}
                     else if let Some([cx,cy])=self.index(bx,by){self.input.pixel(cx,cy)}else{continue};
                 let a=sx*sy*p[3]as f64;
                 sum[3]+=a;
@@ -100,12 +100,12 @@ pub(crate) fn render(input:&Tiles,size:Coord,depth:Depth,step:&Step,model:&Liqui
                 let [dx,dy,_]=map.sample([(x as f64+0.5)/width,(y as f64+0.5)/height]);
                 if dx==0.&&dy==0.{continue}
                 let index=j*SIDE+i;
-                let base=original.map_or(CLEAR,|p|p.pixels()[index]);
+                let base=original.map_or(CLEAR,|p|p.pixel(index));
                 let q=source.sample(x as f64+dx*width,y as f64+dy*height);
                 let mut pixel=crate::render::mix(base,q,opacity,step.blend,x,y,size[0]);
                 if depth==Depth::Eight{pixel=rgba16(rgba8(pixel));}
                 if pixel!=base{
-                    let v=page.get_or_insert_with(||original.map_or_else(||vec![CLEAR;PIXELS],|t|t.pixels().to_vec()));
+                    let v=page.get_or_insert_with(||original.map_or_else(||vec![CLEAR;PIXELS],|t|t.read_pixels().into_owned()));
                     v[index]=pixel;
                 }
             }

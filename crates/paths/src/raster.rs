@@ -151,7 +151,7 @@ pub fn project(paths:&Paths,size:Coord,w:Work<'_>)->Result<Tiles>{
         let opacity=clamp16(c.opacity*65535.);
         for key in parts{
             w.check()?;
-            let mut pixels=dst.tile(key).map_or_else(||vec![CLEAR;PIXELS],|t|t.pixels().to_vec());
+            let mut pixels=dst.tile(key).map_or_else(||vec![CLEAR;PIXELS],|t|t.read_pixels().into_owned());
             let x=key[0]*tiles::EDGE;let y=key[1]*tiles::EDGE;
             let cols=(width-x).min(tiles::EDGE)as usize;
             for dy in 0..(height-y).min(tiles::EDGE){

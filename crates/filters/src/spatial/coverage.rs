@@ -102,7 +102,7 @@ pub(crate) fn overlay(source:&Tiles,current:&Tiles,size:Coord,mask:&LocalMask,ct
     for key in input.pages(Domain::Image){
         coverage(src,key,mask,&mut mix,&mut temp,ctx)?;
         let Some(page)=current.tile(key)else{continue};
-        let mut pixels=page.pixels().to_vec();
+        let mut pixels=page.read_pixels().into_owned();
         for (p,a) in pixels.iter_mut().zip(&mix){
             if p[3]==0{continue}
             let weight=0.55*a;

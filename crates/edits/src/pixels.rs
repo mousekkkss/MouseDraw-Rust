@@ -92,7 +92,7 @@ pub fn fill(doc:&mut Document,mut pass:Pass,work:&mut Work<'_>)->Result<()>{
         }
         work.page()?;
         let mut changed=false;
-        let mut page=old.map_or_else(||vec![base;PIXELS],|tile|tile.pixels().to_vec());
+        let mut page=old.map_or_else(||vec![base;PIXELS],|tile|tile.read_pixels().into_owned());
         for dy in 0..h as usize{
             for dx in 0..w as usize{
                 let i=dy*SIDE+dx;
@@ -139,7 +139,7 @@ pub fn copy(doc:&Document,merged:bool,work:&mut Work<'_>)->Result<Clipboard>{
         let mut page=if merged{
             flatten_tile(doc,key,true)
         }else{
-            source.tile(key).map_or_else(||vec![alpha(layer.mask_default);PIXELS],|t|t.pixels().to_vec())
+            source.tile(key).map_or_else(||vec![alpha(layer.mask_default);PIXELS],|t|t.read_pixels().into_owned())
         };
         for (i,p) in page.iter_mut().enumerate(){
             if i%SIDE>=w as usize||i/SIDE>=h as usize{*p=CLEAR;continue;}
@@ -179,7 +179,7 @@ pub fn paste(doc:&mut Document,clip:&Clipboard,mode:Paste,work:&mut Work<'_>)->R
             for y in 0..h as usize{
                 for x in 0..w as usize{
                     let i=y*SIDE+x;
-                    page[i]=quantize(tile.pixels()[i],doc.depth);
+                    page[i]=quantize(tile.pixel(i),doc.depth);
                 }
             }
             store(&mut layer.pixels,key,page,CLEAR);

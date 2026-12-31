@@ -587,7 +587,7 @@ impl Editor {
             for &key in &live.dirty {
                 if pixels
                     .tile(key)
-                    .is_some_and(|page| page.pixels().iter().all(|p| p[3] == blank[0][3]))
+                    .is_some_and(|page| page.rows().flatten().all(|p| p[3] == blank[0][3]))
                 {
                     pixels.set(key, None);
                 }

@@ -23,7 +23,7 @@ fn raster(t:&Tiles,op:&Converter,depth:Depth,ctx:&Context)->Result<Tiles,String>
     let mut mapped=work.clone();
     for (key,tile) in t.iter(){
         ctx.checkpoint()?;
-        let mut rgba=tile.pixels().to_vec();
+        let mut rgba=tile.read_pixels().into_owned();
         for (dst,p) in work.iter_mut().zip(&rgba){*dst=[p[0],p[1],p[2]]}
         op.apply(&work,&mut mapped)?;
         for (p,&[r,g,b]) in rgba.iter_mut().zip(&mapped){
@@ -33,7 +33,7 @@ fn raster(t:&Tiles,op:&Converter,depth:Depth,ctx:&Context)->Result<Tiles,String>
                 let [r,g,b,_]=rgba16(rgba8(color));*p=[r,g,b,p[3]]
             }else{*p=color}
         }
-        if rgba!=tile.pixels(){crate::render::put(&mut result,key,rgba)}
+        if !tile.matches_pixels(&rgba){crate::render::put(&mut result,key,rgba)}
     }
     Ok(result)
 }

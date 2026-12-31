@@ -217,7 +217,7 @@ pub fn render(d:&Document,job:&Job,budget:usize,ctx:&Context)->Result<Prepared,S
     }
     if job.target_mask&&!job.output.new_layer(){result=render::pack_alpha(&result,d.dimensions(),ctx)?}
     let copy_visual=job.steps.len()==1&&matches!(job.steps[0].op,Op::Matting(_));
-    if copy_visual&&result.len()==original.len()&&result.iter().all(|(key,t)|original.tile(key).is_some_and(|old|std::sync::Arc::ptr_eq(old,t)||old.pixels()==t.pixels())){
+    if copy_visual&&result.len()==original.len()&&result.iter().all(|(key,t)|original.tile(key).is_some_and(|old|std::sync::Arc::ptr_eq(old,t)||old.same_pixels(t))){
         return Err("没有需要修复的边缘，图层保持不变".into())
     }
     let mut stack=job.output.editable().then(||Stack{base:original,steps,editing:false});

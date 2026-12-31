@@ -121,7 +121,7 @@ impl Source{
             if x>=x0&&x+w<=x1&&y>=y0&&y+h<=y1{continue;}
             for j in 0..h{
                 let offset=j as usize*SIDE;
-                let row=&tile.pixels()[offset..offset+w as usize];
+                let row=tile.span(offset,w as usize);
                 let Some(first)=row.iter().position(|v|v[3]!=0)else{continue;};
                 let last=row.iter().rposition(|v|v[3]!=0).unwrap_or(first);
                 x0=x0.min(x+first as u32);x1=x1.max(x+last as u32+1);

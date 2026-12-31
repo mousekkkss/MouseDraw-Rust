@@ -56,7 +56,7 @@ pub(super) fn extrema_image(src:Input<'_>,radius:u32,high:bool,ctx:&Context)->Re
     let mut line=vec![0u16;n];let mut column=[0;SIDE];
     for (key,t) in src.tex.iter(){
         ctx.checkpoint()?;
-        let mut result=t.pixels().to_vec();let [w,h]=valid(src.size,key);
+        let mut result=t.read_pixels().into_owned();let [w,h]=valid(src.size,key);
         let [x0,y0]=key.map(|v|v as i64*SIDE as i64-r as i64);
         for c in 0..3{
             for j in 0..n{

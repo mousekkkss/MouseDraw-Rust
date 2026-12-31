@@ -23,12 +23,12 @@ impl<'a> Source<'a>{
         Ok(Self{doc:d,layer:l,guard:&q.guard,channel,vector:vector_mask::for_layer(d,l),selection})
     }
     fn mask(&self,x:u32,y:u32)->u16{
-        let extra=self.vector.map_or(FULL,|(tiles,base)|tiles.tile(tiles::coord(x,y)).map_or(base,|p|p.pixels()[tiles::offset(x,y)][3]));
+        let extra=self.vector.map_or(FULL,|(tiles,base)|tiles.tile(tiles::coord(x,y)).map_or(base,|p|p.pixel(tiles::offset(x,y))[3]));
         mul(self.layer.mask_weight_at(self.doc.dimensions(),x,y),extra)
     }
     pub(super) fn sample(&self,[x,y]:Coord)->(Color,f32){
         let mut pixel=if self.doc.edit_mask{
-            let a=self.layer.mask.as_ref().and_then(|m|m.tile(tiles::coord(x,y))).map_or(self.layer.mask_default,|t|t.pixels()[tiles::offset(x,y)][3]);
+            let a=self.layer.mask.as_ref().and_then(|m|m.tile(tiles::coord(x,y))).map_or(self.layer.mask_default,|t|t.pixel(tiles::offset(x,y))[3]);
             [a,a,a,FULL]
         }else{self.layer.pixels.pixel(x,y)};
         let mask=if self.doc.edit_mask{FULL}else{self.mask(x,y)};

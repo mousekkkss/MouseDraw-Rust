@@ -74,7 +74,7 @@ pub(super) fn paint(doc:&mut Document,mask:&Selection,req:&Request,w:&mut Work<'
                 let area=strength.map_or(mask.base(),|a|a[k]);
                 let weight=mul(pass.opacity,mul(area,selection.map_or(selection_base,|a|a[k])));
                 if weight==0{continue;}
-                let src=old.map_or(base,|t|t.pixels()[k]);
+                let src=old.map_or(base,|t|t.pixel(k));
                 let p=if blend==Mix::Behind{
                     if src[3]==FULL{continue;}
                     let mut under=req.color;
@@ -84,7 +84,7 @@ pub(super) fn paint(doc:&mut Document,mask:&Selection,req:&Request,w:&mut Work<'
                 let out=quantize(p,doc.depth);
                 if out==src{continue;}
                 if page.is_none(){w.page()?;}
-                page.get_or_insert_with(||old.map_or_else(||vec![base;PIXELS],|t|t.pixels().to_vec()))[k]=out;
+                page.get_or_insert_with(||old.map_or_else(||vec![base;PIXELS],|t|t.read_pixels().into_owned()))[k]=out;
             }
         }
         if let Some(page)=page{store(&mut output,key,page,base);any=true;}

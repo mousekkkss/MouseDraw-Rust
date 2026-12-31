@@ -88,7 +88,7 @@ impl Source{
                         w.checkpoint()?;
                         if mask.page(key).is_none(){w.reserve(sel::PAGE_BYTES+96)?;}
                         let mut page=mask.page(key).map_or_else(||vec![0;PIXELS],|a|a.to_vec());
-                        for (dst,p) in page.iter_mut().zip(tile.pixels()){*dst=(*dst).max(p[3]);}
+                        for (dst,p) in page.iter_mut().zip(tile.rows().flatten()){*dst=(*dst).max(p[3]);}
                         mask.set_page(key,page)?;
                     }
                 }

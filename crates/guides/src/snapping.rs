@@ -65,7 +65,7 @@ fn layer_bounds(d:&Document,l:&mousedraw_canvas::Layer,ctx:&Context)->Result<Opt
         ctx.checkpoint()?;
         let x=key[0]*tiles::EDGE;let y=key[1]*tiles::EDGE;
         if x>=d.width||y>=d.height||x>=x0&&y>=y0&&x+tiles::EDGE<=x1&&y+tiles::EDGE<=y1{continue;}
-        for (j,row) in tile.pixels().chunks_exact(tiles::SIDE).take((d.height-y)as usize).enumerate(){
+        for (j,row) in tile.rows().take((d.height-y)as usize).enumerate(){
             let row=&row[..((d.width-x)as usize).min(tiles::SIDE)];
             let Some(a)=row.iter().position(|p|p[3]!=0)else{continue;};
             let b=row.iter().rposition(|p|p[3]!=0).unwrap();

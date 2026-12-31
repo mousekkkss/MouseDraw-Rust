@@ -58,7 +58,7 @@ impl Reference{
             let (dst,rest)=out.split_at_mut(n);
             if let Some(default)=mask{
                 if let Some(t)=pixels.tile(tiles::coord(x,y)){
-                    for (v,src) in dst.iter_mut().zip(&t.pixels()[tiles::offset(x,y)..]){
+                    for (v,src) in dst.iter_mut().zip(t.span(tiles::offset(x,y),n)){
                         let a=src[3];*v=[a,a,a,65535];
                     }
                 }else{dst.fill([*default,*default,*default,65535])}
@@ -121,17 +121,17 @@ impl Sampler{
         match &self.reference.source{
             Source::Plane{pixels,mask:None}=>pixels.pixel(x,y),
             Source::Plane{pixels,mask:Some(default)}=>{
-                let v=pixels.tile(key).map_or(*default,|p|p.pixels()[tiles::offset(x,y)][3]);
+                let v=pixels.tile(key).map_or(*default,|p|p.pixel(tiles::offset(x,y))[3]);
                 [v,v,v,65535]
             }
             Source::Composite(doc)=>{
                 if self.sparse{
                     let mut p=CLEAR;mousedraw_canvas::sample_span(doc,x,y,false,std::slice::from_mut(&mut p));return p
                 }
-                if let Some(t)=self.cache.get(&key){return t.pixels()[tiles::offset(x,y)]}
+                if let Some(t)=self.cache.get(&key){return t.pixel(tiles::offset(x,y))}
                 if self.order.len()>=24&&let Some(old)=self.order.pop_front(){self.cache.remove(&old);}
                 let tile=Tile::from_pixels(flatten_tile(doc,key,false)).expect("full composite page");
-                let v=tile.pixels()[tiles::offset(x,y)];
+                let v=tile.pixel(tiles::offset(x,y));
                 self.order.push_back(key);self.cache.insert(key,tile);v
             }
         }

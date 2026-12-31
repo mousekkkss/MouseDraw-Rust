@@ -9,7 +9,7 @@ pub(super) struct Local{
 fn pixel(target:&Target,x:i64,y:i64)->Color{
     let u=x.clamp(0,target.doc.width as i64-1) as u32;
     let v=y.clamp(0,target.doc.height as i64-1) as u32;
-    target.work.tile(tiles::coord(u,v)).map_or(target.empty,|t|t.pixels()[tiles::offset(u,v)])
+    target.work.tile(tiles::coord(u,v)).map_or(target.empty,|t|t.pixel(tiles::offset(u,v)))
 }
 fn combine(c:Color,weights:[f64;4],sources:[Color;4],mix:f64,mask:bool)->Color{
     let keep=c[3] as f64*(1.-mix);
@@ -86,7 +86,7 @@ impl Local{
                 let stop=((key[0]+1)*EDGE).min(x1);
                 let start=tiles::offset(x,y);
                 for i in 0..stop-x{
-                    let old=page.map_or(t.empty,|p|p.pixels()[start+i as usize]);
+                    let old=page.map_or(t.empty,|p|p.pixel(start+i as usize));
                     let px=x+i;let u=px as f64+0.5-cx;
                     let distance=((cos*u+sin*v).powi(2)+((cos*v-sin*u)/ratio).powi(2)).sqrt();
                     let weight=power*((major-distance)/softness).clamp(0.,1.);
@@ -113,7 +113,7 @@ impl Local{
                 let stop=((key[0]+1)*EDGE).min(x1);
                 let range=&row[(x-x0) as usize..(stop-x0) as usize];
                 let offset=tiles::offset(x,y);
-                let changed=t.work.tile(key).map_or_else(||range.iter().any(|p|*p!=t.empty),|page|&page.pixels()[offset..offset+range.len()]!=range);
+                let changed=t.work.tile(key).map_or_else(||range.iter().any(|p|*p!=t.empty),|page|page.span(offset,range.len())!=range);
                 if changed{
                     t.mark(key)?;
                     t.work.row_mut_with(x,y,t.doc.width,t.empty)[..range.len()].copy_from_slice(range)

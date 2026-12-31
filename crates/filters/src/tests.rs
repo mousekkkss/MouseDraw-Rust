@@ -555,3 +555,31 @@ fn focus_falloff_intersects_coverage_and_survives_editable_replay(){
         assert!(job.validate(&d).is_err());
     }
 }
+
+#[test]
+fn registered_filters_return_identical_pixels_without_inflating_their_source() {
+    let raw = doc();
+    let mut packed = raw.clone();
+    for (key, tile) in raw.active_layer().pixels.iter() {
+        let page = std::sync::Arc::new(tile.compact_rows().unwrap());
+        packed.active_mut().pixels.set(key,Some(page));
+    }
+    for def in catalog() {
+        let apply = |mut image: Document| {
+            let job = Job::single(&image,filter(def.code),Output::Replace,false).unwrap();
+            execute(&mut image,&job);
+            image
+        };
+        let a = apply(raw.clone());
+        let b = apply(packed.clone());
+        let expected = &a.active_layer().pixels;
+        let actual = &b.active_layer().pixels;
+        assert_eq!(actual.len(),expected.len(),"{}",def.key);
+        for (key,tile) in expected.iter() {
+            assert!(tile.same_pixels(actual.tile(key).unwrap()),"{} at {key:?}",def.key);
+        }
+        for (_,tile) in packed.active_layer().pixels.iter() {
+            assert!(tile.contiguous_pixels().is_none(),"retained expansion in {}",def.key);
+        }
+    }
+}

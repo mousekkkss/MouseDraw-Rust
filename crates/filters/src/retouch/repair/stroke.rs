@@ -59,7 +59,7 @@ impl RepairStroke{
                 let selected=doc.selection.as_ref().map(|s|s.row(key[0]*EDGE,key[1]*EDGE+y));
                 let idx=y as usize*SIDE;
                 for x in 0..w as usize{
-                    let alpha=tile.pixels()[idx+x][3];
+                    let alpha=tile.pixel(idx+x)[3];
                     page[idx+x]=selected.map_or(alpha,|v|mul(alpha,v[x]));
                 }
             }
@@ -73,11 +73,11 @@ impl RepairStroke{
             ctx.checkpoint()?;t.mark(key)?;
             let source=t.base.tile(key);
             let Some(tile)=self.mask.tiles.tile(key)else{t.work.set(key,source.cloned());continue};
-            let mut pixels=source.map_or_else(||vec![t.empty;PIXELS],|v|v.pixels().to_vec());
+            let mut pixels=source.map_or_else(||vec![t.empty;PIXELS],|v|v.read_pixels().into_owned());
             let [w,h]=t.doc.tile_size(key);
             for y in 0..h{for x in 0..w{
                 let i=y as usize*SIDE+x as usize;
-                let a=mul(tile.pixels()[i][3],self.opacity);
+                let a=mul(tile.pixel(i)[3],self.opacity);
                 if a==0{continue}
                 pixels[i]=if t.doc.edit_mask{
                     interpolate(pixels[i],[0,0,0,if pixels[i][3]>32767{0}else{65535}],a)

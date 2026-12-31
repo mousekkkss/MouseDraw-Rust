@@ -54,7 +54,7 @@ fn translated(plane:Plane,canvas:[u32;2],extra:usize,w:&mut Work<'_>)->Result<Ti
         w.room(spare.saturating_add(PAGE*4))?;
         for k in 0..rows{
             let start=(k*EDGE)as usize;
-            pixels.blit([x+a,y+b+k],[n,1],&tile.pixels()[start..start+n as usize],canvas[0]);
+            pixels.blit([x+a,y+b+k],[n,1],tile.span(start,n as usize),canvas[0]);
         }
         w.take((pixels.len()-before)*PAGE)?;
     }
@@ -79,7 +79,7 @@ fn original(base:&Plane,area:Area,w:&mut Work<'_>)->Result<Tiles>{
         let count=end.min(a+EDGE)-left;
         for line in y.max(b)..bottom.min(b+EDGE){
             let i=tiles::offset(left,line);
-            crop.blit([left,line],[count,1],&tile.pixels()[i..i+count as usize],base.size()[0]);
+            crop.blit([left,line],[count,1],tile.span(i,count as usize),base.size()[0]);
         }
     }
     Ok(crop)

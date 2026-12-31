@@ -138,7 +138,7 @@ fn defringe(src:Input<'_>,m:&Matting,step:&Step,scale:f64,ctx:&Context)->Result<
             }
             head=end
         }
-        let mut pixels=page.pixels().to_vec();
+        let mut pixels=page.read_pixels().into_owned();
         let [width,height]=valid(src.size,key);
         for y in 0..height{for x in 0..width{
             let i=(oy as usize-y0 as usize+y)*w+ox as usize-x0 as usize+x;
@@ -149,7 +149,7 @@ fn defringe(src:Input<'_>,m:&Matting,step:&Step,scale:f64,ctx:&Context)->Result<
             let p=&mut pixels[y*SIDE+x];
             for k in 0..3{p[k]=word(p[k] as f64+(donor[k] as f64-p[k] as f64)*m.amount*0.01)}
         }}
-        if pixels==page.pixels(){out.set(key,Some(page.clone()))}else{put(&mut out,key,pixels)}
+        if page.matches_pixels(&pixels){out.set(key,Some(page.clone()))}else{put(&mut out,key,pixels)}
     }
     Ok(out)
 }

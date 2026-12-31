@@ -26,7 +26,7 @@ impl Mask{
         match self{
             Self::Selection(s)=>s.value(x,y),
             Self::Layer{raster,vector}=>{
-                let at=|t:&Tiles,base:u16|t.tile(tiles::coord(x,y)).map_or(base,|v|v.pixels()[tiles::offset(x,y)][3]);
+                let at=|t:&Tiles,base:u16|t.tile(tiles::coord(x,y)).map_or(base,|v|v.pixel(tiles::offset(x,y))[3]);
                 let a=raster.as_ref().map_or(u16::MAX,|(m,base,density)|u16::MAX-mul(u16::MAX-at(m,*base),*density));
                 vector.as_ref().map_or(a,|(m,base)|mul(a,at(m,*base)))
             }

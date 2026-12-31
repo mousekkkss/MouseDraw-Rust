@@ -3,18 +3,18 @@ use grid::Lattice;
 use std::collections::BTreeMap;
 
 pub(crate) struct Reader<'a>{
-    pages:Vec<Option<&'a [Color]>>,cols:usize,w:i32,h:i32,
+    pages:Vec<Option<&'a Tile>>,cols:usize,w:i32,h:i32,
 }
 impl<'a> Reader<'a>{
     pub fn new(doc:&'a Document,cap:&mut Budget)->Result<Self>{
         let cols=doc.width.div_ceil(EDGE)as usize;
         let count=cols*doc.height.div_ceil(EDGE)as usize;
-        cap.take(count*size_of::<Option<&[Color]>>())?;
+        cap.take(count*size_of::<Option<&Tile>>())?;
         let mut pages=vec![None;count];
         for ([x,y],tile) in doc.active_layer().pixels.iter(){
             let at=y as usize*cols+x as usize;
             if at>=count||x as usize>=cols{return Err(INVALID.into());}
-            pages[at]=Some(tile.pixels());
+            pages[at]=Some(tile.as_ref());
         }
         Ok(Self{pages,cols,w:doc.width as i32,h:doc.height as i32})
     }
@@ -22,7 +22,7 @@ impl<'a> Reader<'a>{
     pub fn get(&self,x:i32,y:i32)->Color{
         if x<0||x>=self.w||y<0||y>=self.h{return CLEAR;}
         let (x,y)=(x as usize,y as usize);
-        self.pages[y/SIDE*self.cols+x/SIDE].map_or(CLEAR,|p|p[(y%SIDE)*SIDE+x%SIDE])
+        self.pages[y/SIDE*self.cols+x/SIDE].map_or(CLEAR,|p|p.pixel((y%SIDE)*SIDE+x%SIDE))
     }
     fn accumulate(&self,[x,y]:Point,w:f64,out:&mut[f64;4]){
         let (x,y)=(x-0.5,y-0.5);
@@ -130,13 +130,13 @@ impl Job<'_>{
             for x in rect[0]..rect[2]{
                 let i=index(x,y);
                 if front[i][3]==0{continue;}
-                let before=old.map_or(CLEAR,|t|t.pixels()[i]);
+                let before=old.map_or(CLEAR,|t|t.pixel(i));
                 let weight=coverage.map_or(alpha,|m|m[i]);
                 let after=publish(before,front[i],weight,l.alpha_lock,self.doc.depth);
                 if before==after{continue;}
                 if next.is_none(){
                     self.cap.take(tiles::BYTES+512)?;
-                    next=Some(old.map_or_else(||vec![CLEAR;PIXELS],|v|v.pixels().to_vec()));
+                    next=Some(old.map_or_else(||vec![CLEAR;PIXELS],|v|v.read_pixels().into_owned()));
                 }
                 if let Some(data)=&mut next{data[i]=after;}
             }

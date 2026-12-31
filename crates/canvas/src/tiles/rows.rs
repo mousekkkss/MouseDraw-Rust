@@ -111,10 +111,33 @@ impl Clone for Tile {
 impl Tile {
     /// Compare a committed page to the pre-stroke snapshot without
     /// expanding either page or pinning a full-size allocation on undo.
-    pub(crate) fn same_pixels(&self, other: &Self) -> bool {
+    pub fn same_pixels(&self, other: &Self) -> bool {
         match (&self.storage, &other.storage) {
             (Storage::Raw(a), Storage::Raw(b)) => a == b,
             _ => (0..SIDE).all(|y| self.row(y) == other.row(y)),
+        }
+    }
+
+    /// Compare to a flat raster without converting this tile in place.
+    pub fn matches_pixels(&self, pixels: &[Color]) -> bool {
+        if let Some(raw) = self.contiguous_pixels() {
+            return raw == pixels;
+        }
+        pixels.len() == PIXELS && self.rows().eq(pixels.chunks_exact(SIDE))
+    }
+
+    /// The logical rows always include repetitions, in drawing order.
+    #[inline]
+    pub fn rows(&self) -> impl ExactSizeIterator<Item = &[Color]> {
+        (0..SIDE).map(|y| self.row(y))
+    }
+
+    /// One tile-local pixel by linear offset, with slice bounds semantics.
+    #[inline]
+    pub fn pixel(&self, index: usize) -> Color {
+        match &self.storage {
+            Storage::Raw(pixels) => pixels[index],
+            Storage::Rows(rows) => rows.row(index / SIDE)[index % SIDE],
         }
     }
 
@@ -136,6 +159,16 @@ impl Tile {
             Storage::Raw(_) => BYTES,
             Storage::Rows(rows) => size_of::<Rows>() + std::mem::size_of_val(&*rows.data)
                 + if rows.full.get().is_some() { BYTES } else { 0 },
+        }
+    }
+
+    /// Borrow an existing contiguous buffer if available, without allocating
+    /// one. Encoders can stream rows directly into their output otherwise.
+    #[inline]
+    pub fn contiguous_pixels(&self) -> Option<&[Color]> {
+        match &self.storage {
+            Storage::Raw(raw) => Some(raw),
+            Storage::Rows(rows) => rows.full.get().map(AsRef::as_ref),
         }
     }
 
@@ -198,6 +231,8 @@ impl Tile {
         }
     }
 
+    /// A persistent flat view. This pins a full expansion for the rest
+    /// of the tile's lifetime. Prefer row(), pixel() or read_pixels().
     #[inline]
     pub fn pixels(&self) -> &[Color] {
         match &self.storage {

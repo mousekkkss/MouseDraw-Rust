@@ -268,3 +268,34 @@ fn synthetic_descriptors_hidden_rows() {
         );
     }
 }
+
+#[test]
+fn flat_and_indexed_readers_agree_without_pinning_an_expansion() {
+    let source = raw(43);
+    let plain = Tile::from_pixels(source.clone()).unwrap();
+    let packed = plain.compact_rows().unwrap();
+    let retained = packed.buffer_bytes();
+    assert_eq!(plain.contiguous_pixels(), Some(source.as_slice()));
+    assert!(packed.contiguous_pixels().is_none());
+    for page in [&plain, &packed] {
+        assert_eq!(page.rows().len(), SIDE);
+        assert!(page.rows().eq(source.chunks_exact(SIDE)));
+        assert!(page.matches_pixels(&source));
+        assert!(!page.matches_pixels(&source[..source.len()-1]));
+        let mut other = source.clone();
+        other[PIXELS - 1][3] ^= 1;
+        assert!(!page.matches_pixels(&other));
+        other[PIXELS - 1][3] ^= 1;
+        let hidden = other.iter_mut().find(|p| p[3] == 0).unwrap();
+        hidden[1] ^= 1;
+        assert!(!page.matches_pixels(&other));
+        for (i, &expected) in source.iter().enumerate() {
+            assert_eq!(page.pixel(i), expected);
+        }
+    }
+    assert!(packed.contiguous_pixels().is_none());
+    assert_eq!(packed.buffer_bytes(), retained);
+    let flat = packed.pixels();
+    assert!(std::ptr::eq(packed.contiguous_pixels().unwrap(), flat));
+    assert!(packed.matches_pixels(&source));
+}

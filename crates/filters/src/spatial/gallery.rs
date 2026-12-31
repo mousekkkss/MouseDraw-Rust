@@ -37,7 +37,7 @@ impl Level{
         for (key,t) in src.tex.iter(){
             ctx.checkpoint()?;
             let base=level.start(key);
-            for (out,p) in level.pixels[base..base+PIXELS].iter_mut().zip(t.pixels()){
+            for (out,p) in level.pixels[base..base+PIXELS].iter_mut().zip(t.rows().flatten()){
                 if p[3]==0{continue}
                 let mut rgb=[p[0],p[1],p[2]].map(|v|lut[v as usize]);
                 if light>0.||color>0.{

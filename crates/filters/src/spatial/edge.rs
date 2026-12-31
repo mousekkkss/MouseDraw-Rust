@@ -41,7 +41,7 @@ impl Index{
             for j in 0..h{
                 if j&15==15{ctx.checkpoint()?}
                 for i in 0..w{
-                    let at=j*SIDE+i;let p=t.pixels()[at];
+                    let at=j*SIDE+i;let p=t.pixel(at);
                     if p[3]!=0{f(x0+i as u32,y0+j as u32,base+at,p)}
                 }
             }
@@ -150,7 +150,7 @@ fn laplacian(src:Input<'_>,sigma:f64,ctx:&Context)->Result<Tiles,String>{
         let base=index.pos(key[0]*EDGE,key[1]*EDGE);
         for y in 0..h{for x in 0..w{
             let at=y*SIDE+x;
-            if tile.pixels()[at][3]==0{continue}
+            if tile.pixel(at)[3]==0{continue}
             let mut smooth=[0.;2];let mut derivative=[0.;2];
             for (j,&[g,d]) in kernel.iter().enumerate(){
                 for (ch,&[weight,mean,slope]) in row[at+j*SIDE].iter().enumerate(){
@@ -172,7 +172,7 @@ pub(super) fn execute(src:Input<'_>,r:&Recipe,scale:f64,ctx:&Context)->Result<Ti
             let mut hist=vec![0u64;65536];
             for (_,t) in src.tex.iter(){
                 ctx.checkpoint()?;
-                for p in t.pixels(){if p[3]!=0{hist[luminance(*p) as usize]+=u64::from(p[3])}}
+                for p in t.rows().flatten(){if p[3]!=0{hist[luminance(*p) as usize]+=u64::from(p[3])}}
             }
             let threshold=threshold::choose(&hist,r.value(0).round() as u8,ctx)?;
             src.map(Domain::Image,ctx,|_,_,p|if p[3]==0{p}else{gray(if luminance(p)>threshold{MAX}else{0.},p[3])})

@@ -59,19 +59,22 @@ impl<'a> Raster<'a>{
         Ok(())
     }
     fn changed(&self)->impl Iterator<Item=Coord>+'_{
-        self.dirty.iter().copied().filter(|&k|
-            self.pixels.tile(k).map(|p|p.pixels())!=self.baseline.tile(k).map(|p|p.pixels()))
+        self.dirty.iter().copied().filter(|&k| match (self.pixels.tile(k), self.baseline.tile(k)) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a,b) && !a.same_pixels(b),
+            (None, None) => false,
+            _ => true,
+        })
     }
     fn raster(mut self,bits:Option<u8>,depth:Depth,w:Work<'_>)->Result<Tiles,String>{
         for &key in &self.dirty{
             w.check()?;
             let Some(tile)=self.pixels.tile(key) else{continue;};
             let original=self.baseline.tile(key);
-            let mut pixels=tile.pixels().to_vec();
+            let mut pixels=tile.read_pixels().into_owned();
             for (i,p) in pixels.iter_mut().enumerate(){
                 if depth==Depth::Eight{*p=rgba16(rgba8(*p));}
                 if let Some(bits)=bits{
-                    *p=mask::restrict(original.map_or(tiles::CLEAR,|t|t.pixels()[i]),*p,bits);
+                    *p=mask::restrict(original.map_or(tiles::CLEAR,|t|t.pixel(i)),*p,bits);
                 }else{
                     *p=if p[3]==0{tiles::CLEAR}else{[65535,65535,65535,p[3]]};
                 }
@@ -136,7 +139,7 @@ impl Desk{
                         w.check()?;
                         let Some(page)=ink.pixels.tile(key)else{continue;};
                         let old=source.page(key);
-                        let dst=page.pixels().iter().enumerate().map(|(i,p)|
+                        let dst=page.rows().flatten().enumerate().map(|(i,p)|
                             mask::paint_value(old.map_or(source.base(),|v|v[i]),value,p[3])).collect();
                         result.set_page(key,dst)?;
                     }

@@ -1,6 +1,6 @@
 use crate::{Op,Recipe};
 use mousedraw_tone::{luma,word,Automatic,Histogram,Levels,MAX,BINS};
-use mousedraw_canvas::{Color,Tiles,Selection,EDGE,SIDE};
+use mousedraw_canvas::{Color,Tiles,Selection,EDGE};
 use mousedraw_workset::Context;
 
 pub(crate) enum Point {
@@ -17,7 +17,7 @@ fn histogram(image:&Tiles,size:[u32;2],selection:Option<&Selection>,ctx:&Context
         ctx.checkpoint()?;
         let x=col*EDGE;let y=row*EDGE;
         let w=(size[0]-x).min(EDGE) as usize;
-        for (j,line) in page.pixels().chunks_exact(SIDE).take((size[1]-y).min(EDGE) as usize).enumerate(){
+        for (j,line) in page.rows().take((size[1]-y).min(EDGE) as usize).enumerate(){
             let mask=selection.map(|s|s.row(x,y+j as u32));
             for (i,&p) in line[..w].iter().enumerate(){
                 if p[3]>0{add(p,mask.map_or(65535,|m|m[i]))}

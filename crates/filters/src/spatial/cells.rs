@@ -133,7 +133,7 @@ fn blocks(src:Input<'_>,r:&Recipe,scale:f64,ctx:&Context)->Result<Tiles,String>{
         ctx.checkpoint()?;
         let [x0,y0]=key.map(|t|t*EDGE);
         let x1=(x0+EDGE).min(w);let y1=(y0+EDGE).min(h);
-        let mut pixels=page.pixels().to_vec();depths.fill(-1.);
+        let mut pixels=page.read_pixels().into_owned();depths.fill(-1.);
         let pad=reach.ceil() as u32;
         for j in y0.saturating_sub(pad)/n..(y1+pad).min(h).div_ceil(n){
             if j&15==0{ctx.checkpoint()?}

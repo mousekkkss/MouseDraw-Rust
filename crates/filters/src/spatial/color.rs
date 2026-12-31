@@ -53,7 +53,7 @@ fn average(src:Input<'_>,ctx:&Context)->Result<Triple,String>{
     let mut total=0u64;let mut sum=[0u64;3];
     for (_,t) in src.tex.iter(){
         ctx.checkpoint()?;
-        for p in t.pixels(){
+        for p in t.rows().flatten(){
             if p[3]==0{continue}
             total+=1;
             for i in 0..3{sum[i]+=u64::from(p[i])}
@@ -65,7 +65,7 @@ fn histogram(src:Input<'_>,channel:Option<usize>,ctx:&Context)->Result<Vec<u64>,
     let mut hist=vec![0u64;65536];
     for (_,t) in src.tex.iter(){
         ctx.checkpoint()?;
-        for p in t.pixels(){
+        for p in t.rows().flatten(){
             if p[3]==0{continue}
             if let Some(c)=channel{hist[p[c] as usize]+=1}
             else{for &v in &p[..3]{hist[v as usize]+=1}}

@@ -2,7 +2,7 @@
 //! selection coverage are distinct values even when no pixel page exists.
 use crate::{Digest, INVALID, LARGE, MAX_ENTRIES, Result, cache, wire};
 use mousedraw_canvas::{
-    Blend, Coord, Depth, Document, EDGE, Layer, MAX_LAYERS, MAX_SIDE, Tiles, tiles,
+    Blend, Coord, Depth, Document, EDGE, Layer, MAX_LAYERS, MAX_SIDE, Tile, Tiles, tiles,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -226,7 +226,21 @@ pub(super) fn hash(bytes: &[u8]) -> Digest {
         .into()
 }
 
-pub(super) fn color_bytes(pixels: &[[u16; 4]]) -> Cow<'_, [u8]> {
+// A full inventory can visit every layer, mask and extension plane.
+// Borrow raw pages, and write packed rows into the transient wire buffer
+// without retaining a second 128 KiB copy on each source page.
+pub(super) fn tile_bytes(page: &Tile) -> Cow<'_, [u8]> {
+    if let Some(pixels) = page.contiguous_pixels() {
+        return color_bytes(pixels);
+    }
+    let mut bytes = Vec::with_capacity(tiles::BYTES);
+    for row in page.rows() {
+        bytes.extend_from_slice(&color_bytes(row));
+    }
+    Cow::Owned(bytes)
+}
+
+fn color_bytes(pixels: &[[u16; 4]]) -> Cow<'_, [u8]> {
     #[cfg(target_endian = "little")]
     {
         Cow::Borrowed(bytemuck::cast_slice(pixels))
@@ -282,21 +296,19 @@ pub(super) fn read<'a>(d: &'a Document, key: &Key) -> Result<Cow<'a, [u8]>> {
             let at = *i as usize * PART;
             Cow::Borrowed(bytes.get(at..bytes.len().min(at + PART)).ok_or(INVALID)?)
         }
-        Key::Pixels(id, p) => color_bytes(layer(*id)?.pixels.tile(*p).ok_or(INVALID)?.pixels()),
-        Key::Mask(id, p) => color_bytes(
+        Key::Pixels(id, p) => tile_bytes(layer(*id)?.pixels.tile(*p).ok_or(INVALID)?),
+        Key::Mask(id, p) => tile_bytes(
             layer(*id)?
                 .mask
                 .as_ref()
                 .and_then(|m| m.tile(*p))
-                .ok_or(INVALID)?
-                .pixels(),
+                .ok_or(INVALID)?,
         ),
-        Key::Channel(name, p) => color_bytes(
+        Key::Channel(name, p) => tile_bytes(
             d.planes
                 .get(name)
                 .and_then(|m| m.tile(*p))
-                .ok_or(INVALID)?
-                .pixels(),
+                .ok_or(INVALID)?,
         ),
         Key::Coverage(p) => coverage_bytes(
             d.selection

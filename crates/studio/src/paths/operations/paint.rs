@@ -20,7 +20,7 @@ pub(super) fn quantize(data:&mut Tiles,w:Work<'_>)->Result<(),String>{
     for key in keys{
         w.check()?;
         let block=data.tile(key).ok_or("画面图块不存在")?;
-        let values=block.pixels().iter().map(|&px|rgba16(rgba8(px))).collect();
+        let values=block.rows().flatten().map(|&px|rgba16(rgba8(px))).collect();
         let tile=Tile::from_pixels(values).ok_or("画面图块损坏")?;
         data.set(key,(!tile.is_empty()).then(||Arc::new(tile)));
     }
@@ -39,9 +39,9 @@ pub(super) fn write_pixels(doc:&mut Document,source:&Tiles,w:Work<'_>)->Result<(
         w.check()?;
         let ox=key[0]*tiles::EDGE;let oy=key[1]*tiles::EDGE;
         let default=if mask{[0,0,0,row.mask_default]}else{tiles::CLEAR};
-        let mut buffer=pixels.tile(key).map_or_else(||vec![default;tiles::PIXELS],|t|t.pixels().to_vec());
+        let mut buffer=pixels.tile(key).map_or_else(||vec![default;tiles::PIXELS],|t|t.read_pixels().into_owned());
         let mut dirty=false;
-        for (i,&src) in tile.pixels().iter().enumerate(){
+        for (i,&src) in tile.rows().flatten().enumerate(){
             if src[3]==0{continue;}
             let x=ox+(i%tiles::SIDE)as u32;let y=oy+(i/tiles::SIDE)as u32;
             if x>=doc.width||y>=doc.height{continue;}
