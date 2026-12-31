@@ -359,3 +359,34 @@ fn verifying_cold_samples_keeps_wire_data_and_only_the_conflicting_original() {
     assert!(wire::decode::<u32>(&[1,0], B).is_err());
     assert_eq!(wire::decode::<u32>(&[1], B).unwrap(),1);
 }
+
+#[test]
+fn staged_batch_preserves_added_and_deleted_pages_and_concurrent_edits() {
+    use crate::apply::Body;
+    let mut a = Document::new(4096, 128, Depth::Sixteen).unwrap();
+    for i in 1..18 { paint(&mut a, i * 128, 0, RED); }
+    let mut b = a.clone();
+    for i in 0..17 { paint(&mut b, i * 128 + 1, 0, BLUE); }
+    b.active_mut().pixels.set([17, 0], None);
+    let patch = diff(&a, &b, B).unwrap();
+    let bytes = patch.encode(B).unwrap();
+    assert_eq!(bytes, postcard::to_allocvec(&patch).unwrap());
+    let wire = Delta::decode(&bytes, B).unwrap();
+    let strict_data = wire.verify(B, Purpose::Strict).unwrap();
+    assert_eq!(strict_data.bodies.iter().filter(|v| matches!(v, Body::Prepared(_))).count(), 17);
+    assert_eq!(digest(&strict(&a, &wire, B).unwrap()).unwrap(), digest(&b).unwrap());
+    let mut local = a.clone();
+    for i in 0..2 {
+        paint(&mut local, i * 128 + 2, 0, RED);
+        paint(&mut b, i * 128 + 2, 0, RED);
+    }
+    let index = cells::collect(&local, false).unwrap();
+    let merge_data = wire.verify(B, Purpose::Merge(&index)).unwrap();
+    assert_eq!(merge_data.bodies.iter().filter(|v| matches!(v, Body::Prepared(_))).count(), 15);
+    assert_eq!(merge_data.originals.iter().flatten().count(), 1);
+    assert_eq!(digest(&merge(&local, &wire, B).unwrap()).unwrap(), digest(&b).unwrap());
+    paint(&mut local, 129, 0, RED);
+    let unchanged = digest(&local).unwrap();
+    assert!(merge(&local, &wire, B).is_err());
+    assert_eq!(digest(&local).unwrap(), unchanged);
+}

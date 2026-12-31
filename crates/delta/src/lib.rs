@@ -51,7 +51,8 @@ enum Purpose<'a> {
 
 struct Decoded<'a> {
     limit: Limit,
-    bodies: Vec<Option<Cow<'a, [u8]>>>,
+    batch: bool,
+    bodies: Vec<apply::Body<'a>>,
     originals: Vec<Option<Vec<u8>>>,
 }
 
@@ -281,6 +282,7 @@ impl Delta {
         limit.charge(96)?;
         limit.charge(self.proof.len().saturating_mul(96))?;
         let mut dependencies = BTreeSet::new();
+        let batch = !matches!(purpose, Purpose::Wire) && self.changed_pages() >= 16;
         let mut bodies = Vec::new();
         let mut originals = Vec::new();
         let mut prior = None;
@@ -309,6 +311,10 @@ impl Delta {
             if need_old != edit.undo.is_some() {
                 return Err(INVALID.into());
             }
+            let overlaps = matches!(purpose, Purpose::Merge(current) if {
+                let now = current.get(&edit.key).copied();
+                now != edit.before && now != edit.after.as_ref().map(|v| v.hash)
+            });
             let mut original = None;
             if let Some(block) = &edit.undo {
                 let mut old = block.checked_raw(&edit.key, &mut limit)?.into_owned();
@@ -318,15 +324,10 @@ impl Delta {
                 if Some(cells::hash(&old)) != edit.before {
                     return Err(INVALID.into());
                 }
-                if let Purpose::Merge(current) = purpose {
-                    let now = current.get(&edit.key).copied();
-                    if now != edit.before && now != edit.after.as_ref().map(|v|v.hash) {
-                        original = Some(old);
-                    }
-                }
+                if overlaps { original = Some(old); }
             }
             if !matches!(purpose, Purpose::Wire) {
-                bodies.push(body);
+                bodies.push(apply::Body::stage(&edit.key, body, batch && !overlaps)?);
                 originals.push(original);
             }
         }
@@ -348,6 +349,7 @@ impl Delta {
         merkle::verify(&self.proof, old, new, self.base, self.target)?;
         Ok(Decoded {
             limit,
+            batch,
             bodies,
             originals,
         })

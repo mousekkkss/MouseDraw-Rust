@@ -9,6 +9,32 @@ use crate::{
 use mousedraw_canvas::{Color, Coord, Document, EDGE, MAX_SIDE, PIXELS, Selection, Tile, Tiles};
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
+// Detached destination pages, not yet installed. A compressed non-conflicting
+// page can go directly into its final storage after both witnesses are checked.
+// Keep borrowed raw wire pages and true merges as bytes until the last use.
+pub(super) enum Body<'a> {
+    Raw(Option<Cow<'a, [u8]>>),
+    Prepared(Arc<Tile>),
+}
+
+impl<'a> Body<'a> {
+    pub(super) fn stage(key: &Key, raw: Option<Cow<'a, [u8]>>, compact: bool) -> Result<Self> {
+        if compact && matches!(key, Key::Pixels(..) | Key::Mask(..) | Key::Channel(..))
+            && let Some(Cow::Owned(ref bytes)) = raw
+        {
+            return Ok(Self::Prepared(Arc::new(page_words(bytes, true)?)));
+        }
+        Ok(Self::Raw(raw))
+    }
+
+    fn bytes(&self) -> Result<Option<&[u8]>> {
+        match self {
+            Self::Raw(raw) => Ok(raw.as_deref()),
+            Self::Prepared(_) => Err(INVALID.into()),
+        }
+    }
+}
+
 enum Outcome {
     Applied(Document),
     Conflict(Vec<String>),
@@ -94,7 +120,7 @@ fn apply(current: &Document, delta: &Delta, budget: usize, merging: bool) -> Res
             }
             let original = data.originals[i].take();
             let before = original.as_deref();
-            let after = data.bodies[i].as_deref();
+            let after = data.bodies[i].bytes()?;
             let actual = if now.is_some() {
                 Some(cells::read(current, key)?)
             } else {
@@ -110,7 +136,7 @@ fn apply(current: &Document, delta: &Delta, budget: usize, merging: bool) -> Res
                 &mut collisions,
             )?;
             desired = combined.as_deref().map(cells::hash);
-            data.bodies[i] = combined.map(Cow::Owned);
+            data.bodies[i] = Body::stage(key, combined.map(Cow::Owned), data.batch)?;
         }
         if let Some(value) = desired {
             expected.insert(key.clone(), value);
@@ -220,7 +246,8 @@ fn materialize(current: &Document, delta: &Delta, data: &mut Decoded<'_>) -> Res
     let mut base = current.selection.as_ref().map(Selection::base);
     let mut files = BTreeMap::<&str, Option<Vec<u8>>>::new();
     for (edit, value) in delta.edits.iter().zip(&data.bodies) {
-        let raw = value.as_deref();
+        if matches!(value, Body::Prepared(_)) { continue; }
+        let raw = value.bytes()?;
         let require = || raw.ok_or(INVALID);
         match &edit.key {
             Key::Geometry => {
@@ -335,12 +362,8 @@ fn materialize(current: &Document, delta: &Delta, data: &mut Decoded<'_>) -> Res
     } else {
         doc.selection = None;
     }
-    let batch = delta.changed_pages() >= 16;
-    for (edit, value) in delta.edits.iter().zip(&mut data.bodies) {
-        // This is the last use. Do not keep a second, fully expanded copy
-        // of the previous pages until the final document has been indexed.
-        let body = value.take();
-        let raw = body.as_deref();
+    let batch = data.batch;
+    for (edit, body) in delta.edits.iter().zip(data.bodies.drain(..)) {
         match &edit.key {
             Key::Pixels(id, p) => {
                 let plane = doc
@@ -348,7 +371,7 @@ fn materialize(current: &Document, delta: &Delta, data: &mut Decoded<'_>) -> Res
                     .iter_mut()
                     .find(|l| l.id == *id)
                     .map(|l| &mut l.pixels);
-                rgba_page(plane, *p, raw, batch)?;
+                rgba_page(plane, *p, body, batch)?;
             }
             Key::Mask(id, p) => {
                 let plane = doc
@@ -356,10 +379,11 @@ fn materialize(current: &Document, delta: &Delta, data: &mut Decoded<'_>) -> Res
                     .iter_mut()
                     .find(|l| l.id == *id)
                     .and_then(|l| l.mask.as_mut());
-                rgba_page(plane, *p, raw, batch)?;
+                rgba_page(plane, *p, body, batch)?;
             }
-            Key::Channel(name, p) => rgba_page(doc.planes.get_mut(name), *p, raw, batch)?,
+            Key::Channel(name, p) => rgba_page(doc.planes.get_mut(name), *p, body, batch)?,
             Key::Coverage(p) => {
+                let raw = body.bytes()?;
                 if let Some(sel) = &mut doc.selection {
                     let values = raw.map(|v| {
                         v.chunks_exact(2)
@@ -377,19 +401,17 @@ fn materialize(current: &Document, delta: &Delta, data: &mut Decoded<'_>) -> Res
     Ok(doc)
 }
 
-fn rgba_page(plane: Option<&mut Tiles>, coord: Coord, raw: Option<&[u8]>, batch: bool) -> Result<()> {
+fn rgba_page(plane: Option<&mut Tiles>, coord: Coord, body: Body<'_>, batch: bool) -> Result<()> {
     let Some(plane) = plane else {
-        return if raw.is_none() {
-            Ok(())
-        } else {
-            Err(INVALID.into())
-        };
+        return if matches!(body, Body::Raw(None)) { Ok(()) } else { Err(INVALID.into()) };
     };
-    let tile = if let Some(bytes) = raw {
-        let cold = batch || plane.tile(coord).is_some_and(|t| t.contiguous_pixels().is_none());
-        Some(Arc::new(page_words(bytes, cold)?))
-    } else {
-        None
+    let tile = match body {
+        Body::Raw(None) => None,
+        Body::Prepared(page) => Some(page),
+        Body::Raw(Some(bytes)) => {
+            let cold = batch || plane.tile(coord).is_some_and(|t| t.contiguous_pixels().is_none());
+            Some(Arc::new(page_words(&bytes, cold)?))
+        }
     };
     plane.set(coord, tile);
     Ok(())
