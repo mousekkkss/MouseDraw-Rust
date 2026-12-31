@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [single-base, single-pair, interior-base, interior-pair, delta-base, delta-pair, io-resume, io-resume-base, io-write, io-write-base, pages-base, pages-pair, io-pressure-base, io-pressure, contacts-pair, locality, wash-base, wash-pair, churn-isolate, quota, quota-two, tone-base, tone-pair, render-pass, churn, churn-pair, contacts, contacts-wide, fixed-input, end-input, dual-lanes, disk-base, disk-pair, disk-predict, disk-decode, disk-spare, long-input, dense-pair, dense-unique, dense-all, dense-four, view-grid, dense-pages, edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
+        options: [palette-base, palette-pair, single-base, single-pair, interior-base, interior-pair, delta-base, delta-pair, io-resume, io-resume-base, io-write, io-write-base, pages-base, pages-pair, io-pressure-base, io-pressure, contacts-pair, locality, wash-base, wash-pair, churn-isolate, quota, quota-two, tone-base, tone-pair, render-pass, churn, churn-pair, contacts, contacts-wide, fixed-input, end-input, dual-lanes, disk-base, disk-pair, disk-predict, disk-decode, disk-spare, long-input, dense-pair, dense-unique, dense-all, dense-four, view-grid, dense-pages, edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
         default: image
 permissions:
   contents: read
@@ -55,7 +55,7 @@ jobs:
           if [[ "$SUITE" == paired || "$SUITE" == history-pair || "$SUITE" == idle-pair || "$SUITE" == restore-pair || "$SUITE" == reclaim-pair ]]; then opts+=(--compare); fi
           python3 -u tools/layered.py "$CASE" "${opts[@]}"
   compare:
-    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && !contains(fromJSON('["tone-base","tone-pair","wash-base","wash-pair","pages-base","pages-pair","delta-base","delta-pair","interior-base","interior-pair","single-base","single-pair","render-pass","disk-base","disk-pair","disk-predict","disk-decode","disk-spare","adjacent-base","adjacent-pair","coat-base","coat-pair","layer-math","spans","baseline","paired","layer-smoke","history","history-pair","burst","constrained","churn","churn-pair","contacts","contacts-wide","quota","quota-two","churn-isolate","locality","contacts-pair","idle-pages","idle-pair","tower","dense-pages","dense-pair","dense-unique","dense-all","dense-four","restore-live","restore-pace","cycle-check","cycle-pair","cycle-long","reclaim-pair","restore-base","restore-pair"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && !contains(fromJSON('["tone-base","tone-pair","wash-base","wash-pair","pages-base","pages-pair","delta-base","delta-pair","interior-base","interior-pair","single-base","single-pair","palette-base","palette-pair","render-pass","disk-base","disk-pair","disk-predict","disk-decode","disk-spare","adjacent-base","adjacent-pair","coat-base","coat-pair","layer-math","spans","baseline","paired","layer-smoke","history","history-pair","burst","constrained","churn","churn-pair","contacts","contacts-wide","quota","quota-two","churn-isolate","locality","contacts-pair","idle-pages","idle-pair","tower","dense-pages","dense-pair","dense-unique","dense-all","dense-four","restore-live","restore-pace","cycle-check","cycle-pair","cycle-long","reclaim-pair","restore-base","restore-pair"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     env:
@@ -198,7 +198,7 @@ jobs:
           /usr/bin/time -v cargo test --locked --release --lib -p "mousedraw-$package" "${features[@]}" "$test" -- --include-ignored --nocapture --test-threads=1 2>&1 | tee paired.log
           grep -q 'test result: ok. 1 passed' paired.log
   arithmetic:
-    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && (startsWith(inputs.suite, 'tone-') || startsWith(inputs.suite, 'wash-') || startsWith(inputs.suite, 'pages-') || startsWith(inputs.suite, 'delta-') || startsWith(inputs.suite, 'interior-') || startsWith(inputs.suite, 'single-') || inputs.suite == 'render-pass' || inputs.suite == 'spans' || inputs.suite == 'layer-math' || startsWith(inputs.suite, 'coat-') || startsWith(inputs.suite, 'adjacent-') || startsWith(inputs.suite, 'disk-'))
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && (startsWith(inputs.suite, 'tone-') || startsWith(inputs.suite, 'wash-') || startsWith(inputs.suite, 'pages-') || startsWith(inputs.suite, 'delta-') || startsWith(inputs.suite, 'interior-') || startsWith(inputs.suite, 'single-') || startsWith(inputs.suite, 'palette-') || inputs.suite == 'render-pass' || inputs.suite == 'spans' || inputs.suite == 'layer-math' || startsWith(inputs.suite, 'coat-') || startsWith(inputs.suite, 'adjacent-') || startsWith(inputs.suite, 'disk-'))
     strategy:
       fail-fast: false
       matrix:
@@ -314,6 +314,17 @@ jobs:
           opts=()
           if [[ "$SUITE" == single-pair ]]; then opts+=(--compare); fi
           python3 -u tools/coat-pressure.py --singles "${opts[@]}"
+      - name: Compare exact few-colour pages against the dense and sparse representations
+        if: startsWith(inputs.suite, 'palette-')
+        env:
+          SUITE: ${{ inputs.suite }}
+        run: |
+          set -euo pipefail
+          python3 tools/public_tree.py
+          rustc -Vv
+          opts=()
+          if [[ "$SUITE" == palette-pair ]]; then opts+=(--compare); fi
+          python3 -u tools/cold-pages.py --palette "${opts[@]}"
       - name: Compare 24, 48 and 128 independent layers at full precision
         if: inputs.suite == 'render-pass'
         run: |

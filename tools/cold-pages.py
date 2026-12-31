@@ -6,6 +6,8 @@ import tempfile
 from layered import prepare
 
 BASE = "c3caceb545ee7a0276d4084d51c9a4c5d36aa728"
+if "--palette" in sys.argv:
+    BASE = "3ea5098a2cc762207a95b1e8068bd524c2f5df05"
 
 
 def main(paired):
@@ -19,8 +21,10 @@ def main(paired):
             test = Path("crates/canvas/src/tiles/rows/dense/footprint.rs")
             (old / test).parent.mkdir(parents=True, exist_ok=True)
             (old / test).write_bytes(test.read_bytes())
-            with (old / test.parent.with_suffix(".rs")).open("a", encoding="utf-8") as f:
-                f.write("\nmod footprint;\n")
+            dense = old / test.parent.with_suffix(".rs")
+            if "mod footprint;" not in dense.read_text(encoding="utf-8"):
+                with dense.open("a", encoding="utf-8") as f:
+                    f.write("\nmod footprint;\n")
             prepare(old, folder / "prior.bin", "canvas")
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), folder / "current.bin", "canvas")
@@ -34,9 +38,9 @@ def main(paired):
             if run.returncode or "test result: ok. 1 passed" not in run.stdout:
                 raise RuntimeError(run.stdout[-1000:])
             cases = [s.split("page_case ")[1] for s in run.stdout.splitlines() if "page_case " in s]
-            assert len(cases) == 10
+            assert len(cases) == 18
             sizes = {int(k): int(n) for k,n,*_ in (s.split() for s in cases)}
-            assert len(sizes) == 10
+            assert len(sizes) == 18
             if reference is None:
                 reference = sizes
             assert all(sizes[i] <= n for i,n in reference.items())

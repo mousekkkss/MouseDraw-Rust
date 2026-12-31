@@ -28,6 +28,30 @@ fn generate(k: u32, seed: u32) -> Vec<Color> {
             7 if (7..13).contains(&x)||(106..114).contains(&x) => p,
             8 if diagonal<5 => [p[0],p[1],p[2],0],
             9 => [p[0],p[1],p[2],65535],
+            // In every case vary the row to prevent exact row interning
+            // from masking the cost of a single different RGB triplet.
+            10 if i == (seed as usize*73+11)%PIXELS => [11,42331,seed as u16,0],
+            10 => [0,0,0,p[3]],
+            11 => if y*2+x < 114 { [170,611,712,p[3]] } else { [127,953,3833,p[3]] },
+            12 => {
+                let c = p[1] % 16;
+                [c*397, c*391, c*401, 49382]
+            },
+            13 => {
+                let c = p[1] % 4;
+                [c*257, c*514, c*771, u16::from(p[3] as u8)*257]
+            },
+            14 => {
+                let c = p[1] % 17;
+                [c*397, c*391, c*401, p[3]]
+            },
+            15 if i >= PIXELS-18 => p,
+            15 => [0, 1331, 211, p[3]],
+            16 if diagonal<4 => [11500, (p[2]&7)*19, 51577, p[3]],
+            17 => {
+                let c = p[1] % 8;
+                [c*3771, c*1813, c*777,0]
+            },
             _ => CLEAR,
         }
     }).collect()
@@ -36,7 +60,7 @@ fn generate(k: u32, seed: u32) -> Vec<Color> {
 #[test]
 #[ignore="inspect exact compact representations and bounded row readers"]
 fn cold_line_footprint() {
-    for k in 0..10 {
+    for k in 0..18 {
         let src: Vec<_> = (0..192).map(|i| generate(k,i)).collect();
         let raw: Vec<_> = src.iter().map(|s|Tile::from_pixels(s.clone()).unwrap()).collect();
         let start = Instant::now();
