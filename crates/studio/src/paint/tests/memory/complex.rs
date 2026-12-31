@@ -131,7 +131,7 @@ fn synthetic_layered_brush() {
     let mut desk = crate::desk::Desk::new(root.path().to_owned(), true, None);
     desk.event(crate::Event::MemoryBudget {
         total_mib,
-        available_mib: total_mib * 2 / 3,
+        available_mib: arg("MD_TEST_FREE", total_mib * 2 / 3),
         low: false,
     });
     desk.poll_resources();

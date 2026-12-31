@@ -367,7 +367,7 @@ impl Tiles {
                         Storage::Raw(_) => unreachable!(),
                     }
                     let packed = Arc::new(cold);
-                    savings += BYTES - packed.buffer_bytes();
+                    savings += tile.buffer_bytes().saturating_sub(packed.buffer_bytes());
                     replace.push(([x, y], packed));
                 }
             }

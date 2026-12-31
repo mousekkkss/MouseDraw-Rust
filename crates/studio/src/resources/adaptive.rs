@@ -91,7 +91,18 @@ impl Adaptive {
     }
 
     pub(crate) fn busy(&self) -> bool {
-        self.limited || self.saving || self.moderate || self.hot || self.late || self.queued || self.transferring
+        self.limited || self.under_load()
+    }
+
+    fn under_load(&self) -> bool {
+        self.saving || self.moderate || self.hot || self.late || self.queued || self.transferring
+    }
+
+    /// A mildly low free-memory sample should encourage reclaiming visible
+    /// pages on compact devices. Never start at a critical level or while
+    /// the OS, active rendering or the pen is asking for priority.
+    pub(super) fn defer_reclaim(&self, compact: bool, free_mib: u32) -> bool {
+        self.under_load() || self.limited && (!compact || free_mib < 192)
     }
 
     pub(super) fn urgent(&self) -> bool {

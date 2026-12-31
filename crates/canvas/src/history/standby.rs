@@ -8,6 +8,7 @@ use super::{Coord, Document, Editor, Entry, LayerId, Resident, Tiles};
 #[derive(Default)]
 pub struct Cursor {
     include_visible: bool,
+    first: Option<usize>,
     // Across revisions, skip plane roots already covered by a full scan.
     // Weak directory tokens never keep a pixel allocation alive.
     covered: Vec<Option<crate::tiles::TilesToken>>,
@@ -48,16 +49,27 @@ impl Cursor {
         self.position = 0;
         self.start = [0; 2];
         self.include_visible = include_visible;
+        self.first = None;
+    }
+
+    // Swap the active plane and slot zero for this sweep. Keep the directory
+    // keys and the history alias checks indexed by the physical slot.
+    fn slot(&self) -> usize {
+        let first = self.first.unwrap_or(0);
+        if self.position == 0 { first }
+        else if self.position == first { 0 }
+        else { self.position }
     }
 
     fn complete(&mut self, doc: &Document, resume: Option<Coord>) {
+        let slot = self.slot();
         if resume.is_none()
-            && let Some((_, plane)) = eligible(doc, self.position, self.include_visible)
+            && let Some((_, plane)) = eligible(doc, slot, self.include_visible)
         {
-            if self.covered.len() <= self.position {
-                self.covered.resize_with(self.position + 1, || None);
+            if self.covered.len() <= slot {
+                self.covered.resize_with(slot + 1, || None);
             }
-            self.covered[self.position] = Some(plane.token());
+            self.covered[slot] = Some(plane.token());
         }
         self.advance(resume);
     }
@@ -66,20 +78,33 @@ impl Cursor {
         self.position / 2 >= doc.layers.len()
     }
 
-    /// Look at a bounded number of directory slots per visit. Reaching a
-    /// visible layer only probes the first 16 entries on compact devices.
+    /// Inspect at most 64 directory slots per visit. Skip short planes
+    /// already loaded in packed form without scheduling a background job.
     pub fn next(&mut self, editor: &Editor) -> Option<Scan> {
         if editor.drawing() {
             return None;
         }
+        if self.include_visible && self.first.is_none() {
+            self.first = Some(editor.doc.active_index().unwrap_or(0) * 2
+                + usize::from(editor.doc.edit_mask));
+        }
         let stop = (self.position + 64).min(editor.doc.layers.len() * 2);
         while self.position < stop {
-            if let Some((layer, input)) = eligible(&editor.doc, self.position, self.include_visible)
-                && !self.covered.get(self.position).and_then(Option::as_ref)
+            let slot = self.slot();
+            if let Some((layer, input)) = eligible(&editor.doc, slot, self.include_visible)
+                && !self.covered.get(slot).and_then(Option::as_ref)
                     .is_some_and(|prior| prior.matches(input))
             {
+                // Check only presence of an expansion, no pixel reads, locks
+                // or allocation. Always leave longer planes to the worker.
+                if self.include_visible && self.start == [0; 2]
+                    && !input.iter().enumerate().any(|(i, (_, t))| i == 32 || t.contiguous_pixels().is_some())
+                {
+                    self.complete(&editor.doc, None);
+                    continue;
+                }
                 return Some(Scan {
-                    position: self.position,
+                    position: slot,
                     layer,
                     start: self.start,
                     input: input.clone(),
@@ -104,10 +129,10 @@ impl Cursor {
     /// aliases. Never walk hundreds of layers in each past snapshot.
     pub fn adopt(&mut self, editor: &mut Editor, result: Packed) -> usize {
         let Packed { scan, resume, output, savings } = result;
-        if self.position != scan.position || self.start != scan.start || editor.drawing() {
+        if self.slot() != scan.position || self.start != scan.start || editor.drawing() {
             return 0;
         }
-        if !eligible(&editor.doc, self.position, self.include_visible).is_some_and(|(layer, current)| {
+        if !eligible(&editor.doc, scan.position, self.include_visible).is_some_and(|(layer, current)| {
             layer == scan.layer && current.same(&scan.input)
         }) {
             self.advance(None);
@@ -214,4 +239,55 @@ fn visible_sweep_is_bounded_and_does_not_revisit_unchanged_directories() {
     assert_eq!(e.doc().active_layer().pixels.pixel(2, 0), [1791, 3331, 0, 2]);
     assert!(e.redo());
     assert_eq!(e.doc().active_layer().pixels.pixel(2, 0), [173, 51, 24, 0]);
+}
+
+#[cfg(test)]
+#[test]
+fn compact_sweep_reclaims_the_active_mask_first_and_visits_slot_zero_once() {
+    use crate::{Depth, EDGE, Layer, PIXELS, Tile};
+    use std::sync::Arc;
+    let mut d = Document::new(20 * EDGE, EDGE, Depth::Sixteen).unwrap();
+    let mut raw = Tiles::default();
+    for x in 0..20 {
+        let src = (0..PIXELS).map(|n| [9, 63, x as u16, n as u16]).collect();
+        raw.set([x, 0], Some(Arc::new(Tile::from_pixels(src).unwrap())));
+    }
+    d.active_mut().pixels = raw;
+    let cold = Tile::from_pixels(vec![[2, 9, 73, 227]; PIXELS]).unwrap().compact_for_memory().unwrap();
+    let cold = Arc::new(cold);
+    for n in 2..128 {
+        let mut l = Layer::empty(n, "Background");
+        for x in 0..20 {
+            l.pixels.set([x, 0], Some(Arc::clone(&cold)));
+        }
+        d.layers.push(l);
+    }
+    let mut last = Layer::empty(128, "Active");
+    let mut mask = Tiles::default();
+    for x in 0..20 {
+        let tile = Tile::from_pixels(vec![[0, 0, 0, x as u16]; PIXELS]).unwrap();
+        // Include a packed page expanded by a legacy contiguous reader.
+        let tile = tile.compact_for_memory().unwrap();
+        let _ = tile.pixels();
+        mask.set([x, 0], Some(Arc::new(tile)));
+    }
+    last.mask = Some(mask);
+    last.mask_enabled = true;
+    d.layers.push(last);
+    d.active = 128;
+    d.edit_mask = true;
+    let mut editor = Editor::new(d);
+    let mut sweep = Cursor::default();
+    sweep.restart(true);
+    let mut slots = vec![];
+    while !sweep.finished(editor.doc()) {
+        if let Some(scan) = sweep.next(&editor) {
+            slots.push(scan.position);
+            let result = scan.run(|| Ok(())).unwrap();
+            assert!(sweep.adopt(&mut editor, result) > 0);
+        }
+    }
+    assert_eq!(slots, [255, 0]);
+    assert_eq!(editor.doc().current_plane().pixel(17 * EDGE, 2), [0, 0, 0, 17]);
+    assert_eq!(editor.revision(), 0);
 }

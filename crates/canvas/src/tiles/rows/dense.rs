@@ -194,8 +194,9 @@ impl Tile {
     /// Prefer addressable repeated rows for flat areas, use sample packing
     /// for dense photos and masks. This never changes the on-disk format.
     pub fn compact_for_memory(&self) -> Option<Self> {
-        let Storage::Raw(src) = &self.storage else { return None; };
-        Self::compact_samples(src, true)
+        // A read-only contiguous legacy view can have promoted an exact
+        // cold page. It can be packed again when no other owner remains.
+        Self::compact_samples(self.contiguous_pixels()?, true)
     }
 
     /// Try to store a verified, decoded tile without taking ownership of

@@ -22,8 +22,8 @@ impl Standby {
 
 impl Desk {
     pub(super) fn poll_standby(&mut self, pool: &Scheduler, interactive: bool, low: bool) {
-        let busy = self.resources.adaptive.busy();
         let compact = self.resources.compact();
+        let busy = self.resources.adaptive.defer_reclaim(compact, self.memory.map_or(0, |m| m.0));
         let scan = &mut self.resources.standby;
         let state = (self.projects.current.key, self.editor.revision(), compact);
         if scan.state != Some(state) {
@@ -91,6 +91,32 @@ mod tests {
     use super::*;
     use mousedraw_canvas::{Depth, Document, Editor, tiles::BYTES};
     use std::time::Instant;
+
+    #[test]
+    fn only_safe_idle_reclamation_is_allowed_when_memory_is_limited() {
+        use crate::Event;
+        let mut d = Desk::new(Default::default(), true, None);
+        d.gallery.open = false;
+        d.raw.focused = true;
+        let mut doc = Document::new(512, 512, Depth::Sixteen).unwrap();
+        doc.active_mut().visible = false;
+        doc.active_mut().pixels.row_mut(0, 0, 512)[0] = [31, 17, 9, 1];
+        d.editor = Editor::new(doc);
+        let mut sample = |available_mib, low, saving, warm| {
+            d.now += 3.;
+            d.event(Event::MemoryBudget { available_mib, total_mib: 512, low });
+            d.event(Event::PowerSaver(saving));
+            d.event(Event::ThermalLevel(warm));
+            d.poll_resources();
+            assert!(d.resources.adaptive.busy());
+            d.resources.standby.due.is_some()
+        };
+        assert!(!sample(140, false, false, 0));
+        assert!(!sample(220, true, false, 0));
+        assert!(!sample(220, false, true, 0));
+        assert!(!sample(220, false, false, 2));
+        assert!(sample(220, false, false, 0));
+    }
 
     #[test]
     fn compression_yields_to_input_and_stops_scheduling_after_covering_the_directory() {

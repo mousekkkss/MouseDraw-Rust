@@ -22,6 +22,9 @@ CASES = {
     "h4": [(4096, 1408, 8192, 128, 16, 4096, 0, 0)],
     "idle8": [(1024, 640, 4096, 48, 8, 1024, 0, 0), (4096, 1540, 8192, 128, 8, 4096, 0, 0)],
     "idle16": [(1024, 640, 4096, 48, 16, 1024, 0, 0), (4096, 1540, 8192, 128, 16, 4096, 0, 0)],
+    "reclaim512": [(512, 366, 4096, 48, 16, 512, 0, 0)],
+    "reclaim8": [(4096, 1540, 8192, 128, 8, 4096, 0, 0)],
+    "reclaim16": [(4096, 1540, 8192, 128, 16, 4096, 0, 0)],
     "restore-small": [(512, 384, 16384, 256, 8, 256, 0, 0)],
     "restore-medium": [(1024, 576, 16384, 256, 16, 1024, 0, 0)],
     "restore-large": [(4096, 1536, 16384, 256, 16, 4096, 0, 0)],
@@ -117,6 +120,8 @@ def main():
                 base = "0b4ced8f9f8bd7c178b9e048e6d6f83f4ded7e31"
             if args.case.startswith("restore-"):
                 base = "f7f2ff1ddd4ded0458eb4272f223d3989befd60e"
+            if args.case.startswith("reclaim"):
+                base = "53bb98f32a9524b26f8b9f3e0fe4e88f06bfd261"
             prior = path / "prior"
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
@@ -135,6 +140,10 @@ def main():
         if args.case in ("idle8", "idle16"):
             os.environ["MD_TEST_PACK"] = "1"
             os.environ["MD_TEST_STANDBY"] = "440"
+        if args.case.startswith("reclaim"):
+            os.environ["MD_TEST_PACK"] = "1"
+            if args.case == "reclaim512":
+                os.environ["MD_TEST_FREE"] = "220"
         if args.case == "burst" or args.case.startswith(("stack", "restore-")):
             os.environ["MD_TEST_BURST"] = "1"
         for ix, case in enumerate(CASES[args.case]):
