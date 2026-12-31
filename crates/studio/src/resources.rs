@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::mpsc,
     time::Duration,
 };
 
@@ -70,6 +71,8 @@ struct Retrieve {
 #[derive(Default)]
 pub struct ColdHistory {
     pub(crate) older: HashMap<HistoryId, FrozenDocument>,
+    // One background job can own several batches of expired scratch pages.
+    releasing: Option<mpsc::Sender<Vec<FrozenDocument>>>,
     saving: Option<Spill>,
     reading: Option<Retrieve>,
     retry_at: f64,
@@ -120,14 +123,30 @@ impl ColdHistory {
             .into_iter()
             .filter_map(|k| self.older.remove(&k))
             .collect();
-        // Last references may close and remove several scratch files.
-        if !expired.is_empty()
-            && let Ok(t) = pool.submit(Priority::Background, 1, move |_| {
-                drop(expired);
-                Ok(())
-            })
-        {
-            t.detach();
+        if expired.is_empty() {
+            return;
+        }
+        // Gaps between strokes can be shorter than the pool's cooldown.
+        // Share one slot until the worker drops its receiver. A send that
+        // races with completion returns the batch for the next job.
+        let expired = if let Some(worker) = &self.releasing {
+            match worker.send(expired) {
+                Ok(()) => return,
+                Err(closed) => closed.0,
+            }
+        } else {
+            expired
+        };
+        let (sender, pending) = mpsc::channel();
+        if let Ok(task) = pool.submit(Priority::Background, 1, move |_| {
+            // Release queued archives here. Their last references may
+            // close and remove scratch files.
+            drop(expired);
+            drop(pending);
+            Ok(())
+        }) {
+            self.releasing = Some(sender);
+            task.detach();
         }
     }
 }

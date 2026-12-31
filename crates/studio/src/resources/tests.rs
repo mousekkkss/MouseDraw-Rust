@@ -125,6 +125,80 @@ fn small_memory_spills_after_contact_then_restores_the_entire_chain() {
 }
 
 #[test]
+fn continuous_history_pruning_does_not_fill_the_job_queue() {
+    use mousedraw_canvas::{
+        Depth, Tile, Tiles,
+        tiles::{EDGE, PIXELS},
+    };
+    use mousedraw_workset::Context;
+    use std::{collections::BTreeSet, sync::Arc};
+
+    let temp = tempfile::tempdir().unwrap();
+    let spool = Spool::new(temp.path(), 32 << 20).unwrap();
+    let mut editor = Editor::new(Document::new(EDGE, EDGE, Depth::Sixteen).unwrap());
+    let mut cold = ColdHistory::default();
+    let pool = Scheduler::new(1, 8, 64 * MIB).unwrap();
+    let ctx = Context::standalone();
+    editor.set_history_limit(64 * MIB, 96);
+    for value in 1..=96 {
+        let page = Tile::from_pixels(vec![[value, 46, 712, u16::MAX]; PIXELS]).unwrap();
+        let mut pixels = Tiles::default();
+        pixels.set([0, 0], Some(Arc::new(page.compact_rows().unwrap())));
+        editor
+            .edit_plane("线", pixels, BTreeSet::from([[0, 0]]))
+            .unwrap();
+        let (id, doc) = editor.cold_candidate(0).unwrap();
+        cold.accept(&mut editor, id, spool.freeze(&doc, &ctx).unwrap());
+    }
+    assert_eq!(cold.older.len(), 96);
+    let initial = spool.used_bytes();
+
+    // Hold the only worker to reproduce a burst of evictions without
+    // depending on the machine's speed or the duration of a stroke.
+    let (release, hold) = mpsc::channel();
+    let (ready, started) = mpsc::channel();
+    let blocker = pool
+        .submit(Priority::Interactive, 1, move |_| {
+            ready.send(()).unwrap();
+            hold.recv_timeout(Duration::from_secs(15))
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    started.recv_timeout(Duration::from_secs(15)).unwrap();
+    for steps in (1..96).rev() {
+        editor.set_history_limit(64 * MIB, steps);
+        cold.prune(&editor, &pool);
+    }
+    let pending = pool.stats();
+    release.send(()).unwrap();
+    blocker.join().unwrap();
+    assert_eq!(pending.rejected, 0);
+    assert_eq!(pending.queued, 1);
+
+    // A FIFO barrier on the same worker includes receiver destruction.
+    let flush = || {
+        pool.submit(Priority::Background, 1, |_| Ok(()))
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    flush();
+    assert_eq!(cold.older.len(), 1);
+    assert!((1..initial).contains(&spool.used_bytes()));
+    let id = editor.parked().next().unwrap();
+    let last = cold.older[&id].thaw(&ctx).unwrap();
+    assert_eq!(last.current_plane().pixel(3, 5), [95, 46, 712, u16::MAX]);
+
+    // Releasing another entry after the first receiver closed needs a new job.
+    let fresh = Editor::new(Document::new(EDGE, EDGE, Depth::Sixteen).unwrap());
+    cold.prune(&fresh, &pool);
+    flush();
+    assert!(cold.older.is_empty());
+    assert_eq!(spool.used_bytes(), 0);
+    assert_eq!(pool.stats().rejected, 0);
+}
+
+#[test]
 fn automatic_spill_never_parks_an_entry_that_cannot_fit_a_later_restore() {
     use mousedraw_canvas::{Depth, Selection, tiles::BYTES};
     let temp = tempfile::tempdir().unwrap();
