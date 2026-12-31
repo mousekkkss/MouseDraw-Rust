@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [png-stream, coat-base, coat-pair, restore-pace, cycle-check, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
+        options: [export-base, export-pair, png-stream, coat-base, coat-pair, restore-pace, cycle-check, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
         default: image
 permissions:
   contents: read
@@ -144,6 +144,8 @@ jobs:
           set -euo pipefail
           features=()
           case "$CASE" in
+            export-base) python3 -u tools/export-pressure.py; exit 0 ;;
+            export-pair) python3 -u tools/export-pressure.py --compare; exit 0 ;;
             png-stream) package=interchange; test=compare_streamed_rgba_exports ;;
             image) package=ink; test=paired_layered_image_spans ;;
             wake) package=studio; test=real_worker_wake_16bit_ab; features=(--features diagnostics) ;;

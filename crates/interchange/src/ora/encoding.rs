@@ -48,6 +48,7 @@ fn encode(bytes: &[u8], high: bool, mode: usize) -> Vec<u8> {
             enc.set_filter(png::Filter::Sub);
             enc.set_deflate_compression(DeflateCompression::Level(1));
         }
+        6..=10 => enc.set_deflate_compression(DeflateCompression::Level((mode - 4) as u8)),
         _ => unreachable!()
     }
     let mut writer = enc.write_header().unwrap();
@@ -64,12 +65,12 @@ fn compare_streamed_rgba_exports() {
     for high in [false, true] {
         for kind in 0..6 {
             let data = pixels(kind, high);
-            let mut stats = [[0u128; 3]; 6];
-            let mut lengths = [0usize; 6];
+            let mut stats = [[0u128; 3]; 11];
+            let mut lengths = [0usize; 11];
             let mut read = vec![0; data.len()];
             for i in 0..3 {
-                for j in 0..6 {
-                    let mode = (j + i * 2) % 6;
+                for j in 0..11 {
+                    let mode = (j + i * 4) % 11;
                     let now = Instant::now();
                     let png = encode(&data, high, mode);
                     stats[mode][i] = now.elapsed().as_micros();
