@@ -684,18 +684,17 @@ impl crate::wet::Source for Sheet {
         self.pages.get(&key).is_some_and(|p| p.ink.is_some())
     }
 
-    fn read_ink(&self, key: (u32,u32), first: usize, out: &mut [crate::wet::Cell],
+    fn read_ink(&self, key: (u32,u32), patch: crate::wet::Patch<'_>,
         brush: &Brush, transfer: crate::deposition::Transfer)
     {
         let Some(page) = self.pages.get(&key) else { return };
         let Some(plane) = &page.ink else { return };
         let tip = brush.dual.as_ref().filter(|d| d.strength > 0.);
-        for (i, dst) in out.iter_mut().enumerate() {
-            let k = first + i;
+        patch.read(|k| {
             let p = plane[k];
             let second = page.mask.as_ref().map_or(0, |v| v[k]);
-            *dst = crate::wet::Cell::from(p.color, p.peak, second, tip, transfer);
-        }
+            crate::wet::Cell::from(p.color, p.peak, second, tip, transfer)
+        });
     }
 
     fn apply_ink(&mut self, dst: &mut impl Surface, x: u32, y: u32, pixels: &[Color]) {

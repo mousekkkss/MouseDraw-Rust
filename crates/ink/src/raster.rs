@@ -845,7 +845,7 @@ impl crate::wet::Source for Raster {
         }
     }
 
-    fn read_ink(&self, key: Key, first: usize, out: &mut [crate::wet::Cell],
+    fn read_ink(&self, key: Key, patch: crate::wet::Patch<'_>,
         brush: &Brush, transfer: crate::deposition::Transfer)
     {
         let (page, mask, tip) = if let Some(layers) = &self.dual {
@@ -856,12 +856,11 @@ impl crate::wet::Source for Raster {
             // A paired, same-centre dual head is already part of coverage.
             (page, None, None)
         };
-        for (i, dst) in out.iter_mut().enumerate() {
-            let k = first + i;
+        patch.read(|k| {
             let peak = page.peaks.as_ref().map_or(u16::MAX, |v| v[k]);
             let second = mask.map_or(0, |v| v[k]);
-            *dst = crate::wet::Cell::from(page.data[k], peak, second, tip, transfer);
-        }
+            crate::wet::Cell::from(page.data[k], peak, second, tip, transfer)
+        });
     }
 
     fn apply_ink(&mut self, dst: &mut impl Surface, x: u32, y: u32, pixels: &[Color]) {

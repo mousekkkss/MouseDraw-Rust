@@ -72,7 +72,8 @@ impl Bounds {
 pub(crate) struct Pending {
     touches: HashMap<Key, Bounds>,
     targets: HashMap<Key, Bounds>,
-    halo: Vec<Cell>,
+    halo: Vec<u16>,
+    center: Vec<Cell>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -96,11 +97,47 @@ impl Cell {
     }
 }
 
-/// Read one contiguous in-page span. Missing pigment stays at zero.
+/// A page contributes a rectangle of amounts. Only the page being
+/// rendered needs full pigment and original colors. Resolve the page
+/// and its second mask once for the whole rectangle.
+pub(crate) struct Patch<'a> {
+    amounts: &'a mut [u16],
+    center: Option<&'a mut [Cell]>,
+    stride: usize,
+    first: usize,
+    width: usize,
+    height: usize,
+}
+
+impl Patch<'_> {
+    #[inline]
+    pub(crate) fn read(self, mut sample: impl FnMut(usize) -> Cell) {
+        let mut rows = self.amounts.chunks_mut(self.stride).take(self.height);
+        if let Some(dst) = self.center {
+            for (y, line) in rows.enumerate() {
+                let start = self.first + y * SIDE;
+                let cells = &mut dst[start..start+self.width];
+                for (x, (a, color)) in line[..self.width].iter_mut().zip(cells).enumerate() {
+                    *color = sample(start + x);
+                    *a = color.amount;
+                }
+            }
+        } else {
+            for (y, line) in rows.by_ref().enumerate() {
+                let start = self.first + y * SIDE;
+                for (x, a) in line[..self.width].iter_mut().enumerate() {
+                    *a = sample(start + x).amount;
+                }
+            }
+        }
+    }
+}
+
+/// Read one contiguous in-page rectangle. Missing pigment stays at zero.
 /// Output spans go through the owner's normal checkpoint/undo journal.
 pub(crate) trait Source {
     fn contains_ink(&self, key: Key) -> bool;
-    fn read_ink(&self, key: Key, first: usize, out: &mut [Cell], brush: &Brush, transfer: Transfer);
+    fn read_ink(&self, key: Key, patch: Patch<'_>, brush: &Brush, transfer: Transfer);
     fn apply_ink(&mut self, surface: &mut impl Surface, x: u32, y: u32, colors: &[Color]);
 }
 
@@ -155,7 +192,7 @@ impl Pending {
         };
         self.expand(source, surface.size(), pass.radius);
         for (_, b) in self.targets.drain() {
-            pass.render(source, surface, b, &mut self.halo);
+            pass.render(source, surface, b, &mut self.halo, &mut self.center);
         }
     }
 }
@@ -173,32 +210,41 @@ struct Pass<'a> {
 
 impl Pass<'_> {
     fn render(
-        &self, source: &mut impl Source, surface: &mut impl Surface, b: Bounds, halo: &mut Vec<Cell>,
+        &self, source: &mut impl Source, surface: &mut impl Surface, b: Bounds,
+        halo: &mut Vec<u16>, center: &mut Vec<Cell>,
     ) {
         let [w, h] = surface.size();
         let r = self.radius;
         let stride = (b.right - b.left + 2 * r) as usize;
         let rows = (b.end - b.top + 2 * r) as usize;
         halo.clear();
-        halo.resize(rows * stride, Cell::default());
+        halo.resize(rows * stride, 0);
+        // The target page is present by construction. The stored footprint
+        // always covers every center offset consumed below.
+        center.resize(SIDE * SIDE, Cell::default());
         // Leave the off-document portion at zero, even for a clip through
         // the first row or the final, partly populated column of a page.
         let x0 = b.left.saturating_sub(r);
         let x1 = b.right.saturating_add(r).min(w);
         let y0 = b.top.saturating_sub(r);
-        for y in y0..b.end.saturating_add(r).min(h) {
-            let mut x = x0;
-            let mut dst = (r - (b.left - x)) as usize
-                + (r - (b.top - y0) + (y - y0)) as usize * stride;
-            while x < x1 {
-                let col = x as usize % SIDE;
-                let n = (SIDE - col).min((x1 - x) as usize);
-                let first = (y as usize % SIDE) * SIDE + col;
-                source.read_ink(
-                    (x / STEP, y / STEP), first, &mut halo[dst..dst + n], self.brush, self.transfer,
-                );
-                x += n as u32;
-                dst += n;
+        let y1 = b.end.saturating_add(r).min(h);
+        let active = (b.left / STEP, b.top / STEP);
+        debug_assert_eq!(active, ((b.right - 1) / STEP, (b.end - 1) / STEP));
+        let xpad = r - (b.left - x0);
+        let ypad = r - (b.top - y0);
+        for j in y0 / STEP..y1.div_ceil(STEP) {
+            let y = y0.max(j * STEP);
+            let end = y1.min((j + 1) * STEP);
+            for i in x0 / STEP..x1.div_ceil(STEP) {
+                let x = x0.max(i * STEP);
+                let right = x1.min((i + 1) * STEP);
+                let at = (ypad + (y-y0)) as usize * stride + (xpad + (x-x0)) as usize;
+                let first = (y % STEP) as usize * SIDE + (x % STEP) as usize;
+                source.read_ink((i,j), Patch {
+                    amounts: &mut halo[at..],
+                    center: ((i,j) == active).then_some(center.as_mut_slice()),
+                    stride, first, width: (right-x) as usize, height: (end-y) as usize,
+                }, self.brush, self.transfer);
             }
         }
         let offsets = [1, 2, 3].map(|i| {
@@ -219,7 +265,7 @@ impl Pass<'_> {
                 let (mut first, mut last) = (n, 0);
                 colors[..n].copy_from_slice(&old[..n]);
                 for i in 0..n {
-                    let cell = halo[index + i];
+                    let cell = center[(y as usize % SIDE) * SIDE + x as usize % SIDE + i];
                     if cell.ink[3] == 0 || (self.locked && cell.base[3] == 0) { continue; }
                     let limit = selection.map_or(self.cap, |s| mul(self.cap, s[i]));
                     if limit == 0 { continue; }
@@ -263,14 +309,14 @@ impl Pass<'_> {
 }
 
 #[inline]
-fn edge(halo: &[Cell], index: usize, offsets: &[[usize; 4]; 3]) -> f64 {
-    let a = halo[index].amount;
+fn edge(halo: &[u16], index: usize, offsets: &[[usize; 4]; 3]) -> f64 {
+    let a = halo[index];
     if a == 0 { return 0.; }
     let mut sum = 0.;
     for &axes in offsets {
         let mut low = a;
         for d in axes {
-            low = low.min(halo[index + d].amount).min(halo[index - d].amount);
+            low = low.min(halo[index + d]).min(halo[index - d]);
         }
         sum += 1. - f64::from(low) / f64::from(a);
     }
