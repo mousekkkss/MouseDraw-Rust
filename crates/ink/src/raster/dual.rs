@@ -251,7 +251,7 @@ impl Raster {
                     let masks = &plane.pages[key];
                     if masks.rows[row] == 0 { continue; }
                     if !read {
-                        self.drag.read(surface, left, right, y, delta, !self.scalar);
+                        self.drag.read(surface, left, right, y, delta, !self.scalar, 0..(right-left) as usize);
                         read = true;
                     }
                     self.combine_dual(surface, masks, paint, key.0 * SIDE as u32, y, left);

@@ -250,7 +250,7 @@ impl Raster {
                 continue;
             };
             let end = self.pull.weights.iter().rposition(|v| *v != 0).unwrap() + 1;
-            self.drag.read(surface, left, right, y, delta, !self.scalar);
+            self.drag.read(surface, left, right, y, delta, !self.scalar, begin..end);
             let mut i = begin;
             while i < end {
                 let x = left + i as u32;

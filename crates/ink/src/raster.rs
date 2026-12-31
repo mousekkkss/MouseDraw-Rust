@@ -931,8 +931,8 @@ struct DragRows {
     previous: bool,
     rows: Vec<SourceRow>,
     samples: Vec<Pick>,
+    first_sample: usize,
     direct: Option<Bilinear>,
-    diffused: Option<Diffused>,
     lower: bool,
     diffusion: f64,
     span: usize,
@@ -974,82 +974,13 @@ struct Bilinear {
     weights: [f64; 4],
 }
 
-// A dab pins its complete source scanlines before writing. A round brush
-// rarely covers a whole bounding box. Delay the eight taps until coverage
-// is known and feed the result directly to the existing blend function.
-#[derive(Clone, Copy)]
-struct Diffused {
-    base: Bilinear,
-    middle: usize,
-    upper: usize,
-    lower: usize,
-    dx: usize,
-}
-
-struct Taps<'a> {
-    top: &'a [Color],
-    bottom: &'a [Color],
-    around: [&'a [Color]; 4],
-    weights: [f64; 4],
-    diffusion: f64,
-}
-
-impl Taps<'_> {
-    #[inline]
-    fn at(&self, i: usize) -> Pick {
-        let [wa,wb,wc,wd] = self.weights;
-        let (a,b,c,d) = (self.top[i],self.top[i+1],self.bottom[i],self.bottom[i+1]);
-        let u = wa*f64::from(a[3]);
-        let v = wb*f64::from(b[3]);
-        let w = wc*f64::from(c[3]);
-        let z = wd*f64::from(d[3]);
-        let keep = 1. - 4.*self.diffusion;
-        let mut sample = Pick {
-            rgb: std::array::from_fn(|j| {
-                (u*f64::from(a[j]) + v*f64::from(b[j])
-                    + w*f64::from(c[j]) + z*f64::from(d[j]))*keep
-            }),
-            alpha: (u+v+w+z)*keep,
-        };
-        for row in self.around {
-            let pixel = row[i];
-            let strength = f64::from(pixel[3])*self.diffusion;
-            sample.alpha += strength;
-            for (value, channel) in sample.rgb.iter_mut().zip(pixel) {
-                *value += strength*f64::from(channel);
-            }
-        }
-        sample
-    }
-}
-
 impl DragRows {
-    #[inline]
-    fn taps(&self, op: Diffused, start: usize, n: usize) -> Taps<'_> {
-        let k = start + self.span;
-        let j = k + op.dx;
-        let line = &self.rows[op.middle].pixels;
-        Taps {
-            top: &self.rows[op.base.first].pixels[k..=k+n],
-            bottom: &self.rows[op.base.second].pixels[k..=k+n],
-            around: [
-                &line[j-self.span..j-self.span+n],
-                &line[j+self.span..j+self.span+n],
-                &self.rows[op.upper].pixels[j..j+n],
-                &self.rows[op.lower].pixels[j..j+n],
-            ],
-            weights: op.base.weights,
-            diffusion: self.diffusion,
-        }
-    }
-
     /// A zero-diffusion brush can read its four operands directly from the
     /// pinned scanlines. No temporary premultiplied row is materialized.
     #[inline]
     fn sample(&self, i: usize) -> Pick {
-        if let Some(op) = self.diffused { return self.taps(op,i,1).at(0); }
         let Some(filter) = self.direct else {
-            return self.samples[i];
+            return self.samples[i - self.first_sample];
         };
         let top = &self.rows[filter.first].pixels;
         let bottom = &self.rows[filter.second].pixels;
@@ -1101,13 +1032,9 @@ impl DragRows {
                 };
                 store(i,dst,mask,read);
             }
-        }else if let Some(op) = self.diffused {
-            let read = self.taps(op,start,src.len());
-            for (i,(p,&mask)) in output.iter_mut().zip(masks).enumerate() {
-                if mask!=0 { store(i,p,mask,read.at(i)); }
-            }
         }else{
-            let inputs=&self.samples[start..start+src.len()];
+            let from = start - self.first_sample;
+            let inputs=&self.samples[from..from+src.len()];
             for (i,((p,&mask),&sample)) in output.iter_mut().zip(masks).zip(inputs).enumerate(){
                 if mask!=0{store(i,p,mask,sample);}
             }
@@ -1139,6 +1066,7 @@ impl DragRows {
         y: u32,
         delta: [f32; 2],
         fast: bool,
+        covered: std::ops::Range<usize>,
     ) {
         let [w, h] = surface.size();
         let sx = delta[0].clamp(-(w as f32), w as f32);
@@ -1178,7 +1106,6 @@ impl DragRows {
         }
         let first = pin(y0);
         let second = if ty > 0.0 { pin(y0 + 1) } else { first };
-        self.diffused = None;
         if fast && span == 0 {
             self.direct = Some(Bilinear {
                 first,
@@ -1204,21 +1131,19 @@ impl DragRows {
         } else {
             middle
         };
-        if composite && span != 0 {
-            self.diffused = Some(Diffused {
-                base: Bilinear {
-                    first, second,
-                    weights: [(1.-tx)*(1.-ty), tx*(1.-ty), (1.-tx)*ty, tx*ty],
-                },
-                middle, upper, lower, dx: usize::from(tx >= 0.5),
-            });
-            return;
-        }
         let top = &self.rows[first].pixels;
         let bottom = &self.rows[second].pixels;
         let center_row = &self.rows[middle].pixels;
+        // All source rows stay pinned across the full dab. Only materialize
+        // samples between the first and last active destination of this row.
+        let range = if composite { covered } else { 0..len };
+        debug_assert!(range.start <= range.end && range.end <= len);
+        self.first_sample = range.start;
         self.samples.clear();
-        for k in span..len + span {
+        self.samples.reserve(range.len());
+        let upper_row = &self.rows[upper].pixels;
+        let lower_row = &self.rows[lower].pixels;
+        for k in span+range.start..span+range.end {
             let (a, b) = (top[k], top[k + 1]);
             let (c, d) = (bottom[k], bottom[k + 1]);
             let wa = (1.0 - tx) * (1.0 - ty) * a[3] as f64;
@@ -1241,8 +1166,7 @@ impl DragRows {
                 for pixel in [
                     center_row[j - span],
                     center_row[j + span],
-                    self.rows[upper].pixels[j],
-                    self.rows[lower].pixels[j],
+                    upper_row[j], lower_row[j],
                 ] {
                     let strength = pixel[3] as f64 * self.diffusion;
                     sample.alpha += strength;
