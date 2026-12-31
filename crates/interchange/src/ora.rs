@@ -11,6 +11,8 @@ mod coverage;
 mod directory;
 mod edges;
 mod stream;
+#[cfg(test)]
+mod encoding;
 
 const ORA:&str="OpenRaster 图层目录或像素记录无效";
 const NS:&str="urn:mousedraw:openraster:1";
