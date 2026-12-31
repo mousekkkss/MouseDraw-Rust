@@ -17,6 +17,7 @@
 - [新旧功能对照](docs/migration.md) 可按工作流程查找，还有 [469 项命令](docs/commands.tsv) 及 [190 项滤镜](docs/filters.tsv) 的逐项台账。
 - [生成和精修工作台](docs/generation.md)、[平板辅助工具](docs/creative.md) 与[本机性能诊断](docs/diagnostics.md) 说明常用操作和限制。
 - [性能基线](docs/performance.md) 区分历史回放、云端模拟、设备提交和屏幕显示。
+- [绘画性能与自动调节](docs/painting-performance.md) 说明 4 GB 及以下设备的轻量模式、笔迹预览、大笔刷和图层缓存。[跨设备接画](docs/collaboration.md#跨设备接画) 支持在已配对的电脑和平板间传递当前视角及编辑目标。
 - [工程格式](docs/formats.md)、[相机原稿与显影](docs/camera.md)、[CLIP 只读导入](docs/clip.md) 与 [Android 迁移](docs/android.md) 约定如何保留旧作品、草稿、附加数据和签名。
 - [设计与验证](docs/architecture.md) 说明输入、显示与持久化的边界。
 - [预览包与正式发布](docs/release.md) 和[更新与回退](docs/update.md) 分别说明独立试用、签名验证和保留数据的要求。
