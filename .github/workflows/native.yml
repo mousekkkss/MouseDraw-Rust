@@ -104,6 +104,14 @@ jobs:
           foreach ($package in $packages) { $options += @('-p', "mousedraw-$package") }
           cargo @options
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test handoff through two independent Windows processes
+        if: matrix.task == 'studio' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $profileFlags = @()
+          if ($env:CHANNEL -ne "check") { $profileFlags += "--release" }
+          cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} @profileFlags -p mousedraw-studio --lib lan::tests::process::separate_host -- --ignored --exact --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify synthetic image exchange on an isolated Windows runner
         if: matrix.task == 'tests' && runner.environment == 'github-hosted'
         env:

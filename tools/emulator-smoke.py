@@ -303,7 +303,10 @@ def main() -> None:
         raise SystemExit("Only the hosted Android emulator workflow may run this test")
     sdk = Path(env["ANDROID_HOME"])
     trial = env.get("MOUSEDRAW_OFFLINE_TRIAL") == "1"
-    if trial:
+    pair = env.get("MD_CI_AVD_PAIR") == "1"
+    if pair:
+        test_dir = Path("out/emulator-tests")
+    elif trial:
         import offline_trial
         app = offline_trial.inspect_apk("x86_64")
     else:
@@ -328,6 +331,21 @@ def main() -> None:
             try:
                 emulator = Emulator(sdk, process)
                 emulator.boot()
+                if pair:
+                    remote = "/data/local/tmp/md-lan-checks"
+                    emulator.command("push", test_dir / "x86_64-linux-android", remote, timeout=90)
+                    emulator.command("shell", "chmod", "700", remote)
+                    report("Pairing independent desktops and Android replica over AVD reverse loopback")
+                    host = test_dir / "x86_64-unknown-linux-gnu"
+                    output = run("Two native peers", host, "lan::tests::process::separate_host",
+                                 "--exact", "--ignored", "--nocapture", timeout=200, required=False)
+                    results = re.findall(r"lan_process avd=true initial=\d+ sent=\d+ received=\d+ resume_us=\d+", output)
+                    if len(results) != 1 or "test result: ok. 1 passed" not in output:
+                        for detail in re.findall(r"(?:panicked at [\w/.-]+:\d+:\d+|online=\d+, rev=\d+, pending=\d+, conflict=\w+|CANNOT LINK EXECUTABLE)", output):
+                            report(detail)
+                        raise Failed("Native desktop to Android handoff did not converge")
+                    report(results[0])
+                    return
                 if env.get("MOUSEDRAW_LOCK_TEST") == "1":
                     emulator.document_locks()
                 if trial:

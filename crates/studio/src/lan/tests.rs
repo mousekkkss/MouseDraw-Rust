@@ -4,6 +4,7 @@
 use super::*;
 mod handoff;
 mod idle;
+mod process;
 mod simultaneous;
 use mousedraw_canvas::{Brush, Depth, Editor, InkPoint, StrokeSpec, Tool};
 use std::{path::PathBuf, thread};

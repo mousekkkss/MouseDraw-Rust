@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       open_probe:
-        description: Measure a single tap and a single Enter on generated layered MDS
+        description: Measure opening a generated MDS or pair an Android process with a Linux desktop
         type: choice
-        options: [none, small, medium, large]
+        options: [none, small, medium, large, sync]
         default: none
       side_by_side:
         description: Run the independent preview with a unique Android app ID
@@ -98,6 +98,20 @@ jobs:
             target/x86_64-linux-android/release/.fingerprint
           key: emulator-ndk28-1.96-${{ hashFiles('**/Cargo.toml', 'Cargo.lock') }}
           restore-keys: emulator-ndk28-1.96-
+      - name: Compile separate native and Android collaboration peers
+        if: inputs.open_probe == 'sync' && inputs.trial != true
+        run: |
+          set -euo pipefail
+          python3 tools/public_tree.py
+          mkdir -p out/emulator-tests
+          for platform in x86_64-linux-android x86_64-unknown-linux-gnu; do
+            args=()
+            if [[ "$platform" == x86_64-linux-android ]]; then args+=(--target "$platform"); fi
+            cargo test --locked --release -p mousedraw-studio --lib "${args[@]}" \
+              --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/lan-tests.jsonl"
+            exe="$(jq -ers '[.[] | select(.reason=="compiler-artifact" and .target.name=="mousedraw_studio" and .profile.test==true and .executable!=null) | .executable] | if length==1 then .[0] else error("missing peer test binary") end' "$RUNNER_TEMP/lan-tests.jsonl")"
+            install -m 700 "$exe" "out/emulator-tests/$platform"
+          done
       - name: Compile and inspect the isolated x86_64 trial
         if: inputs.trial
         run: |
@@ -110,7 +124,7 @@ jobs:
         if: (inputs.side_by_side || inputs.open_probe != 'none') && inputs.trial != true
         run: echo "ORG_GRADLE_PROJECT_previewInstance=$GITHUB_RUN_ID" >> "$GITHUB_ENV"
       - name: Build the x86_64 JNI preview and its separate test APK
-        if: inputs.trial != true
+        if: inputs.trial != true && inputs.open_probe != 'sync'
         run: |
           set -euo pipefail
           opts=()
@@ -125,7 +139,7 @@ jobs:
           gradle --no-daemon --console=plain -p android -PemulatorSmoke=true \
             assemblePreviewRelease assemblePreviewReleaseAndroidTest
       - name: Cross-compile the project lock regression for this emulator
-        if: inputs.trial != true
+        if: inputs.trial != true && inputs.open_probe != 'sync'
         run: |
           set -euo pipefail
           mkdir -p out/emulator-tests
@@ -153,11 +167,17 @@ jobs:
           MOUSEDRAW_ALL_PRESETS: ${{ inputs.extended && '1' || '0' }}
         run: python3 tools/emulator-smoke.py
       - name: Check the native gallery, pen strokes and window recovery
-        if: inputs.trial != true
+        if: inputs.trial != true && inputs.open_probe != 'sync'
         timeout-minutes: 15
         env:
           MOUSEDRAW_LOCK_TEST: '1'
           MOUSEDRAW_EXTENDED_TEST: ${{ inputs.extended && '1' || '0' }}
+        run: python3 tools/emulator-smoke.py
+      - name: Exercise handoff and reconnection on hosted loopback
+        if: inputs.open_probe == 'sync' && inputs.trial != true
+        timeout-minutes: 12
+        env:
+          MD_CI_AVD_PAIR: '1'
         run: python3 tools/emulator-smoke.py
       - name: Inspect the synthetic preview on failure
         if: failure() && inputs.keep_reports && inputs.trial != true
