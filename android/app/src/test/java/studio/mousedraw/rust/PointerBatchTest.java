@@ -32,6 +32,58 @@ public class PointerBatchTest {
         batch.sample(phase, source, phase == UP ? 0 : 1, id, time, 4, 5, 0.25f, 0, 0);
     }
 
+    @Test public void windowTransferBeforePauseFlushesTheLastRealPenSampleExactlyOnce() {
+        for (int source : new int[]{PEN, ERASER}) {
+            rows.clear();
+            sample(DOWN, source, PEN_ID, 40_000);
+            batch.markStream(PEN_ID, 40);
+            sample(MOVE, source, PEN_ID, 52_000);
+            assertTrue(PointerStream.endPenOnWindowLoss(batch, MotionEvent.ACTION_CANCEL,
+                    0, PEN_ID, () -> true));
+            assertFalse(batch.contact());
+            batch.cancelFamily(7, source, 60_000);
+            batch.reset(); // Subsequent pause and focus changes are idempotent.
+            assertEquals(2, rows.size());
+            assertEquals(source << 8 | DOWN, rows.get(0).getInt(16));
+            assertEquals(source << 8 | MOVE, rows.get(1).getInt(16));
+            assertEquals(52_000, rows.get(1).getLong(8));
+        }
+    }
+
+    @Test public void aFocusedPenStillRollsBackOnCancel() {
+        sample(DOWN, PEN, PEN_ID, 40_000);
+        sample(MOVE, PEN, PEN_ID, 52_000);
+        assertFalse(PointerStream.endPenOnWindowLoss(batch, MotionEvent.ACTION_CANCEL,
+                0, PEN_ID, () -> false));
+        assertTrue(batch.contact());
+        batch.cancelFamily(7, PEN, 60_000);
+        batch.flush();
+        assertEquals(3, rows.size());
+        assertEquals(PEN << 8 | CANCEL, rows.get(2).getInt(16));
+        assertFalse(batch.contact());
+    }
+
+    @Test public void ordinarySamplesAndUnrelatedCancelsNeverQueryWindowFocus() {
+        sample(DOWN, PEN, PEN_ID, 40_000);
+        java.util.function.BooleanSupplier unexpected = () -> {
+            throw new AssertionError("Unexpected focus query");
+        };
+        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_POINTER_DOWN,
+                MotionEvent.ACTION_HOVER_MOVE}) {
+            assertFalse(PointerStream.endPenOnWindowLoss(batch, action, 0, PEN_ID, unexpected));
+        }
+        // penId may retain its previous value on a finger-only packet.
+        assertFalse(PointerStream.endPenOnWindowLoss(batch, MotionEvent.ACTION_CANCEL,
+                -1, PEN_ID, unexpected));
+        assertFalse(PointerStream.endPenOnWindowLoss(batch, MotionEvent.ACTION_CANCEL,
+                0, id(8, PEN, 0), unexpected));
+        assertTrue(batch.active(PEN_ID));
+        batch.reset();
+        assertFalse(PointerStream.endPenOnWindowLoss(batch, MotionEvent.ACTION_CANCEL,
+                0, PEN_ID, unexpected));
+    }
+
     @Test public void lateTerminalFromPreviousStreamCannotEndOrCancelTheReusedPenId() {
         sample(DOWN, PEN, PEN_ID, 40_111);
         batch.markStream(PEN_ID, 40);

@@ -46,7 +46,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         super(context);
         renderer = render;
         this.memory = memory;
-        input = new PointerStream(render);
+        input = new PointerStream(render, this::windowLostFocus);
         displays = context.getSystemService(DisplayManager.class);
         power = context.getSystemService(PowerManager.class);
         getHolder().addCallback(this);
@@ -276,6 +276,21 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         refresh();
         input.density(viewport.density());
         renderer.viewport(getHolder().getSurface(), width, height, viewport.density());
+    }
+
+    // On a task switch InputDispatcher can cancel a pen before either
+    // onPause or the View's window-focus callback. The cached View flag
+    // is still true then. Query the window owner only for this rare case.
+    @SuppressWarnings("deprecation")
+    private boolean windowLostFocus() {
+        if (!hasWindowFocus()) return true;
+        try {
+            android.view.WindowId window = getWindowId();
+            return window != null && !window.isFocused();
+        } catch (RuntimeException unavailable) {
+            // Without evidence of focus loss, keep normal rejection semantics.
+            return false;
+        }
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {

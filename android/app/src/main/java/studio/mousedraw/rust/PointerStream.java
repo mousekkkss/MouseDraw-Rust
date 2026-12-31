@@ -3,6 +3,7 @@ package studio.mousedraw.rust;
 import android.os.Build;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import java.util.function.BooleanSupplier;
 
 import static studio.mousedraw.rust.PointerBatch.*;
 
@@ -10,14 +11,16 @@ import static studio.mousedraw.rust.PointerBatch.*;
 final class PointerStream implements PointerOrder.Sink<MotionEvent> {
     private final RenderLoop render;
     private final PointerBatch batch;
+    private final BooleanSupplier windowLostFocus;
     private final StylusButtons buttons = new StylusButtons();
     private final PenSamples samples = new PenSamples();
     private int device, buttonState, penIndex, penTool;
     private long penId;
     private float density = 1;
 
-    PointerStream(RenderLoop render) {
+    PointerStream(RenderLoop render, BooleanSupplier windowLostFocus) {
         this.render = render;
+        this.windowLostFocus = windowLostFocus;
         this.batch = new PointerBatch(render::submit);
     }
 
@@ -142,6 +145,16 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
         render.controls(RenderLoop.INTERRUPTED);
     }
 
+    // Called after the stream-age checks. A task switch ends the last real
+    // pen segment even when its CANCEL beats the lifecycle callbacks. Never
+    // turn a rejected pointer-up or a different device's cancel into ink.
+    static boolean endPenOnWindowLoss(PointerBatch batch, int action, int penIndex,
+                                      long penId, BooleanSupplier windowLostFocus) {
+        if (action != MotionEvent.ACTION_CANCEL || penIndex < 0 || !batch.active(penId)) return false;
+        if (!windowLostFocus.getAsBoolean()) return false;
+        return batch.endCoordinates();
+    }
+
     static boolean oldContact(PointerBatch batch, int action, int device, int source, long downMillis) {
         return switch (action) {
             case MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_MOVE,
@@ -178,6 +191,11 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
                 // packet carrying historical samples for an active pen.
                 if (penIndex >= 0 && source > ERASER
                         && oldContact(batch, action, device, penTool, downTime)) return true;
+                if (endPenOnWindowLoss(batch, action, penIndex, penId, windowLostFocus)) {
+                    buttons.reset();
+                    render.controls(RenderLoop.INTERRUPTED);
+                    return true;
+                }
             }
             // Never deduplicate movement or drop another pointer's history.
             if (action == MotionEvent.ACTION_DOWN && source <= ERASER && count == 1
