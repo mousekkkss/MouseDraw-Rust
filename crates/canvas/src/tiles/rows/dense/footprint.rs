@@ -1,0 +1,88 @@
+//! Synthetic linework, mixed alpha, sparse scatter and negative controls.
+use super::*;
+use std::hint::black_box;
+use std::time::Instant;
+
+fn generate(k: u32, seed: u32) -> Vec<Color> {
+    let mut w = 1159087 + seed;
+    let mut next = || {
+        w ^= w << 13;
+        w ^= w >> 17;
+        w ^= w << 5;
+        w as u16
+    };
+    (0..PIXELS).map(|i| {
+        let x = i%SIDE;
+        let y = i/SIDE;
+        let p = [0;4].map(|_|next());
+        let byte = || p.map(|v| (v & 255)*257);
+        let diagonal = (x+SIDE-y+(seed as usize)%SIDE)%SIDE;
+        match k {
+            0 if diagonal<4 => p,
+            1 if x<y*3/4 => p,
+            2 if x<y*3/4 => byte(),
+            3 if p[1]<2380 => p,
+            4 => p,
+            5 => byte(),
+            6 if diagonal<5 => [1024,40423,32872,p[3]],
+            7 if (7..13).contains(&x)||(106..114).contains(&x) => p,
+            8 if diagonal<5 => [p[0],p[1],p[2],0],
+            9 => [p[0],p[1],p[2],65535],
+            _ => CLEAR,
+        }
+    }).collect()
+}
+
+#[test]
+#[ignore="inspect exact compact representations and bounded row readers"]
+fn cold_line_footprint() {
+    for k in 0..10 {
+        let src: Vec<_> = (0..192).map(|i| generate(k,i)).collect();
+        let raw: Vec<_> = src.iter().map(|s|Tile::from_pixels(s.clone()).unwrap()).collect();
+        let start = Instant::now();
+        let pages: Vec<_> = raw.into_iter().map(|t| t.compact_for_memory().unwrap_or(t)).collect();
+        let cost = start.elapsed().as_nanos();
+        let charge = || pages.iter().map(Tile::buffer_bytes).sum::<usize>();
+        let bytes = charge();
+        let mut area = vec![CLEAR;PIXELS];
+        let mut alpha = [0;SIDE];
+        let mut scratch = [CLEAR;SIDE];
+        let cols = [127,11,21,0,107,19,100,33,61,73,89,108,116,55,31,29];
+        let mut points = [CLEAR;16];
+        for (p,expected) in pages.iter().zip(&src) {
+            p.copy_pixels(&mut area);
+            assert!(area==*expected);
+            for y in 0..SIDE {
+                let sample = p.sample_row(y,&cols,&mut scratch);
+                for (j,x) in cols.iter().enumerate() {
+                    assert_eq!(sample(j),expected[y*SIDE+usize::from(*x)]);
+                }
+                p.copy_alpha_span(y*SIDE+3,&mut alpha[3..]);
+                for x in 3..SIDE { assert_eq!(alpha[x],expected[y*SIDE+x][3]); }
+            }
+        }
+        drop(src);
+        let start = Instant::now();
+        for p in &pages { p.copy_pixels(&mut area); black_box(&area[..]); }
+        let bulk = start.elapsed().as_nanos();
+        let start = Instant::now();
+        for p in &pages {
+            for y in 0..SIDE {
+                let sample = p.sample_row(y,&cols,&mut scratch);
+                for (i,out) in points.iter_mut().enumerate() { *out = sample(i); }
+                black_box(&points);
+            }
+        }
+        let gather = start.elapsed().as_nanos();
+        let start = Instant::now();
+        for p in &pages {
+            for y in 0..SIDE {
+                p.copy_alpha_span(y*SIDE,&mut alpha);
+                black_box(&alpha);
+            }
+        }
+        let masks = start.elapsed().as_nanos();
+        assert_eq!(bytes, charge());
+        println!("page_case {k} {bytes} {cost} {bulk} {gather} {masks}");
+    }
+}

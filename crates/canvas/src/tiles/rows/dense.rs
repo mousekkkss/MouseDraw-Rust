@@ -638,3 +638,6 @@ fn tint_edges_keep_hidden_words_and_admit_only_exact_alpha_bytes() {
         }
     }
 }
+
+#[cfg(test)]
+mod footprint;
