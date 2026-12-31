@@ -191,6 +191,25 @@ impl Region<'_> {
                     continue;
                 }
             }
+            let use_runs = !pass && out.len() >= 32;
+            #[cfg(test)]
+            let use_runs = use_runs && !pressure::legacy();
+            if use_runs && matches!(l.blend, Blend::Normal | Blend::Multiply) {
+                use mousedraw_ink::blend::over_opaque;
+                if matte.is_none() && vector.is_none() && base.is_empty() {
+                    if over_opaque(out, source, l.blend, |_, _| constant) { continue; }
+                } else if over_opaque(out, source, l.blend, |i, src_alpha| {
+                    let factor = matte.as_ref().map_or(constant, |read| {
+                        mul(alpha, l.mask_strength(read(i)))
+                    });
+                    let factor = weight(factor, i);
+                    if l.clip { return mul(factor, base[i]); }
+                    if !base.is_empty() { base[i] = mul(src_alpha, factor); }
+                    factor
+                }) {
+                    continue;
+                }
+            }
             for (i, (dst, &src)) in out.iter_mut().zip(source).enumerate() {
                 let index = self.start + i;
                 let mut factor = if let Some(read) = &matte {

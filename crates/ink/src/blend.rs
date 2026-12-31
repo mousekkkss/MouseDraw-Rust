@@ -167,6 +167,8 @@ impl Brush {
         }
     }
 }
+mod opaque;
+pub use opaque::over_opaque;
 const HIGH: u64 = u16::MAX as u64;
 const WHITE: f64 = HIGH as f64;
 #[inline]
@@ -370,10 +372,7 @@ fn compute<const FAST: bool>(d: Color, s: Color, opacity: u16, mode: Blend,
             // Both weights and the shared denominator have a common HIGH.
             // Their sum is HIGH². Dividing them first leaves the rounded
             // quotient identical, including at partial layer opacity.
-            let dest = HIGH * HIGH - source;
-            let c = |i: usize| ((u64::from(d[i]) * dest + u64::from(s[i]) * source
-                + HIGH * HIGH / 2) / (HIGH * HIGH)) as u16;
-            return [c(0), c(1), c(2), u16::MAX];
+            return opaque::normal(d, s, source);
         }
         let a = source * HIGH;
         let b = u64::from(d[3]) * (HIGH * HIGH - source);
