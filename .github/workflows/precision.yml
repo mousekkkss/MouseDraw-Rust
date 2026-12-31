@@ -4,13 +4,50 @@ on:
     inputs:
       suite:
         type: choice
-        options: [image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid]
+        options: [image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke]
         default: image
 permissions:
   contents: read
 jobs:
+  layered:
+    if: github.event.repository.visibility == 'public' && contains(fromJSON('["baseline","paired","layer-smoke"]'), inputs.suite)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        case: ${{ fromJSON(inputs.suite == 'layer-smoke' && '["two"]' || '["tiny","one","two","three","four","wide","full"]') }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      CASE: ${{ matrix.case }}
+      SUITE: ${{ inputs.suite }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          python3 tools/public_tree.py
+          rustc -Vv
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name):'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/release
+          key: ui-1.96-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: ui-1.96-
+      - name: Measure exact application strokes under process caps
+        run: |
+          set -euo pipefail
+          opts=()
+          if [[ "$SUITE" == paired ]]; then opts+=(--compare); fi
+          python3 -u tools/layered.py "$CASE" "${opts[@]}"
   compare:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite != 'spans'
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && !contains(fromJSON('["spans","baseline","paired","layer-smoke"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     env:

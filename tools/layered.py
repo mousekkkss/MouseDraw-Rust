@@ -1,0 +1,107 @@
+"""Run each synthetic layered test in a fresh, hard-limited Linux process."""
+import argparse
+import json
+import os
+from pathlib import Path
+import resource
+import shutil
+import subprocess
+import tempfile
+
+TEST = "paint::tests::memory::complex::synthetic_layered_brush"
+# Device report, address-space limit, canvas, layers, bits, size, local texture, full layers.
+CASES = {
+    "tiny": [(512, 320, 2048, 24, 8, 256, 0, 0), (512, 448, 2048, 24, 16, 512, 1, 0)],
+    "one": [(1024, 448, 2048, 24, 16, 256, 1, 0), (1024, 576, 4096, 48, 8, 512, 0, 0)],
+    "two": [(2048, 768, 4096, 48, 8, 512, 1, 0), (2048, 768, 4096, 48, 16, 1024, 1, 0)],
+    "three": [(3072, 960, 4096, 48, 8, 1024, 1, 0), (3072, 1152, 8192, 128, 16, 512, 0, 0)],
+    "four": [(4096, 1408, 8192, 128, 16, 1024, 1, 0), (4096, 1408, 16384, 128, 8, 512, 0, 0)],
+    "wide": [(4096, 1664, 4096, 48, 16, 2048, 0, 0), (8192, 2400, 8192, 128, 16, 4096, 0, 0)],
+    "full": [(1024, 576, 2048, 24, 8, 256, 0, 3), (4096, 1600, 4096, 48, 16, 512, 1, 2)],
+}
+
+
+def prepare(root, binary):
+    target = str(Path("target").resolve())
+    def cargo(*args, **opts):
+        return subprocess.run(["cargo", *args], check=True, cwd=root,
+                              env=dict(os.environ, CARGO_TARGET_DIR=target), **opts)
+    # Remove local crates only. Never compare a copied or stale candidate executable.
+    packages = json.loads(cargo("metadata", "--format-version=1", "--locked", "--no-deps",
+                                stdout=subprocess.PIPE).stdout)["packages"]
+    cargo("clean", "--release", *[f'-p{p["name"]}' for p in packages])
+    output = cargo("test", "--release", "--locked", "--lib", "-p", "mousedraw-studio",
+                   "--no-run", "--message-format=json-render-diagnostics", stdout=subprocess.PIPE)
+    bins = [row["executable"] for line in output.stdout.splitlines()
+            if (row := json.loads(line)).get("executable") and row["profile"]["test"]]
+    assert len(bins) == 1
+    shutil.copy(bins[0], binary)
+
+
+def run(binary, label, case, seq):
+    mem, limit, edge, layers, bits, size, dense, full = case
+    env = dict(os.environ, MALLOC_ARENA_MAX="2", MD_TEST_MEMORY_MIB=str(mem),
+               MD_TEST_CANVAS_EDGE=str(edge), MD_TEST_LAYERS=str(layers), MD_TEST_BITS=str(bits),
+               MD_TEST_BRUSH_SIZE=str(size), MD_TEST_TEXTURED=str(dense),
+               MD_TEST_COVER_BACKGROUNDS=str(full))
+    def restrict():
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_AS, (limit << 20, limit << 20))
+    with tempfile.TemporaryDirectory(dir=binary.parent) as work:
+        log = Path(work, "output")
+        with log.open("w") as f:
+            with subprocess.Popen([binary, TEST, "--exact", "--ignored", "--nocapture",
+                                   "--test-threads=1"], cwd=work, preexec_fn=restrict,
+                                  env=dict(env, TMPDIR=work), stdout=f, stderr=f) as process:
+                _, status, usage = os.wait4(process.pid, 0)
+                process.returncode = os.waitstatus_to_exitcode(status)
+        result = log.read_text()
+        print("profile", label, case, seq, process.returncode, usage.ru_maxrss, flush=True)
+        if process.returncode or "test result: ok. 1 passed" not in result:
+            print(result[-1800:], flush=True)
+            return None
+        info = json.loads("{" + result.split("layered_brush {", 1)[1].splitlines()[0])
+        assert len(info["samples"]) >= 1
+        info.update(rev=label, seq=seq, limit_mib=limit, rss_kib=usage.ru_maxrss)
+        print("a2_layer", json.dumps(info, separators=(",", ":")), flush=True)
+        return tuple(info[k] for k in ("initial", "painted", "progress"))
+
+
+def main():
+    cli = argparse.ArgumentParser()
+    cli.add_argument("case", choices=CASES)
+    cli.add_argument("--compare", action="store_true")
+    args = cli.parse_args()
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch)
+        order = ["current"]
+        if args.compare:
+            base = "987dde0351204d3a8ed8443ccc55defd63cb4b2f"
+            prior = path / "prior"
+            subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
+            subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
+            for name in ("memory.rs", "memory/complex.rs"):
+                source = Path("crates/studio/src/paint/tests") / name
+                (prior / source.parent).mkdir(parents=True, exist_ok=True)
+                shutil.copy(source, prior / source)
+            prepare(prior, path / "prior.bin")
+            order = ["prior", "current", "current", "prior", "current", "prior"]
+        prepare(Path.cwd(), path / "current.bin")
+        failures = []
+        for case in CASES[args.case]:
+            first = None
+            for seq, label in enumerate(order):
+                digests = run(path / (label + ".bin"), label, case, seq)
+                if not digests:
+                    failures.append([case, label, seq])
+                    continue
+                if first is None:
+                    first = digests
+                if digests != first:
+                    raise RuntimeError(f"pixel or history mismatch in {case} {label} {seq}")
+        if failures:
+            raise RuntimeError(f"unsuccessful processes: {failures}")
+
+
+if __name__ == "__main__":
+    main()

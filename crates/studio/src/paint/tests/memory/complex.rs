@@ -1,0 +1,195 @@
+//! Worker, editor and MDS measurements in one memory-constrained process.
+//! No private presets, no real-time assertions on a shared runner.
+use super::*;
+use mousedraw_ink::{PaintMode, Paper, Texture, blend::Blend};
+
+fn texture(w: u32, h: u32, color: bool) -> Texture {
+    let mut n = 1983u32;
+    let values = (0..w * h).map(move |_| {
+        n = n.wrapping_mul(1664525).wrapping_add(1013904223);
+        [
+            (n >> 2) as u16,
+            (n >> 10) as u16,
+            n as u16,
+            (n >> 16) as u16,
+        ]
+    });
+    if color {
+        Texture::colored(w, h, values.collect()).unwrap()
+    } else {
+        Texture::new(w, h, values.map(|p| p[3]).collect()).unwrap()
+    }
+}
+
+fn preset(kind: &str, size: u32) -> Brush {
+    let mut b = Brush {
+        size: size as f32,
+        spacing: 0.085,
+        opacity: 0.76,
+        flow: 0.52,
+        hardness: 0.63,
+        stabilization: 0.,
+        minimum_size: 0.41,
+        texture: Some(texture(67, 59, false)),
+        texture_angle: 0.39,
+        texture_strength: 0.81,
+        texture_scale: 1.31,
+        ..Brush::studio_default(Tool::Brush)
+    };
+    match kind {
+        "grain" => (),
+        "paper" => {
+            b.paper = Some(Paper {
+                depth: 0.62,
+                stretch: 1.17,
+            })
+        }
+        "mono" | "color" | "multiply" => {
+            b.tip = Some(texture(97, 89, kind == "color"));
+            b.angle = 0.43;
+            b.ratio = 0.82;
+            if kind == "multiply" {
+                b.paint_mode = PaintMode::Color(Blend::Multiply);
+            } else {
+                b.paper = Some(Paper {
+                    depth: 0.71,
+                    stretch: 1.25,
+                });
+            }
+        }
+        _ => panic!("unknown brush"),
+    }
+    b
+}
+
+#[test]
+#[ignore = "run in a dedicated process for comparable peak resident memory"]
+fn synthetic_layered_brush() {
+    let arg = |name, default| std::env::var(name).map_or(default, |v| v.parse::<u32>().unwrap());
+    let total_mib = arg("MD_TEST_MEMORY_MIB", 2048);
+    let edge = arg("MD_TEST_CANVAS_EDGE", 4096);
+    let full = arg("MD_TEST_COVER_BACKGROUNDS", 0);
+    let size = arg("MD_TEST_BRUSH_SIZE", 512);
+    let layers = arg("MD_TEST_LAYERS", if edge > 4096 { 128 } else { 48 });
+    let depth = match arg("MD_TEST_BITS", 8) {
+        8 => Depth::Eight,
+        16 => Depth::Sixteen,
+        _ => panic!("use 8 or 16 bit"),
+    };
+    let dense = arg("MD_TEST_TEXTURED", 1) != 0;
+    let names = std::env::var("MD_TEST_BRUSHES")
+        .unwrap_or_else(|_| "grain,paper,mono,color,multiply".to_string());
+    assert!((1..=4096).contains(&size) && (2..=256).contains(&layers));
+    assert!((2048..=16384).contains(&edge) && edge % EDGE == 0);
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("ink.mds");
+    let ctx = Context::standalone();
+    let initial = {
+        let doc = layered_fixture(edge, layers, depth, dense, full);
+        mds::checkpoint(&path, &doc, None, 1, &ctx).unwrap();
+        fingerprint(&doc).0
+    };
+    let mut desk = crate::desk::Desk::new(root.path().to_owned(), true, None);
+    desk.event(crate::Event::MemoryBudget {
+        total_mib,
+        available_mib: total_mib * 2 / 3,
+        low: false,
+    });
+    desk.poll_resources();
+    let pool = desk.resources.queue().unwrap();
+    let cap = desk.resources.limits.bytes();
+    let open = || {
+        let file = path.clone();
+        pool.submit(Priority::Interactive, cap, move |ctx| {
+            mds::load_with_limit(file, cap, ctx)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+    };
+    let start = Instant::now();
+    let (doc, base) = open();
+    let open_us = start.elapsed().as_micros();
+    assert_eq!(doc.layers.len(), layers as usize);
+    let (before, loaded_bytes) = fingerprint(&doc);
+    assert_eq!(before, initial);
+    desk.editor = Editor::new(doc);
+    let mut samples = Vec::new();
+    let mut peak_backlog = 0;
+    let mut dispatch = Vec::new();
+    let mut progress = Sha256::new();
+    for (i, name) in names.split(',').enumerate() {
+        let spec = StrokeSpec {
+            brush: preset(name, size),
+            seed: 4001 + i as u64,
+            color: [1751, 32133, (12345 + 3913 * i) as u16, 65535],
+            tool: Tool::Brush,
+        };
+        let point = |t: u64| {
+            let mid = edge as f32 * 0.5;
+            InkPoint::new(
+                mid - 768. + 48. * t as f32,
+                mid + ((t as i32 % 16 - 8).abs() - 4) as f32 * 28. + (i % 6) as f32 * 33.,
+                0.6 + (t % 7) as f32 * 0.063,
+                i as u64 * 200_000 + t * 4167,
+            )
+        };
+        let start = Instant::now();
+        assert!(desk.paint.start(&mut desk.editor, spec, point(0)));
+        dispatch.push(start.elapsed().as_micros());
+        for t in 1..32 {
+            desk.paint.point(&mut desk.editor, point(t));
+            peak_backlog = peak_backlog.max(desk.paint.backlog());
+            if t % 8 == 0 {
+                desk.paint
+                    .packet_complete(&mut desk.editor, &mut desk.timing, Instant::now());
+            }
+        }
+        let release = Instant::now();
+        desk.paint.release_at(&mut desk.editor, point(32), release);
+        desk.paint.finish_all(&mut desk.editor, &mut desk.timing);
+        samples.push((
+            name,
+            start.elapsed().as_micros(),
+            release.elapsed().as_micros(),
+        ));
+        assert!(desk.paint.worker_available());
+        assert_eq!(desk.editor.history_cursor(), i + 1);
+        for (xy, p) in desk.editor.doc().current_plane().iter() {
+            progress.update(bytemuck::bytes_of(&xy));
+            progress.update(bytemuck::cast_slice(p.read_pixels().as_ref()));
+        }
+    }
+    assert_eq!(desk.paint.backlog(), 0);
+    assert_eq!(desk.paint.committed as usize, samples.len());
+    let (painted, painted_bytes) = fingerprint(desk.editor.doc());
+    assert_ne!(painted, initial);
+    for _ in &samples {
+        assert!(desk.editor.undo());
+    }
+    assert_eq!(fingerprint(desk.editor.doc()).0, initial);
+    for _ in &samples {
+        assert!(desk.editor.redo());
+    }
+    assert_eq!(fingerprint(desk.editor.doc()).0, painted);
+    let start = Instant::now();
+    let saved = mds::save_with_limit(&path, desk.editor.doc(), Some(&base), 2, cap, &ctx).unwrap();
+    let save_us = start.elapsed().as_micros();
+    drop(desk);
+    let start = Instant::now();
+    let (fresh, stamp) = open();
+    let reopen_us = start.elapsed().as_micros();
+    assert_eq!(stamp.generation, saved.stamp.generation);
+    assert_eq!(fingerprint(&fresh).0, painted);
+    eprintln!(
+        "layered_brush {}",
+        serde_json::json!({
+            "edge": edge,"layers": layers, "total_mib":total_mib,"dense":dense,"size":size,
+            "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
+            "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
+            "full":full,"down_dispatch_us":dispatch,"peak_backlog":peak_backlog,
+            "reopen_us":reopen_us,"samples":samples,"initial":initial,"painted":painted,
+            "progress":format!("{:x}",progress.finalize())
+        })
+    );
+}

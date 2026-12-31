@@ -10,7 +10,14 @@ use mousedraw_workset::{Context, Priority};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+mod complex;
+
 fn fixture(edge: u32, layers: u32, depth: Depth, textured: bool) -> Document {
+    layered_fixture(edge, layers, depth, textured, 0)
+}
+
+fn layered_fixture(edge: u32, layers: u32, depth: Depth, textured: bool, full: u32) -> Document {
+    assert!(full <= 4 && full + 1 < layers && (full == 0 || edge <= 4096));
     let mut doc = Document::new(edge, edge, depth).unwrap();
     let active = doc.layers.pop().unwrap();
     let grid = edge / EDGE;
@@ -26,8 +33,10 @@ fn fixture(edge: u32, layers: u32, depth: Depth, textured: bool) -> Document {
             layer.mask_enabled = true;
             layer.mask_default = 65535;
         }
-        for i in 0..grid.min(20) {
-            let slot = (k * 7 + i * 17) % (grid * grid);
+        let entire = (1..=full).contains(&k);
+        let pages = if entire { grid * grid } else { grid.min(20) };
+        for i in 0..pages {
+            let slot = if entire { i } else { (k * 7 + i * 17) % (grid * grid) };
             let key = [slot % grid, slot / grid];
             let id = (k * 41 + i + 1) * 31;
             let mut rng = id;
@@ -35,7 +44,7 @@ fn fixture(edge: u32, layers: u32, depth: Depth, textured: bool) -> Document {
                 .map(|p| {
                     let x = (p % SIDE) as u32;
                     let y = (p / SIDE) as u32;
-                    if textured || id % 8 == 0 {
+                    if entire || textured || id % 8 == 0 {
                         rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
                         return [word(rng >> 8), word(rng >> 16), word(rng >> 24), 65535];
                     }
