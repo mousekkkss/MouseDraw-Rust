@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -66,6 +66,10 @@ jobs:
               cargo test --locked -p mousedraw-preview --test impressions --no-run
               wait "$setup"
               cargo test --locked -p mousedraw-preview --test impressions -- --ignored --nocapture
+              ;;
+            cpu-masks)
+              cargo test --locked --release -p mousedraw-canvas --lib -- --test-threads=2
+              cargo test --locked --release -p mousedraw-canvas --lib composite::pressure:: -- --ignored --nocapture --test-threads=1
               ;;
             composite)
               bash tools/runner-packages.sh frames &

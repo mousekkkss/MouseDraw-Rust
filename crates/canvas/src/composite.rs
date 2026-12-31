@@ -262,6 +262,9 @@ pub fn flatten_tile(doc: &Document, key: Coord, with_paper: bool) -> Vec<Color> 
 }
 
 #[cfg(test)]
+mod pressure;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Depth, Tiles};

@@ -1,0 +1,95 @@
+//! Matched 16K regions. Storage changes, layer content does not.
+use super::*;
+use crate::{Depth, Tile, Tiles};
+use std::{sync::Arc, time::Instant};
+
+const KEY: Coord = [65, 59];
+
+fn fixture(count: usize, compact: bool) -> Document {
+    let mut d = Document::new(16384, 16384, Depth::Sixteen).unwrap();
+    let page = |data| {
+        let tile = Tile::from_pixels(data).unwrap();
+        Arc::new(if compact { tile.compact_for_memory().unwrap() } else { tile })
+    };
+    for i in 0..count {
+        if i > 0 { d.layers.push(Layer::empty(i as u64 + 1, "x")); }
+        let layer = d.layers.last_mut().unwrap();
+        layer.opacity = 44879;
+        layer.clip = i % 4 == 1;
+        let mut seed = 67u32 + i as u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 16) as u16
+        };
+        if i % 19 == 18 {
+            let a = mousedraw_tone::Adjustment::new(83, [0; 3], [255; 3]).unwrap();
+            crate::effect::set_adjustment(layer, &a).unwrap();
+        } else {
+            if i % 11 == 7 { layer.blend = Blend::Multiply; }
+            let colors = (0..PIXELS).map(|_| {
+                let mut channel = || (next() >> 8) * 257;
+                [channel(), channel(), channel(), channel()]
+            }).collect();
+            layer.pixels.set(KEY, Some(page(colors)));
+        }
+        let mut mask = Tiles::default();
+        let alphas = (0..PIXELS).map(|_| [0, 0, 0, next()]).collect();
+        mask.set(KEY, Some(page(alphas)));
+        layer.mask = Some(mask);
+        layer.mask_density = 51313;
+        layer.mask_enabled = true;
+    }
+    d
+}
+
+fn resident(doc: &Document) -> usize {
+    doc.layers.iter().map(|l| {
+        l.pixels.tile(KEY).map_or(0, |p| p.buffer_bytes())
+            + l.mask.as_ref().unwrap().tile(KEY).unwrap().buffer_bytes()
+    }).sum()
+}
+
+#[test]
+fn cold_masks_match_raw_layers_without_promoting_for_readers() {
+    let raw = fixture(24, false);
+    let doc = fixture(24, true);
+    let bytes = resident(&doc);
+    assert!(bytes < resident(&raw) / 2);
+    for paper in [false, true] {
+        let expected = flatten_tile(&raw, KEY, paper);
+        assert_eq!(flatten_tile(&doc, KEY, paper), expected);
+        for i in (0..PIXELS).step_by(359) {
+            let x = KEY[0] * EDGE + i as u32 % EDGE;
+            let y = KEY[1] * EDGE + i as u32 / EDGE;
+            assert_eq!(sample(&doc, x, y, paper), expected[i]);
+            let n = (tiles::SIDE - i % tiles::SIDE).min(37);
+            let mut row = vec![CLEAR; n];
+            sample_span(&doc, x, y, paper, &mut row);
+            assert_eq!(row, &expected[i..i + n]);
+        }
+    }
+    assert_eq!(resident(&doc), bytes);
+}
+
+#[test]
+#[ignore = "release masked tile pressure"]
+fn paired_masked_regions() {
+    for count in [24, 48, 128] {
+        let docs = [fixture(count, false), fixture(count, true)];
+        let expected = flatten_tile(&docs[0], KEY, false);
+        let before = docs.each_ref().map(resident);
+        let mut samples = [Vec::new(), Vec::new()];
+        for i in 0..13 {
+            for j in [i % 2, 1 - i % 2] {
+                let start = Instant::now();
+                let colors = flatten_tile(&docs[j], KEY, false);
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(colors, expected);
+                if i >= 2 { samples[j].push(elapsed); }
+            }
+        }
+        assert_eq!(docs.each_ref().map(resident), before);
+        let elapsed = samples.map(|mut seq| { seq.sort_unstable(); seq[5] });
+        println!("masked_region layers={count} resident={before:?} raw_p50_ns={} compact_p50_ns={}", elapsed[0], elapsed[1]);
+    }
+}
