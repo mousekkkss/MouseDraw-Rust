@@ -151,14 +151,14 @@ impl Link {
         }
     }
     pub fn send(&mut self, msg: &Message, budget: usize) -> Result<()> {
-        let frames = msg.frames(budget)?;
-        let need = frames.iter().map(|f| f.len() + 1).sum::<usize>();
-        if frames.len() + self.out.len() > 1024 || need > self.cap.saturating_sub(self.bytes) {
+        if self.out.len() >= 1024 { return Err(CONGESTED.into()); }
+        let room = self.cap.saturating_sub(self.bytes);
+        let frames = msg.tagged_frames(budget, DATA, room)?.ok_or(CONGESTED)?;
+        if frames.len() + self.out.len() > 1024 {
             return Err(CONGESTED.into());
         }
-        for chunk in frames {
-            self.enqueue(DATA, chunk)?;
-        }
+        self.bytes += frames.iter().map(Vec::len).sum::<usize>();
+        self.out.extend(frames);
         Ok(())
     }
     pub fn flush(&mut self, endpoint: &Endpoint) -> Result<u64> {

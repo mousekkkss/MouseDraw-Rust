@@ -1,4 +1,29 @@
 use super::*;
+
+// A short link interruption with an established peer should not make the
+// next stroke wait a full second. One early attempt per revision, with a
+// cooldown on a flapping idle link. Failed handshakes and rejected packets
+// always keep the original exponential backoff.
+fn transient_delay(last: Option<(u64, Instant)>, revision: u64, device: u64,
+                   now: Instant) -> Option<Duration> {
+    if last.is_some_and(|(prior, at)| prior == revision && now.saturating_duration_since(at) < Duration::from_secs(8)) {
+        return None;
+    }
+    Some(Duration::from_millis(160 + device % 64))
+}
+
+#[test]
+fn transient_reconnect_is_bounded_and_jittered_without_idle_polling() {
+    let now = Instant::now();
+    let last = Some((17, now));
+    assert!(transient_delay(last, 17, 9, now + Duration::from_secs(7)).is_none());
+    assert!(transient_delay(last, 17, 9, now + Duration::from_secs(8)).is_some());
+    for id in [1, 88, u64::MAX] {
+        let ms = transient_delay(last, 18, id, now).unwrap().as_millis();
+        assert!((160..224).contains(&ms));
+    }
+}
+
 impl Worker {
     fn retry(&mut self) {
         if self.state.host() || !self.links.is_empty() {
@@ -65,8 +90,17 @@ impl Worker {
             }
             Event::Disconnected { peer, reason } => {
                 if let Some(link) = self.links.remove(&peer) {
+                    let known = link.device.is_some();
                     self.detach(link);
                     if !self.state.host() {
+                        if known && self.links.is_empty() && self.failures == 1 {
+                            let now = Instant::now();
+                            let revision = self.state.stats().revision;
+                            if let Some(delay) = transient_delay(self.fast_retry, revision, self.id, now) {
+                                self.fast_retry = Some((revision, now));
+                                self.retry_at = Some(now + delay);
+                            }
+                        }
                         self.hint(reason);
                     }
                 }

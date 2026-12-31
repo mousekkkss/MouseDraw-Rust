@@ -82,8 +82,10 @@ mod binary {
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(
         d: D,
     ) -> std::result::Result<Arc<[u8]>, D::Error> {
-        let bytes = serde_bytes::ByteBuf::deserialize(d)?;
-        Ok(bytes.into_vec().into())
+        // The frame already owns a validated byte slice. Copy it directly
+        // into the snapshot Arc without an intermediate Vec.
+        let bytes = <&'de [u8]>::deserialize(d)?;
+        Ok(Arc::from(bytes))
     }
 }
 impl Message {
@@ -167,11 +169,9 @@ impl Message {
         message.validate()?;
         Ok(message)
     }
-    pub fn frames(&self, budget: usize) -> Result<Vec<Vec<u8>>> {
-        let data = self.encode(budget)?;
-        Ok(split(&data))
-    }
 }
+mod frames;
+#[cfg(test)]
 fn split(data: &[u8]) -> Vec<Vec<u8>> {
     let crc = crc32fast::hash(data);
     data.chunks(CHUNK)
