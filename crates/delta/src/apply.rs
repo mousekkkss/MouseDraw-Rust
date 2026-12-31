@@ -46,8 +46,13 @@ pub fn conflicts(current: &Document, delta: &Delta, budget: usize) -> Result<Vec
 }
 
 fn apply(current: &Document, delta: &Delta, budget: usize, merging: bool) -> Result<Outcome> {
-    let mut data = delta.verify(budget)?;
-    let mut expected = cells::collect(current, false)?;
+    let (mut data, mut expected) = if merging {
+        let expected = cells::collect(current, false)?;
+        let data = delta.verify(budget, crate::Purpose::Merge(&expected))?;
+        (data, expected)
+    } else {
+        (delta.verify(budget, crate::Purpose::Strict)?, cells::collect(current, false)?)
+    };
     let local = expected.root()?;
     let concurrent = local != delta.base;
     if concurrent && (!merging || delta.repair) {
@@ -87,7 +92,8 @@ fn apply(current: &Document, delta: &Delta, budget: usize, merging: bool) -> Res
                 }
                 continue;
             }
-            let before = data.originals[i].as_deref();
+            let original = data.originals[i].take();
+            let before = original.as_deref();
             let after = data.bodies[i].as_deref();
             let actual = if now.is_some() {
                 Some(cells::read(current, key)?)
@@ -329,8 +335,12 @@ fn materialize(current: &Document, delta: &Delta, data: &mut Decoded<'_>) -> Res
     } else {
         doc.selection = None;
     }
-    for (edit, value) in delta.edits.iter().zip(&data.bodies) {
-        let raw = value.as_deref();
+    let batch = delta.changed_pages() >= 16;
+    for (edit, value) in delta.edits.iter().zip(&mut data.bodies) {
+        // This is the last use. Do not keep a second, fully expanded copy
+        // of the previous pages until the final document has been indexed.
+        let body = value.take();
+        let raw = body.as_deref();
         match &edit.key {
             Key::Pixels(id, p) => {
                 let plane = doc
@@ -338,7 +348,7 @@ fn materialize(current: &Document, delta: &Delta, data: &mut Decoded<'_>) -> Res
                     .iter_mut()
                     .find(|l| l.id == *id)
                     .map(|l| &mut l.pixels);
-                rgba_page(plane, *p, raw)?;
+                rgba_page(plane, *p, raw, batch)?;
             }
             Key::Mask(id, p) => {
                 let plane = doc
@@ -346,9 +356,9 @@ fn materialize(current: &Document, delta: &Delta, data: &mut Decoded<'_>) -> Res
                     .iter_mut()
                     .find(|l| l.id == *id)
                     .and_then(|l| l.mask.as_mut());
-                rgba_page(plane, *p, raw)?;
+                rgba_page(plane, *p, raw, batch)?;
             }
-            Key::Channel(name, p) => rgba_page(doc.planes.get_mut(name), *p, raw)?,
+            Key::Channel(name, p) => rgba_page(doc.planes.get_mut(name), *p, raw, batch)?,
             Key::Coverage(p) => {
                 if let Some(sel) = &mut doc.selection {
                     let values = raw.map(|v| {
@@ -367,7 +377,7 @@ fn materialize(current: &Document, delta: &Delta, data: &mut Decoded<'_>) -> Res
     Ok(doc)
 }
 
-fn rgba_page(plane: Option<&mut Tiles>, coord: Coord, raw: Option<&[u8]>) -> Result<()> {
+fn rgba_page(plane: Option<&mut Tiles>, coord: Coord, raw: Option<&[u8]>, batch: bool) -> Result<()> {
     let Some(plane) = plane else {
         return if raw.is_none() {
             Ok(())
@@ -376,16 +386,32 @@ fn rgba_page(plane: Option<&mut Tiles>, coord: Coord, raw: Option<&[u8]>) -> Res
         };
     };
     let tile = if let Some(bytes) = raw {
-        let pixels = bytes
-            .chunks_exact(8)
-            .map(|b| std::array::from_fn(|i| u16::from_le_bytes([b[i * 2], b[i * 2 + 1]])))
-            .collect();
-        Some(Arc::new(Tile::from_pixels(pixels).ok_or(INVALID)?))
+        let cold = batch || plane.tile(coord).is_some_and(|t| t.contiguous_pixels().is_none());
+        Some(Arc::new(page_words(bytes, cold)?))
     } else {
         None
     };
     plane.set(coord, tile);
     Ok(())
+}
+
+fn page_words(bytes: &[u8], compact: bool) -> Result<Tile> {
+    if bytes.len() != 8 * PIXELS { return Err(INVALID.into()); }
+    let mut words = Vec::new();
+    #[cfg(target_endian = "little")]
+    if let Ok(source) = bytemuck::try_cast_slice(bytes) {
+        if compact && let Some(page) = Tile::compact_samples(source, true) {
+            return Ok(page);
+        }
+        words.try_reserve_exact(PIXELS).map_err(|_| LARGE)?;
+        words.extend_from_slice(source);
+        return Tile::from_pixels(words).ok_or_else(||INVALID.into());
+    }
+    words.try_reserve_exact(PIXELS).map_err(|_| LARGE)?;
+    words.extend(bytes.chunks_exact(8)
+        .map(|b| std::array::from_fn(|i| u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]))));
+    let page = Tile::from_pixels(words).ok_or(INVALID)?;
+    Ok(if compact { page.compact_for_memory().unwrap_or(page) } else { page })
 }
 
 fn selection_page(s: &mut Selection, p: Coord, values: Option<Vec<u16>>) -> Result<()> {

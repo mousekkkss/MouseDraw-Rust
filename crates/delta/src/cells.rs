@@ -233,9 +233,18 @@ pub(super) fn tile_bytes(page: &Tile) -> Cow<'_, [u8]> {
     if let Some(pixels) = page.contiguous_pixels() {
         return color_bytes(pixels);
     }
+    #[cfg(target_endian = "little")]
+    {
+        let mut bytes = vec![0; tiles::BYTES];
+        if let Ok(view) = bytemuck::try_cast_slice_mut(&mut bytes) {
+            page.copy_pixels(view);
+            return Cow::Owned(bytes);
+        }
+    }
     let mut bytes = Vec::with_capacity(tiles::BYTES);
-    for row in page.rows() {
-        bytes.extend_from_slice(&color_bytes(row));
+    let mut line = [[0;4];tiles::SIDE];
+    for y in 0..tiles::SIDE {
+        bytes.extend_from_slice(&color_bytes(page.scan(y * tiles::SIDE, &mut line)));
     }
     Cow::Owned(bytes)
 }

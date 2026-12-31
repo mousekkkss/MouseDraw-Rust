@@ -41,6 +41,14 @@ struct Edit {
     undo: Option<Block>,
 }
 
+// Every mode validates the entire reversible patch and charges its full
+// expansion. Only a merge against a different local page needs old bytes.
+enum Purpose<'a> {
+    Wire,
+    Strict,
+    Merge(&'a Inventory),
+}
+
 struct Decoded<'a> {
     limit: Limit,
     bodies: Vec<Option<Cow<'a, [u8]>>>,
@@ -248,19 +256,19 @@ impl Delta {
     }
 
     pub fn encode(&self, budget: usize) -> Result<Vec<u8>> {
-        self.verify(budget)?;
+        self.verify(budget, Purpose::Wire)?;
         wire::encode(self, budget)
     }
 
     pub fn decode(bytes: &[u8], budget: usize) -> Result<Self> {
         let value: Self = wire::decode(bytes, budget)?;
-        value.verify(budget)?;
+        value.verify(budget, Purpose::Wire)?;
         Ok(value)
     }
 
     /// Validate all old and new hashes before touching a COW page. The
     /// expansion budget is also charged for compressed payloads and keys.
-    fn verify(&self, budget: usize) -> Result<Decoded<'_>> {
+    fn verify(&self, budget: usize, purpose: Purpose<'_>) -> Result<Decoded<'_>> {
         if self.version != VERSION
             || self.len() > MAX_ENTRIES
             || self.guards.len() > MAX_ENTRIES
@@ -289,27 +297,36 @@ impl Delta {
             if let Some(hash) = edit.before {
                 old.push(merkle::leaf(&edit.key, hash)?);
             }
-            if let Some(payload) = &edit.after {
-                bodies.push(Some(payload.checked_raw(&edit.key, &mut limit)?));
+            let body = if let Some(payload) = &edit.after {
+                let bytes = payload.checked_raw(&edit.key, &mut limit)?;
                 new.push(merkle::leaf(&edit.key, payload.hash)?);
+                Some(bytes)
             } else {
-                bodies.push(None);
-            }
+                None
+            };
             let need_old = !self.repair && edit.key.is_page() && edit.before.is_some();
             if need_old != edit.undo.is_some() {
                 return Err(INVALID.into());
             }
+            let mut original = None;
             if let Some(block) = &edit.undo {
                 let mut old = block.checked_raw(&edit.key, &mut limit)?.into_owned();
-                if let Some(Some(after)) = bodies.last() {
+                if let Some(after) = &body {
                     xor(&mut old, after);
                 }
                 if Some(cells::hash(&old)) != edit.before {
                     return Err(INVALID.into());
                 }
-                originals.push(Some(old));
-            } else {
-                originals.push(None);
+                if let Purpose::Merge(current) = purpose {
+                    let now = current.get(&edit.key).copied();
+                    if now != edit.before && now != edit.after.as_ref().map(|v|v.hash) {
+                        original = Some(old);
+                    }
+                }
+            }
+            if !matches!(purpose, Purpose::Wire) {
+                bodies.push(body);
+                originals.push(original);
             }
         }
         for edit in &self.edits {

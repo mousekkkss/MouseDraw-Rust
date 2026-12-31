@@ -320,3 +320,42 @@ fn synchronizing_rows_preserves_wire_bytes_without_retaining_flat_copies() {
 
 #[cfg(target_os = "linux")]
 mod pressure;
+
+#[test]
+fn verifying_cold_samples_keeps_wire_data_and_only_the_conflicting_original() {
+    use mousedraw_canvas::{Tile, PIXELS};
+    let mut a = empty();
+    for i in 0..3u32 {
+        let values: Vec<_> = (0..PIXELS).map(|k| match i {
+            0 => [4097,931,618, (k*313) as u16],
+            1 => [(k as u8) as u16*257, ((k/128) as u16)*257, 0, 0],
+            _ => [k as u16, (k*2) as u16, 117, 65535],
+        }).collect();
+        let p = Tile::compact_samples(&values,true).unwrap();
+        a.active_mut().pixels.set([i,0], Some(Arc::new(p)));
+    }
+    let sizes = || a.current_plane().iter().map(|(_,t)|t.buffer_bytes()).collect::<Vec<_>>();
+    let start = sizes();
+    let mut b = a.clone();
+    for x in [0,128,256] { paint(&mut b,x,0,RED); }
+    let patch = diff(&a,&b,B).unwrap();
+    let packed = patch.encode(B).unwrap();
+    assert_eq!(packed, postcard::to_allocvec(&patch).unwrap());
+    let incoming = Delta::decode(&packed,B).unwrap();
+    let check = incoming.verify(B,Purpose::Wire).unwrap();
+    assert!(check.bodies.is_empty() && check.originals.is_empty());
+    let checked = incoming.verify(B,Purpose::Strict).unwrap();
+    assert!(checked.originals.iter().all(Option::is_none));
+    assert_eq!(digest(&strict(&a,&incoming,B).unwrap()).unwrap(),digest(&b).unwrap());
+    let mut local = a.clone();
+    paint(&mut local,129,0,BLUE);
+    let inventory = cells::collect(&local,false).unwrap();
+    let conflict = incoming.verify(B,Purpose::Merge(&inventory)).unwrap();
+    assert_eq!(conflict.originals.iter().flatten().count(),1);
+    paint(&mut b,129,0,BLUE);
+    assert_eq!(digest(&merge(&local,&incoming,B).unwrap()).unwrap(),digest(&b).unwrap());
+    assert_eq!(start,sizes());
+    assert!(wire::decode::<u32>(&[0x81,0], B).is_err());
+    assert!(wire::decode::<u32>(&[1,0], B).is_err());
+    assert_eq!(wire::decode::<u32>(&[1], B).unwrap(),1);
+}

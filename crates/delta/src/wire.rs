@@ -4,6 +4,28 @@ use crate::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::borrow::Cow;
+use postcard::{Error, ser_flavors::Flavor};
+
+// Check canonical postcard output directly against the borrowed message.
+// A mismatch or an unconsumed byte is still a hard failure.
+struct Expected<'a>(&'a [u8]);
+
+impl Flavor for Expected<'_> {
+    type Output = ();
+
+    #[inline]
+    fn try_push(&mut self, byte: u8) -> postcard::Result<()> {
+        self.try_extend(std::slice::from_ref(&byte))
+    }
+    #[inline]
+    fn try_extend(&mut self, bytes: &[u8]) -> postcard::Result<()> {
+        self.0 = self.0.strip_prefix(bytes).ok_or(Error::SerializeBufferFull)?;
+        Ok(())
+    }
+    fn finalize(self) -> postcard::Result<()> {
+        if self.0.is_empty() { Ok(()) } else { Err(Error::SerializeBufferFull) }
+    }
+}
 
 pub(super) fn pack<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     postcard::to_allocvec(value).map_err(|_| INVALID.into())
@@ -30,9 +52,7 @@ pub(super) fn decode<T: DeserializeOwned + Serialize>(bytes: &[u8], budget: usiz
         return Err(LARGE.into());
     }
     let value: T = unpack(bytes)?;
-    if pack(&value)? != bytes {
-        return Err(INVALID.into());
-    }
+    postcard::serialize_with_flavor(&value, Expected(bytes)).map_err(|_| INVALID)?;
     Ok(value)
 }
 
