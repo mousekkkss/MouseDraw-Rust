@@ -604,6 +604,25 @@ pub(crate) struct Stamp<'a> {
     ty: f32,
 }
 
+// The quotient of positive premultiplied contributions is in [0,65535].
+// Below 0.5 the predecessor of 0.5 would otherwise round up to 1 on
+// addition. At each larger half-word, both adjacent doubles stay on
+// the correct side of the destination integer after adding 0.5.
+#[inline]
+fn pigment_word(v: f64) -> u16 {
+    if v < 0.5 { 0 } else { (v + 0.5) as u16 }
+}
+
+#[test]
+fn premultiplied_pigment_matches_round_at_every_word_transition() {
+    for word in 0..=65535u16 {
+        let mid = f64::from(word) + 0.5;
+        for v in [mid.next_down(), mid, mid.next_up(), f64::from(word)] {
+            assert_eq!(pigment_word(v), v.round() as u16, "{v:?}");
+        }
+    }
+}
+
 impl Stamp<'_> {
     #[inline]
     pub fn coverage(&self) -> f32 {
@@ -629,7 +648,7 @@ impl Stamp<'_> {
             }
         }
         if total == 0. { return foreground; }
-        let [r, g, b] = channels.map(|v| (v / total).round() as u16);
+        let [r, g, b] = channels.map(|v| pigment_word(v / total));
         [r, g, b, foreground[3]]
     }
 }

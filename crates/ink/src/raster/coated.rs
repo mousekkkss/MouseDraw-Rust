@@ -65,10 +65,17 @@ impl Line {
     fn ink<const FINE: bool, const COLOR: bool>(&mut self, i: usize, c: Color, word: u16, density: f64) {
         let mut paint = self.paint[i];
         if COLOR {
-            let mut d = Deposit { original: [0; 4], paint };
-            if FINE { d.add_density([0; 4], c, density); }
-            else { d.add([0; 4], c, word); }
-            paint = d.paint;
+            if FINE {
+                let mut d = Deposit { original: [0; 4], paint };
+                d.add_density([0; 4], c, density);
+                paint = d.paint;
+            } else if paint[..3] == c[..3] {
+                paint[3] += mul(u16::MAX - paint[3], word);
+            } else {
+                // Unlocked straight RGB accumulation can share the exact
+                // reciprocal across all three numerators.
+                paint = over_span(paint, c, word);
+            }
         } else {
             let a = paint[3];
             paint = c;
