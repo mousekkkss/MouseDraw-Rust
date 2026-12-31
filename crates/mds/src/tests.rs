@@ -11,6 +11,7 @@ use tempfile::tempdir;
 mod extended;
 mod listing;
 mod layered;
+mod io_pressure;
 mod protection;
 mod incomplete;
 mod reservation;

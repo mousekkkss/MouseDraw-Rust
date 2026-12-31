@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history]
+        options: [io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history]
         default: image
 permissions:
   contents: read
@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 64
+          fetch-depth: 0
       - run: |
           python3 tools/public_tree.py
           mkdir -m 700 "$XDG_RUNTIME_DIR"
@@ -119,8 +119,17 @@ jobs:
           PY
             )
           done
+      - name: Separate file generation, validation, journaling and cover costs
+        if: startsWith(inputs.suite, 'io-')
+        run: |
+          set -euo pipefail
+          if [[ "$CASE" == io-pair ]]; then
+            python3 -u tools/file-pressure.py --compare
+          else
+            python3 -u tools/file-pressure.py
+          fi
       - name: Compare identical synthetic inputs in one process
-        if: inputs.suite != 'save'
+        if: inputs.suite != 'save' && !startsWith(inputs.suite, 'io-')
         run: |
           set -euo pipefail
           features=()

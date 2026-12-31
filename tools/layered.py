@@ -22,7 +22,7 @@ CASES = {
 }
 
 
-def prepare(root, binary):
+def prepare(root, binary, package="studio"):
     target = str(Path("target").resolve())
     def cargo(*args, **opts):
         return subprocess.run(["cargo", *args], check=True, cwd=root,
@@ -31,7 +31,7 @@ def prepare(root, binary):
     packages = json.loads(cargo("metadata", "--format-version=1", "--locked", "--no-deps",
                                 stdout=subprocess.PIPE).stdout)["packages"]
     cargo("clean", "--release", *[f'-p{p["name"]}' for p in packages])
-    output = cargo("test", "--release", "--locked", "--lib", "-p", "mousedraw-studio",
+    output = cargo("test", "--release", "--locked", "--lib", "-p", f"mousedraw-{package}",
                    "--no-run", "--message-format=json-render-diagnostics", stdout=subprocess.PIPE)
     bins = [row["executable"] for line in output.stdout.splitlines()
             if (row := json.loads(line)).get("executable") and row["profile"]["test"]]
