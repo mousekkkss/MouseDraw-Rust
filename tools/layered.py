@@ -18,6 +18,11 @@ CASES = {
     "four": [(4096, 1408, 8192, 128, 16, 1024, 1, 0), (4096, 1408, 16384, 128, 8, 512, 0, 0)],
     "wide": [(4096, 1664, 4096, 48, 16, 2048, 0, 0), (4096, 1408, 4096, 48, 16, 4096, 0, 0)],
     "burst": [(1024, 672, 4096, 48, 16, 1024, 0, 0), (4096, 1600, 8192, 128, 16, 4096, 0, 0)],
+    "h2": [(2048, 1320, 4096, 48, 16, 4096, 0, 0)],
+    "h4": [(4096, 1408, 8192, 128, 16, 4096, 0, 0)],
+    "tight512": [(512, 288, 4096, 48, 16, 512, 0, 0), (512, 320, 8192, 128, 16, 512, 0, 0)],
+    "tight1024": [(1024, 460, 8192, 128, 16, 1024, 0, 0), (1024, 512, 16384, 128, 16, 1024, 0, 0)],
+    "tight2048": [(2048, 768, 8192, 128, 16, 2048, 0, 0), (2048, 864, 16384, 128, 16, 2048, 0, 0)],
     "history": [(8192, 2400, 8192, 128, 16, 4096, 0, 0), (4096, 1408, 8192, 128, 16, 4096, 0, 0)],
     "full": [(1024, 576, 2048, 24, 8, 256, 0, 3), (4096, 1600, 4096, 48, 16, 512, 1, 2)],
 }
@@ -93,6 +98,11 @@ def main():
         order = ["current"]
         if args.compare:
             base = "987dde0351204d3a8ed8443ccc55defd63cb4b2f"
+            recovered = args.case in ("h2", "h4")
+            if recovered:
+                # The first revision that completed all five 4096px strokes,
+                # every undo/redo and a fresh load in the same process.
+                base = "6a360c27180a703945c56975f03f46839df096c8"
             prior = path / "prior"
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
@@ -100,7 +110,9 @@ def main():
                 source = Path("crates/studio/src/paint/tests") / name
                 (prior / source.parent).mkdir(parents=True, exist_ok=True)
                 # Only the application entry point differs for an old checkout.
-                text = source.read_text().replace("mds::load_for_editing(", "mds::load_with_limit(")
+                text = source.read_text()
+                if not recovered:
+                    text = text.replace("mds::load_for_editing(", "mds::load_with_limit(")
                 (prior / source).write_text(text)
             prepare(prior, path / "prior.bin")
             order = ["prior", "current", "current", "prior", "current", "prior"]
