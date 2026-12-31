@@ -147,13 +147,29 @@ pub fn load_with_limit(
     budget: usize,
     ctx: &Context,
 ) -> Result<(Document, Stamp)> {
+    load_checked(path.as_ref(), budget, ctx, false)
+}
+
+/// Open an editable native file using verified, sample-packed pages when
+/// the fully expanded image would exceed the workspace. Public byte-stream,
+/// repair and transport admission remain conservative.
+pub fn load_for_editing(
+    path: impl AsRef<Path>,
+    budget: usize,
+    ctx: &Context,
+) -> Result<(Document, Stamp)> {
+    load_checked(path.as_ref(), budget, ctx, true)
+}
+
+fn load_checked(path: &Path, budget: usize, ctx: &Context, local: bool)
+    -> Result<(Document, Stamp)>
+{
     ctx.checkpoint()?;
-    let path = path.as_ref();
     let mut file = File::open(path).map_err(io)?;
     let before = info(&file)?;
     let (head,incomplete) = Head::current(&mut file)?;
     let mut reader = Reader::at(file, head, budget)?;
-    let (doc, cache, _) = reader.materialize(budget, false, ctx)?;
+    let (doc, cache, _) = reader.materialize_checked(budget, false, ctx, local)?;
     check_path(path, &reader.input)?;
     if info(&reader.input)? != before || Head::current(&mut reader.input)? != (head,incomplete) {
         return Err(CONFLICT.into());

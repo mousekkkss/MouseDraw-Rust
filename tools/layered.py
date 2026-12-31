@@ -16,7 +16,7 @@ CASES = {
     "two": [(2048, 768, 4096, 48, 8, 512, 1, 0), (2048, 768, 4096, 48, 16, 1024, 1, 0)],
     "three": [(3072, 960, 4096, 48, 8, 1024, 1, 0), (3072, 1152, 8192, 128, 16, 512, 0, 0)],
     "four": [(4096, 1408, 8192, 128, 16, 1024, 1, 0), (4096, 1408, 16384, 128, 8, 512, 0, 0)],
-    "wide": [(4096, 1664, 4096, 48, 16, 2048, 0, 0), (4096, 1408, 8192, 128, 16, 4096, 0, 0)],
+    "wide": [(4096, 1664, 4096, 48, 16, 2048, 0, 0), (4096, 1408, 4096, 48, 16, 4096, 0, 0)],
     "history": [(8192, 2400, 8192, 128, 16, 4096, 0, 0), (4096, 1408, 8192, 128, 16, 4096, 0, 0)],
     "full": [(1024, 576, 2048, 24, 8, 256, 0, 3), (4096, 1600, 4096, 48, 16, 512, 1, 2)],
 }
@@ -98,7 +98,9 @@ def main():
             for name in ("memory.rs", "memory/complex.rs"):
                 source = Path("crates/studio/src/paint/tests") / name
                 (prior / source.parent).mkdir(parents=True, exist_ok=True)
-                shutil.copy(source, prior / source)
+                # Only the application entry point differs for an old checkout.
+                text = source.read_text().replace("mds::load_for_editing(", "mds::load_with_limit(")
+                (prior / source).write_text(text)
             prepare(prior, path / "prior.bin")
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), path / "current.bin")

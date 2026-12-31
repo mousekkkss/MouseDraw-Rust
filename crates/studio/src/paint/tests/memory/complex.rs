@@ -139,7 +139,7 @@ fn synthetic_layered_brush() {
     let open = || {
         let file = path.clone();
         pool.submit(Priority::Interactive, cap, move |ctx| {
-            mds::load_with_limit(file, cap, ctx)
+            mds::load_for_editing(file, cap, ctx)
         })
         .unwrap()
         .join()

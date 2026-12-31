@@ -607,7 +607,7 @@ impl<R: Read + Seek> Reader<R> {
         let estimate=count.saturating_mul(mousedraw_canvas::tiles::BYTES + 512).saturating_add(required);
         let mut loader = Loader::new(&mut self.input, self.body.grid(), false, ctx);
         if estimate>budget {
-            loader.admit_shared(estimate,budget,std::iter::once(info.pixels).chain(info.mask))?;
+            loader.admit_shared(estimate,budget,std::iter::once(info.pixels).chain(info.mask), false)?;
         }
         let mut layer=loader.layer(&info)?;
         for field in self.body.fields.iter().filter(|r|r.layer==Some(id)){
@@ -637,6 +637,12 @@ impl<R: Read + Seek> Reader<R> {
         repair: bool,
         ctx: &Context,
     ) -> Result<(Document, Cache, Vec<String>)> {
+        self.materialize_checked(budget, repair, ctx, false)
+    }
+
+    pub(crate) fn materialize_checked(
+        &mut self, budget: usize, repair: bool, ctx: &Context, local: bool,
+    ) -> Result<(Document, Cache, Vec<String>)> {
         ctx.checkpoint()?;
         self.last_index = None;
         let mut estimate=self.body.required(self.head.root);
@@ -648,7 +654,7 @@ impl<R: Read + Seek> Reader<R> {
             let planes=self.body.layers.iter()
                 .flat_map(|layer|std::iter::once(layer.pixels).chain(layer.mask))
                 .chain(self.body.planes.values().copied());
-            loader.admit_shared(estimate,budget,planes)?;
+            loader.admit_shared(estimate,budget,planes,local && !repair)?;
         }
         let mut doc = self.body.shell();
         if let Some(thumb) = self.body.preview {
@@ -745,6 +751,7 @@ struct Loader<'a, R> {
     seen: HashMap<Block, Arc<Tile>>,
     planes: HashMap<Block, (Tiles, Arc<PlaneState>, bool)>,
     pages_left: usize,
+    retained_left: Option<usize>,
     damaged: HashSet<Block>,
     texts: HashMap<Vec<Block>,(Arc<str>,usize)>,
     cache: Cache,
@@ -766,6 +773,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             seen: HashMap::new(),
             planes: HashMap::new(),
             pages_left: usize::MAX,
+            retained_left: None,
             damaged: HashSet::new(),
             texts: HashMap::new(),
             cache: Cache::default(),
@@ -834,6 +842,11 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         } else {
             decoded
         };
+        if let Some(remaining) = &mut self.retained_left {
+            // The index reserves the decode workspace and reference maps.
+            // Charge a verified representation before retaining any page.
+            *remaining = remaining.checked_sub(page.buffer_bytes()).ok_or(BUDGET)?;
+        }
         let tile = Arc::new(page);
         self.seen.insert(block, tile.clone());
         Ok(tile)

@@ -254,3 +254,37 @@ fn repeated_plane_indexes_still_pay_for_every_logical_reference(){
     assert!(wider.planes["126"].same(&wider.active_layer().pixels));
     assert!(tile_charge(&wider,CAP,&ctx).unwrap()>=CAP);
 }
+#[test]
+fn local_edit_admission_charges_verified_samples_and_keeps_other_readers_strict() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("cold.mds");
+    let ctx = Context::standalone();
+    let mut doc = repeated();
+    let cap = 12 << 20;
+    for x in 0..128u32 {
+        doc.active_mut().pixels.row_mut(128*x, 0, 16_384)[0][1] = 1001 + x as u16;
+    }
+    checkpoint(&path, &doc, None, 1, &ctx).unwrap();
+    assert_eq!(load_with_limit(&path, cap, &ctx).err().as_deref(), Some(BUDGET));
+    let (mut reloaded, base) = load_for_editing(&path, cap, &ctx).unwrap();
+    assert_same(&doc, &reloaded);
+    let ink = [17, 109, 14_203, 0];
+    reloaded.active_mut().pixels.row_mut(48, 0, 16_384)[0] = ink;
+    checkpoint(&path, &reloaded, Some(&base), 2, &ctx).unwrap();
+    let (again, _) = load_for_editing(&path, cap, &ctx).unwrap();
+    assert_same(&reloaded, &again);
+    assert_eq!(again.current_plane().pixel(48, 0), ink);
+    // A variable 16-bit plane with no exact compact form must still fail.
+    let other = tmp.path().join("raw.mds");
+    for x in 0..128u32 {
+        for y in 0..128u32 {
+            reloaded.active_mut().pixels.row_mut(128*x, y, 16_384)[0] =
+                [x as u16, y as u16, 413, 0];
+        }
+    }
+    checkpoint(&other, &reloaded, None, 1, &ctx).unwrap();
+    let len = fs::metadata(&other).unwrap().len();
+    assert_eq!(load_for_editing(&other, cap, &ctx).err().as_deref(), Some(BUDGET));
+    assert_eq!(fs::metadata(&other).unwrap().len(), len);
+    assert_same(&reloaded, &load_for_editing(&other, 32 << 20, &ctx).unwrap().0);
+}

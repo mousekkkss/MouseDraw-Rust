@@ -35,6 +35,7 @@ const MAX_REFERENCES:usize=2<<20;
 impl<R:Read+Seek> Loader<'_,R>{
     pub(super) fn admit_shared(
         &mut self,estimate:usize,budget:usize,planes:impl Iterator<Item=Plane>+Clone,
+        local: bool,
     )->Result<()>{
         self.ctx.checkpoint()?;
         let references=planes.clone().try_fold(0usize,|n,p|n.checked_add(p.count())).ok_or(BUDGET)?;
@@ -68,7 +69,20 @@ impl<R:Read+Seek> Loader<'_,R>{
                 visited+=1;
                 tick(self.ctx,visited)?;
                 pages.insert(block);
-                if pages.len()>available {return Err(BUDGET.into());}
+                if pages.len()>available {
+                    if !local { return Err(BUDGET.into()); }
+                    // Studio may reopen a document whose exact resident
+                    // pages fit even when every plane expanded would not.
+                    // Bound CPU work as well as retained pixels. Do not
+                    // infer RAM use from on-disk lengths or unchecked data.
+                    // Keep extra room for the raw+packed conversion while
+                    // the previous pages and full index remain live.
+                    self.retained_left = Some(budget.checked_sub(fixed)
+                        .and_then(|n| n.checked_sub(2 * BYTES)).ok_or(BUDGET)?);
+                    self.pages_left = references.min(available.saturating_mul(4));
+                    self.compact = true;
+                    return self.ctx.checkpoint();
+                }
             }
         }
         // Enforce the cap again at actual allocation, even on recovery
