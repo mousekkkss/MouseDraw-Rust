@@ -20,7 +20,7 @@ impl Layer {
         };
         let raw = m
             .tile(tiles::coord(x, y))
-            .map_or(self.mask_default, |p| p.span(tiles::offset(x, y), 1)[0][3]);
+            .map_or(self.mask_default, |p| p.pixel(tiles::offset(x, y))[3]);
         self.mask_strength(raw)
     }
     pub fn mask_strength(&self, value: u16) -> u16 {

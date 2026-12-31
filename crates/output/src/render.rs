@@ -176,14 +176,9 @@ fn source(doc:&Document,direct:Option<&Tiles>,x:i32,y:i32,out:&mut [Color]){
     let y=y as u32;
     let end=(dx+(doc.width-x) as usize).min(out.len());
     out[..dx].fill([0;4]);out[end..].fill([0;4]);
-    let mut out=&mut out[dx..end];
+    let out=&mut out[dx..end];
     if let Some(tiles)=direct{
-        let mut i=x;
-        while !out.is_empty(){
-            let row=tiles.row(i,y,i+out.len() as u32);
-            out[..row.len()].copy_from_slice(row);
-            out=&mut out[row.len()..];i+=row.len() as u32;
-        }
+        tiles.copy_row_into(x,y,out);
     }else{sample_span(doc,x,y,true,out);}
 }
 /// Interpolate premultiplied values in double precision. Preserve raw

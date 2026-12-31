@@ -63,14 +63,12 @@ impl<'a> Surface<'a>{
         line.fill([0;4]);
         let y=self.at[1]+row as i32;
         if y>=0&&y<d.height as i32{
-            let mut x=self.at[0].max(0)as u32;
+            let x=self.at[0].max(0)as u32;
             let stop=(self.at[0]+self.size[0]as i32).max(0)as u32;
             let end=d.width.min(stop);
-            while x<end{
-                let data=l.pixels.row(x,y as u32,end);
+            if x<end{
                 let pos=(x as i32-self.at[0])as usize;
-                line[pos..pos+data.len()].copy_from_slice(data);
-                x+=data.len()as u32;
+                l.pixels.copy_row_into(x,y as u32,&mut line[pos..pos+(end-x)as usize]);
             }
         }
         let first=self.rows.partition_point(|part|part.y<y);

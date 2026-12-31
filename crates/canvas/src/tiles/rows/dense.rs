@@ -5,6 +5,59 @@
 use super::*;
 use std::sync::RwLock;
 
+impl Tiles {
+    /// Stream one scanline across sparse pages. No persistent page view or
+    /// intermediate allocation, including on partially covered edge tiles.
+    pub fn copy_row_into(&self, mut x: u32, y: u32, mut out: &mut [Color]) {
+        while !out.is_empty() {
+            let n = (SIDE - (x % EDGE) as usize).min(out.len());
+            let (dst, tail) = out.split_at_mut(n);
+            let i = offset(x, y);
+            match self.tile(coord(x, y)) {
+                None => dst.fill(CLEAR),
+                Some(t) => match &t.storage {
+                    Storage::Dense(page) => page.copy(i, dst),
+                    _ => dst.copy_from_slice(t.span(i, n)),
+                },
+            }
+            if tail.is_empty() { break; }
+            x = x.checked_add(n as u32).expect("scanline address overflow");
+            out = tail;
+        }
+    }
+}
+
+#[test]
+fn cold_scanline_spans_do_not_promote_or_lose_hidden_channels() {
+    let mut p = Tiles::default();
+    for x in 0..5 {
+        if x == 2 { continue; }
+        let words: Vec<_> = (0..PIXELS as u16).map(|i| match x {
+            0 => [728, 0, 31, i],
+            1 => [i.wrapping_mul(3799), i, 7861, 65535],
+            3 => [i % 53 * 257, (i >> 7) * 257, 257, (i % 133) * 257],
+            _ => [i % SIDE as u16, 32768, 1, 4],
+        }).collect();
+        p.set([x, 1], Some(Arc::new(Tile::compact_samples(&words, true).unwrap())));
+    }
+    let before = p.iter().map(|(_, t)| t.buffer_bytes()).sum::<usize>();
+    for y in [128, 166, 255] {
+        let mut out = [[57; 4]; SIDE * 5 - 29];
+        p.copy_row_into(15, y, &mut out);
+        for (i, &v) in out.iter().enumerate() {
+            assert_eq!(v, p.pixel(i as u32 + 15, y));
+        }
+        for ([x,_], page) in p.iter() {
+            let mut alpha = [0; SIDE - 37];
+            page.copy_alpha_span(offset(18, y), &mut alpha);
+            for (i, &a) in alpha.iter().enumerate() {
+                assert_eq!(a, out[x as usize * SIDE + i + 3][3]);
+            }
+        }
+    }
+    assert_eq!(before, p.iter().map(|(_, t)| t.buffer_bytes()).sum::<usize>());
+}
+
 #[derive(Clone, Copy)]
 struct Tint {
     rgb: [u16; 3],
@@ -275,6 +328,19 @@ impl Tile {
             self.scan(at, scratch)
         };
         move |k| values[usize::from(columns[k])]
+    }
+
+    /// Read a single row of alpha without materializing the RGB channels
+    /// of a cold mask. The requested span must stay within one row.
+    #[inline]
+    pub fn copy_alpha_span(&self, start: usize, dst: &mut [u16]) {
+        assert!(start < PIXELS && dst.len() <= SIDE - start % SIDE);
+        if let Storage::Dense(page) = &self.storage && page.full.get().is_none() {
+            page.copy_alpha(start, dst);
+        } else {
+            let src = self.span(start, dst.len());
+            for (v, p) in dst.iter_mut().zip(src) { *v = p[3]; }
+        }
     }
 
     /// Mask consumers can reuse the same alpha plane across all siblings.

@@ -144,8 +144,10 @@ fn extra<W:Write+Seek>(w:&mut Output<W>,h:Header,table:&mut Table,line:&mut Line
             for &([cx,_],page) in &pages{
                 let x=cx*EDGE;
                 let n=tiles::span(x,h.width);
-                for (i,p) in page.span(start,n).iter().enumerate(){
-                    channels::put(&mut line.raw,x as usize+i,line.stride,p[3]);
+                let mut alpha=[0;tiles::SIDE];
+                page.copy_alpha_span(start,&mut alpha[..n]);
+                for (i,&a) in alpha[..n].iter().enumerate(){
+                    channels::put(&mut line.raw,x as usize+i,line.stride,a);
                 }
             }
             if row==0||!pages.is_empty(){line.encode();}

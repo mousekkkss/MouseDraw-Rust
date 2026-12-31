@@ -413,18 +413,22 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
                             projected=layer.mask_tile([h.width,h.height],key);
                             projected.as_ref()
                         };
-                        let user=page.map(|page|page.span(first,n));
-                        let cache=p.coverage.and_then(|(t,_)|t.tile(key)).map(|page|page.span(first,n));
-                        let base=p.coverage.map_or(ONE,|(_,a)|a);
+                        let mut user=[blank;tiles::SIDE];
+                        if let Some(page)=page{page.copy_alpha_span(first,&mut user[..n]);}
+                        let mut cache=[p.coverage.map_or(ONE,|(_,a)|a);tiles::SIDE];
+                        if let Some(page)=p.coverage.and_then(|(t,_)|t.tile(key)){
+                            page.copy_alpha_span(first,&mut cache[..n]);
+                        }
                         for j in 0..n{
-                            let raw=user.map_or(blank,|t|t[j][3]);
+                            let raw=user[j];
                             let a=if raster.is_some(){layer.mask_strength(raw)}else{ONE};
-                            let v=cache.map_or(base,|t|t[j][3]);
+                            let v=cache[j];
                             channels::put(line,i+j,stride,mousedraw_canvas::mul(a,v));
                         }
                     }else if let Some(page)=plane.tile(tiles::coord(x,y)){
                         let first=tiles::offset(x,y);
-                        for (j,pixel) in page.span(first,n).iter().enumerate(){
+                        let mut scratch=[[0;4];tiles::SIDE];
+                        for (j,pixel) in page.scan(first,&mut scratch[..n]).iter().enumerate(){
                             channels::put(line,i+j,stride,pixel[channel]);
                         }
                     }else if blank!=0{

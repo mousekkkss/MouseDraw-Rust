@@ -69,9 +69,43 @@ fn number<T:std::str::FromStr>(s:Option<&str>,default:T)->Result<T>{
     match s{None=>Ok(default),Some(raw)=>raw.parse().map_err(|_|ORA.into())}
 }
 fn flag(n:Node<'_,'_>,key:&str)->bool{n.attribute((NS,key))==Some("1")}
-fn raw_mask(l:&Layer,x:u32,y:u32)->u16{
-    l.mask.as_ref().and_then(|m|m.tile(tiles::coord(x,y)))
-        .map_or(l.mask_default,|p|p.span(tiles::offset(x,y),1)[0][3])
+// Both the baked colour and the optional merged raster use the same
+// coverage. A separate, unbaked raster must retain even disabled masks.
+fn layer_row(doc:&Document,l:&Layer,vector:Option<(&Tiles,u16)>,
+             mask_base:Option<u16>,apply:bool,y:u32,pixels:&mut [Color]){
+    if mask_base.is_none(){
+        l.pixels.copy_row_into(0,y,pixels);
+        if !apply{return;}
+    }
+    let user=l.mask.is_some()&&l.mask_enabled&&l.mask_density!=0;
+    let mut raster=[0;tiles::SIDE];
+    let mut path=[0;tiles::SIDE];
+    for (column,line) in pixels.chunks_mut(tiles::SIDE).enumerate(){
+        let x=column as u32*EDGE;
+        let key=tiles::coord(x,y);
+        let at=tiles::offset(x,y);
+        let n=line.len();
+        if !apply{
+            if let Some(t)=l.mask.as_ref().and_then(|m|m.tile(key)){
+                t.copy_alpha_span(at,&mut raster[..n]);
+            }else{raster[..n].fill(l.mask_default);}
+        }else if user{
+            if let Some(t)=l.mask_tile(doc.dimensions(),key){
+                t.copy_alpha_span(at,&mut raster[..n]);
+                for v in &mut raster[..n]{*v=l.mask_strength(*v);}
+            }else{raster[..n].fill(l.mask_strength(l.mask_default));}
+        }else{raster[..n].fill(u16::MAX);}
+        if apply&&let Some((tiles,base))=vector{
+            if let Some(t)=tiles.tile(key){t.copy_alpha_span(at,&mut path[..n]);}
+            else{path[..n].fill(base);}
+            for i in 0..n{raster[i]=mul(raster[i],path[i]);}
+        }
+        if let Some(base)=mask_base{
+            for (p,&v) in line.iter_mut().zip(&raster){*p=[0,0,0,v^base];}
+        }else{
+            for (p,&v) in line.iter_mut().zip(&raster){p[3]=mul(p[3],v);}
+        }
+    }
 }
 impl<R:Read+Seek> Reader<'_,R>{
     fn plane(&mut self,src:&str,l:&mut Layer,at:[i32;2],mask:bool,hash:Option<&str>)->Result<()>{
@@ -254,7 +288,13 @@ fn solid(l:&Layer,[w,h]:[u32;2],c:Color,ctx:&Context)->Result<bool>{
         if y%32==0{ctx.checkpoint()?;}
         let mut x=0;
         while x<w{
-            let row=l.pixels.row(x,y,w);
+            let mut scratch=[[0;4];tiles::SIDE];
+            let n=tiles::span(x,w);
+            let Some(page)=l.pixels.tile(tiles::coord(x,y)) else{
+                if c!=[0;4]{return Ok(false);}
+                x+=n as u32; continue;
+            };
+            let row=page.scan(tiles::offset(x,y),&mut scratch[..n]);
             if row.iter().any(|&p|p!=c){return Ok(false);}
             x+=row.len() as u32;
         }
@@ -378,33 +418,8 @@ fn image<W:Write+Seek>(zip:&mut ZipWriter<W>,key:&str,src:Source<'_>,doc:&Docume
                 let uy=(2*y+1)*doc.height/(h*2);
                 for x in 0..w{pixels[x as usize]=mousedraw_canvas::sample(doc,(2*x+1)*doc.width/(w*2),uy,true);}
             }
-            Source::Mask(l,base,merge)=>for x in 0..w{
-                let value=if merge{
-                    let v=cache.map_or(65535,|(tiles,base)|tiles.tile(tiles::coord(x,y))
-                        .map_or(base,|t|t.span(tiles::offset(x,y),1)[0][3]));
-                    mul(l.mask_weight_at(doc.dimensions(),x,y),v)
-                }else{raw_mask(l,x,y)};
-                pixels[x as usize]=[0,0,0,value^base];
-            },
-            Source::Plane(l,bake)=>{
-                let mut x=0;
-                while x<w{
-                    let row=l.pixels.row(x,y,w);
-                    let part=&mut pixels[x as usize..x as usize+row.len()];
-                    part.copy_from_slice(row);
-                    if bake{
-                        let tile=cache.and_then(|(p,_)|p.tile(tiles::coord(x,y)));
-                        let at=tiles::offset(x,y);
-                        let weights=tile.map(|p|p.span(at,part.len()));
-                        let base=cache.map_or(65535,|(_,a)|a);
-                        for (i,c) in part.iter_mut().enumerate(){
-                            let v=weights.map_or(base,|p|p[i][3]);
-                            c[3]=mul(c[3],mul(l.mask_weight_at(doc.dimensions(),x+i as u32,y),v));
-                        }
-                    }
-                    x+=row.len() as u32;
-                }
-            }
+            Source::Mask(l,base,merge)=>layer_row(doc,l,cache,Some(base),merge,y,&mut pixels),
+            Source::Plane(l,bake)=>layer_row(doc,l,cache,None,bake,y,&mut pixels),
         }
         line.clear();
         for &p in &pixels{
