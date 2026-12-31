@@ -377,12 +377,8 @@ pub(crate) struct ImageRow<'a> {
 impl ImageRow<'_> {
     pub fn paper(&self) -> Option<&Paper<'_>> { self.head.texture() }
 
-    /// A sub-word fine deposit may still raise an opacity peak. With
-    /// ordinary ceilings preserve the original zero-word rejection.
-    #[inline]
-    pub fn sample<const PEAK: bool>(&self, x: f32, flow: f32, ink: crate::Color,
-        sample: Option<f32>) -> (u16, f32, crate::Color)
-    {
+    #[inline(always)]
+    fn project(&self, x: f32) -> Option<(f32, crate::texture::Stamp<'_>)> {
         let p = &self.head.primary;
         let dx = x - p.x;
         let u = (dx * p.cos + self.sin_y) * p.inv_x;
@@ -393,13 +389,48 @@ impl ImageRow<'_> {
             (v.abs(), 0.5 * p.inv_y)
         };
         let end = 1. + half;
-        if d >= end { return (0, 0., ink); }
+        if d >= end { return None; }
         // The rectangular support of a bitmap always uses hardness 1.
         let start = (1. - half).max(0.);
         let edge = if d <= start { p.area } else {
             p.area * ((end - d) / (end - start)).clamp(0., 1.)
         };
         let tap = self.view.stamp(0.5 * (p.orient_u(u) + 1.), 0.5 * (v + 1.));
+        Some((edge, tap))
+    }
+
+    /// For stationary sheets the entire pressure-independent transfer has
+    /// already been sampled at this pixel. The packet gate excludes dual,
+    /// head depth, grain and motion. Do not change arithmetic order here.
+    #[inline]
+    pub(crate) fn coated<const FINE: bool, const PEAK: bool, const RGB: bool>(
+        &self, x: f32, flow: f32, ink: crate::Color, factor: f32,
+    ) -> (u16, f32, crate::Color) {
+        let Some((edge, tap)) = self.project(x) else { return (0, 0., ink); };
+        debug_assert!(self.head.depth == 0. && self.head.grain == 0. && self.head.secondary.is_none());
+        debug_assert_eq!(FINE, self.head.fine);
+        debug_assert_eq!(RGB, self.view.colored());
+        let coverage = edge * tap.coverage() * factor;
+        let word = if FINE && PEAK {
+            if coverage == 0. || flow == 0. { return (0, 0., ink); }
+            // Fine deposits with a peak use unquantized coverage, even
+            // when the corresponding 16-bit word would have rounded to 0.
+            0
+        } else {
+            let w = crate::color::unit(coverage * flow);
+            if w == 0 { return (0, 0., ink); }
+            w
+        };
+        (word, coverage, if RGB { tap.ink(ink) } else { ink })
+    }
+
+    /// A sub-word fine deposit may still raise an opacity peak. With
+    /// ordinary ceilings preserve the original zero-word rejection.
+    #[inline]
+    pub fn sample<const PEAK: bool>(&self, x: f32, flow: f32, ink: crate::Color,
+        sample: Option<f32>) -> (u16, f32, crate::Color)
+    {
+        let Some((edge, tap)) = self.project(x) else { return (0, 0., ink); };
         let coverage = self.head.modifiers(edge * tap.coverage(), x, self.py, sample);
         let word = crate::color::unit(coverage * flow);
         if word == 0 && !(PEAK && self.head.fine && coverage > 0. && flow > 0.) {

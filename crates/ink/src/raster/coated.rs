@@ -96,8 +96,9 @@ impl Line {
                 Stamp::Image(row) => {
                     for i in indices {
                         let px = (x + i as u32) as f32 + 0.5;
-                        let raw = per_tip.then_some(self.sheet[i]);
-                        let (word, coverage, ink) = row.sample::<PEAK>(px, dab.flow, dab.color, raw);
+                        let factor = if per_tip { self.sheet[i] } else { 1. };
+                        let (word, coverage, ink) = row.coated::<FINE, PEAK, COLOR>(
+                            px, dab.flow, dab.color, factor);
                         if if FINE { coverage == 0. || dab.flow == 0. } else { word == 0 } {
                             continue;
                         }
@@ -169,7 +170,9 @@ impl Raster {
             let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
             let mut visits = 0_u64;
             let eligible = group.len() >= 2 && group.iter().all(|dab| {
-                if dab.color != ink || dab.texture != group[0].texture { return false; }
+                if dab.color != ink || dab.texture != group[0].texture || dab.depth != 0. {
+                    return false;
+                }
                 let head = Head::new(b, Mark::fixed(*dab, seed), false, Arm::Original, [w, h]);
                 let bounds @ [x, y, r, end] = head.bounds(w, h);
                 if x >= r || y >= end { return true; }
@@ -249,7 +252,10 @@ impl Raster {
                         let py = y as f32 + 0.5;
                         for (i, sample) in line.sheet[..n].iter_mut().enumerate() {
                             let px = (x + i as u32) as f32 + 0.5;
-                            *sample = if material { paper.factor(px, py) } else { paper.sample(px, py) };
+                            // A stationary per-tip transfer uses the same strength for
+                            // every mark. Modulate once per destination, just as for paper.
+                            *sample = if material { paper.factor(px, py) }
+                                else { paper.modulate(paper.sample(px, py)) };
                         }
                     }
                     line.apply(&runs, x, n, material, sheet.is_some() && !material, fine, peak, color);
