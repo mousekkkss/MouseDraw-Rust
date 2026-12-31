@@ -1,5 +1,6 @@
 //! Row kernels for soft and textured round brushes with partial opacity.
-//! Selection, alpha locks and non-linear paint retain the general path.
+//! Selection and alpha locks retain the general path. Bitmap stamps can
+//! supply a separate final blend without resampling the tip or grain.
 //! A material uses a separate peak plane and unmodulated pigment.
 use super::{Deposit, Epoch, Key, Page, Raster, SIDE};
 use crate::Color;
@@ -226,9 +227,17 @@ impl Block<'_> {
     }
 
     #[inline]
-    fn blend_with<A: Alpha, const PEAK: bool>(self, mut amount: impl FnMut(usize) -> A,
-        mut ceiling: impl FnMut(usize) -> u16) -> Option<(usize, usize)>
+    fn blend_with<A: Alpha, const PEAK: bool>(self, amount: impl FnMut(usize) -> A,
+        ceiling: impl FnMut(usize) -> u16) -> Option<(usize, usize)>
     {
+        self.blend_via::<_, PEAK>(amount, ceiling, |_, base, ink, weight| over_span(base, ink, weight))
+    }
+
+    #[inline]
+    fn blend_via<A: Alpha, const PEAK: bool>(self, mut amount: impl FnMut(usize) -> A,
+        mut ceiling: impl FnMut(usize) -> u16,
+        composite: impl Fn(usize, Color, Color, u16) -> Color,
+    ) -> Option<(usize, usize)> {
         // Edge spans with no coverage must remain allocation free.
         let mut first = 0;
         let mut alpha = loop {
@@ -270,7 +279,7 @@ impl Block<'_> {
                     return None;
                 }
                 alpha.deposit(d, *pixel, ink);
-                Some(over_span(d.original, d.paint, mul(d.paint[3], limit)))
+                Some(composite(i, d.original, d.paint, mul(d.paint[3], limit)))
             }) else { continue; };
             if color != *pixel {
                 *pixel = color;

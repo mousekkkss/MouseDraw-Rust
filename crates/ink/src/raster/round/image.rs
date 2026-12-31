@@ -1,7 +1,7 @@
 //! A bitmap shares the round kernel's ordinary foreground-over and
 //! per-stroke coverage logic. Only image stamps can change ink per pixel.
 use super::{Alpha, Block, Color, Deposit, Raster, SIDE, over_span};
-use crate::Dab;
+use crate::{Brush, Dab};
 use crate::color::unit;
 use crate::head::ImageRow;
 
@@ -28,11 +28,12 @@ impl Raster {
     pub(in crate::raster) fn image_row<const PEAK: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, pixels: &[Color],
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
+        custom: Option<&Brush>,
     ) -> (usize, usize) {
         self.changes.clear();
         self.changes.extend_from_slice(pixels);
         let px = |i: usize| x as f32 + i as f32 + 0.5;
-        if !PEAK && !fine && cap == u16::MAX {
+        if !PEAK && !fine && cap == u16::MAX && custom.is_none() {
             let mut changed = (pixels.len(), 0);
             let mut blend = |i: usize, pixel: &mut Color, raw: Option<f32>| {
                 let (amount, _, ink) = row.sample::<false>(px(i), dab.flow, dab.color, raw);
@@ -79,7 +80,7 @@ impl Raster {
             let at = x + start as u32;
             let n = (SIDE - at as usize % SIDE).min(pixels.len() - start);
             if let Some((first, end)) = self.image_block::<PEAK>(
-                row, at, y, start, n, dab, cap, fine, cache, original,
+                row, at, y, start, n, dab, cap, fine, cache, original, custom,
             ) {
                 changed.0 = changed.0.min(start + first);
                 changed.1 = start + end;
@@ -93,6 +94,7 @@ impl Raster {
     fn image_block<const PEAK: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, start: usize, n: usize,
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
+        custom: Option<&Brush>,
     ) -> Option<(usize, usize)> {
         let px = |i: usize| x as f32 + i as f32 + 0.5;
         let key = (x / SIDE as u32, y / SIDE as u32);
@@ -124,16 +126,26 @@ impl Raster {
             pages: &mut self.pages,
             epoch: self.epochs.last_mut(),
         };
+        // Color modes need exactly one final coat over the original
+        // pixel. Preserve absolute coordinates (dissolve) and apply the
+        // effective pigment mode *after* quantizing the stroke ceiling.
+        let composite = |i, base, pigment, weight| {
+            if let Some(brush) = custom {
+                brush.lay_ink(base, pigment, weight, false, x + i as u32, y)
+            } else {
+                over_span(base, pigment, weight)
+            }
+        };
         if fine {
-            block.blend_with::<_, PEAK>(|i| {
+            block.blend_via::<_, PEAK>(|i| {
                 let (_, coverage, ink) = sample(i);
                 Stamp { amount: f64::from(coverage) * f64::from(dab.flow), ink }
-            }, ceiling)
+            }, ceiling, composite)
         } else {
-            block.blend_with::<_, PEAK>(|i| {
+            block.blend_via::<_, PEAK>(|i| {
                 let (amount, _, ink) = sample(i);
                 Stamp { amount, ink }
-            }, ceiling)
+            }, ceiling, composite)
         }
     }
 }

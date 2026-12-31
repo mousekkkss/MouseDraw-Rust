@@ -422,3 +422,46 @@ fn dry_material_bitmap_and_special_blend_keep_exact_pigment_without_the_second_o
         }
     }
 }
+
+#[test]
+fn rectangular_image_coats_match_scalar_in_all_modes_and_dissolve_coordinates() {
+    use crate::{PaintMode, Paper, Texture};
+    let tip = Texture::colored(13, 19, (0..13 * 19).map(pigment).collect()).unwrap();
+    let mut base = Grid::blank(19);
+    for (i, color) in base.pixels.iter_mut().enumerate() {
+        *color = pigment(i * 3);
+    }
+    let path = [
+        InkPoint::new(15., 32., 0.62, 0),
+        InkPoint::new(89., 11., 0.94, 4167),
+        InkPoint::new(29., 27., 0.37, 8334),
+        InkPoint::new(-9., 11., 0.89, 12501),
+    ];
+    for mode in PaintMode::all() {
+        for (fine, paper, opacity) in [(false, false, 1.), (true, true, 0.72)] {
+            let mut b = super::round::brush(157., true).for_precision(fine);
+            b.paint_mode = mode;
+            b.tip = Some(tip.clone());
+            b.angle = 0.53;
+            b.ratio = 0.67;
+            b.opacity = opacity;
+            b.flow = 0.38;
+            b.stabilization = 0.;
+            if paper { b.paper = Some(Paper { depth: 0.47, stretch: 1.83 }); }
+            let mut source = INK;
+            source[3] = u16::MAX;
+            let mut a = Stroke::new(b.clone(), Tool::Brush, source, 736).scalar_reference();
+            let mut z = Stroke::new(b, Tool::Brush, source, 736);
+            let mut gold = base.clone();
+            let mut fast = Painting { original: &base, current: base.clone(), immutable: true };
+            fast.current.span = 67;
+            let (up, moves) = path.split_last().unwrap();
+            for &p in moves {
+                assert_eq!(a.push(p, &mut gold), z.push(p, &mut fast));
+                assert!(gold.pixels == fast.current.pixels, "move {mode:?} fine={fine}");
+            }
+            assert_eq!(a.finish_at(*up, &mut gold), z.finish_at(*up, &mut fast));
+            assert!(gold.pixels == fast.current.pixels, "up {mode:?} fine={fine}");
+        }
+    }
+}

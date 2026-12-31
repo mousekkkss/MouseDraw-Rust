@@ -453,7 +453,7 @@ impl Raster {
         };
         let image = tool == Tool::Brush && circle.is_none() && !self.scalar
             && deposition.is_none()
-            && !locked && !mask_paint && !custom && !continuous && variants.is_empty()
+            && !locked && !mask_paint && !wet && !continuous && variants.is_empty()
             && (brush.tip.is_some() || brush.sequence.is_some());
         #[cfg(test)]
         let image = image && !crate::tests::measurement::original_image();
@@ -585,14 +585,16 @@ impl Raster {
                     let split = self.capture || !self.epochs.is_empty() || wet;
                     #[cfg(test)]
                     let split = split || crate::tests::measurement::split_image_spans();
-                    if split && (dynamic || fine || cap != u16::MAX) {
+                    if split && (custom || dynamic || fine || cap != u16::MAX) {
                         n = n.min(SIDE - x as usize % SIDE);
                     }
                     assert!(n > 0, "empty image scanline");
                     let (first, end) = if dynamic {
-                        self.image_row::<true>(row, x, y, &pixels[..n], &dab, cap, fine, cache, original)
+                        self.image_row::<true>(row, x, y, &pixels[..n], &dab, cap, fine, cache, original,
+                            custom.then_some(brush))
                     } else {
-                        self.image_row::<false>(row, x, y, &pixels[..n], &dab, cap, fine, cache, original)
+                        self.image_row::<false>(row, x, y, &pixels[..n], &dab, cap, fine, cache, original,
+                            custom.then_some(brush))
                     };
                     self.flush(surface, x, y, first, end);
                     x += n as u32;
