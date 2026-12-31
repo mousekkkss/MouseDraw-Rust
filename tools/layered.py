@@ -11,6 +11,11 @@ import tempfile
 TEST = "paint::tests::memory::complex::synthetic_layered_brush"
 # Device report, address-space limit, canvas, layers, bits, size, local texture, full layers.
 CASES = {
+    "cycle512": [(512, 352, 2048, 24, 8, 256, 0, 0)],
+    "cycle1024": [(1024, 512, 4096, 48, 16, 384, 0, 0)],
+    "cycle2048": [(2048, 768, 8192, 128, 8, 512, 0, 0)],
+    "cycle3072": [(3072, 1024, 8192, 128, 16, 768, 0, 0)],
+    "cycle4096": [(4096, 1480, 16384, 128, 16, 1024, 0, 0)],
     "tiny": [(512, 320, 2048, 24, 8, 256, 0, 0), (512, 448, 2048, 24, 16, 512, 1, 0)],
     "one": [(1024, 448, 2048, 24, 16, 256, 1, 0), (1024, 576, 4096, 48, 8, 512, 0, 0)],
     "two": [(2048, 768, 4096, 48, 8, 512, 1, 0), (2048, 768, 4096, 48, 16, 1024, 1, 0)],
@@ -84,7 +89,8 @@ def run(binary, label, case, seq, seed, single):
     with tempfile.TemporaryDirectory(dir=binary.parent) as work:
         log = Path(work, "output")
         with log.open("w") as f:
-            with subprocess.Popen([binary, TEST, "--exact", "--ignored", "--nocapture",
+            test = "paint::tests::memory::sustain::constrained_session" if "MD_TEST_CYCLES" in env else TEST
+            with subprocess.Popen([binary, test, "--exact", "--ignored", "--nocapture",
                                    "--test-threads=1"], cwd=seed, preexec_fn=restrict,
                                   env=dict(env, TMPDIR=work), stdout=f, stderr=f) as process:
                 _, status, usage = os.wait4(process.pid, 0)
@@ -92,8 +98,16 @@ def run(binary, label, case, seq, seed, single):
         result = log.read_text()
         print("profile", label, case, seq, process.returncode, usage.ru_maxrss, flush=True)
         if process.returncode or "test result: ok. 1 passed" not in result:
-            print(result[-1800:], flush=True)
+            print(result[-2900:], flush=True)
             return None
+        if "MD_TEST_CYCLES" in env:
+            info = json.loads("{" + result.split("cycle_pass {", 1)[1].splitlines()[0])
+            assert info["groups"] == int(env["MD_TEST_CYCLES"])
+            assert info["pens"] == info["groups"] * 8 and info["samples"] == info["groups"] * 426
+            assert info["sleeps"] and info["memory"] == mem
+            info.update(limit_mib=limit, peak_kib=usage.ru_maxrss)
+            print("a2_cycle", json.dumps(info, separators=(",", ":")), flush=True)
+            return (info["final"],)
         info = json.loads("{" + result.split("layered_brush {", 1)[1].splitlines()[0])
         assert len(info["samples"]) >= 1
         info.update(rev=label, seq=seq, limit_mib=limit, rss_kib=usage.ru_maxrss)
@@ -105,6 +119,7 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("case", choices=CASES)
     cli.add_argument("--compare", action="store_true")
+    cli.add_argument("--long", action="store_true")
     args = cli.parse_args()
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch)
@@ -132,11 +147,16 @@ def main():
                 text = source.read_text()
                 if base.startswith("987dde0"):
                     text = text.replace("mds::load_for_editing(", "mds::load_with_limit(")
+                if name == "memory.rs":
+                    text = text.replace("mod sustain;", "")
                 (prior / source).write_text(text)
             prepare(prior, path / "prior.bin")
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), path / "current.bin")
         failures = []
+        if args.case.startswith("cycle"):
+            assert not args.compare
+            os.environ["MD_TEST_CYCLES"] = "120" if args.long else "4"
         if args.case in ("idle8", "idle16"):
             os.environ["MD_TEST_PACK"] = "1"
             os.environ["MD_TEST_STANDBY"] = "440"

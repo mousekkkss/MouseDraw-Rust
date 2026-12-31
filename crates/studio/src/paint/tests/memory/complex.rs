@@ -21,7 +21,7 @@ fn texture(w: u32, h: u32, color: bool) -> Texture {
     }
 }
 
-fn preset(kind: &str, size: u32) -> Brush {
+pub(super) fn preset(kind: &str, size: u32) -> Brush {
     let mut b = Brush {
         size: size as f32,
         spacing: 0.085,
@@ -79,7 +79,7 @@ fn settle_history(desk: &mut crate::desk::Desk) -> u128 {
 
 // Only available on the Linux replay runner. Record working set and the
 // process high-water mark separately, never the memory of fixture creation.
-fn rss() -> [u64; 2] {
+pub(super) fn rss() -> [u64; 2] {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     ["VmRSS:", "VmHWM:"].map(|key| status.lines()
         .find_map(|line| line.strip_prefix(key)?.split_whitespace().next()?.parse().ok())

@@ -115,6 +115,9 @@ mod tests {
         assert!(!sample(220, true, false, 0));
         assert!(!sample(220, false, true, 0));
         assert!(!sample(220, false, false, 2));
+        // MemoryPressure keeps the OS warning active for 15 seconds.
+        assert!(!sample(220, false, false, 0));
+        assert!(!sample(220, false, false, 0));
         assert!(sample(220, false, false, 0));
     }
 
