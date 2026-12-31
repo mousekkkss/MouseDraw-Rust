@@ -447,6 +447,7 @@ fn damaged_or_foreign_unchanged_planes_are_rebuilt_before_parking() {
 /// Distinguish first spill, adjacent revision, fresh rehydration and
 /// revalidation of a shared live page, all with the actual scratch codec.
 mod measurement;
+mod adjacent;
 
 #[test]
 fn history_requests_share_only_exact_roots_and_still_verify_the_disk() {

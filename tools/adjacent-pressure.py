@@ -1,0 +1,45 @@
+"""Build isolated baseline and current binaries, alternate the exact same workload."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from layered import prepare
+
+BASE = "c5cb8d734cee4a2def3ecd4778c24157bd60c1bf"
+
+
+def main(paired):
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        old = folder / "prior"
+        order = ["current"]
+        if paired:
+            subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
+            subprocess.run(["git", "worktree", "add", "--detach", old, BASE], check=True)
+            test = Path("crates/workset/src/spool/tests/adjacent.rs")
+            (old / test).parent.mkdir(parents=True, exist_ok=True)
+            (old / test).write_bytes(test.read_bytes())
+            with (old / test.parent.with_suffix(".rs")).open("a", encoding="utf-8") as f:
+                f.write("\nmod adjacent;\n")
+            prepare(old, folder / "prior.bin", "workset")
+            order = ["prior", "current", "current", "prior", "current", "prior"]
+        prepare(Path.cwd(), folder / "current.bin", "workset")
+        reference = {}
+        for i, rev in enumerate(order):
+            run = subprocess.run([folder / (rev + ".bin"), "adjacent_history_cost", "--ignored",
+                                  "--nocapture", "--test-threads=1"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+            if run.returncode or "test result: ok. 1 passed" not in run.stdout:
+                raise RuntimeError(run.stdout[-1000:])
+            rows = [line.split("adjacent_case ")[1] for line in run.stdout.splitlines()
+                    if "adjacent_case " in line]
+            assert len(rows) == 4
+            for row in rows:
+                mode, size, charge, digest, *_ = row.split()
+                assert reference.setdefault(mode, (size, charge, digest)) == (size, charge, digest)
+                print("adjacent_result", i, rev, row, flush=True)
+            assert len(reference) == 4
+
+
+if __name__ == "__main__":
+    main("--compare" in sys.argv)
