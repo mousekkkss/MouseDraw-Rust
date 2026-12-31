@@ -192,10 +192,15 @@ def main():
             for name in ("memory.rs", "memory/complex.rs", "memory/profile.rs"):
                 source = Path("crates/studio/src/paint/tests") / name
                 (prior / source.parent).mkdir(parents=True, exist_ok=True)
-                # Only the application entry point differs for an old checkout.
+                # Keep the workload identical when building pre-compact APIs.
                 text = source.read_text()
                 if base.startswith("987dde0"):
                     text = text.replace("mds::load_for_editing(", "mds::load_with_limit(")
+                    if name == "memory/profile.rs":
+                        # The optional quota probe is compiled even when inactive.
+                        # All alpha.1 storage variants expose a contiguous row.
+                        text = text.replace("let mut buf = [[0; 4]; SIDE];", "")
+                        text = text.replace("tile.scan(y * SIDE, &mut buf)", "tile.row(y)")
                 if name == "memory.rs" and not args.case.startswith("cycle"):
                     text = text.replace("mod sustain;", "")
                 (prior / source).write_text(text)
