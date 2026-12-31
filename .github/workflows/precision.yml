@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [dense-pages, edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
+        options: [view-grid, dense-pages, edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
         default: image
 permissions:
   contents: read
@@ -157,6 +157,7 @@ jobs:
             wake) package=studio; test=real_worker_wake_16bit_ab; features=(--features diagnostics) ;;
             scratch-base) package=workset; test=timed_archive_roundtrip ;;
             scratch-pair) python3 -u tools/history-pressure.py; exit 0 ;;
+            view-grid) package=studio; test=cold_navigation_frame ;;
             view) package=studio; test=cpu_layered_navigation ;;
             scroll) package=studio; test=scrolling_reuses_in_flight_neighbours ;;
             wet) package=ink; test=paired_wet_packet ;;

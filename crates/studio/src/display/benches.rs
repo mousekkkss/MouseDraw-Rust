@@ -93,3 +93,48 @@ fn cpu_layered_navigation() {
         }
     }
 }
+
+// A complete frame, not one texture. Include the first visible ring of
+// neighbours and their padding, and check every display byte before timing.
+#[test]
+#[ignore = "measure full adjacent viewport and fractional zoom borders"]
+fn cold_navigation_frame() {
+    for (edge,layers,dense) in [
+        (2048,24,false),(4096,48,false),(8192,128,false),
+        (4096,24,true),(8192,128,true)
+    ] {
+        let d=scene(edge,layers,dense);
+        let mid=edge/(2*EDGE);
+        let radius=if dense{1}else{3};
+        let mut keys:Vec<_>=(mid-radius..=mid+radius)
+            .flat_map(|y| (mid-radius..=mid+radius).map(move |x|[x,y])).collect();
+        keys.sort_by_key(|&[x,y]|x.abs_diff(mid).pow(2)+y.abs_diff(mid).pow(2));
+        for level in [2,3,4,5,6] {
+            let mut times=[Vec::new(),Vec::new()];
+            let mut digest=None;
+            for round in 0..6 {
+                let mut images=None;
+                for pass in 0..2 {
+                    let mode=(round+pass)%2;
+                    let t=Instant::now();
+                    let frames:Vec<ColorImage>=keys.iter().map(|&key|
+                        texture(&d,key,level,None,None)).collect();
+                    let elapsed=t.elapsed().as_micros();
+                    if round>0 {times[mode].push(elapsed);}
+                    if let Some(ref other)=images {
+                        assert_eq!(&frames,other);
+                    } else {images=Some(frames);}
+                }
+                let mut hash=Sha256::new();
+                for f in images.unwrap() {
+                    for p in f.pixels {hash.update(p.to_array());}
+                }
+                let hex=format!("{:x}",hash.finalize());
+                assert_eq!(digest.get_or_insert(hex.clone()),&hex);
+            }
+            for v in &mut times{v.sort_unstable();}
+            println!("nav_grid {edge} {layers} {dense} {level} {} {} {}",
+                     times[0][2],times[1][2],digest.unwrap());
+        }
+    }
+}
