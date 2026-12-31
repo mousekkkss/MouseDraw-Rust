@@ -260,12 +260,15 @@ impl App {
         }
         self.desk.event(event);
     }
+    /// Hint for a complete, already delivered native batch. There is no
+    /// buffering or timer across callbacks. Pair with end_pointer_batch.
+    pub fn begin_pointer_batch(&mut self, records: usize) -> bool {
+        self.desk.paint.begin_native_history(records)
+    }
     /// Call once after a native pointer batch, including historical points.
     /// No new render request or synthetic pointer is created here.
     pub fn end_pointer_batch(&mut self) {
-        if self.desk.paint.busy(){
-            self.desk.paint.packet_complete(&mut self.desk.editor,&mut self.desk.timing,Instant::now());
-        }
+        self.desk.paint.packet_complete(&mut self.desk.editor,&mut self.desk.timing,Instant::now());
     }
     /// Called by the owner after consuming a native worker notification.
     /// When another contact is waiting for its predecessor's pixels, arm

@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history]
+        options: [cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history]
         default: image
 permissions:
   contents: read
@@ -134,6 +134,7 @@ jobs:
             deep) package=ink; test=paired_deep_color_memory ;;
             texture) package=ink; test=paired_color_reduction ;;
             lanes) package=studio; test=paired_material_worker_delivery ;;
+            cadence) package=studio; test=real_worker_cadence_16bit_ab; features=(--features diagnostics) ;;
             dispatch) package=studio; test=real_worker_slow_16bit_dispatch_ab; features=(--features diagnostics) ;;
             *) exit 1 ;;
           esac

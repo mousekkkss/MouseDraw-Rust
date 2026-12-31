@@ -509,8 +509,7 @@ pub(crate) struct ActionResults {
 pub struct Paint {
     #[cfg(test)]
     legacy_dispatch: bool,
-    #[cfg(all(test, feature="diagnostics"))]
-    defer_history: bool,
+    native_history: usize,
     #[cfg(test)]
     pub(crate) overlap_frames: bool,
     #[cfg(feature="diagnostics")]
@@ -564,8 +563,7 @@ impl Paint {
         Self {
             #[cfg(test)]
             legacy_dispatch: false,
-            #[cfg(all(test, feature="diagnostics"))]
-            defer_history: false,
+            native_history: 0,
             #[cfg(feature="diagnostics")]
             diagnostics:Default::default(),
             #[cfg(test)]
@@ -668,6 +666,14 @@ impl Paint {
         if t.released.is_some() || t.spec.brush.airbrush_hz<=0. {return None;}
         t.points.last().copied()
     }
+    // A native history is already in memory. Defer only intermediate
+    // motion dispatches inside that synchronous callback. Down, release,
+    // cancellation, and lifecycle flushes keep their own paths.
+    pub(crate) fn begin_native_history(&mut self, records: usize) -> bool {
+        self.native_history = if (8..=64).contains(&records) { records } else { 0 };
+        self.native_history != 0
+    }
+
     pub fn point(&mut self, editor: &mut Editor, point: InkPoint) {
         let Some(t) = self.trails.back_mut() else {
             return;
@@ -679,12 +685,11 @@ impl Paint {
         self.retained += 1;
         t.points.push(point);
         t.display.point(point);
-        // Experimental host arm only. A bounded native packet is already
-        // resident on this thread. Retain every move in order, leaving the
-        // two outgoing slots available until packet end or a real lift.
-        #[cfg(all(test, feature="diagnostics"))]
-        if self.defer_history && editor.doc().depth == mousedraw_canvas::Depth::Sixteen {
-            return;
+        if self.native_history > 0 {
+            self.native_history -= 1;
+            if editor.doc().depth == mousedraw_canvas::Depth::Sixteen {
+                return;
+            }
         }
         // Wake the writer immediately for ink that must come from real pixels.
         // Further coalesced samples stay in the contiguous input log until a
@@ -943,6 +948,7 @@ impl Paint {
     /// A burst of packets faster than 1 kHz stays in the input log until
     /// the next opportunity. The ordinary frame path has no time gate.
     pub(crate) fn packet_complete(&mut self,editor:&mut Editor,timing:&mut Timing,now:Instant){
+        self.native_history = 0;
         if self.lane.is_none(){return;}
         let Some(t)=self.trails.front() else{return;};
         // Between native packets an already queued contact can start as
@@ -950,7 +956,9 @@ impl Paint {
         // frame boundary so the desk never becomes idle between frames.
         if t.seal_sent && self.trails.len()==1{return;}
         if t.points.len()==t.sent && t.released.is_none(){return;}
-        if t.released.is_none()&&t.submitted.is_some_and(|at|
+        // A multi-point backlog is already coalesced. Even on a sub-ms
+        // callback take any ready reply before leaving that backlog idle.
+        if t.released.is_none() && t.points.len() - t.sent < 8 && t.submitted.is_some_and(|at|
             now.saturating_duration_since(at)<Duration::from_millis(1)){return;}
         if t.in_flight!=0{self.take_ready(editor,timing);}
         if self.lane.is_some(){self.dispatch(editor);}

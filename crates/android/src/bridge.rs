@@ -332,6 +332,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_points(
         // call. PointerStream recycles it only when this invocation returns.
         let bytes = unsafe { std::slice::from_raw_parts(start, used) };
         on_desk(|session| {
+            session.app.begin_pointer_batch(used / packet::STRIDE);
             for row in bytes.chunks_exact(packet::STRIDE) {
                 let Some(point) = packet::decode(row) else {
                     continue;

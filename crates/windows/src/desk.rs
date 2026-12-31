@@ -412,6 +412,7 @@ impl Desk {
         if changed || !self.samples.is_empty() {
             let received=Instant::now();
             let (qpc,tick)=native::receipt();
+            let history = self.app.begin_pointer_batch(self.samples.len());
             for record in self.samples.drain(..) {
                 match record {
                     native::Record::Pointer(p,stamp) => {
@@ -433,7 +434,7 @@ impl Desk {
                     }
                 }
             }
-            if !painting{self.app.end_pointer_batch();}
+            if history || !painting { self.app.end_pointer_batch(); }
             // WM_PAINT already has the complete input batch. Requesting a
             // second paint here would schedule a duplicate, often idle frame.
             if !painting {

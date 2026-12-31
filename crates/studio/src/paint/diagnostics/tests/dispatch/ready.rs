@@ -113,7 +113,7 @@ fn history_candidate_preserves_23_moves_and_uses_the_second_slot_for_the_real_li
     n.grouped = true;
     assert!(!n.hold_packet(2) && !n.hold_packet(7) && !n.hold_packet(65));
     let mut editor = Editor::new(Document::new(640, 384, Depth::Sixteen).unwrap());
-    paint.defer_history = n.hold_packet(24);
+    assert!(n.hold_packet(24) && paint.begin_native_history(24));
     let input: [InkPoint; 25] = std::array::from_fn(point);
     assert!(paint.start(&mut editor, stroke(), input[0]));
     assert_eq!(inbox.try_recv().unwrap().points, [input[0]]);
@@ -175,6 +175,43 @@ fn real_worker_wake_16bit_ab() {
             let p99 = n.callback_us.get((99 * n.events).div_ceil(100).saturating_sub(1));
             println!("wake_ab replenish={} packet={packet} coalesced={} groups={} events={} refills={} callback_p99_us={p99:?} host_clock=true simulated_android_loop=true gpu=false exact_pixels=true {}",
                 n.replenish, n.grouped, n.groups, n.events, n.forwarded, serde_json::to_string(row).unwrap());
+        }
+    }
+}
+
+#[test]
+#[ignore = "release paired same-clock comparison of resident history bursts"]
+fn real_worker_cadence_16bit_ab() {
+    let doc = Document::new(640, 384, Depth::Sixteen).unwrap();
+    let reference = expected(&doc);
+    for hz in [60, 90, 120, 144, 165, 240] {
+        for packet in [8, 24] {
+            let mut arms = [false, true].map(|grouped| {
+                let mut notify = Notifications::new(true);
+                notify.grouped = grouped;
+                let mut worker = Paint::with_wake(notify.wake.clone());
+                at_refresh(&mut worker, &doc, &reference, packet, Some(&mut notify), hz);
+                worker.diagnostics.begin();
+                (worker, notify)
+            });
+            for round in 0..TRIALS {
+                for arm in [round % 2, 1 - round % 2] {
+                    let (worker, notify) = &mut arms[arm];
+                    at_refresh(worker, &doc, &reference, packet, Some(notify), hz);
+                }
+            }
+            for (worker, notify) in &mut arms {
+                let run = worker.diagnostics.session().unwrap();
+                run.stop();
+                let row = &run.stats.lanes[0];
+                assert_eq!(row.point_worker.n, (MOVES * TRIALS) as u64);
+                assert_eq!(row.point_adoption.n, row.point_worker.n);
+                assert_eq!(row.point_progress_dropped, 0);
+                assert_eq!(row.changes, TRIALS as u64);
+                assert_eq!(row.batch_seal_compute.n, row.changes);
+                println!("latency_ab hz={hz} packet={packet} group={} host_clock=true simulated_frame=true gpu=false exact=true {}",
+                    notify.grouped, serde_json::to_string(row).unwrap());
+            }
         }
     }
 }

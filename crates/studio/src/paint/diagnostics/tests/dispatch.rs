@@ -6,7 +6,6 @@ mod ready;
 
 const MOVES: usize = 48;
 const TRIALS: usize = 8;
-const FRAME: Duration = Duration::from_nanos(8_333_333);
 
 fn point(n: usize) -> InkPoint {
     let angle = n as f32 * 0.17;
@@ -47,7 +46,14 @@ fn run(worker: &mut Paint, doc: &Document, reference: &Editor, packet: usize) {
 }
 
 fn scheduled(worker: &mut Paint, doc: &Document, reference: &Editor, packet: usize,
-             mut notifications: Option<&mut ready::Notifications>) {
+             notifications: Option<&mut ready::Notifications>) {
+    at_refresh(worker, doc, reference, packet, notifications, 120);
+}
+
+fn at_refresh(worker: &mut Paint, doc: &Document, reference: &Editor, packet: usize,
+              mut notifications: Option<&mut ready::Notifications>, hz: usize) {
+    worker.set_refresh(hz as f32);
+    let frame = Duration::from_nanos(1_000_000_000 / hz as u64);
     let mut editor = Editor::new(doc.clone());
     let mut timing = Timing::default();
     let spec = stroke();
@@ -63,11 +69,12 @@ fn scheduled(worker: &mut Paint, doc: &Document, reference: &Editor, packet: usi
             std::thread::sleep(wait);
         }
         let prior = next;
-        let available = 2 * tick;
+        let available = tick * 240 / hz;
         if next == 0 || available >= next + packet - 1 || available >= MOVES {
             let records = (available.min(MOVES) + 1).saturating_sub(next);
-            worker.defer_history = notifications.as_deref_mut()
-                .is_some_and(|n| n.hold_packet(records));
+            if notifications.as_deref_mut().is_some_and(|n| n.hold_packet(records)) {
+                assert!(worker.begin_native_history(records));
+            }
             while next <= available.min(MOVES) {
                 let p = point(next);
                 let received = Instant::now();
@@ -88,7 +95,6 @@ fn scheduled(worker: &mut Paint, doc: &Document, reference: &Editor, packet: usi
                 worker.observe_input(event(phase, next as u64), received, 1);
                 next += 1;
             }
-            worker.defer_history = false;
         }
         if next != prior {
             worker.packet_complete(&mut editor, &mut timing, Instant::now());
@@ -106,13 +112,13 @@ fn scheduled(worker: &mut Paint, doc: &Document, reference: &Editor, packet: usi
         let end = Instant::now();
         worker.diagnostics.present(Frame {
             start: now, acquiring: now, acquired: now, rendered: end, submitted: end,
-            returned: end, active: true, refresh: 120.,
+            returned: end, active: true, refresh: hz as f32,
         });
         tick += 1;
-        deadline += FRAME;
-        while deadline + FRAME <= end {
+        deadline += frame;
+        while deadline + frame <= end {
             tick += 1;
-            deadline += FRAME;
+            deadline += frame;
         }
     }
     assert!(worker.worker_available());
