@@ -169,6 +169,8 @@ def main():
                 base = "0b4ced8f9f8bd7c178b9e048e6d6f83f4ded7e31"
             if args.case.startswith(("dense","distinct","churn")):
                 base = "d68477b23027d56a3445b5111affd99ebdec82ec"
+            if args.case.startswith("repeat"):
+                base = "876e30f166724099383a841ca8e630f99d666d78"
             if args.locality:
                 assert args.case.startswith("churn")
                 base = "329c36bec063e7e969eabb37956642ea8fc142ef"

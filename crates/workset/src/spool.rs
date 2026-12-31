@@ -45,12 +45,15 @@ struct Disk {
 // During undo a restored version can leave the archive directory before
 // entering the opposite history queue. Some of its bytes are then still
 // paid for by a sibling in the same segment. Keep only a weak location.
-// A lookup is a candidate for Writer::stage, never a pixel or a proof.
+// A lookup only offers a candidate. An unchanged, still-live COW page can
+// be verified against the original encoded bytes. Other inputs always
+// compare the entire decoded payload, including hidden color channels.
 struct Location {
     block: Weak<Block>,
     segment: Weak<Segment>,
     offset: u64,
     header: Header,
+    identity: Arc<Identity>,
 }
 
 impl Disk {
@@ -62,13 +65,7 @@ impl Disk {
             segment: entry.segment.upgrade()?,
             offset: entry.offset,
             header: entry.header,
-            // Expired live identity. Always read, decode, check the raw
-            // CRC and compare every byte with the new input before reuse.
-            proof: None,
-            resident: Mutex::new(match key.kind {
-                Kind::Rgba => Resident::Rgba(Weak::new()),
-                Kind::Selection => Resident::Selection(Weak::new()),
-            }),
+            identity: Arc::clone(&entry.identity),
         });
         entry.block = Arc::downgrade(&block);
         Some(block)
@@ -86,6 +83,7 @@ impl Disk {
                 segment: Arc::downgrade(&block.segment),
                 offset: block.offset,
                 header: block.header,
+                identity: Arc::clone(&block.identity),
             });
         }
     }
@@ -161,6 +159,12 @@ struct Block {
     segment: Arc<Segment>,
     offset: u64,
     header: Header,
+    identity: Arc<Identity>,
+}
+
+// Sharing this small witness with the index neither pins a segment nor
+// retains pixel data. The Weak handle prevents address-reuse matches.
+struct Identity {
     proof: Option<[u8; 32]>,
     // Consecutive undo snapshots usually share most blocks. Follow the
     // currently live copy even when the original has long since been evicted.
@@ -173,6 +177,14 @@ enum Resident {
 }
 
 impl Resident {
+    fn same_live(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Rgba(a), Self::Rgba(b)) => a.ptr_eq(b) && a.strong_count() != 0,
+            (Self::Selection(a), Self::Selection(b)) => a.ptr_eq(b) && a.strong_count() != 0,
+            _ => false,
+        }
+    }
+
     fn expired(&self) -> bool {
         match self {
             Self::Rgba(page) => page.strong_count() == 0,
@@ -220,21 +232,21 @@ impl Block {
     // or to deduplicate different inputs with equal CRC keys.
     fn verify(&self, codec: &mut Codec) -> Result<(), String> {
         self.read(codec)?;
-        match &self.proof {
+        match &self.identity.proof {
             Some(proof) => codec.verify_live(self.header, proof),
             None => codec.decode(self.header),
         }
     }
 
     fn matches(&self, tile: &Arc<Tile>) -> bool {
-        matches!(&*lock(&self.resident), Resident::Rgba(page) if tile.matches_storage(page))
+        matches!(&*lock(&self.identity.resident), Resident::Rgba(page) if tile.matches_storage(page))
     }
 
     fn tile(&self, codec: &mut Codec, compact: bool) -> Result<Arc<Tile>, String> {
         // Keep the upgraded immutable page alive through verification.
         // Neither disk I/O nor hashing runs under the resident lock.
-        if self.proof.is_some() {
-            let live = match &*lock(&self.resident) {
+        if self.identity.proof.is_some() {
+            let live = match &*lock(&self.identity.resident) {
                 Resident::Rgba(live) => live.upgrade(),
                 Resident::Selection(_) => return Err(BAD.into()),
             };
@@ -244,7 +256,7 @@ impl Block {
             }
         }
         self.load(codec)?;
-        let Resident::Rgba(live) = &mut *lock(&self.resident) else {
+        let Resident::Rgba(live) = &mut *lock(&self.identity.resident) else {
             return Err(BAD.into());
         };
         reuse(live, || codec.tile(compact))
@@ -252,7 +264,7 @@ impl Block {
 
     fn selection(&self, codec: &mut Codec) -> Result<Arc<SelectionPage>, String> {
         self.load(codec)?;
-        let Resident::Selection(live) = &mut *lock(&self.resident) else {
+        let Resident::Selection(live) = &mut *lock(&self.identity.resident) else {
             return Err(BAD.into());
         };
         reuse(live, || SelectionPage::new(codec.selection()?))
@@ -329,8 +341,16 @@ impl<'a> Writer<'a> {
         if let Some(block) = candidate {
             // Always verify the bytes of cached pages against the live input.
             // A collision or a stale damaged page falls back to a fresh write.
+            // Only a borrow of the very same immutable page may take the
+            // short path. The CRC index alone cannot establish identity.
+            if block.identity.proof.is_some()
+                && original.same_live(&lock(&block.identity.resident))
+                && block.verify(&mut self.codec).is_ok()
+            {
+                return Ok(block);
+            }
             if block.load(&mut self.codec).is_ok() && self.codec.same() {
-                let mut live = lock(&block.resident);
+                let mut live = lock(&block.identity.resident);
                 if live.expired() {
                     *live = original;
                 }
@@ -352,8 +372,10 @@ impl<'a> Writer<'a> {
             segment,
             offset,
             header,
-            proof: self.codec.proof(header),
-            resident: Mutex::new(original),
+            identity: Arc::new(Identity {
+                proof: self.codec.proof(header),
+                resident: Mutex::new(original),
+            }),
         });
         self.local.insert(key, Arc::clone(&block));
         self.created.push(Arc::clone(&block));

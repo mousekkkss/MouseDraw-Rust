@@ -16,7 +16,7 @@ fn a_live_proof_never_bypasses_corruption_or_uses_detached_pixels() {
     };
     let old = save(&doc,None);
     let block = &old.0.pages.0.planes[0][1].1;
-    assert!(block.proof.is_some());
+    assert!(block.identity.proof.is_some());
     doc.active_mut().pixels.row_mut(128,0,256)[0] = [2,3,4,0];
     let next = save(&doc,Some(&old));
     assert!(Arc::ptr_eq(block,&next.0.pages.0.planes[0][2].1));
@@ -39,4 +39,44 @@ fn a_live_proof_never_bypasses_corruption_or_uses_detached_pixels() {
     drop(doc);
     assert_eq!(fixed.thaw(&ctx).unwrap().current_plane().pixel(257,0),[197,1,21,0]);
     assert_eq!(branch.thaw(&ctx).unwrap().current_plane().pixel(257,0),[737,0,0,0]);
+}
+
+#[test]
+fn shared_segment_only_trusts_a_still_live_page_after_rechecking_disk() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 1 << 20).unwrap();
+    let ctx = Context::standalone();
+    let mut tiles = solid(37);
+    let first = spool.store(&[solid(13),tiles.clone()], &ctx).unwrap();
+    let sibling = spool.store(&[solid(13)], &ctx).unwrap();
+    let stored = &first.0.planes[1][0].1;
+    let offset = stored.offset;
+    let prior = Arc::downgrade(&stored.identity);
+    let segment = Arc::clone(&stored.segment);
+    let used = spool.used_bytes();
+    drop(first);
+    spool.set_limit(used);
+    let back = spool.store(std::slice::from_ref(&tiles), &ctx).unwrap();
+    let witness = &back.0.planes[0][0].1.identity;
+    assert!(Arc::ptr_eq(&prior.upgrade().unwrap(), witness));
+    let page = tiles.iter().next().unwrap().1;
+    let same = Resident::Rgba(Arc::downgrade(page));
+    assert!(same.same_live(&lock(&witness.resident)));
+    drop(back);
+    {
+        let mut file = lock(&segment.file);
+        file.seek(SeekFrom::Start(offset + HEADER as u64)).unwrap();
+        file.write_all(&[0xff]).unwrap();
+    }
+    assert!(matches!(spool.store(std::slice::from_ref(&tiles), &ctx), Err(e) if e==FULL));
+    tiles.row_mut(0,0,1)[0] = [37,19,4,0];
+    let current = Resident::Rgba(Arc::downgrade(tiles.iter().next().unwrap().1));
+    assert!(!same.same_live(&current));
+    spool.set_limit(1<<20);
+    let fixed = spool.store(&[tiles], &ctx).unwrap();
+    assert_eq!(fixed.restore(&ctx).unwrap()[0].pixel(0,0), [37,19,4,0]);
+    drop((sibling, fixed, segment));
+    spool.collect();
+    assert!(prior.upgrade().is_none());
+    assert_eq!(spool.used_bytes(), 0);
 }
