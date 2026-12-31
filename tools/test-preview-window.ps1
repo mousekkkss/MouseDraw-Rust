@@ -158,6 +158,81 @@ function Get-DrawingHandle {
     return $window
 }
 
+# On a synthetic mint sheet, positive taps follow the sides, lower rail
+# and endpoints. Negative taps reject diagonals and joins across pen lifts.
+function Get-TurnLayout([int]$Left, [int]$Right, [int]$Middle) {
+    $span = $Right - $Left
+    $r = [int]($span * 0.175)
+    if ($r -lt 24) { throw 'Synthetic sheet is too small for the turn probe' }
+    return [pscustomobject]@{Left=$Left; Right=$Right; Mid=$Middle; Radius=$r
+        Top=$Middle-2*$r; Bottom=$Middle-$r
+        First=$Middle+$r; Last=$Middle+2*$r
+        Columns=@(0..6 | ForEach-Object { [int]($Left+$span*$_/6) }) }
+}
+
+function Get-TurnResult([Drawing.Bitmap]$Frame, $Layout) {
+    $positive = 0
+    $negative = 0
+    $l = $Layout
+    $middleY = [int](($l.Top+$l.Bottom)/2)
+    $lowY = [int](($l.First+$l.Last)/2)
+    function Test-SyntheticMark([int]$X, [int]$Y) {
+        for ($dy=-2; $dy -le 2; $dy++) {
+            for ($dx=-2; $dx -le 2; $dx++) {
+                $c = $Frame.GetPixel(($X+$dx),($Y+$dy))
+                if ([math]::Abs($c.R-43)+[math]::Abs($c.G-213)+[math]::Abs($c.B-141) -gt 80) {
+                    return $true
+                }
+            }
+        }
+        return $false
+    }
+    foreach ($x in @($l.Left, $l.Right)) {
+        if (Test-SyntheticMark $x $middleY) { $positive++ }
+        if (Test-SyntheticMark $x ($l.Top+2)) { $positive++ }
+    }
+    for ($i=0; $i -le 6; $i++) {
+        $x = $l.Columns[$i]
+        if (Test-SyntheticMark $x ($l.First+2)) { $positive++ }
+        if (Test-SyntheticMark $x ($l.Last-2)) { $positive++ }
+        if ($i -gt 0 -and $i -lt 6) {
+            if (Test-SyntheticMark $x $l.Bottom) { $positive++ }
+            if (Test-SyntheticMark $x $l.Top) { $negative++ }
+        }
+        if ($i -gt 0) {
+            if (Test-SyntheticMark ([int](($l.Columns[$i-1]+$x)/2)) $lowY) { $negative++ }
+        }
+    }
+    return [pscustomobject]@{Marked=$positive; Joined=$negative}
+}
+
+function Send-PreviewTurns($Layout) {
+    $l = $Layout
+    if ((Get-DrawingHandle) -ne $handle) { throw 'Preview window changed' }
+    [NativeCanvasProbe]::Send($handle,0x0200,0,$l.Left,$l.Top)
+    [NativeCanvasProbe]::Send($handle,0x0201,1,$l.Left,$l.Top)
+    # A burst with two right-angle turns, then a real up at a distinct point.
+    for ($i=1; $i -le 24; $i++) {
+        [NativeCanvasProbe]::Send($handle,0x0200,1,$l.Left,[int]($l.Top+$l.Radius*$i/24))
+    }
+    for ($i=1; $i -le 96; $i++) {
+        [NativeCanvasProbe]::Send($handle,0x0200,1,[int]($l.Left+($l.Right-$l.Left)*$i/96),$l.Bottom)
+    }
+    for ($i=1; $i -le 19; $i++) {
+        [NativeCanvasProbe]::Send($handle,0x0200,1,$l.Right,[int]($l.Bottom-$l.Radius*$i/24))
+    }
+    [NativeCanvasProbe]::Send($handle,0x0202,0,$l.Right,$l.Top)
+    foreach ($x in $l.Columns) {
+        [NativeCanvasProbe]::Send($handle,0x0200,0,$x,$l.First)
+        [NativeCanvasProbe]::Send($handle,0x0201,1,$x,$l.First)
+        for ($i=1; $i -le 4; $i++) {
+            [NativeCanvasProbe]::Send($handle,0x0200,1,$x,[int]($l.First+$l.Radius*$i/6))
+        }
+        [NativeCanvasProbe]::Send($handle,0x0202,0,$x,$l.Last)
+    }
+    [NativeCanvasProbe]::Send($handle,0x0200,0,10,41)
+}
+
 function Read-SheetPixels([IntPtr]$Window,[bool]$FromDesktop,[bool]$Pasted) {
     $baseColor = if ($Pasted) { @(197,50,228) } else { @(43,213,141) }
     $rect = [NativeCanvasProbe+Bounds]::new()
@@ -205,7 +280,11 @@ function Read-SheetPixels([IntPtr]$Window,[bool]$FromDesktop,[bool]$Pasted) {
                 $changed++
             }
         }
-        return [pscustomobject]@{ Start=$start; End=$end; Mid=$mid; Width=$rect.right; Height=$rect.bottom;
+        $turnResult = $null
+        if ($script:verifyTurns -and !$Pasted) {
+            $turnResult = Get-TurnResult $frame (Get-TurnLayout $start $end $mid)
+        }
+        return [pscustomobject]@{ Start=$start; End=$end; Mid=$mid; Width=$rect.right; Height=$rect.bottom; Turns=$turnResult;
             GreenSamples=$count; Painted=$changed; Readback=if ($FromDesktop) {'client area'} else {'PrintWindow'} }
     } finally { $surface.Dispose(); $frame.Dispose() }
 }
@@ -226,6 +305,7 @@ function Wait-Sheet([string]$Stage,[bool]$Ink,[bool]$Pasted=$false) {
             }
             if (!$stats) { continue }
             $detail = $stats | ConvertTo-Json -Compress
+            if ($stats.Turns -and ($stats.Turns.Marked -ne 23 -or $stats.Turns.Joined -ne 0)) { continue }
             $span = $stats.End - $stats.Start
             if (($Ink -and $stats.Painted -ge 0.64*$span) -or
                 (!$Ink -and $stats.Painted -lt 0.035*$span)) {
@@ -356,6 +436,7 @@ function Test-ImagePaste {
     if ($result.GreenSamples -lt $blank.GreenSamples*0.94) { throw 'Incomplete pasted plane' }
 }
 
+$script:verifyTurns = $false
 $script:noticed = $false
 $client = [Diagnostics.Process]::Start($info)
 try {
@@ -364,6 +445,13 @@ try {
     $left = [int]$blank.Start
     $right = [int]$blank.End
     $mid = [int]$blank.Mid
+    if ($env:PREVIEW_BUILD -ceq 'workspace' -and $env:TEST_HISTORY_RELOAD -eq 'true') {
+        $script:verifyTurns = $true
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        Send-PreviewTurns (Get-TurnLayout $left $right $mid)
+        $blank = Wait-Sheet 'Two turns, seven lifts, distinct release positions' $false
+        Write-Host "Synthetic burst observed after $($timer.ElapsedMilliseconds) ms including the readback poll"
+    }
     # Only post to the isolated test window. Do not reposition a global pointer.
     [NativeCanvasProbe]::Send($handle,0x0200,0,$left,$mid)
     [NativeCanvasProbe]::Send($handle,0x0201,1,$left,$mid)
