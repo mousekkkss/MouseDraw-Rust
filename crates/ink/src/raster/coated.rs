@@ -123,6 +123,8 @@ impl Line {
             match &run.stamp {
                 Stamp::Image(row) => {
                     if row.interior(a, b) {
+                        #[cfg(test)]
+                        crate::tests::measurement::INTERIOR.with(|v| v.set(v.get() + indices.len()));
                         self.image::<FINE, PEAK, COLOR, true>(row, dab, x, indices, material, per_tip);
                     } else {
                         self.image::<FINE, PEAK, COLOR, false>(row, dab, x, indices, material, per_tip);
@@ -277,6 +279,8 @@ impl Raster {
                                 else { paper.modulate(paper.sample(px, py)) };
                         }
                     }
+                    #[cfg(test)]
+                    crate::tests::measurement::COATED.with(|v| v.set(v.get() + n));
                     line.apply(&runs, x, n, material, sheet.is_some() && !material, fine, peak, color);
                     if !last {
                         parts(x, y, n, |key, at, range| {

@@ -3,6 +3,17 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+// Match the actual editor's selection-free layer explicitly. The generic
+// Field has the conservative Surface defaults and would bypass batching.
+struct Layer(Field);
+
+impl Surface for Layer {
+    fn size(&self) -> [u32; 2] { self.0.size() }
+    fn row(&self, x: u32, y: u32) -> &[Color] { self.0.row(x, y) }
+    fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] { self.0.row_mut(x, y) }
+    fn unmasked_layer(&self) -> bool { true }
+}
+
 fn add(hash: &mut Sha256, pixels: &[Color]) {
     for row in pixels.chunks_exact(WIDTH) {
         let mut raw = [0u8; WIDTH * 8];
@@ -19,7 +30,7 @@ fn add(hash: &mut Sha256, pixels: &[Color]) {
 #[ignore = "paired immutable bitmap packets on a hosted runner"]
 fn bitmap_material_cost() {
     let points = packet_fixture();
-    let original = Field { pixels: (0..WIDTH * HEIGHT).map(pigment).collect(), writes: 0 };
+    let original = Layer(Field { pixels: (0..WIDTH * HEIGHT).map(pigment).collect(), writes: 0 });
     for size in [256u32, 512, 1024, 2048, 4096] {
         for high in [false, true] {
             for kind in ["mask", "paper", "rgb", "multiply"] {
@@ -49,7 +60,11 @@ fn bitmap_material_cost() {
                 let mut pen = Stroke::new(b.for_precision(high), Tool::Brush, INK, 181);
                 assert!(pen.can_batch_layer());
                 let mut image = Painting { original: &original, immutable: true,
-                    current: Field { pixels: original.pixels.clone(), writes: 0 } };
+                    current: Layer(Field { pixels: original.0.pixels.clone(), writes: 0 }) };
+                assert!(image.immutable_pickup() && image.unmasked_layer());
+                use crate::tests::measurement::{COATED, INTERIOR};
+                COATED.set(0);
+                INTERIOR.set(0);
                 let mut dabs = vec![];
                 let mut hash = Sha256::new();
                 let mut total = 0;
@@ -60,15 +75,18 @@ fn bitmap_material_cost() {
                     pen.push_batch_into(&points[span], &mut image, &mut dabs);
                     total += at.elapsed().as_nanos();
                     marks += dabs.len();
-                    add(&mut hash, &image.current.pixels);
+                    add(&mut hash, &image.current.0.pixels);
                 }
                 dabs.clear();
                 let at = Instant::now();
                 pen.finish_batch_at_into(&points[24..49], points[49], &mut image, &mut dabs);
                 total += at.elapsed().as_nanos();
                 marks += dabs.len();
-                add(&mut hash, &image.current.pixels);
-                assert_ne!(image.current.writes, 0);
+                add(&mut hash, &image.current.0.pixels);
+                assert_ne!(image.current.0.writes, 0);
+                let (packed, inside) = (COATED.get(), INTERIOR.get());
+                println!("coat_visits {kind} {size} {high} {packed} {inside}");
+                assert!(packed > 0, "the unmasked packet kernel must run");
                 assert!(marks > 1);
                 println!("coat_case {kind} {size} {high} {marks} {total} {:x}", hash.finalize());
             }

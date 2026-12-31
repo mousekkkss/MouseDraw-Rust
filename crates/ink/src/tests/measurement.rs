@@ -1060,3 +1060,9 @@ fn paired_packet_core() {
         }
     }
 }
+
+// Packet counters, also injected into paired historical test binaries.
+thread_local! {
+    pub(crate) static COATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static INTERIOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}

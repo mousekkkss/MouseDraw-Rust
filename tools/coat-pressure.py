@@ -25,6 +25,18 @@ def main(paired):
             if "mod throughput;" not in parent.read_text(encoding="utf-8"):
                 with parent.open("a", encoding="utf-8") as f:
                     f.write("\nmod throughput;\n")
+            counter = Path("crates/ink/src/tests/measurement.rs")
+            if "static COATED:" not in (old / counter).read_text(encoding="utf-8"):
+                marker = "// Packet counters, also injected"
+                fragment = counter.read_text(encoding="utf-8").split(marker)[1].split("\n}", 1)[0]
+                with (old / counter).open("a", encoding="utf-8") as f:
+                    f.write("\n" + marker + fragment + "\n}\n")
+                packet = old / "crates/ink/src/raster/coated.rs"
+                text = packet.read_text(encoding="utf-8")
+                before = "line.apply(&runs, x, n,"
+                assert text.count(before) == 1
+                text = text.replace(before, "#[cfg(test)] crate::tests::measurement::COATED.with(|v| v.set(v.get() + n));\n                    " + before)
+                packet.write_text(text, encoding="utf-8")
             prepare(old, folder / "prior.bin", "ink")
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), folder / "current.bin", "ink")
@@ -36,7 +48,10 @@ def main(paired):
             if run.returncode or "test result: ok. 1 passed" not in run.stdout:
                 raise RuntimeError(run.stdout[-1000:])
             cases = [s.split("coat_case ")[1] for s in run.stdout.splitlines() if "coat_case " in s]
-            assert len(cases) == 40
+            visits = [s.split("coat_visits ")[1] for s in run.stdout.splitlines() if "coat_visits " in s]
+            assert len(visits) == len(cases) == 40
+            for line in visits:
+                print("coat_sampled", i, rev, line, flush=True)
             for case in cases:
                 kind, size, high, marks, ns, key = case.split()
                 assert reference.setdefault((kind, size, high), (marks, key)) == (marks, key)
