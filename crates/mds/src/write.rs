@@ -501,6 +501,10 @@ pub(crate) fn stage(
     };
     let bytes = w.directory(manifest,journal)?;
     let root = w.put(ROOT, &bytes)?;
+    if journal {
+        w.cache.journal_start = prior.and_then(|cache| cache.journal_start)
+            .or_else(|| previous.is_none().then_some(w.next));
+    }
     let head = Head {
         root,
         version,

@@ -35,7 +35,15 @@ fn cache_name(path:&Path,stamp:&Stamp)->PathBuf{
     path.with_extension(format!("{digest}.{EXT}"))
 }
 fn eligible(dir:&Path,stamp:&Stamp)->bool{
-    (MIN_BYTES..=MAX_BYTES).contains(&stamp.len())&&stamp.generation<=MAX_GENERATIONS
+    // Reuse is optional *only after* the exact project revision is durable.
+    // A short series of broad, noisy brushes can outgrow hundreds of line
+    // edits. Bound the dead tail without scanning or rewriting any tiles.
+    // Scale with the encoded base so a large project with small edits
+    // keeps its incremental cache. Never truncate an active recovery log.
+    let cap = stamp.cache.as_ref().and_then(|c| c.journal_start)
+        .map_or(MAX_BYTES, |base| base.saturating_add(
+            base.saturating_mul(2).clamp(12 << 20, 128 << 20)).min(MAX_BYTES));
+    (MIN_BYTES..=cap).contains(&stamp.len())&&stamp.generation<=MAX_GENERATIONS
         &&space(dir,(384<<20).max(stamp.len().saturating_mul(2))).is_ok()
 }
 
@@ -216,6 +224,39 @@ mod tests{
         assert_eq!(recovered.0.active_layer().pixels.pixel(233,192),pixel);
         assert!(!cache.retire(&path,&next.stamp,false,&ctx).unwrap());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn high_churn_cannot_park_a_long_recovery_tail_before_next_contact() {
+        let ctx = Context::standalone();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc-1-2.mds");
+        let project = dir.path().join("kept.mds");
+        let mut d = document();
+        let mut log = checkpoint_log(&path, &d, None, 1, &ctx).unwrap().stamp;
+        let first = log.len();
+        let mut saved = save(&project, &d, None, 1, &ctx).unwrap().stamp;
+        for rev in 2..=27 {
+            for y in [0, 128] {
+                for x in [0, 128] {
+                    d.active_mut().pixels.row_mut(x, y, 256)[0][0] = rev as u16;
+                }
+            }
+            log = checkpoint_log(&path, &d, Some(&log), rev, &ctx).unwrap().stamp;
+        }
+        assert!(log.len() > first + (12 << 20) && log.generation < MAX_GENERATIONS);
+        // The complete active journal must remain recoverable until save.
+        let (latest, stamp) = load(&path, &ctx).unwrap();
+        assert_eq!(stamp, log);
+        assert_eq!(latest.active_layer().pixels.pixel(128, 128)[0], 27);
+        saved = save(&project, &d, Some(&saved), 27, &ctx).unwrap().stamp;
+        let cache = JournalCache::default();
+        assert!(!cache.retire(&path, &log, true, &ctx).unwrap());
+        assert!(!path.exists() && cache.remaining().is_none());
+        assert_eq!(load(&project, &ctx).unwrap().1, saved);
+        let next = checkpoint_log(&path, &d, None, 28, &ctx).unwrap().stamp;
+        assert_eq!(next.generation, 1);
+        assert_eq!(load(&path, &ctx).unwrap().1, next);
     }
 
     #[test]

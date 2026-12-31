@@ -197,6 +197,9 @@ const LEDGER_LIMIT:usize=131_072;
 #[derive(Default)]
 struct Cache {
     ledger: Ledger,
+    // First encoded revision of an application-private recovery chain.
+    // Used only for the optional reuse decision after a durable save.
+    journal_start: Option<u64>,
     planes: BTreeMap<Axis, Arc<PlaneState>>,
     assets: BTreeMap<String, Arc<AssetState>>,
     fields: BTreeMap<fields::Id, Arc<fields::State>>,

@@ -127,7 +127,8 @@ impl Session{
                 case.epoch + 1, log.generation);
         }
         if config.suite == "archive" {
-            assert!(log_len <= 64 << 20, "recovery journal grew to {log_len} bytes");
+            assert!(log_len <= 64 << 20, "group {} recovery journal {log_len} bytes, generation {}, appended {new_write}",
+                case.epoch + 1, log.generation);
         }
         assert!(log_len + saved <= config.disk(),
             "group {}: {saved} bytes in saved revisions plus {log_len} journal, cap {}",
