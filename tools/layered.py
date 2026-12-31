@@ -89,7 +89,9 @@ def prepare(root, binary, package="studio", example=None):
 
 def run(binary, label, case, seq, seed, single):
     mem, limit, edge, layers, bits, size, dense, full = case
-    env = dict(os.environ, MALLOC_ARENA_MAX="2", MD_TEST_MEMORY_MIB=str(mem),
+    # Diagnostic arm only. The app and all acceptance processes are unchanged.
+    arenas = "1" if label == "arena1" else "2"
+    env = dict(os.environ, MALLOC_ARENA_MAX=arenas, MD_TEST_MEMORY_MIB=str(mem),
                MD_TEST_CANVAS_EDGE=str(edge), MD_TEST_LAYERS=str(layers), MD_TEST_BITS=str(bits),
                MD_TEST_BRUSH_SIZE=str(size), MD_TEST_TEXTURED=str(dense),
                MD_TEST_COVER_BACKGROUNDS=str(full))
@@ -147,6 +149,7 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("case", choices=CASES)
     cli.add_argument("--compare", action="store_true")
+    cli.add_argument("--arenas", action="store_true")
     cli.add_argument("--long", action="store_true")
     cli.add_argument("--verify-live", action="store_true")
     cli.add_argument("--timed-verification", action="store_true")
@@ -194,6 +197,9 @@ def main():
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), path / "current.bin")
         failures = []
+        if args.arenas:
+            assert not args.compare and args.case.startswith("churn")
+            order = ["arena2", "arena1", "arena1", "arena2", "arena1", "arena2"]
         if args.case.startswith("cycle"):
             os.environ["MD_TEST_CYCLES"] = "120" if args.long else "28" if args.compare else "4"
         if args.case in ("idle8", "idle16"):
@@ -220,7 +226,8 @@ def main():
             seed = path / f"generated-{ix}"
             first = None
             for seq, label in enumerate(order):
-                digests = run(path / (label + ".bin"), label, case, seq, seed, single)
+                binary = "current" if args.arenas else label
+                digests = run(path / (binary + ".bin"), label, case, seq, seed, single)
                 if not digests:
                     failures.append([case, label, seq])
                     continue

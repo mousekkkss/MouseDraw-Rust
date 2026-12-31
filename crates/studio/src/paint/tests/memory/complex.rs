@@ -347,9 +347,9 @@ fn synthetic_layered_brush() {
         .collect::<Vec<_>>());
     drop(desk);
     let mut churn = Vec::new();
+    let mut retaining = [0; 2];
     if let Some(tracked) = tracked {
-        let live = tracked.iter().filter(|p| p.strong_count() > 0).count();
-        eprintln!("released desk {} retained of {} page references", live, tracked.len());
+        retaining = [tracked.iter().filter(|p| p.strong_count() > 0).count(), tracked.len()];
         drop(tracked);
         churn.push((0, rss()));
     }
@@ -380,7 +380,7 @@ fn synthetic_layered_brush() {
         serde_json::json!({
             "scratch":scratch,"edge": edge,"layers": layers, "total_mib":total_mib,"dense":dense,"size":size,
             "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
-            "rss_hwm_kib":memory,"churn":churn,"pages_open":pages_open,"pages_finish":pages_finish,
+            "rss_hwm_kib":memory,"churn":churn,"retaining":retaining,"pages_open":pages_open,"pages_finish":pages_finish,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
             "switch_us":steps,"reclaim":reclaim,
             "written_bytes":saved.stats.written_bytes,"encoded_tiles":saved.stats.encoded_tiles,
