@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && contains(fromJSON('["ui","tryout","backdrop","hatch","quantize","feather","descriptors","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && contains(fromJSON('["ui","tryout","backdrop","hatch","quantize","feather","descriptors","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -46,7 +46,7 @@ jobs:
             rustc -Vv
             lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core|Core\(s\) per socket):'
           } > environment.txt
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.cargo/registry/index
@@ -187,7 +187,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   ink:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && contains(fromJSON('["ink","jump","round","smudge","measurement","controls","material","image-tip","opaque"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && contains(fromJSON('["ink","jump","round","smudge","measurement","controls","material","image-tip","opaque"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
