@@ -57,7 +57,7 @@ fn bounded_replays_reuse_the_numbered_inbox_and_verify_each_sheet_once() {
     assert_eq!(source::passes(&root, 64), None);
     let mut hits = 0;
     let mut saved = 0;
-    for item in source::stream(root, 1, 3).unwrap() {
+    for item in source::stream(root, 1, 3, false).unwrap() {
         match item {
             Item::Stroke { imported: true, .. } => hits += 1,
             Item::Save => { saved += 1; assert_eq!(hits, saved * 3); }
@@ -66,6 +66,39 @@ fn bounded_replays_reuse_the_numbered_inbox_and_verify_each_sheet_once() {
         }
     }
     assert_eq!((hits, saved), (6, 2));
+}
+
+#[test]
+fn layered_sources_never_read_the_numbered_inbox() {
+    let (_temp, data) = setup();
+    let root = data.join("bench");
+    fs::write(root.join("000.prbr"), b"invalid").unwrap();
+    fs::write(root.join("scenario"), b"unknown").unwrap();
+    assert!(source::scenario(&root).is_none());
+    fs::write(root.join("scenario"), b"layers\n").unwrap();
+    assert_eq!(source::scenario(&root), Some(true));
+    let mut imported = 0;
+    let mut sheets = 0;
+    for item in source::stream(root, 8, 1, true).unwrap() {
+        match item {
+            Item::Sheet(doc) => {
+                let (size, count) = layered::spec(doc.depth);
+                assert_eq!(doc.dimensions(), size);
+                assert_eq!(doc.layers.len(), count);
+                assert_eq!(doc.active, 2);
+                assert!(doc.layers.iter().filter(|l| l.mask.is_some()).count() >= 9);
+                sheets += 1;
+            }
+            Item::Stroke { imported: true, brush, .. } => {
+                if imported % 8 & 2 != 0 { assert!(brush.tip.is_some()); }
+                if imported % 8 & 4 != 0 { assert!(brush.texture.is_some()); }
+                imported += 1;
+            }
+            Item::Rejected => panic!("generated import rejected"),
+            _ => {}
+        }
+    }
+    assert_eq!((sheets, imported), (2, 16));
 }
 
 #[test]
@@ -109,7 +142,7 @@ fn staging_cannot_redirect_to_another_folder_or_follow_symlinked_inputs() {
     assert!(source::open(&data, true).is_none());
     fs::write(folder.join("sample"), sample()).unwrap();
     symlink(folder.join("sample"), path.join("000.prbr")).unwrap();
-    let items = source::stream(path, 1, 1).unwrap();
+    let items = source::stream(path, 1, 1, false).unwrap();
     assert_eq!(items.iter().filter(|i| matches!(i, Item::Rejected)).count(), 2);
 }
 

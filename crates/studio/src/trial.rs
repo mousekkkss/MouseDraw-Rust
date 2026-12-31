@@ -14,6 +14,7 @@ use std::{
 };
 
 mod source;
+mod layered;
 mod navigation;
 mod interface;
 #[cfg(test)]
@@ -36,12 +37,12 @@ const ZOOMS: [f32; 7] = [0.05, 0.1, 0.15, 0.25, 0.5, 1., 2.];
 
 enum Step {
     Await,
-    Prepare,
+    Prepare(Instant),
     Start,
     Drawing { origin: Instant, next: u64 },
     Settle,
-    Saved,
-    Verify(Receiver<Outcome<usize>>),
+    Saved(Instant),
+    Verify(Receiver<Outcome<(usize, u64)>>),
     Navigate(u64),
     CheckNavigation,
     Interface,
@@ -62,6 +63,13 @@ struct Counts {
     pages: usize,
     undo_redo: usize,
     max_thermal_status: Option<u8>,
+    initial_ready_ms: [u64; 2],
+    save_wait_ms: [u64; 2],
+    reload_us: [u64; 2],
+    sheet_layers: [usize; 2],
+    mask_layers: [usize; 2],
+    gpu_peak_bytes: u64,
+    max_upload_bytes: u64,
     gesture_pairs: usize,
     layer_taps: usize,
     dial_frames: usize,
@@ -83,6 +91,7 @@ pub(super) struct Trial {
     passes: usize,
     checkpoints_ms: Vec<u64>,
     coverage: Vec<Coverage>,
+    layered: bool,
     queue: Receiver<Item>,
     started_at: Instant,
     step: Step,
@@ -102,13 +111,15 @@ impl Trial {
     pub(super) fn open(data: &Path, android: bool) -> Option<Self> {
         let (root, count) = source::open(data, android)?;
         let passes = source::passes(&root, count)?;
-        let queue = source::stream(root.clone(), count, passes)?;
+        let layered = source::scenario(&root)?;
+        let queue = source::stream(root.clone(), count, passes, layered)?;
         Some(Self {
             root,
             count: count * passes,
             passes,
             checkpoints_ms: Vec::with_capacity(2 * passes),
             coverage: (0..count).map(|_| Coverage::default()).collect(),
+            layered,
             queue,
             started_at: Instant::now(),
             step: Step::Await,
@@ -135,6 +146,10 @@ impl Trial {
 
     fn tick(&mut self, app: &mut App) -> Outcome<bool> {
         let d = &mut app.desk;
+        if let Some(stats) = d.resources.gpu {
+            self.counts.gpu_peak_bytes = self.counts.gpu_peak_bytes.max(stats.resident_bytes);
+            self.counts.max_upload_bytes = self.counts.max_upload_bytes.max(stats.upload_bytes);
+        }
         self.counts.max_thermal_status = self.counts.max_thermal_status.max(d.thermal);
         if d.thermal.is_some_and(|v| v >= 3) || d.memory.is_some_and(|m| m.2) {
             return Err("resource");
@@ -173,8 +188,8 @@ impl Trial {
                     self.line = 0;
                     d.gallery.open = false;
                     d.projects.delay_ms = 650;
+                    self.step = Step::Prepare(Instant::now());
                     d.open_generated(doc, format!("Offline {}", self.sheet));
-                    self.step = Step::Prepare;
                 }
                 Ok(Item::Rejected) => self.counts.rejected += 1,
                 Ok(Item::Stroke { tool, brush, imported, warnings }) => {
@@ -231,16 +246,20 @@ impl Trial {
                     if self.sheet == 2 {
                         d.save_project();
                     }
-                    self.step = Step::Saved;
+                    self.step = Step::Saved(Instant::now());
                 }
             },
-            Step::Prepare => {
+            Step::Prepare(start) => {
                 if ready(d) && d.view.rect.is_positive() && d.view.rect.is_finite() {
-                    if d.editor.doc().depth != if self.sheet == 1 { Depth::Eight } else { Depth::Sixteen }
-                        || d.editor.doc().dimensions() != [5760, 3240]
-                    {
+                    let depth = if self.sheet == 1 { Depth::Eight } else { Depth::Sixteen };
+                    let (size, layers) = if self.layered { layered::spec(depth) } else { ([5760, 3240], 2) };
+                    let doc = d.editor.doc();
+                    if doc.depth != depth || doc.dimensions() != size || doc.layers.len() != layers {
                         return Err("sheet");
                     }
+                    self.counts.initial_ready_ms[self.sheet - 1] = start.elapsed().as_millis() as u64;
+                    self.counts.sheet_layers[self.sheet - 1] = doc.layers.len();
+                    self.counts.mask_layers[self.sheet - 1] = doc.layers.iter().filter(|l| l.mask.is_some()).count();
                     d.paint.diagnostics.begin_trial();
                     self.step = Step::Await;
                 }
@@ -274,8 +293,9 @@ impl Trial {
                     self.step = Step::Await;
                 }
             }
-            Step::Saved => {
+            Step::Saved(start) => {
                 if ready(d) {
+                    self.counts.save_wait_ms[self.sheet - 1] = start.elapsed().as_millis() as u64;
                     self.reports.push(d.paint.diagnostics.end_trial().ok_or("recorder")?);
                     let path = d.projects.current.path.clone().ok_or("missing")?;
                     if !path.starts_with(self.workspace()) {
@@ -292,7 +312,9 @@ impl Trial {
             }
             Step::Verify(rx) => match rx.try_recv() {
                 Ok(result) => {
-                    self.counts.pages += result?;
+                    let (pages, us) = result?;
+                    self.counts.pages += pages;
+                    self.counts.reload_us[self.sheet - 1] = us;
                     d.view.fitted = false;
                     d.view.zoom = navigation::ZOOM;
                     d.view.radians = 0.;
@@ -371,7 +393,7 @@ impl Trial {
             d.interrupt();
         }
         let report = json!({
-            "schema": 3, "status": status, "counts": self.counts,
+            "schema": 3, "layered_synthetic": self.layered, "status": status, "counts": self.counts,
             "coverage": self.coverage,
             "passes_per_depth": self.passes, "checkpoints_ms": self.checkpoints_ms,
             "interface": self.ui, "interface_layouts": ["tablet", "sketch"],
@@ -401,7 +423,8 @@ fn pointer(d: &Desk, line: usize, index: u64, time_us: u64) -> Pointer {
     let width = (d.view.rect.width() / d.view.zoom * 0.51).min(352.);
     let x = (f - 0.5) * width;
     let y = (a * 2.).sin() * 26. + ((line % 7) as f32 - 3.) * 10.;
-    let p = d.view.screen(egui::pos2(2880. + x, 1620. + y)) * d.ppp;
+    let [w, h] = d.editor.doc().dimensions();
+    let p = d.view.screen(egui::pos2(w as f32 * 0.5 + x, h as f32 * 0.5 + y)) * d.ppp;
     Pointer {
         source: Source::Pen,
         phase,
@@ -422,9 +445,11 @@ fn ready(d: &Desk) -> bool {
         && d.projects.current.path.is_some()
 }
 
-fn verify(path: PathBuf, expected: Document, revision: u64) -> Outcome<usize> {
+fn verify(path: PathBuf, expected: Document, revision: u64) -> Outcome<(usize, u64)> {
     let ctx = mousedraw_workset::Context::standalone();
-    let (doc, stamp) = mousedraw_mds::load_with_limit(path, 256 << 20, &ctx).map_err(|_| "reload")?;
+    let started = Instant::now();
+    let (doc, stamp) = mousedraw_mds::load_for_editing(path, 256 << 20, &ctx).map_err(|_| "reload")?;
+    let us = started.elapsed().as_micros() as u64;
     if revision != stamp.revision || doc.dimensions() != expected.dimensions()
         || doc.depth != expected.depth || doc.layers.len() != expected.layers.len()
         || doc.active != expected.active
@@ -449,7 +474,7 @@ fn verify(path: PathBuf, expected: Document, revision: u64) -> Outcome<usize> {
     {
         return Err("contents");
     }
-    Ok(pages)
+    Ok((pages, us))
 }
 
 impl App {

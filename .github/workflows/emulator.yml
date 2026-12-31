@@ -6,7 +6,7 @@ on:
       open_probe:
         description: Measure opening a generated MDS or pair an Android process with a Linux desktop
         type: choice
-        options: [none, small, medium, large, sync]
+        options: [none, small, medium, large, sync, layers]
         default: none
       side_by_side:
         description: Run the independent preview with a unique Android app ID
@@ -164,6 +164,7 @@ jobs:
         timeout-minutes: 15
         env:
           MOUSEDRAW_OFFLINE_TRIAL: '1'
+          MOUSEDRAW_LAYER_TRIAL: ${{ inputs.open_probe == 'layers' && '1' || '0' }}
           MOUSEDRAW_ALL_PRESETS: ${{ inputs.extended && '1' || '0' }}
         run: python3 tools/emulator-smoke.py
       - name: Check the native gallery, pen strokes and window recovery

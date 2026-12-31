@@ -88,7 +88,8 @@ impl Interface {
                 // Pick a real pixel using the rotated, panned view just verified.
                 // Round-trip via physical points exactly as the release will.
                 let (p, swatch) = [0., -135., 136., -177., 178.].into_iter().find_map(|dx| {
-                    let p = d.view.screen(pos2(2880.5 + dx, 1620.5));
+                    let [w, h] = d.editor.doc().dimensions();
+                    let p = d.view.screen(pos2(w as f32 * 0.5 + 0.5 + dx, h as f32 * 0.5 + 0.5));
                     let physical = p * d.ppp;
                     d.sample_color(physical / d.ppp).map(|value| (p, value))
                 }).ok_or("sample")?;

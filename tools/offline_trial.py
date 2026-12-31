@@ -128,8 +128,12 @@ def exercise(emulator, apk, report, failed):
         raise failed("Emulator did not reach a stable launcher")
     private = f"run-as {PACKAGE} "
     command("shell", private + "mkdir -p files/bench")
-    count = 64 if os.environ.get("MOUSEDRAW_ALL_PRESETS") == "1" else 2
-    for index in range(count):
+    layered = os.environ.get("MOUSEDRAW_LAYER_TRIAL") == "1"
+    extended = os.environ.get("MOUSEDRAW_ALL_PRESETS") == "1"
+    count = (8 if extended else 2) if layered else (64 if extended else 2)
+    if layered:
+        command("shell", "-T", private + "sh -c 'cat > files/bench/scenario'", stdin="layers\n")
+    for index in range(0 if layered else count):
         payload = fixture(index)
         command("shell", "-T", private + f"sh -c 'base64 -d > files/bench/{index:03}.prbr'",
                 stdin=payload + "\n")
@@ -181,7 +185,31 @@ def exercise(emulator, apk, report, failed):
             raise failed("Layer activation did not reach a presented frame")
     report("Both touch layouts passed 24 layer taps, 38 diameter and 38 foreground sampling frames")
     report(f"Checked {count} generated presets per depth and {41 * expected_commits} input samples")
-    report("Both 6K depths passed generated imports, pen contacts, undo, redo and exact MDS reload")
+    if bool(data.get("layered_synthetic")) != layered:
+        raise failed("Unexpected synthetic scenario")
+    if layered:
+        if counts["sheet_layers"] != [48, 128] or counts["mask_layers"] != [10, 26]:
+            raise failed("Incorrect mask or layer count")
+        if not all(counts["reload_us"]):
+            raise failed("Both project reloads must be measured")
+        report("4K/48 and 8K/128 generated workflows passed exact MDS reload")
+        for key in ("initial_ready_ms", "save_wait_ms", "reload_us", "gpu_peak_bytes",
+                    "max_upload_bytes", "peak_backlog"):
+            report(f"layer_trial {key}={counts[key]}")
+        for phase in ("controls", "imports", "navigation", "interface"):
+            for i, item in enumerate(data[phase]):
+                agg = item["aggregate"]
+                frames = agg["frames"]
+                intervals = max(frames["interactive"], key=lambda x: x["interval"]["n"])
+                n = intervals["interval"]["n"]
+                hz = n * 1e6 / max(1, intervals["interval_sum_us"])
+                metrics = {k: agg["lanes"][0][k]["p95_us"] for k in (
+                    "down", "motion", "point_worker", "lift_worker", "lift_projection")}
+                report("layer_trial " + json.dumps(dict(phase=phase, depth=[8, 16][i],
+                       intervals=n, submitted_hz=round(hz, 2), interval_us=intervals["interval"]["p95_us"],
+                       frame_us=frames["all"]["p95_us"], **metrics)))
+    else:
+        report("Both 6K depths passed generated imports, pen contacts, undo, redo and exact MDS reload")
     report("Two-finger pan, rotation and scaling passed without adding a stroke or changing revision")
 
 

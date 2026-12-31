@@ -85,8 +85,19 @@ pub(super) fn open(data: &Path, android: bool) -> Option<(PathBuf, usize)> {
     Some((root, count))
 }
 
-fn preset(root: &Path, index: usize) -> Option<Item> {
-    let data = bytes(&root.join(format!("{index:03}.prbr")), 8 << 20)?;
+pub(super) fn scenario(root: &Path) -> Option<bool> {
+    let marker = root.join("scenario");
+    if !marker.try_exists().ok()? { return Some(false); }
+    let data = bytes(&marker, 8)?;
+    (std::str::from_utf8(&data).ok()?.trim() == "layers").then_some(true)
+}
+
+fn preset(root: &Path, index: usize, layered: bool) -> Option<Item> {
+    let data = if layered {
+        super::layered::preset(index)?
+    } else {
+        bytes(&root.join(format!("{index:03}.prbr")), 8 << 20)?
+    };
     let mut presets = mousedraw_brushio::import("input.prbr", &data).ok()?;
     if presets.len() != 1 {
         return None;
@@ -141,8 +152,9 @@ fn control(index: usize) -> Item {
     Item::Stroke { tool, brush: Box::new(b.normalized()), imported: false, warnings: Notices::default() }
 }
 
-fn sheet(depth: Depth) -> Option<Document> {
-    let mut doc = Document::new(5760, 3240, depth).ok()?;
+fn sheet(depth: Depth, layered: bool) -> Option<Document> {
+    let [width, height] = if layered { super::layered::spec(depth).0 } else { [5760, 3240] };
+    let mut doc = Document::new(width, height, depth).ok()?;
     doc.layers.push(Layer::empty(2, "Ink"));
     doc.active = 2;
     // A coloured patch beneath both tracks gives the wet/erase controls
@@ -153,8 +165,9 @@ fn sheet(depth: Depth) -> Option<Document> {
             let v = (x as u32 * 3 + y * 2) % 128;
             *pixel = [124 + v, 232 - v, 78 + v, 255].map(|c| (c * 257) as u16);
         }
-        doc.layers[0].pixels.blit([2656, 1532 + y], [448, 1], &row, 5760);
+        doc.layers[0].pixels.blit([width / 2 - 224, height / 2 - 88 + y], [448, 1], &row, width);
     }
+    if layered { super::layered::underlay(&mut doc)?; }
     Some(doc)
 }
 
@@ -168,15 +181,15 @@ pub(super) fn passes(root: &Path, count: usize) -> Option<usize> {
     ((1..=8).contains(&passes) && count.checked_mul(passes)? <= 272).then_some(passes)
 }
 
-fn produce(root: PathBuf, count: usize, passes: usize, tx: SyncSender<Item>) -> Option<()> {
+fn produce(root: PathBuf, count: usize, passes: usize, layered: bool, tx: SyncSender<Item>) -> Option<()> {
     for depth in [Depth::Eight, Depth::Sixteen] {
-        tx.send(Item::Sheet(sheet(depth)?)).ok()?;
+        tx.send(Item::Sheet(sheet(depth, layered)?)).ok()?;
         for index in 0..CONTROLS {
             tx.send(control(index)).ok()?;
         }
         for _ in 0..passes {
             for index in 0..count {
-                tx.send(preset(&root, index).unwrap_or(Item::Rejected)).ok()?;
+                tx.send(preset(&root, index, layered).unwrap_or(Item::Rejected)).ok()?;
             }
         }
         tx.send(Item::Save).ok()?;
@@ -184,10 +197,10 @@ fn produce(root: PathBuf, count: usize, passes: usize, tx: SyncSender<Item>) -> 
     tx.send(Item::Done).ok()
 }
 
-pub(super) fn stream(root: PathBuf, count: usize, passes: usize) -> Option<Receiver<Item>> {
+pub(super) fn stream(root: PathBuf, count: usize, passes: usize, layered: bool) -> Option<Receiver<Item>> {
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::Builder::new().name("trial-source".into()).spawn(move || {
-        let _ = produce(root, count, passes, tx);
+        let _ = produce(root, count, passes, layered, tx);
     }).ok()?;
     Some(rx)
 }
