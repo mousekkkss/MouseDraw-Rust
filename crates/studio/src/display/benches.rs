@@ -53,14 +53,28 @@ fn cpu_layered_navigation() {
             let key = [c, c];
             let mut center = Vec::new();
             let mut total = Vec::new();
+            let mut original = Vec::new();
             let mut digest = None;
             for iteration in 0..9 {
                 let start = Instant::now();
                 std::hint::black_box(flatten_tile(&d, key, true));
                 let base = start.elapsed().as_nanos();
-                let start = Instant::now();
-                let image = texture(&d, key, level, None, None);
-                let entire = start.elapsed().as_nanos();
+                let render = |prepared| {
+                    let start = Instant::now();
+                    let image = if prepared {
+                        texture(&d, key, level, None, None)
+                    } else {
+                        texture_using(&d, key, level, None, None, |x, y, line| {
+                            mousedraw_canvas::sample_span(&d, x, y, true, line);
+                        })
+                    };
+                    (image, start.elapsed().as_nanos())
+                };
+                let first = iteration % 2 == 0;
+                let (image, a) = render(first);
+                let (other, b) = render(!first);
+                assert_eq!(image.pixels, other.pixels);
+                let (entire, prior) = if first { (a, b) } else { (b, a) };
                 let mut hash = Sha256::new();
                 for p in image.pixels { hash.update(p.to_array()); }
                 let hex = format!("{:x}", hash.finalize());
@@ -68,12 +82,14 @@ fn cpu_layered_navigation() {
                 if iteration > 1 {
                     center.push(base);
                     total.push(entire);
+                    original.push(prior);
                 }
             }
             center.sort_unstable();
             total.sort_unstable();
-            println!("view_cpu {edge} {layers} {dense} {level} {} {} {}",
-                center[3], total[3], digest.unwrap());
+            original.sort_unstable();
+            println!("view_cpu {edge} {layers} {dense} {level} {} {} {} {}",
+                center[3], original[3], total[3], digest.unwrap());
         }
     }
 }

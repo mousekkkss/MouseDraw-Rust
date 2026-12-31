@@ -102,3 +102,46 @@ fn paired_masked_regions() {
         println!("masked_region layers={count} resident={before:?} raw_p50_ns={} compact_p50_ns={} per_pixel_p50_ns={}", elapsed[0], elapsed[1], elapsed[2]);
     }
 }
+
+#[test]
+fn row_plans_match_full_stack_through_gaps_and_clipping_chains() {
+    let mut d = Document::new(13 * EDGE + 1, EDGE + 1, Depth::Sixteen).unwrap();
+    let mut seed = 3201_u32;
+    for i in 0..64 {
+        if i > 0 { d.layers.push(Layer::empty(i + 1, "x")); }
+        let l = d.layers.last_mut().unwrap();
+        l.clip = matches!(i % 7, 0 | 2 | 3 | 4);
+        l.visible = i % 8 != 1;
+        l.opacity = if i % 17 == 1 { 0 } else { 54239 };
+        if i % 13 == 4 {
+            let p = mousedraw_tone::Adjustment::new(29, [0; 3], [255; 3]).unwrap();
+            crate::effect::set_adjustment(l, &p).unwrap();
+            continue;
+        }
+        if i % 9 == 3 { l.blend = Blend::Multiply; }
+        if i % 3 == 1 {
+            l.mask = Some(Tiles::default());
+            l.mask_enabled = true;
+            l.mask_default = (i * 53) as u16;
+        }
+        for j in 0..5 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let x = seed % 14 * EDGE;
+            let y = if j == 2 { EDGE } else { 0 };
+            let v = seed as u16;
+            l.pixels.row_mut(x, y, d.width).fill([v, !v, v.rotate_left(1), v]);
+        }
+    }
+    let mut reader = CompositeRows::new(&d);
+    for paper in [true, false] {
+        for y in [EDGE, 0, 1, EDGE + 1, 0] {
+            for x in [0, EDGE - 3, 2 * EDGE + 1, 13 * EDGE] {
+                let mut want = vec![CLEAR; d.width as usize + 2];
+                let mut got = vec![[49; 4]; want.len()];
+                sample_span(&d, x, y, paper, &mut want);
+                reader.sample(x, y, paper, &mut got);
+                assert_eq!(got, want);
+            }
+        }
+    }
+}

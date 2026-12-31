@@ -9,7 +9,7 @@ use egui::{
     Color32, ColorImage, Context, Mesh, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions,
     Ui, Vec2, pos2, vec2,
 };
-use mousedraw_canvas::{Change, Color, Coord, Document, EDGE, SIDE, flatten_tile, rgba8, sample_span};
+use mousedraw_canvas::{Change, Color, Coord, Document, EDGE, SIDE, flatten_tile, rgba8, CompositeRows};
 use std::{collections::HashMap, time::Duration};
 use mousedraw_composite_gpu::{Lut,LayerMatte};
 
@@ -82,6 +82,11 @@ pub(crate) fn pixels(doc: &Document, c: Coord, level: u32,lut:Option<&Lut>) -> C
     texture(doc,c,level,lut,None)
 }
 fn texture(doc:&Document,c:Coord,level:u32,lut:Option<&Lut>,matte:Option<LayerMatte>)->ColorImage {
+    let mut rows = CompositeRows::new(doc);
+    texture_using(doc, c, level, lut, matte, |x, y, line| rows.sample(x, y, true, line))
+}
+fn texture_using(doc:&Document,c:Coord,level:u32,lut:Option<&Lut>,matte:Option<LayerMatte>,
+                 mut sample: impl FnMut(u32, u32, &mut [Color])) -> ColorImage {
     let tile = flatten_tile(doc, c, true);
     let block = 1usize << level.min(7);
     let side = SIDE / block + 2;
@@ -121,10 +126,10 @@ fn texture(doc:&Document,c:Coord,level:u32,lut:Option<&Lut>,matte:Option<LayerMa
                     let (center,after)=remaining.split_at_mut(inner);
                     let at=(py-oy) as usize*SIDE;
                     center.copy_from_slice(&tile[at..at+inner]);
-                    if !before.is_empty() { sample_span(doc,x0,py,true,before); }
-                    if !after.is_empty() { sample_span(doc,ox+inner as u32,py,true,after); }
+                    if !before.is_empty() { sample(x0,py,before); }
+                    if !after.is_empty() { sample(ox+inner as u32,py,after); }
                 } else {
-                    sample_span(doc,x0,py,true,valid);
+                    sample(x0,py,valid);
                 }
                 let (first,last)=(line[left],line[right-1]);
                 line[..left].fill(first);

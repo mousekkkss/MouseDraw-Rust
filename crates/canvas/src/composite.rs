@@ -1,6 +1,7 @@
 //! A view of one region of a single tile. The picker and flattener traverse
 //! the same blend stack with the same absolute coordinates and mask defaults.
-#[cfg(test)]
+mod rows;
+pub use rows::CompositeRows;
 use crate::Layer;
 use crate::{
     Blend, CLEAR, Color, Coord, Document, EDGE, LayerId, PIXELS, blend, blend_at, interpolate, mul,
@@ -17,16 +18,27 @@ struct Region<'a> {
 }
 impl Region<'_> {
     fn render(&self, out: &mut [Color], parent: Option<LayerId>, depth: u16, cache: &mut Coverage) {
+        self.stack(out, parent, depth, cache, self.doc.layers.iter());
+    }
+
+    fn stack<'b>(
+        &self,
+        out: &mut [Color],
+        parent: Option<LayerId>,
+        depth: u16,
+        cache: &mut Coverage,
+        layers: impl DoubleEndedIterator<Item = &'b Layer> + ExactSizeIterator + Clone,
+    ) {
         if depth > 64 {
             return;
         }
-        let mut layers = self.doc.layers.as_slice();
+        let mut first = 0;
         let mut initial_alpha = 0;
         // A completely opaque normal source replaces even a pass-through
         // backdrop. Copy its rows directly into the destination and retain
         // the clipping alpha. Point samples keep the forward traversal.
         if (out.len() == PIXELS || layers.len() > 3 && out.len() >= 16)
-            && let Some((index, tile)) = layers.iter().enumerate().rev().find_map(|(i, l)| {
+            && let Some((index, tile)) = layers.clone().enumerate().rev().find_map(|(i, l)| {
                 if l.parent != parent || !l.visible || l.clip || l.group
                     || l.blend != Blend::Normal
                     || l.opacity != u16::MAX || l.fill_opacity != u16::MAX
@@ -46,9 +58,10 @@ impl Region<'_> {
                 out.copy_from_slice(tile.scan(self.start, &mut row[..out.len()]));
             }
             initial_alpha = u16::MAX;
-            layers = &layers[index + 1..];
+            first = index + 1;
         }
-        let mut base = if layers.iter().any(|l| l.parent == parent && l.clip) {
+        let layers = layers.skip(first);
+        let mut base = if layers.clone().any(|l| l.parent == parent && l.clip) {
             vec![initial_alpha; out.len()]
         } else {
             vec![]
@@ -62,7 +75,7 @@ impl Region<'_> {
         let width = out.len();
         #[cfg(test)]
         let width = if pressure::individual_reads() { 0 } else { width };
-        for l in layers.iter().filter(|l| l.parent == parent) {
+        for l in layers.filter(|l| l.parent == parent) {
             let alpha = mul(l.opacity, l.fill_opacity);
             if alpha == 0 || !l.visible {
                 if !l.clip {
@@ -213,6 +226,9 @@ impl Region<'_> {
         }else{
             self.render(out, None, 0, &mut Coverage::new());
         }
+        self.paper(out, with_paper);
+    }
+    fn paper(&self, out: &mut [Color], with_paper: bool) {
         if with_paper && let Some(paper) = self.doc.paper {
             if paper[3]==u16::MAX && out.len()>=8 {
                 crate::kernels::Engine::native().paper(out,[paper[0],paper[1],paper[2]]);
@@ -238,7 +254,11 @@ pub fn sample(doc: &Document, x: u32, y: u32, with_paper: bool) -> Color {
     out[0]
 }
 /// Composite just the requested row. Out-of-bounds pixels stay transparent.
-pub fn sample_span(doc: &Document, mut x: u32, y: u32, with_paper: bool, mut out: &mut [Color]) {
+pub fn sample_span(doc: &Document, x: u32, y: u32, with_paper: bool, out: &mut [Color]) {
+    spans(doc, x, y, out, |region, line| region.visit(line, with_paper));
+}
+fn spans(doc: &Document, mut x: u32, y: u32, mut out: &mut [Color],
+         mut visit: impl FnMut(Region<'_>, &mut [Color])) {
     out.fill(CLEAR);
     if y >= doc.height {
         return;
@@ -246,12 +266,11 @@ pub fn sample_span(doc: &Document, mut x: u32, y: u32, with_paper: bool, mut out
     while x < doc.width && !out.is_empty() {
         let n = out.len().min((doc.width - x).min(EDGE - x % EDGE) as usize);
         let (here, tail) = out.split_at_mut(n);
-        Region {
+        visit(Region {
             doc,
             key: tiles::coord(x, y),
             start: tiles::offset(x, y),
-        }
-        .visit(here, with_paper);
+        }, here);
         x += n as u32;
         out = tail;
     }

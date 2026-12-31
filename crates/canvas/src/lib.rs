@@ -26,7 +26,7 @@ mod selection;
 pub mod tiles;
 mod tree;
 pub use tree::LAYER_TAGS;
-pub use composite::{flatten_tile, sample, sample_span};
+pub use composite::{CompositeRows, flatten_tile, sample, sample_span};
 pub use history::{Change, Editor, HistoryId, StrokeSpec, Suspended};
 pub use mousedraw_ink::blend::{Blend, PaintMode, blend, blend_at, interpolate, mul};
 pub use mousedraw_ink::{Brush, Color, InkPoint, Tool};
