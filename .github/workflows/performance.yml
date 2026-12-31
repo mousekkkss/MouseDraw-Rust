@@ -308,7 +308,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   mds:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite == 'mds'
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && inputs.suite == 'mds'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -345,7 +345,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   gallery:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite == 'gallery'
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && inputs.suite == 'gallery'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -382,7 +382,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   psd:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite == 'psd'
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && inputs.suite == 'psd'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -419,7 +419,7 @@ jobs:
           retention-days: 1
 
   ora:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite == 'ora'
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && inputs.suite == 'ora'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -455,7 +455,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   preparation:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite == 'preparation'
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && inputs.suite == 'preparation'
     strategy:
       fail-fast: false
       matrix:
