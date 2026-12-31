@@ -412,7 +412,16 @@ impl Desk {
         if changed || !self.samples.is_empty() {
             let received=Instant::now();
             let (qpc,tick)=native::receipt();
-            let history = self.app.begin_pointer_batch(self.samples.len());
+            let count = self.samples.len();
+            let terminal = (13..=48).contains(&count)
+                && self.samples.split_last().is_some_and(|(end, rest)| {
+                    let native::Record::Pointer(up,_) = end else { return false; };
+                    up.phase == Phase::Up && matches!(up.source, Source::Pen | Source::Eraser)
+                        && rest.iter().all(|r|matches!(r, native::Record::Pointer(p,_)
+                            if p.id==up.id && p.source==up.source && p.phase==Phase::Move))
+                });
+            let history = if terminal { self.app.begin_lift_batch(count) }
+                else { self.app.begin_pointer_batch(count) };
             for record in self.samples.drain(..) {
                 match record {
                     native::Record::Pointer(p,stamp) => {

@@ -676,6 +676,17 @@ impl Paint {
         self.native_history != 0
     }
 
+    /// Use only when the same native buffer already contains the matching
+    /// hardware up. No additional callback is needed to finish this stroke.
+    pub(crate) fn begin_lift_history(&mut self, records: usize) -> bool {
+        if (13..=48).contains(&records) {
+            self.native_history = records;
+            true
+        } else {
+            self.begin_native_history(records)
+        }
+    }
+
     pub fn point(&mut self, editor: &mut Editor, point: InkPoint) {
         let Some(t) = self.trails.back_mut() else {
             return;

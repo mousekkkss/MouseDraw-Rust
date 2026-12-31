@@ -18,6 +18,17 @@ pub(crate) struct Sample {
     pub azimuth: f32,
 }
 
+/// Never join across a hover, interruption, re-contact or second pointer.
+pub(crate) fn ends_in_lift(bytes: &[u8]) -> bool {
+    if !(13*STRIDE..=48*STRIDE).contains(&bytes.len()) || !bytes.len().is_multiple_of(STRIDE) {
+        return false;
+    }
+    let mut records = bytes.chunks_exact(STRIDE);
+    let Some(last) = records.next_back().and_then(decode) else { return false; };
+    last.phase == 2 && last.source <= 1 && records.all(|r|decode(r).is_some_and(|p|
+        p.id == last.id && p.phase == 1 && p.source == last.source))
+}
+
 pub(crate) fn decode(bytes: &[u8]) -> Option<Sample> {
     let id = u64::from_ne_bytes(bytes.get(..8)?.try_into().ok()?);
     let time_us = u64::from_ne_bytes(bytes.get(8..16)?.try_into().ok()?);
@@ -76,6 +87,25 @@ mod tests {
             bytes.extend(v.to_ne_bytes());
         }
         bytes
+    }
+
+    #[test]
+    fn terminal_packet_requires_real_up_and_one_contiguous_stylus() {
+        for source in 0..4u32 {
+            for n in [5,12,13,24,48,49] {
+                let mut bytes = record(8301, source<<8 | 1, 0.61).repeat(n-1);
+                bytes.extend(record(9214,source<<8 | 2,0.));
+                assert_eq!(ends_in_lift(&bytes), source<=1 && (13..=48).contains(&n));
+                for phase in [0,2,3,4,5] {
+                    let mut mixed=bytes.clone();
+                    mixed[STRIDE..2*STRIDE].copy_from_slice(&record(8302,source<<8|phase,0.5));
+                    assert!(!ends_in_lift(&mixed));
+                }
+                bytes[0]^=1;
+                assert!(!ends_in_lift(&bytes));
+                assert!(!ends_in_lift(&bytes[1..]));
+            }
+        }
     }
 
     #[test]

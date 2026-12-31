@@ -265,6 +265,11 @@ impl App {
     pub fn begin_pointer_batch(&mut self, records: usize) -> bool {
         self.desk.paint.begin_native_history(records)
     }
+    /// A contiguous run of moves from one stylus, ending in its real up.
+    /// Only for native bridges which have inspected the whole buffer.
+    pub fn begin_lift_batch(&mut self, records: usize) -> bool {
+        self.desk.paint.begin_lift_history(records)
+    }
     /// Call once after a native pointer batch, including historical points.
     /// No new render request or synthetic pointer is created here.
     pub fn end_pointer_batch(&mut self) {

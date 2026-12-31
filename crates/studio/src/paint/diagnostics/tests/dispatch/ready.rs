@@ -14,6 +14,7 @@ pub(super) struct Notifications {
     replenish: bool,
     grouped: bool,
     extended: bool,
+    pub(super) terminal: bool,
     groups: usize,
     events: usize,
     forwarded: usize,
@@ -27,7 +28,7 @@ impl Notifications {
         // Drop the initial bind notification, not a worker reply.
         receiver.try_recv().unwrap();
         wake.begin();
-        Self { wake, receiver, replenish, grouped: false, extended: false, groups: 0,
+        Self { wake, receiver, replenish, grouped: false, extended: false, terminal: false, groups: 0,
             events: 0, forwarded: 0, callback_us: Vec::new() }
     }
     pub(super) fn hold_packet(&mut self, records: usize) -> bool {
@@ -223,7 +224,13 @@ fn real_worker_cadence_16bit_ab() {
 // variant permits the normal prefix policy at packet completion.
 #[test]
 #[ignore="release 16-bit input above the normal history window"]
-fn long_packet_cadence_ab() {
+fn long_packet_cadence_ab() { replay_long(false); }
+
+#[test]
+#[ignore="paired delivery with only verified final packets grouped"]
+fn released_packet_cadence_ab() { replay_long(true); }
+
+fn replay_long(terminal:bool) {
     let doc = Document::new(640,384,Depth::Sixteen).unwrap();
     let reference = expected(&doc);
     for hz in [60,90,120,144,240] {
@@ -231,7 +238,8 @@ fn long_packet_cadence_ab() {
             let mut arms=[false,true].map(|extended| {
                 let mut notify = Notifications::new(true);
                 notify.grouped = true;
-                notify.extended = extended;
+                notify.extended = extended && !terminal;
+                notify.terminal = extended && terminal;
                 let mut worker = Paint::with_wake(notify.wake.clone());
                 at_refresh(&mut worker,&doc,&reference,packet,Some(&mut notify),hz);
                 notify.groups=0;
@@ -254,8 +262,28 @@ fn long_packet_cadence_ab() {
                 assert_eq!(row.changes,TRIALS as u64);
                 assert_eq!(row.batch_seal_compute.n,row.changes);
                 println!("latency_ab hz={hz} packet={packet} group={} callbacks={} host_clock=true simulated_frame=true gpu=false exact=true {}",
-                    n.extended,n.groups,serde_json::to_string(row).unwrap());
+                    n.extended||n.terminal,n.groups,serde_json::to_string(row).unwrap());
             }
         }
     }
+}
+
+#[test]
+fn already_delivered_terminal_history_keeps_all_points_and_seals_once() {
+    let (tx,inbox) = sync_channel(2);
+    let (_out,rx) = sync_channel(2);
+    let mut paint = Paint::with_lane(Some(WorkerLane { tx,rx,redirect:None }));
+    let mut editor=Editor::new(Document::new(640,384,Depth::Sixteen).unwrap());
+    assert!(paint.start(&mut editor,stroke(),point(0)));
+    assert_eq!(inbox.try_recv().unwrap().points,[point(0)]);
+    assert!(!paint.begin_lift_history(49));
+    assert!(paint.begin_lift_history(48));
+    for i in 1..48 { paint.point(&mut editor,point(i)); }
+    assert!(inbox.try_recv().is_err());
+    paint.release_at(&mut editor,point(48),Instant::now());
+    let batch=inbox.try_recv().unwrap();
+    assert_eq!(batch.offset,1);
+    assert_eq!(batch.points,(1..48).map(point).collect::<Vec<_>>());
+    assert_eq!(batch.up,Some(point(48)));
+    assert!(batch.end && inbox.try_recv().is_err());
 }

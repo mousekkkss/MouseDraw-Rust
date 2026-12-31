@@ -72,7 +72,11 @@ fn at_refresh(worker: &mut Paint, doc: &Document, reference: &Editor, packet: us
         let available = tick * 240 / hz;
         if next == 0 || available >= next + packet - 1 || available >= MOVES {
             let records = (available.min(MOVES) + 1).saturating_sub(next);
-            if notifications.as_deref_mut().is_some_and(|n| n.hold_packet(records)) {
+            if available >= MOVES && notifications.as_ref().is_some_and(|n|n.terminal)
+                && (13..=48).contains(&records)
+            {
+                assert!(worker.begin_lift_history(records));
+            } else if notifications.as_deref_mut().is_some_and(|n| n.hold_packet(records)) {
                 if records <= 12 {
                     assert!(worker.begin_native_history(records));
                 } else {
