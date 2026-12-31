@@ -524,6 +524,14 @@ impl Spool {
         })
     }
 
+    /// A cheap full estimate usually suffices. Under pressure an exact
+    /// COW identity can be charged once across several separate planes.
+    /// The writer and reader must preserve those identities even after
+    /// every original allocation has gone away.
+    pub fn fits_history(doc: &Document, limit: usize) -> bool {
+        Self::restore_charge(doc) <= limit || alias_charge(doc, limit).is_some()
+    }
+
     /// Only the bounded history/hibernation path opts into repacking on
     /// restore. General-purpose Archive and freeze retain their raw contract.
     pub fn freeze_history(&self, doc: &Document, prior: Option<&FrozenDocument>,
@@ -535,15 +543,16 @@ impl Spool {
         for plane in planes(doc) {
             let bytes = plane_charge(plane);
             charge = charge.checked_add(bytes).ok_or(NO_MEMORY)?;
-            if charge > limit { return Err(NO_MEMORY.into()); }
             tokens.push((plane.token(), bytes));
         }
-        if charge > limit { return Err(NO_MEMORY.into()); }
-        self.freeze_inner(doc, prior, Some((charge, tokens)), context)
+        let restore = if charge > limit {
+            alias_charge(doc, limit).ok_or(NO_MEMORY)?
+        } else { charge };
+        self.freeze_inner(doc, prior, Some((restore, charge, tokens)), context)
     }
 
     fn freeze_inner(&self, doc: &Document, prior: Option<&FrozenDocument>,
-        charge: Option<(usize, PlaneCharges)>, context: &Context) -> Result<FrozenDocument, String>
+        charge: Option<(usize, usize, PlaneCharges)>, context: &Context) -> Result<FrozenDocument, String>
     {
         context.checkpoint()?;
         doc.validate()?;
@@ -564,9 +573,13 @@ impl Spool {
         }
         let mut writer = Writer::new(&self.disk, context);
         writer.history = charge.is_some();
+        let aliases = charge.as_ref().is_some_and(|(n, full, _)| n < full);
         for (i, plane) in planes.iter().enumerate() {
             writer.step()?;
-            if let Some(prev) = prior
+            // A prior plane may reference a different backing block from
+            // another plane with the same live page. Under a shared budget
+            // visit every entry through Writer::aliases to unify them.
+            if !aliases && let Some(prev) = prior
                 && prev.0.tokens.get(i).is_some_and(|(token, _)| token.matches(plane))
                 && writer.unchanged(&prev.0.pages.0.planes[i])?
             {
@@ -579,9 +592,11 @@ impl Spool {
             writer.selection(alpha)?;
         }
         let pages = writer.finish()?;
-        let (restore, tokens) = charge.unwrap_or_else(|| (pages.raw_bytes(), Vec::new()));
+        let (restore, references, tokens) = charge
+            .unwrap_or_else(|| (pages.raw_bytes(), pages.raw_bytes(), Vec::new()));
         Ok(FrozenDocument(Arc::new(Frozen {
             tokens,
+            references,
             restore,
             metadata,
             selection: selection.map(|s| s.base()),
@@ -671,12 +686,37 @@ fn planes(doc: &Document) -> impl Iterator<Item = &Tiles> {
         .chain(doc.planes.values())
 }
 
+fn page_charge(page: &Tile) -> usize {
+    page.buffer_bytes().saturating_add(512).min(mousedraw_canvas::tiles::BYTES)
+}
+
+fn alias_charge(doc: &Document, limit: usize) -> Option<usize> {
+    let mut total = doc.selection.as_ref().map_or(0, Selection::bytes);
+    let mut seen = HashSet::new();
+    let mut count = 0;
+    for plane in planes(doc) {
+        for (_, page) in plane.iter() {
+            if count == MAX_PAGES { return None; }
+            count += 1;
+            seen.try_reserve(1).ok()?;
+            let bytes = if seen.insert(Arc::as_ptr(page)) {
+                page_charge(page)
+            } else {
+                // The RGBA buffer is shared, the additional link is not.
+                512
+            };
+            total = total.checked_add(bytes)?;
+            if total > limit { return None; }
+        }
+    }
+    (total <= limit).then_some(total)
+}
+
 fn plane_charge(plane: &Tiles) -> usize {
-    use mousedraw_canvas::tiles::BYTES;
     plane.iter().fold(0usize, |cost, (_, page)| {
         // Row indexing can only improve on a consecutive-run index.
         // A pinned expansion may increase the estimate, never reduce it.
-        cost.saturating_add(page.buffer_bytes().saturating_add(512).min(BYTES))
+        cost.saturating_add(page_charge(page))
     })
 }
 
@@ -684,6 +724,7 @@ type PlaneCharges = Vec<(mousedraw_canvas::tiles::TilesToken, usize)>;
 
 struct Frozen {
     tokens: PlaneCharges,
+    references: usize,
     restore: usize,
     metadata: Document,
     selection: Option<u16>,
@@ -715,7 +756,10 @@ impl FrozenDocument {
     /// on the caller's thread. Freeze-time charges cannot grow on promotion.
     /// A later edit detaches from our exact pinned root via copy-on-write.
     pub fn history_read(&self, doc: &Document) -> HistoryRead {
-        let mut bytes = self.restore_bytes();
+        // Two independent upper bounds. Only subtract live plane charges
+        // from the per-reference total. A shared tile might also occur in
+        // an edited plane so never subtract them from the unique total.
+        let mut bytes = self.0.references;
         let shared = self.0.tokens.iter().zip(planes(doc)).map(|((token, charge), live)| {
             if token.matches(live) {
                 bytes -= charge;
@@ -724,7 +768,7 @@ impl FrozenDocument {
                 None
             }
         }).collect();
-        HistoryRead { archive: self.clone(), shared, bytes }
+        HistoryRead { archive: self.clone(), shared, bytes: bytes.min(self.restore_bytes()) }
     }
 
     /// Upper bound for freshly allocated pixel buffers during thaw.

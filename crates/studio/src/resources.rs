@@ -81,11 +81,10 @@ pub struct ColdHistory {
 }
 impl ColdHistory {
     /// Use the same conservative charge as thaw_with_limit, including
-    /// aliased RGBA pages, masks and A16 selection. Run on the storage
+    /// shared RGBA buffers, masks and A16 selection. Run on the storage
     /// worker so initiating a spill never scans the canvas on the UI.
     pub(crate) fn check_restore(doc: &Document, limit: usize) -> Result<(), String> {
-        let charge = Spool::restore_charge(doc).saturating_add(MIB);
-        if charge > limit {
+        if limit < MIB || !Spool::fits_history(doc, limit - MIB) {
             return Err("恢复所需空间超过工作内存上限，已保留内存原件".into());
         }
         Ok(())

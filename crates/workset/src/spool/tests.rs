@@ -493,3 +493,44 @@ fn history_requests_share_only_exact_roots_and_still_verify_the_disk() {
     assert!(archive.history_read(&doc).thaw_with_limit(&ctx, full).is_err());
     assert_eq!(doc.layers[1].mask.as_ref().unwrap().pixel(0, 0)[0], 22);
 }
+
+#[test]
+fn alias_budget_survives_expired_sources_revised_planes_and_partial_live_reads() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 8 << 20).unwrap();
+    let ctx = Context::standalone();
+    let mut doc = Document::new(256, 384, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels = noise();
+    let mut l = Layer::empty(8, "Duplicate");
+    l.pixels = doc.current_plane().clone();
+    l.mask = Some(doc.current_plane().clone());
+    doc.layers.push(l);
+    let cap = BYTES + 2 * 512;
+    let key = [1, 2];
+    let expected = doc.current_plane().pixel(131, 260);
+    let weak = Arc::downgrade(doc.current_plane().tile(key).unwrap());
+    assert_eq!(Spool::restore_charge(&doc), 3 * BYTES);
+    assert!(Spool::fits_history(&doc, cap));
+    assert!(!Spool::fits_history(&doc, cap - 1));
+    assert!(spool.freeze_history(&doc, None, cap - 1, &ctx).is_err());
+    assert_eq!(spool.used_bytes(), 0);
+    let first = spool.freeze_history(&doc, None, 3 * BYTES, &ctx).unwrap();
+    let next = spool.freeze_history(&doc, Some(&first), cap, &ctx).unwrap();
+    assert_eq!(next.restore_bytes(), cap);
+    assert_eq!(next.history_read(&doc).restore_bytes(), 0);
+    doc.active_mut().pixels.row_mut(128, 260, 256)[3] = [59; 4];
+    assert!(!Spool::fits_history(&doc, cap));
+    assert_eq!(next.history_read(&doc).restore_bytes(), BYTES);
+    let live = next.history_read(&doc).thaw_with_limit(&ctx, BYTES).unwrap();
+    assert_eq!(live.current_plane().pixel(131, 260), expected);
+    drop((doc, live, first));
+    assert!(weak.upgrade().is_none());
+    assert!(next.thaw_with_limit(&ctx, cap - 1).is_err());
+    let mut restored = next.thaw_with_limit(&ctx, cap).unwrap();
+    let src = restored.current_plane().tile(key).unwrap();
+    assert!(Arc::ptr_eq(src, restored.layers[1].pixels.tile(key).unwrap()));
+    assert!(Arc::ptr_eq(src, restored.layers[1].mask.as_ref().unwrap().tile(key).unwrap()));
+    assert_eq!(restored.current_plane().pixel(131, 260), expected);
+    restored.active_mut().pixels.row_mut(128, 260, 256)[3] = [73; 4];
+    assert_eq!(restored.layers[1].pixels.pixel(131, 260), expected);
+}
