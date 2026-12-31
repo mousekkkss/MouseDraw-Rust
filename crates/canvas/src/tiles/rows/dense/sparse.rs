@@ -1,0 +1,183 @@
+//! One bit per eight adjacent words. Only a group of eight exact RGBA
+//! zeros may be omitted. Hidden RGB and all intermediate alpha values are
+//! materialized. Each row is independently addressable from the directory.
+use super::*;
+use std::mem::size_of_val;
+
+const WIDTH: usize = 8;
+const _: () = assert!(SIDE == 16*WIDTH && PIXELS <= u16::MAX as usize);
+
+#[derive(Default,Clone,Copy)]
+struct Line {
+    mask: u16,
+    start: u16,
+}
+
+impl Line {
+    #[inline]
+    fn offset(self, x: usize) -> Option<usize> {
+        let bit = 1u16 << (x/WIDTH);
+        if self.mask & bit == 0 { return None; }
+        let groups = (self.mask & (bit-1)).count_ones() as usize;
+        Some(usize::from(self.start) + WIDTH*groups + x%WIDTH)
+    }
+
+    #[inline]
+    fn spans(self, mut emit: impl FnMut(usize, usize, usize)) {
+        let mut bits = u32::from(self.mask);
+        let mut off = usize::from(self.start);
+        while bits != 0 {
+            let first = bits.trailing_zeros();
+            let len = (bits>>first).trailing_ones();
+            bits &= u32::MAX << (first+len);
+            let n = len as usize*WIDTH;
+            emit(first as usize*WIDTH, off, n);
+            off += n;
+        }
+    }
+}
+
+enum Words {
+    Full(Box<[Color]>),
+    Eight(Box<[[u8;4]]>),
+}
+
+pub(super) struct Sparse {
+    rows: [Line; SIDE],
+    pixels: Words,
+}
+
+impl Sparse {
+    // One cheap rejection sample per region. A negative can only skip
+    // optional compression. The full pass below proves every omitted word.
+    pub(super) fn pack(src: &[Color], limit: usize, bytes: bool) -> Option<Box<Self>> {
+        if (0..16).all(|i| src[(i*8+3)*SIDE + (i*43+9)%SIDE] != CLEAR) {
+            return None;
+        }
+        let stride = if bytes {4} else {8};
+        let max = (limit*3/4 - size_of::<Self>()) / stride;
+        let mut rows = [Line::default(); SIDE];
+        let mut count = 0;
+        for (row, line) in src.chunks_exact(SIDE).zip(&mut rows) {
+            line.start = count as u16;
+            for (i, block) in row.chunks_exact(WIDTH).enumerate() {
+                line.mask |= u16::from(block != [CLEAR; WIDTH]) << i;
+            }
+            count += line.mask.count_ones() as usize * WIDTH;
+            if count > max { return None; }
+        }
+        let pixels = if bytes {
+            let mut data = Vec::new();
+            data.try_reserve_exact(count).ok()?;
+            for (row, line) in src.chunks_exact(SIDE).zip(&rows) {
+                line.spans(|x,_,n| data.extend(row[x..x+n].iter().map(|p| p.map(|v| v as u8))));
+            }
+            Words::Eight(data.into_boxed_slice())
+        } else {
+            let mut data = Vec::new();
+            data.try_reserve_exact(count).ok()?;
+            for (row, line) in src.chunks_exact(SIDE).zip(&rows) {
+                line.spans(|x,_,n| data.extend_from_slice(&row[x..x+n]));
+            }
+            Words::Full(data.into_boxed_slice())
+        };
+        Some(Box::new(Self { rows,pixels }))
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        size_of::<Self>() + match &self.pixels {
+            Words::Full(v) => size_of_val(&**v),
+            Words::Eight(v) => size_of_val(&**v),
+        }
+    }
+
+    #[inline]
+    pub(super) fn pixel(&self, y: usize, x: usize) -> Color {
+        let Some(i) = self.rows[y].offset(x) else { return CLEAR; };
+        match &self.pixels {
+            Words::Full(v) => v[i],
+            Words::Eight(v) => v[i].map(|n| u16::from(n)*257),
+        }
+    }
+
+    #[inline]
+    fn copy<T: Copy + Default>(&self, mut at: usize, mut dst: &mut [T],
+        mut visit: impl FnMut(usize, &mut [T])) {
+        dst.fill(T::default());
+        while !dst.is_empty() {
+            let start = at%SIDE;
+            let n = dst.len().min(SIDE-start);
+            let (out, next) = dst.split_at_mut(n);
+            self.rows[at/SIDE].spans(|x, off, len| {
+                let left = x.max(start);
+                let right = (x+len).min(start+n);
+                if left < right { visit(off+left-x, &mut out[left-start..right-start]); }
+            });
+            dst = next;
+            at += n;
+        }
+    }
+
+    pub(super) fn fill(&self, at: usize, out: &mut [Color]) {
+        match &self.pixels {
+            Words::Full(v) => self.copy(at,out,|i,d| d.copy_from_slice(&v[i..i+d.len()])),
+            Words::Eight(v) => self.copy(at,out,|i,d| {
+                for (p,q) in d.iter_mut().zip(&v[i..]) { *p = q.map(|n| u16::from(n)*257); }
+            }),
+        }
+    }
+
+    pub(super) fn alpha(&self, at: usize, out: &mut [u16]) {
+        match &self.pixels {
+            Words::Full(v) => self.copy(at,out,|i,d| {
+                for (a,p) in d.iter_mut().zip(&v[i..]) { *a = p[3]; }
+            }),
+            Words::Eight(v) => self.copy(at,out,|i,d| {
+                for (a,p) in d.iter_mut().zip(&v[i..]) { *a = u16::from(p[3])*257; }
+            }),
+        }
+    }
+}
+
+#[test]
+fn every_mask_and_mixed_depth_cross_row_layout_keeps_all_words() {
+    for mask in 0..=u16::MAX {
+        let row = Line { mask, start: 12 };
+        let mut count = 0;
+        row.spans(|x,i,n| {
+            assert_eq!(i,12+count);
+            assert!(x+n<=SIDE);
+            for j in (0..n).step_by(WIDTH) {
+                assert_ne!(mask & (1 << ((x+j)/WIDTH)), 0);
+                assert_eq!(row.offset(x+j+7), Some(i+j+7));
+            }
+            count += n;
+        });
+        assert_eq!(count,mask.count_ones() as usize*WIDTH);
+    }
+    for eight in [false,true] {
+        let mut data = vec![CLEAR;PIXELS];
+        for (y,row) in data.chunks_exact_mut(SIDE).enumerate() {
+            for x in [0, (y*41)%SIDE, 127] {
+                let p = [y as u16+1, 2917, x as u16, if y%5==0 {0} else {111}];
+                row[x] = if eight { p.map(|v| (v&255)*257) } else { p };
+            }
+        }
+        let page = Tile::compact_samples(&data, true).unwrap();
+        let footprint = page.buffer_bytes();
+        assert!(footprint < BYTES/4);
+        for i in (0..PIXELS).step_by(11) {
+            let n = 73.min(PIXELS-i);
+            let mut out = vec![[5;4];n];
+            let Storage::Dense(p) = &page.storage else {panic!()};
+            p.copy(i,&mut out);
+            assert_eq!(&out[..],&data[i..i+n]);
+            let mut a = vec![3;n];
+            p.copy_alpha(i,&mut a);
+            for j in 0..n { assert_eq!(a[j],data[i+j][3]); }
+        }
+        assert!(page.matches_pixels(&data));
+        assert_eq!(page.buffer_bytes(),footprint);
+        assert_eq!(page.pixels(), &data);
+    }
+}
