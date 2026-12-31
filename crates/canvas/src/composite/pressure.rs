@@ -145,3 +145,6 @@ fn row_plans_match_full_stack_through_gaps_and_clipping_chains() {
         }
     }
 }
+
+mod passes;
+pub(super) use passes::legacy;
