@@ -536,13 +536,16 @@ impl Frame {
         let capacity = self.sources.pages * RAW_PER_PAGE;
         let mut uploads = 0;
         let mut bytes = 0u64;
-        let soft = self.raw_cache.prepare(jobs, capacity, |slot, tile, rows| {
-            let height = rows.end - rows.start;
+        let mut staging = Vec::new();
+        let soft = self.raw_cache.prepare(jobs, capacity, |slot, tile, area| {
+            let width = area.columns.len() as u32;
+            let height = area.rows.len() as u32;
             let mut origin = address(slot, EDGE);
-            origin[1] += rows.start;
-            let data = tile.read_rows(rows.start as usize..rows.end as usize);
-            let pixels = bytemuck::cast_slice(data.as_ref());
-            write(queue, &self.sources.data, origin, [EDGE, height], EDGE * 8, pixels);
+            origin[0] += area.columns.start;
+            origin[1] += area.rows.start;
+            let data = tile.rectangle(area.columns, area.rows, &mut staging);
+            let pixels = bytemuck::cast_slice(data);
+            write(queue, &self.sources.data, origin, [width, height], width * 8, pixels);
             bytes += pixels.len() as u64;
             uploads += 1;
         });

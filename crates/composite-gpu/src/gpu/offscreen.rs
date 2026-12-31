@@ -373,7 +373,7 @@ fn compare_all_modes_masks_and_clipping_before_and_after_display_quantization() 
     let edit = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
     assert_eq!(edit.stats.composited_tiles, 1);
     eprintln!("gpu_upload kind=color bytes={}", edit.stats.upload_bytes);
-    assert_eq!(edit.stats.upload_bytes, u64::from(EDGE) * 8);
+    assert_eq!(edit.stats.upload_bytes, 8);
     assert_ne!(saved.tile([1, 0]).unwrap().row(41)[0], [60000, 1, 5555, 54033]);
     check_words(&edit, &doc, doc.active_layer().blend);
     let before_mask = doc.active_layer().mask.clone().unwrap();
@@ -386,6 +386,7 @@ fn compare_all_modes_masks_and_clipping_before_and_after_display_quantization() 
     assert_eq!(mask.stats.composited_tiles, 1);
     assert_eq!(mask.stats.uploaded_tiles, 1);
     eprintln!("gpu_upload kind=mask bytes={}", mask.stats.upload_bytes);
+    assert_eq!(mask.stats.upload_bytes, 8);
     drop(before_mask);
     check_words(&mask, &doc, doc.active_layer().blend);
     trim(&mut gpu.renderer);
@@ -419,6 +420,7 @@ fn independent_vector_and_raster_masks_match_cpu_and_upload_only_changed_pages()
     assert_eq!(changed.stats.composited_tiles,1);
     assert_eq!(changed.stats.reused_tiles,1);
     eprintln!("gpu_upload kind=vector bytes={}", changed.stats.upload_bytes);
+    assert_eq!(changed.stats.upload_bytes, 8);
     drop(before_vector);
     mousedraw_canvas::vector_mask::set(&mut doc,2,None).unwrap();
     let off=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
@@ -555,7 +557,7 @@ fn packed_paint_streams_only_changed_rows_at_each_small_device_budget() {
         let changed = gpu.draw_budgeted(&doc, VIEW, Rect::EVERYTHING, limit, None);
         assert!(changed.stats.resident_bytes <= limit);
         eprintln!("gpu_upload kind=two cap={cap} bytes={}", changed.stats.upload_bytes);
-        assert_eq!(changed.stats.upload_bytes, 3 * EDGE as u64 * 8);
+        assert_eq!(changed.stats.upload_bytes, 3 * 74 * 8);
         assert_eq!(changed.stats.reused_tiles, 1);
         check_words(&changed, &doc, Blend::Normal);
         assert!(page.buffer_bytes() < tiles::BYTES / 8);

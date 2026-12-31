@@ -204,8 +204,40 @@ fn changed_rows(before: &Tile, after: &Tile) -> std::ops::Range<u32> {
     first..last + 1
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Upload {
+    pub rows: Range<u32>,
+    pub columns: Range<u32>,
+}
+
+impl Upload {
+    fn all() -> Self { Self { rows: 0..EDGE, columns: 0..EDGE } }
+
+    // Find exact horizontal bounds for short pen and mask edits. For a
+    // broad stroke retain the original single contiguous row upload rather
+    // than rescanning all the touched pixels or splitting the GPU command.
+    fn changes(old: &Tile, next: &Tile) -> Option<Self> {
+        let rows = changed_rows(old, next);
+        if rows.is_empty() { return None; }
+        if rows.len() > 8 { return Some(Self { rows, columns: 0..EDGE }); }
+        let mut a = [[0; 4]; EDGE as usize];
+        let mut b = [[0; 4]; EDGE as usize];
+        let (mut first, mut end) = (EDGE as usize, 0);
+        for y in rows.clone() {
+            let at = (y * EDGE) as usize;
+            let p = old.scan(at, &mut a);
+            let q = next.scan(at, &mut b);
+            if let Some(i) = (0..first).find(|&x| p[x] != q[x]) { first = i; }
+            if let Some(i) = (end..EDGE as usize).rfind(|&x| p[x] != q[x]) { end = i + 1; }
+            if first == 0 && end == EDGE as usize { break; }
+        }
+        debug_assert!(first < end);
+        Some(Self { rows, columns: first as u32..end as u32 })
+    }
+}
+
 impl SourceCache {
-    pub fn prepare(&mut self, jobs: &[Job<'_>], capacity: u32, mut upload: impl FnMut(u32, &Tile, std::ops::Range<u32>)) -> Vec<Option<Arc<Tile>>> {
+    pub fn prepare(&mut self, jobs: &[Job<'_>], capacity: u32, mut upload: impl FnMut(u32, &Tile, Upload)) -> Vec<Option<Arc<Tile>>> {
         // Resolve only this dirty batch, after output residency checks.
         // A scaled-down view can cover many times the CPU mask cache.
         let soft:Vec<_> = jobs.iter().flat_map(|job| job.stack.leaves.iter()
@@ -238,21 +270,22 @@ impl SourceCache {
         if capacity >= self.pool.allocated {
             for job in jobs {
                 for (leaf, prior) in job.stack.leaves.iter().zip(&job.previous) {
-                    let (Some(next), Some(old)) = (&leaf.color, &prior.color) else { continue };
-                    let id = key(next);
-                    let prior_id = old.as_ptr() as usize;
-                    if self.pool.entries.contains_key(&id) || unique.contains_key(&prior_id) {
-                        continue;
+                    for (next, old) in [(&leaf.color, &prior.color), (&leaf.mask, &prior.mask),
+                                        (&leaf.vector, &prior.vector)] {
+                        let (Some(next), Some(old)) = (next, old) else { continue };
+                        let id = key(next);
+                        let prior_id = old.as_ptr() as usize;
+                        if id == prior_id || self.pool.entries.contains_key(&id)
+                            || unique.contains_key(&prior_id) { continue; }
+                        let Some(before) = self.pool.entries.get(&prior_id)
+                            .and_then(|entry| entry.value.upgrade()) else { continue };
+                        let mut entry = self.pool.entries.remove(&prior_id).unwrap();
+                        if let Some(rect) = Upload::changes(&before, next) {
+                            upload(entry.slot, next, rect);
+                        }
+                        entry.value = Arc::downgrade(next);
+                        self.pool.entries.insert(id, entry);
                     }
-                    let Some(before) = self.pool.entries.get(&prior_id)
-                        .and_then(|entry| entry.value.upgrade()) else { continue };
-                    let rows = changed_rows(&before, next);
-                    let mut entry = self.pool.entries.remove(&prior_id).unwrap();
-                    if !rows.is_empty() {
-                        upload(entry.slot, next, rows);
-                    }
-                    entry.value = Arc::downgrade(next);
-                    self.pool.entries.insert(id, entry);
                 }
             }
         }
@@ -260,7 +293,7 @@ impl SourceCache {
         for (id, plane) in unique {
             if !self.pool.entries.contains_key(&id) {
                 let slot = self.pool.insert(id, Arc::downgrade(plane));
-                upload(slot, plane, 0..EDGE);
+                upload(slot, plane, Upload::all());
             }
         }
         soft
@@ -407,7 +440,7 @@ mod tests {
                 let scene = view(d);
                 let changes = output.update(&scene, 2);
                 let mut sent = Vec::new();
-                source.prepare(&changes.dirty, 2, |_, _, rows| sent.push(rows));
+                source.prepare(&changes.dirty, 2, |_, _, area| sent.push(area.rows));
                 assert_eq!(sent, expected);
                 for stack in &scene.tiles {
                     for leaf in &stack.leaves {
@@ -434,6 +467,21 @@ mod tests {
             assert_ne!(page.row(127)[0], [1028; 4]);
             drop(changed);
         }
+    }
+
+    #[test]
+    fn exact_upload_bounds_include_hidden_channels_and_non_monotonic_edits() {
+        let a = Tile::from_pixels(vec![[0; 4]; (EDGE * EDGE) as usize]).unwrap();
+        let b = a.compact_for_memory().unwrap();
+        assert_eq!(Upload::changes(&a, &b), None);
+        let mut c = vec![[0; 4]; (EDGE * EDGE) as usize];
+        for (x, y) in [(57, 120), (119, 123), (1, 124), (38, 127)] {
+            c[y * EDGE as usize + x] = [0, 1, 2, 0];
+        }
+        let next = Tile::from_pixels(c).unwrap().compact_for_memory().unwrap();
+        let expected = Upload { rows: 120..128, columns: 1..120 };
+        assert_eq!(Upload::changes(&b, &next), Some(expected.clone()));
+        assert_eq!(Upload::changes(&next, &a), Some(expected));
     }
 
     #[test]

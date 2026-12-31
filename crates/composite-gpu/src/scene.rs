@@ -50,9 +50,9 @@ pub(crate) struct Leaf {
 pub(crate) struct Identity {
     channels: Option<Weak<crate::ChannelPages>>,
     pub(crate) color: Option<Weak<Tile>>,
-    mask: Option<Weak<Tile>>,
+    pub(crate) mask: Option<Weak<Tile>>,
     soft: Option<Box<feather::Stamp>>,
-    vector: Option<Weak<Tile>>,
+    pub(crate) vector: Option<Weak<Tile>>,
     style: Style,
 }
 

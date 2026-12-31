@@ -247,6 +247,33 @@ impl Tile {
         }
     }
 
+    /// A tight rectangular upload. Borrow a contiguous region when
+    /// possible. Otherwise reuse a single buffer across the entire batch.
+    pub fn rectangle<'a>(&'a self, columns: std::ops::Range<u32>, rows: std::ops::Range<u32>,
+                         scratch: &'a mut Vec<Color>) -> &'a [Color] {
+        assert!(columns.end <= EDGE && rows.end <= EDGE);
+        if columns.is_empty() || rows.is_empty() { return &[]; }
+        let first = (rows.start * EDGE + columns.start) as usize;
+        let width = columns.len();
+        let n = width * rows.len();
+        if width == SIDE || rows.len() == 1 {
+            if let Some(buf) = self.contiguous_pixels() { return &buf[first..first + n]; }
+            if let Storage::Dense(page) = &self.storage {
+                scratch.resize(n, CLEAR);
+                page.copy(first, scratch);
+                return scratch;
+            }
+            if rows.len() == 1 { return self.span(first, n); }
+        }
+        scratch.resize(n, CLEAR);
+        for (line, y) in scratch.chunks_exact_mut(width).zip(rows) {
+            let at = (y * EDGE + columns.start) as usize;
+            if let Storage::Dense(page) = &self.storage { page.copy(at, line); }
+            else { line.copy_from_slice(self.span(at, width)); }
+        }
+        scratch
+    }
+
     pub fn copy_pixels(&self, target: &mut [Color]) {
         assert_eq!(target.len(), PIXELS);
         match &self.storage {
@@ -344,6 +371,24 @@ mod tests {
             let sampled = tile.sample_row(70, &[7, 0, 7], &mut scratch);
             assert_eq!(sampled(0), values[70 * SIDE + 7]);
             assert_eq!(sampled(0), sampled(2));
+        }
+    }
+
+    #[test]
+    fn rectangular_uploads_use_tight_rows_and_do_not_promote_any_encoding() {
+        let mut staging = Vec::new();
+        for kind in 0..5 {
+            let src: Vec<_> = (0..PIXELS).map(|i| fixture(if kind == 4 { i % (3 * SIDE) } else { i }, kind)).collect();
+            let raw = Tile::from_pixels(src.clone()).unwrap();
+            let tile = raw.compact_for_memory().unwrap_or(raw);
+            let before = tile.buffer_bytes();
+            for (x, y) in [(0..128u32, 0..128u32), (5..123, 6..12), (0..128, 19..28),
+                           (127..128, 127..128), (1..2, 0..128), (2..2, 2..3)] {
+                let expected: Vec<_> = y.clone().flat_map(|row| x.clone().map(move |col|
+                    (row * EDGE + col) as usize)).map(|i| src[i]).collect();
+                assert_eq!(tile.rectangle(x, y, &mut staging), expected);
+                assert_eq!(tile.buffer_bytes(), before);
+            }
         }
     }
 
