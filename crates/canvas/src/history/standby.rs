@@ -1,4 +1,5 @@
-//! Losslessly re-pack a single hidden or disabled plane during idle time.
+//! Losslessly re-pack a single inactive plane during idle time. On compact
+//! devices, include large visible planes that would otherwise stay raw.
 //! The job has no authority to edit a document. Even a successful scan is
 //! discarded if it would leave a second resident copy in undo, a current
 //! save, a pinned layer or another editor.
@@ -6,6 +7,10 @@ use super::{Coord, Document, Editor, Entry, LayerId, Resident, Tiles};
 
 #[derive(Default)]
 pub struct Cursor {
+    include_visible: bool,
+    // Across revisions, skip plane roots already covered by a full scan.
+    // Weak directory tokens never keep a pixel allocation alive.
+    covered: Vec<Option<crate::tiles::TilesToken>>,
     position: usize,
     start: Coord,
 }
@@ -24,30 +29,55 @@ pub struct Packed {
     savings: usize,
 }
 
-fn hidden(doc: &Document, position: usize) -> Option<(LayerId, &Tiles)> {
+fn eligible(doc: &Document, position: usize, include_visible: bool) -> Option<(LayerId, &Tiles)> {
     let layer = doc.layers.get(position / 2)?;
     let mask = position % 2 != 0;
     let plane = if mask { layer.mask.as_ref()? } else { &layer.pixels };
-    if plane.is_empty() || (layer.visible && layer.opacity != 0 && (!mask || layer.mask_enabled)) {
+    if plane.is_empty() { return None; }
+    if layer.visible && layer.opacity != 0 && (!mask || layer.mask_enabled)
+        && (!include_visible || plane.iter().nth(15).is_none())
+    {
         return None;
     }
     Some((layer.id, plane))
 }
 
 impl Cursor {
+    /// Start a new revision without retaining the previous document.
+    pub fn restart(&mut self, include_visible: bool) {
+        self.position = 0;
+        self.start = [0; 2];
+        self.include_visible = include_visible;
+    }
+
+    fn complete(&mut self, doc: &Document, resume: Option<Coord>) {
+        if resume.is_none()
+            && let Some((_, plane)) = eligible(doc, self.position, self.include_visible)
+        {
+            if self.covered.len() <= self.position {
+                self.covered.resize_with(self.position + 1, || None);
+            }
+            self.covered[self.position] = Some(plane.token());
+        }
+        self.advance(resume);
+    }
+
     pub fn finished(&self, doc: &Document) -> bool {
         self.position / 2 >= doc.layers.len()
     }
 
     /// Look at a bounded number of directory slots per visit. Reaching a
-    /// visible layer never traverses or copies its tile map.
+    /// visible layer only probes the first 16 entries on compact devices.
     pub fn next(&mut self, editor: &Editor) -> Option<Scan> {
         if editor.drawing() {
             return None;
         }
         let stop = (self.position + 64).min(editor.doc.layers.len() * 2);
         while self.position < stop {
-            if let Some((layer, input)) = hidden(&editor.doc, self.position) {
+            if let Some((layer, input)) = eligible(&editor.doc, self.position, self.include_visible)
+                && !self.covered.get(self.position).and_then(Option::as_ref)
+                    .is_some_and(|prior| prior.matches(input))
+            {
                 return Some(Scan {
                     position: self.position,
                     layer,
@@ -77,14 +107,14 @@ impl Cursor {
         if self.position != scan.position || self.start != scan.start || editor.drawing() {
             return 0;
         }
-        if !hidden(&editor.doc, self.position).is_some_and(|(layer, current)| {
+        if !eligible(&editor.doc, self.position, self.include_visible).is_some_and(|(layer, current)| {
             layer == scan.layer && current.same(&scan.input)
         }) {
             self.advance(None);
             return 0;
         }
         let Some(next) = output else {
-            self.advance(resume);
+            self.complete(&editor.doc, resume);
             return 0;
         };
         let owners = scan.input.owners();
@@ -108,7 +138,7 @@ impl Cursor {
             }
         }
         *scan.target(&mut editor.doc).expect("validated target") = next;
-        self.advance(resume);
+        self.complete(&editor.doc, resume);
         savings
     }
 }
@@ -138,3 +168,50 @@ impl Scan {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn visible_sweep_is_bounded_and_does_not_revisit_unchanged_directories() {
+    use crate::{Depth, EDGE, PIXELS, Tile, tiles::BYTES};
+    use std::sync::Arc;
+
+    let mut d = Document::new(72 * EDGE, EDGE, Depth::Sixteen).unwrap();
+    for x in 0..72 {
+        let tile = (0..PIXELS).map(|i| [1791, 3331, x as u16, i as u16]).collect();
+        d.active_mut().pixels.set([x, 0], Some(Arc::new(Tile::from_pixels(tile).unwrap())));
+    }
+    let mut e = Editor::new(d);
+    let mut scan = Cursor::default();
+    assert!(scan.next(&e).is_none());
+    scan.restart(true);
+    let original = e.doc().active_layer().pixels.token();
+    let mut saved = 0;
+    let mut batches = 0;
+    while let Some(piece) = scan.next(&e) {
+        let ready = piece.run(|| Ok(())).unwrap();
+        saved += scan.adopt(&mut e, ready);
+        batches += 1;
+    }
+    assert_eq!(batches, 2);
+    assert!(saved > 72 * BYTES / 2);
+    assert!(!original.matches(&e.doc().active_layer().pixels));
+    assert!(!e.unsaved());
+    assert_eq!(e.revision(), 0);
+    for x in [0, 47, 48, 71] {
+        assert_eq!(e.doc().active_layer().pixels.pixel(x * EDGE + 29, 1),
+                   [1791, 3331, x as u16, 157]);
+    }
+    scan.restart(true);
+    assert!(scan.next(&e).is_none());
+    e.edit("edit", |doc| {
+        doc.active_mut().pixels.row_mut(2, 0, 72 * EDGE)[0] = [173, 51, 24, 0];
+        Ok(())
+    }).unwrap();
+    scan.restart(true);
+    let stale = scan.next(&e).unwrap().run(|| Ok(())).unwrap();
+    assert!(e.undo());
+    assert_eq!(scan.adopt(&mut e, stale), 0);
+    assert_eq!(e.doc().active_layer().pixels.pixel(2, 0), [1791, 3331, 0, 2]);
+    assert!(e.redo());
+    assert_eq!(e.doc().active_layer().pixels.pixel(2, 0), [173, 51, 24, 0]);
+}

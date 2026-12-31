@@ -58,11 +58,16 @@ pub(crate) struct Identity {
 
 impl Identity {
     pub fn matches(&self, leaf: &Leaf) -> bool {
+        let unchanged = |old: &Option<Weak<Tile>>, now: &Option<Arc<Tile>>| match (old, now) {
+            (Some(old), Some(tile)) => tile.matches_storage(old),
+            (None, None) => true,
+            _ => false,
+        };
         self.style == leaf.style
             && self.channels.as_ref().map(Weak::as_ptr) == leaf.channels.as_ref().map(Arc::as_ptr)
-            && self.color.as_ref().map(Weak::as_ptr) == leaf.color.as_ref().map(Arc::as_ptr)
-            && self.mask.as_ref().map(Weak::as_ptr) == leaf.mask.as_ref().map(Arc::as_ptr)
-            && self.vector.as_ref().map(Weak::as_ptr) == leaf.vector.as_ref().map(Arc::as_ptr)
+            && unchanged(&self.color, &leaf.color)
+            && unchanged(&self.mask, &leaf.mask)
+            && unchanged(&self.vector, &leaf.vector)
             && match (&self.soft,&leaf.soft) {
                 (None,None) => true,
                 (Some(old),Some(current)) => old.matches(current),

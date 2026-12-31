@@ -277,12 +277,17 @@ impl SourceCache {
                         let prior_id = old.as_ptr() as usize;
                         if id == prior_id || self.pool.entries.contains_key(&id)
                             || unique.contains_key(&prior_id) { continue; }
-                        let Some(before) = self.pool.entries.get(&prior_id)
-                            .and_then(|entry| entry.value.upgrade()) else { continue };
-                        let mut entry = self.pool.entries.remove(&prior_id).unwrap();
-                        if let Some(rect) = Upload::changes(&before, next) {
-                            upload(entry.slot, next, rect);
+                        let Some(prior) = self.pool.entries.get(&prior_id) else { continue };
+                        // Idle packing can release the old allocation before
+                        // another layer dirties this output. Its weak identity
+                        // still proves the resident texels are exact.
+                        if !next.matches_storage(&prior.value) {
+                            let Some(before) = prior.value.upgrade() else { continue };
+                            if let Some(rect) = Upload::changes(&before, next) {
+                                upload(prior.slot, next, rect);
+                            }
                         }
+                        let mut entry = self.pool.entries.remove(&prior_id).unwrap();
                         entry.value = Arc::downgrade(next);
                         self.pool.entries.insert(id, entry);
                     }
@@ -428,6 +433,37 @@ mod tests {
         // The two-slot source cache may have evicted either previous source.
         source.prepare(&update.dirty, 2, |_, _, _| uploads += 1);
         assert!(uploads <= 4);
+    }
+
+    #[test]
+    fn idle_compression_preserves_resident_outputs_until_the_first_real_edit() {
+        use mousedraw_canvas::{Editor, history::standby::Cursor};
+        let mut doc = Document::new(16 * EDGE, EDGE, Depth::Sixteen).unwrap();
+        for col in 0..16 {
+            doc.active_mut().pixels.row_mut(col * EDGE, 7, 16 * EDGE)[0] =
+                [713, 318, col as u16, 37371];
+        }
+        let mut editor = Editor::new(doc);
+        let mut raw = SourceCache::default();
+        let mut output = OutputCache::default();
+        let mut refresh = |doc: &Document| {
+            let scene = view(doc);
+            let changed = output.update(&scene, 16);
+            let mut uploads = 0;
+            raw.prepare(&changed.dirty, 16, |_, _, _| uploads += 1);
+            (changed.dirty.len(), uploads)
+        };
+        assert_eq!(refresh(editor.doc()), (16, 16));
+        let mut scan = Cursor::default();
+        scan.restart(true);
+        let ready = scan.next(&editor).unwrap().run(|| Ok(())).unwrap();
+        assert!(scan.adopt(&mut editor, ready) > 0);
+        assert_eq!(refresh(editor.doc()), (0, 0));
+        let mut updated = editor.doc().clone();
+        updated.active_mut().opacity = 20173;
+        assert_eq!(refresh(&updated), (16, 0));
+        updated.active_mut().pixels.row_mut(0, 7, 16 * EDGE)[0] = [713, 318, 91, 0];
+        assert_eq!(refresh(&updated), (1, 1));
     }
 
     #[test]

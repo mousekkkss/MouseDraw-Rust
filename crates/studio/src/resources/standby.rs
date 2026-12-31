@@ -6,7 +6,7 @@ use std::time::Duration;
 
 #[derive(Default)]
 pub(super) struct Standby {
-    state: Option<(u64, u64)>,
+    state: Option<(u64, u64, bool)>,
     cursor: Cursor,
     task: Option<Ticket<Packed>>,
     due: Option<f64>,
@@ -23,10 +23,17 @@ impl Standby {
 impl Desk {
     pub(super) fn poll_standby(&mut self, pool: &Scheduler, interactive: bool, low: bool) {
         let busy = self.resources.adaptive.busy();
+        let compact = self.resources.compact();
         let scan = &mut self.resources.standby;
-        let state = (self.projects.current.key, self.editor.revision());
+        let state = (self.projects.current.key, self.editor.revision(), compact);
         if scan.state != Some(state) {
-            *scan = Standby { state: Some(state), ..Default::default() };
+            if scan.state.is_some_and(|(key, _, _)| key != state.0) {
+                scan.cursor = Cursor::default();
+            }
+            scan.state = Some(state);
+            scan.task = None;
+            scan.due = None;
+            scan.cursor.restart(compact);
         }
         if interactive || busy || low || self.gallery.open || !self.raw.focused
             || self.thermal.is_some_and(|x| x >= 3)
@@ -64,8 +71,8 @@ impl Desk {
             scan.due = (!scan.cursor.finished(self.editor.doc())).then_some(self.now + 0.12);
             return;
         };
-        // At most 48 pages of at most 64 unique rows plus the sparse
-        // directory, lookup tables and replacement map. There is no I/O.
+        // Up to 48 pages of at most 96 KiB (RGB16) plus the directory
+        // and replacement map. No file access or active renderer wait.
         match pool.submit(Priority::Idle, 5 * MIB, move |ctx| {
             candidate.run(|| ctx.checkpoint())
         }) {
