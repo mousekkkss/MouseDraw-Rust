@@ -17,6 +17,7 @@ pub(super) enum Storage {
 pub(super) struct Rows {
     index: [u8; SIDE],
     data: Box<[Color]>,
+    solid: bool,
     full: OnceLock<Box<[Color]>>,
     // Only set by a pixel-preserving background conversion. A weak
     // identity keeps no source buffer alive. writable() discards it.
@@ -24,6 +25,11 @@ pub(super) struct Rows {
 }
 
 impl Rows {
+    // A single unique row can still contain a horizontal pattern.
+    fn constant(data: &[Color]) -> bool {
+        data.len() == SIDE && data.iter().all(|&v| v == data[0])
+    }
+
     // At pen-up compare only the preceding row and the first row (often
     // blank). Stop at 50% occupancy. No hashing or temporary pixel buffer
     // on a photographic page. The full idle scan can find other repeats.
@@ -55,6 +61,7 @@ impl Rows {
         }
         Some(Box::new(Self {
             index,
+            solid: Self::constant(&data),
             data: data.into_boxed_slice(),
             full: OnceLock::new(),
             source: None,
@@ -105,7 +112,8 @@ impl Rows {
         }
         let mut data = Vec::with_capacity(unique.len() * SIDE);
         for row in unique { data.extend_from_slice(row); }
-        Some(Box::new(Self { index, data: data.into_boxed_slice(), full: OnceLock::new(), source: Default::default() }))
+        let solid = Self::constant(&data);
+        Some(Box::new(Self { index, solid, data: data.into_boxed_slice(), full: OnceLock::new(), source: Default::default() }))
     }
 
     #[inline]
@@ -181,6 +189,16 @@ impl Tile {
         prior.as_ptr() == Arc::as_ptr(self)
             || matches!(&self.storage, Storage::Dense(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
             || matches!(&self.storage, Storage::Rows(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
+    }
+
+    /// Only return a solid value already proven during lossless packing.
+    /// Never scan an active raster while planning a frame.
+    #[inline]
+    pub fn packed_solid(&self) -> Option<Color> {
+        match &self.storage {
+            Storage::Rows(page) if page.solid => Some(page.data[0]),
+            _ => None,
+        }
     }
 
     /// Pixel buffers only, excluding the Arc and the containing sparse map.

@@ -65,7 +65,7 @@ fn group_fragment(job:Job)->@location(0) vec4u {
             pixel=parents[depth];
             base_alpha=clip_bases[depth];
         } else {
-            src=source_at(fields.x & WORD,offset);
+            src=paint_at(fields,offset);
             isolated_alpha=src.a;
         }
         var opacity=opacity_at(fields,offset);

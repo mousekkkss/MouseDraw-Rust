@@ -247,6 +247,7 @@ impl SourceCache {
         let mut unique = HashMap::new();
         for job in jobs {
             for leaf in &job.stack.leaves {
+                if leaf.inline { continue; }
                 if let Some(table) = &leaf.channels {
                     for page in table.iter() {
                         unique.insert(key(page), page);
@@ -270,6 +271,7 @@ impl SourceCache {
         if capacity >= self.pool.allocated {
             for job in jobs {
                 for (leaf, prior) in job.stack.leaves.iter().zip(&job.previous) {
+                    if leaf.inline { continue; }
                     for (next, old) in [(&leaf.color, &prior.color), (&leaf.mask, &prior.mask),
                                         (&leaf.vector, &prior.vector)] {
                         let (Some(next), Some(old)) = (next, old) else { continue };

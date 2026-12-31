@@ -37,8 +37,18 @@ fn source_at(slot:u32,offset:vec2u)->vec4u {
     return textureLoad(sources,vec2i(a.xy+offset),i32(a.z),0);
 }
 
+// Bit 15 replaces source addresses with an exact constant colour. The
+// CPU has already multiplied in the constant mask and vector coverage.
+fn paint_at(fields:vec4u,offset:vec2u)->vec4u {
+    if (fields.z & 32768u)!=0u {
+        return vec4u(fields.x & WORD,fields.x>>16u,fields.y & WORD,fields.y>>16u);
+    }
+    return source_at(fields.x & WORD,offset);
+}
+
 fn opacity_at(fields:vec4u,offset:vec2u)->u32 {
     var opacity=fields.z>>16u;
+    if (fields.z & 32768u)!=0u {return opacity;}
     let density=fields.w>>16u;
     if density!=0u {
         var alpha=fields.w & WORD;
@@ -100,7 +110,7 @@ fn flatten(stack:vec4u,point:vec2u)->vec4u {
             pixel=adjust_backdrop(pixel,fields,opacity,point,index);
             continue;
         }
-        let src=source_at(fields.x & WORD,offset);
+        let src=paint_at(fields,offset);
         if clip {
             opacity=product(opacity,base_alpha);
         } else {

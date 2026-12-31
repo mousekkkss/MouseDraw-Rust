@@ -39,6 +39,9 @@ pub(crate) struct Style {
 
 #[derive(Clone)]
 pub(crate) struct Leaf {
+    // Presentation detail only. Identity still refers to the exact paint,
+    // mask and vector pages, including when switching the active layer.
+    pub inline: bool,
     pub channels: Option<Arc<crate::ChannelPages>>,
     pub color: Option<Arc<Tile>>,
     pub mask: Option<Arc<Tile>>,
@@ -79,6 +82,7 @@ impl Identity {
 impl Leaf {
     fn marker(mode: u32) -> Self {
         Self {
+            inline: false,
             channels: None,
             color: None,
             mask: None,
@@ -119,6 +123,7 @@ impl Leaf {
             },
         };
         Self {
+            inline: false,
             channels: None,
             color: tile.cloned(),
             mask: mask.filter(|_|soft.is_none()).and_then(|raw|raw.tile(coord)).cloned(),
@@ -127,6 +132,28 @@ impl Leaf {
             style,
         }
     }
+    fn constant_background(&self) -> bool {
+        self.soft.is_none()
+            && self.color.as_ref().is_some_and(|p|p.packed_solid().is_some())
+            && self.mask.as_ref().is_none_or(|p|p.packed_solid().is_some())
+            && self.vector.as_ref().is_none_or(|p|p.packed_solid().is_some())
+    }
+
+    // Use the free op bit to reinterpret two pairs of slot indices as
+    // straight RGBA16. Resolve constant masks in exactly opacity_at order.
+    pub fn inline_record(&self) -> [u32;4] {
+        debug_assert!(self.inline && self.constant_background());
+        let s=self.style;
+        let [r,g,b,a]=self.color.as_ref().unwrap().pixel(0).map(u32::from);
+        let mut opacity=s.opacity;
+        if s.density!=0 {
+            let raw=self.mask.as_ref().map_or(s.default,|p|p.pixel(0)[3]);
+            opacity=mul(opacity, !mul(!raw,s.density));
+        }
+        opacity=mul(opacity,self.vector.as_ref().map_or(s.vector_base,|p|p.pixel(0)[3]));
+        [r | g<<16, b | a<<16, s.mode | (u32::from(s.clipped)<<8) | (1<<15) | (u32::from(opacity)<<16), 0]
+    }
+
     pub fn identity(&self,coord: Coord) -> Identity {
         Identity {
             channels: self.channels.as_ref().map(Arc::downgrade),
@@ -148,6 +175,14 @@ pub(crate) struct Stack {
 }
 
 impl Stack {
+    pub fn sources(&self) -> u32 {
+        self.leaves.iter().map(|leaf| {
+            if leaf.inline { return 0; }
+            let colors = if leaf.channels.is_some() { 4 } else { u32::from(leaf.color.is_some()) };
+            colors + u32::from(leaf.mask.is_some() || leaf.soft.is_some()) + u32::from(leaf.vector.is_some())
+        }).sum()
+    }
+
     pub fn cost(&self) -> u32 {
         self.leaves
             .iter()
@@ -522,9 +557,10 @@ impl Planner<'_, '_> {
                     return Err(());
                 }
                 stack.base = base;
-                stack
-                    .leaves
-                    .push(Leaf::capture(soft.clone(), layer, coord, Some(tile), opacity,vector));
+                let mut leaf=Leaf::capture(soft.clone(), layer, coord, Some(tile), opacity,vector);
+                // Keep an editable tile resident to retain narrow first edits.
+                leaf.inline=layer.id!=doc.active && leaf.constant_background();
+                stack.leaves.push(leaf);
             }
         }
         Ok(())

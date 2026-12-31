@@ -574,6 +574,10 @@ impl Frame {
         for job in jobs {
             let start = records.len() as u32;
             for leaf in &job.stack.leaves {
+                if leaf.inline {
+                    records.push(leaf.inline_record());
+                    continue;
+                }
                 let s = leaf.style;
                 // The atlas holds at most 1024 sources. High halves carry
                 // the independent vector plane without enlarging a record.
@@ -706,8 +710,10 @@ pub(crate) fn pages(scene: &Scene) -> Option<Allocation> {
     // Keep common views resident. Large cold views stream through a
     // bounded source cache. One stack always fits in one batch, even
     // with a separate mask for each of the 512 allowed layers.
-    let largest = scene.tiles.iter().map(|job| job.cost()).max().unwrap_or(1);
-    let total: u32 = scene.tiles.iter().map(|job| job.cost()).sum();
+    let (largest,total) = scene.tiles.iter().fold((1u32,0u32),|(largest,total),job|{
+        let cost=job.sources();
+        (largest.max(cost),total+cost)
+    });
     let input = total.min(256).max(largest);
     let per_side = PAGE / (EDGE >> scene.level);
     let outputs = (scene.tiles.len() as u32).div_ceil(per_side * per_side);
@@ -838,13 +844,16 @@ impl CallbackTrait for Scene {
         let mut pending = &mut update.dirty[..];
         while !pending.is_empty() {
             let mut budget = max;
+            let mut records = RAW_CAPACITY;
             let mut n = 0;
             for job in pending.iter() {
-                let cost = job.stack.cost();
-                if cost > budget {
+                let cost = job.stack.sources();
+                let entries=job.stack.cost();
+                if cost > budget || entries > records || n == RAW_CAPACITY as usize {
                     break;
                 }
                 budget -= cost;
+                records -= entries;
                 n += 1;
             }
             debug_assert!(n > 0);

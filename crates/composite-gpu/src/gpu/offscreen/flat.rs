@@ -56,6 +56,9 @@ fn packed_backgrounds_and_mask_edits_match_ordinary_uploads() {
             let doc=sheets(n,depth,true);
             let flat=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
             same(&flat,&first);
+            assert_eq!(flat.stats.upload_bytes,4*tiles::BYTES as u64);
+            assert!(flat.stats.atlas_bytes<first.stats.atlas_bytes);
+            assert_eq!(flat.stats.batches,1);
             let warm=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
             assert_eq!(warm.stats.batches,0);
             assert_eq!(warm.stats.upload_bytes,0);
@@ -66,6 +69,21 @@ fn packed_backgrounds_and_mask_edits_match_ordinary_uploads() {
             assert_eq!(written.stats.reused_tiles,1);
             let restored=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
             same(&restored,&flat);
+            assert_eq!(restored.stats.upload_bytes,0);
+            // Changing the edit target does not change the composited result.
+            let mut selected=doc.clone();
+            selected.active=selected.layers[n-2].id;
+            let same_view=gpu.draw(&selected,VIEW,Rect::EVERYTHING);
+            same(&same_view,&flat);
+            assert_eq!(same_view.stats.composited_tiles,0);
+            trim(&mut gpu.renderer);
+            let low=gpu.draw_budgeted(&selected,VIEW,Rect::EVERYTHING,8<<20,None);
+            same(&low,&flat);
+            assert!(low.stats.resident_bytes<=8<<20);
+            change(&mut selected);
+            let low_edit=gpu.draw_budgeted(&selected,VIEW,Rect::EVERYTHING,8<<20,None);
+            same(&low_edit,&revised);
+            assert_eq!(low_edit.stats.upload_bytes,16);
             eprintln!("gpu_sheets layers={n} depth={depth:?} raw={} raw_atlas={} upload={} atlas={} batches={} edit={} restore={}",
                       first.stats.upload_bytes,first.stats.atlas_bytes,flat.stats.upload_bytes,flat.stats.atlas_bytes,
                       flat.stats.batches,written.stats.upload_bytes,restored.stats.upload_bytes);
