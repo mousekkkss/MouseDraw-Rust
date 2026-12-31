@@ -36,9 +36,16 @@ fn join(v: &[u16], b: usize) -> u128 {
 
 #[inline]
 fn split(src: &[u8], dst: &mut [u16], b: usize) {
-    let mut tmp = [0u8;16];
-    tmp[..b].copy_from_slice(src);
-    let v = u128::from_le_bytes(tmp);
+    // Read straight from the span, including unused high bits of the
+    // next code if present. The low b bits of each word are independent.
+    let bytes = if let Some(block) = src.first_chunk::<16>() {
+        *block
+    } else {
+        let mut tmp = [0u8;16];
+        tmp[..b].copy_from_slice(&src[..b]);
+        tmp
+    };
+    let v = u128::from_le_bytes(bytes);
     let mask = (1u64 << b) - 1;
     for (i, part) in [v as u64, (v >> (4*b)) as u64].into_iter().enumerate() {
         for k in 0..4 {
@@ -83,7 +90,14 @@ pub(super) fn pack(src: &[u8], dst: &mut Vec<u8>, limit: usize) -> Option<usize>
                 if w == 0 { continue; }
                 let b = usize::from(w);
                 for v in bytes.chunks_exact(8) {
-                    dst[pos..pos+b].copy_from_slice(&join(v,b).to_le_bytes()[..b]);
+                    let word = join(v,b).to_le_bytes();
+                    if let Some(bytes) = dst[pos..].first_chunk_mut::<16>() {
+                        // Scratch is private until the exact prefix length
+                        // is returned. The next word replaces the high bytes.
+                        *bytes = word;
+                    } else {
+                        dst[pos..pos+b].copy_from_slice(&word[..b]);
+                    }
                     pos += b;
                 }
             }
@@ -106,16 +120,17 @@ pub(super) fn expand(mut data: &[u8], raw: &mut [u8]) -> Result<(), String> {
                 if width == 0 { ch.fill(0); continue; }
                 let b = usize::from(width);
                 if b > 16 || data.len() < 2*b { return Err(BAD.into()); }
-                split(&data[..b], &mut ch[..8], b);
-                split(&data[b..2*b], &mut ch[8..], b);
+                split(data, &mut ch[..8], b);
+                split(&data[b..], &mut ch[8..], b);
                 data = &data[2*b..];
             }
-            for (i, color) in block.chunks_exact_mut(8).enumerate() {
+            let out: &mut [[u8; 8]; N] = bytemuck::from_bytes_mut(block);
+            for i in 0..N {
+                let z = [words[0][i], words[1][i], words[2][i], words[3][i]];
                 for k in 0..4 {
-                    let z = words[k][i];
-                    prev[k] = prev[k].wrapping_add((z >> 1) ^ (z & 1).wrapping_neg());
-                    color[k*2..k*2+2].copy_from_slice(&prev[k].to_le_bytes());
+                    prev[k] = prev[k].wrapping_add((z[k] >> 1) ^ (z[k] & 1).wrapping_neg());
                 }
+                out[i] = bytemuck::cast(prev.map(u16::to_le));
             }
         }
     }
@@ -134,6 +149,10 @@ mod tests {
             let values: [u16;8] = std::array::from_fn(|i| (i as u16).wrapping_mul(65531) & mask);
             let mut decoded = [5;8];
             split(&join(&values,b).to_le_bytes()[..b], &mut decoded,b);
+            assert_eq!(values,decoded);
+            let mut noisy = [0xff; 23];
+            noisy[..b].copy_from_slice(&join(&values,b).to_le_bytes()[..b]);
+            split(&noisy,&mut decoded,b);
             assert_eq!(values,decoded);
         }
         if cfg!(target_endian="big") { return; }
