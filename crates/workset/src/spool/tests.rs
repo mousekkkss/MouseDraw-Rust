@@ -370,3 +370,76 @@ fn empty_and_full_selections_need_no_disk_blocks() {
             .is_none()
     );
 }
+
+#[test]
+fn bounded_undo_reuses_unchanged_planes_and_honors_all_mask_bits_after_eviction() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 4 << 20).unwrap();
+    let ctx = Context::standalone();
+    let mut doc = Document::new(256, 384, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels = noise();
+    let mut layer = Layer::empty(9, "Backdrop");
+    let src = (0..PIXELS).map(|i| {
+        [i as u8, (i >> 4) as u8, (i >> 8) as u8, 0u8].map(|v| 257 * u16::from(v))
+    }).collect();
+    let page = Tile::from_pixels(src).unwrap().compact_for_memory().unwrap();
+    let weak = {
+        let data = Arc::new(page);
+        layer.pixels.set([0, 0], Some(data.clone()));
+        Arc::downgrade(&data)
+    };
+    let mut mask = Tiles::default();
+    let pixels = (0..PIXELS).map(|i| [11, 0, 0, i as u16]).collect();
+    let m = Tile::from_pixels(pixels).unwrap().compact_for_memory().unwrap();
+    mask.set([0, 0], Some(Arc::new(m)));
+    layer.mask = Some(mask);
+    doc.layers.push(layer);
+    let mut sel = Selection::new(doc.dimensions(), 65535);
+    sel.row_mut(8, 13)[0] = 3;
+    doc.selection = Some(sel);
+    let cost = Spool::restore_charge(&doc);
+    assert!(cost < 3 * BYTES);
+    assert!(spool.freeze_history(&doc, None, cost - 1, &ctx).is_err());
+    assert_eq!(spool.used_bytes(), 0);
+    let original = spool.freeze_history(&doc, None, cost, &ctx).unwrap();
+    assert_eq!(original.restore_bytes(), cost);
+    assert!(original.raw_bytes() > cost);
+    doc.active_mut().pixels.row_mut(128, 256, 256)[0] = [33; 4];
+    let next = spool.freeze_history(&doc, Some(&original), cost, &ctx).unwrap();
+    assert!(!Arc::ptr_eq(&next.0.pages.0.planes[0], &original.0.pages.0.planes[0]));
+    for n in [1, 2] {
+        assert!(Arc::ptr_eq(&next.0.pages.0.planes[n], &original.0.pages.0.planes[n]));
+    }
+    drop(doc);
+    assert!(weak.upgrade().is_none());
+    assert!(next.thaw_with_limit(&ctx, cost - 1).is_err());
+    let restored = next.thaw_with_limit(&ctx, cost).unwrap();
+    let l = &restored.layers[1];
+    assert_eq!(restored.current_plane().pixel(128, 256), [33; 4]);
+    assert_eq!(l.pixels.pixel(7, 0), [1799, 0, 0, 0]);
+    assert_eq!(l.mask.as_ref().unwrap().pixel(13, 3), [11, 0, 0, 397]);
+    assert_eq!(restored.selection.as_ref().unwrap().row(8, 13)[0], 3);
+    assert!(Spool::restore_charge(&restored) <= cost);
+    assert_ne!(original.thaw_with_limit(&ctx, cost).unwrap().current_plane().pixel(128, 256), [33; 4]);
+}
+
+#[test]
+fn damaged_or_foreign_unchanged_planes_are_rebuilt_before_parking() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 2 << 20).unwrap();
+    let ctx = Context::standalone();
+    let mut doc = Document::new(128, 128, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels = solid(17);
+    let first = spool.freeze_history(&doc, None, BYTES, &ctx).unwrap();
+    let block = &first.0.pages.0.planes[0][0].1;
+    lock(&block.segment.file).set_len(block.offset + 2).unwrap();
+    assert!(first.thaw(&ctx).is_err());
+    let second = spool.freeze_history(&doc, Some(&first), BYTES, &ctx).unwrap();
+    let other = Spool::new(dir.path(), 2 << 20).unwrap();
+    let third = other.freeze_history(&doc, Some(&second), BYTES, &ctx).unwrap();
+    assert!(other.used_bytes() > 0);
+    drop(doc);
+    for entry in [second, third] {
+        assert_eq!(entry.thaw(&ctx).unwrap().current_plane().pixel(0, 0)[0], 17);
+    }
+}

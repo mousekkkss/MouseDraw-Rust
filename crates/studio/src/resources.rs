@@ -83,9 +83,7 @@ impl ColdHistory {
     /// aliased RGBA pages, masks and A16 selection. Run on the storage
     /// worker so initiating a spill never scans the canvas on the UI.
     pub(crate) fn check_restore(doc: &Document, limit: usize) -> Result<(), String> {
-        let charge = doc.stored_tiles().saturating_mul(mousedraw_canvas::tiles::BYTES)
-            .saturating_add(doc.selection.as_ref().map_or(0, |s| s.bytes()))
-            .saturating_add(MIB);
+        let charge = Spool::restore_charge(doc).saturating_add(MIB);
         if charge > limit {
             return Err("恢复所需空间超过工作内存上限，已保留内存原件".into());
         }
@@ -243,13 +241,14 @@ impl Resources {
             Priority::Idle
         };
         let restore_limit = self.limits.bytes();
+        let prior = self.cold.older.values().next().cloned();
         let task = self.queue()?.submit(priority, 2 * MIB, move |ctx| {
             ColdHistory::check_restore(&snapshot, restore_limit)?;
             let disk = match spool {
                 Some(s) => s,
                 None => Spool::new(path, limit)?,
             };
-            let frozen = disk.freeze(&snapshot, ctx)?;
+            let frozen = disk.freeze_history(&snapshot, prior.as_ref(), restore_limit.saturating_sub(MIB), ctx)?;
             Ok((disk, frozen))
         })?;
         self.cold.saving = Some(Spill { id, root, task });
@@ -320,7 +319,7 @@ impl Desk {
                 .get(&id)
                 .cloned()
                 .ok_or("找不到本次撤销的本地暂存数据")?;
-            let bytes = archive.raw_bytes().saturating_add(MIB);
+            let bytes = archive.restore_bytes().saturating_add(MIB);
             let cap = self.resources.limits.bytes();
             if bytes > cap {
                 return Err("撤销所需工作内存超出设置，请调高内存上限后重试".into());

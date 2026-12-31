@@ -89,7 +89,7 @@ impl Tab {
             Body::Moving => return Ok(false),
             Body::OnDisk(_, archive) => {
                 if self.reading.is_none() {
-                    let bytes = archive.raw_bytes().saturating_add(1 << 20);
+                    let bytes = archive.restore_bytes().saturating_add(1 << 20);
                     if bytes > budget {
                         return Err("此工程超过工作内存上限，请先在性能设置中调高上限".into());
                     }
@@ -129,6 +129,7 @@ impl Tab {
         };
         let path = root.clone();
         let restore_limit = pool.stats().memory_limit;
+        let prior = self.cold.older.values().next().cloned();
         let task = pool.submit(
             if urgent {
                 Priority::Background
@@ -142,7 +143,9 @@ impl Tab {
                     Some(v) => v,
                     None => Spool::new(path, limit)?,
                 };
-                let snap = spool.freeze(&doc, ctx)?;
+                let snap = spool.freeze_history(
+                    &doc, prior.as_ref(), restore_limit.saturating_sub(1 << 20), ctx,
+                )?;
                 Ok((spool, snap))
             },
         )?;
@@ -158,7 +161,7 @@ impl Tab {
         };
         let job = self.pending.take().unwrap();
         let (spool, snapshot) = result?;
-        if snapshot.raw_bytes().saturating_add(1 << 20) > restore_limit {
+        if snapshot.restore_bytes().saturating_add(1 << 20) > restore_limit {
             return Err("工作内存上限已改变，暂不休眠此工程".into());
         }
         if let Some(key) = job.id {

@@ -210,7 +210,7 @@ type Plane = Vec<(Coord, Arc<Block>)>;
 
 #[derive(Default)]
 struct Directory {
-    planes: Vec<Plane>,
+    planes: Vec<Arc<Plane>>,
     selection: Plane,
     pages: usize,
     raw_bytes: usize,
@@ -324,8 +324,27 @@ impl<'a> Writer<'a> {
             self.page(coord, &block)?;
             plane.push((coord, block));
         }
-        self.directory.planes.push(plane);
+        self.directory.planes.push(Arc::new(plane));
         Ok(())
+    }
+
+    // Reusing a verified plane requires the same live COW tree and the
+    // same scratch disk. Validate each encoded block before parking this
+    // version. Damaged blocks fall back to a fresh write from live pixels.
+    fn unchanged(&mut self, stored: &Arc<Plane>) -> Result<bool, String> {
+        for (_, block) in stored.iter() {
+            self.context.checkpoint()?;
+            if !Arc::ptr_eq(&block.segment.charge.disk, self.disk)
+                || block.load(&mut self.codec).is_err()
+            {
+                return Ok(false);
+            }
+        }
+        for (coord, block) in stored.iter() {
+            self.page(*coord, block)?;
+        }
+        self.directory.planes.push(Arc::clone(stored));
+        Ok(true)
     }
 
     fn selection(&mut self, selection: &Selection) -> Result<(), String> {
@@ -436,6 +455,40 @@ impl Spool {
     /// Freeze the sparse pixel, layer mask and A16 selection planes. Only
     /// lightweight document metadata and page descriptors are retained in RAM.
     pub fn freeze(&self, doc: &Document, context: &Context) -> Result<FrozenDocument, String> {
+        self.freeze_inner(doc, None, None, context)
+    }
+
+    /// Sum deterministic in-memory representations, never compressed file
+    /// lengths. Still count all aliases, selection and extension planes.
+    /// A fresh expansion needs at most one extra temporary tile at a time.
+    pub fn restore_charge(doc: &Document) -> usize {
+        use mousedraw_canvas::tiles::BYTES;
+        let planes = doc.layers.iter().flat_map(|l| {
+            std::iter::once(&l.pixels).chain(l.mask.iter())
+        }).chain(doc.planes.values());
+        planes.fold(doc.selection.as_ref().map_or(0, Selection::bytes), |sum, plane| {
+            plane.iter().fold(sum, |cost, (_, page)| {
+                // Row indexing can only improve on a consecutive-run index.
+                // A pinned expansion may increase the estimate, never reduce it.
+                cost.saturating_add(page.buffer_bytes().saturating_add(512).min(BYTES))
+            })
+        })
+    }
+
+    /// Only the bounded history/hibernation path opts into repacking on
+    /// restore. General-purpose Archive and freeze retain their raw contract.
+    pub fn freeze_history(&self, doc: &Document, prior: Option<&FrozenDocument>,
+        limit: usize, context: &Context) -> Result<FrozenDocument, String>
+    {
+        context.checkpoint()?;
+        let charge = Self::restore_charge(doc);
+        if charge > limit { return Err(NO_MEMORY.into()); }
+        self.freeze_inner(doc, prior, Some(charge), context)
+    }
+
+    fn freeze_inner(&self, doc: &Document, prior: Option<&FrozenDocument>,
+        charge: Option<usize>, context: &Context) -> Result<FrozenDocument, String>
+    {
         context.checkpoint()?;
         doc.validate()?;
         let mut metadata = doc.clone();
@@ -450,8 +503,32 @@ impl Spool {
             planes.push(std::mem::take(extra));
         }
         let selection = metadata.selection.take();
-        let pages = self.pack(&planes, selection.as_ref(), context)?;
+        if planes.len() > MAX_LAYERS * 2 {
+            return Err("暂存图层数量超出上限".into());
+        }
+        let mut writer = Writer::new(&self.disk, context);
+        for (i, plane) in planes.iter().enumerate() {
+            context.checkpoint()?;
+            if let Some(prev) = prior
+                && prev.0.tokens.get(i).is_some_and(|token| token.matches(plane))
+                && writer.unchanged(&prev.0.pages.0.planes[i])?
+            {
+                continue;
+            }
+            writer.plane(plane)?;
+        }
+        if let Some(alpha) = &selection {
+            writer.selection(alpha)?;
+        }
+        let pages = writer.finish()?;
+        let tokens = if charge.is_some() {
+            planes.iter().map(Tiles::token).collect()
+        } else {
+            Vec::new()
+        };
         Ok(FrozenDocument(Arc::new(Frozen {
+            tokens,
+            restore: charge.unwrap_or_else(|| pages.raw_bytes()),
             metadata,
             selection: selection.map(|s| s.base()),
             pages,
@@ -492,14 +569,17 @@ impl Archive {
         if self.raw_bytes() > limit {
             return Err(NO_MEMORY.into());
         }
+        self.decode(context, context.prefer_compact_tiles())
+    }
+
+    fn decode(&self, context: &Context, compact: bool) -> Result<Vec<Tiles>, String> {
         context.checkpoint()?;
         let mut codec = Codec::new();
-        let compact = context.prefer_compact_tiles();
         let mut decoded = HashMap::<usize, Arc<Tile>>::new();
         let mut out = Vec::with_capacity(self.plane_count());
         for plane in &self.0.planes {
             let mut tiles = Tiles::default();
-            for (coord, block) in plane {
+            for (coord, block) in plane.iter() {
                 context.checkpoint()?;
                 if block.header.key.kind != Kind::Rgba {
                     return Err(BAD.into());
@@ -522,6 +602,8 @@ impl Archive {
 }
 
 struct Frozen {
+    tokens: Vec<mousedraw_canvas::tiles::TilesToken>,
+    restore: usize,
     metadata: Document,
     selection: Option<u16>,
     pages: Archive,
@@ -531,6 +613,10 @@ struct Frozen {
 pub struct FrozenDocument(Arc<Frozen>);
 
 impl FrozenDocument {
+    /// Upper bound for freshly allocated pixel buffers during thaw.
+    pub fn restore_bytes(&self) -> usize {
+        self.0.restore
+    }
     pub fn raw_bytes(&self) -> usize {
         self.0.pages.raw_bytes()
     }
@@ -546,7 +632,11 @@ impl FrozenDocument {
     }
 
     pub fn thaw_with_limit(&self, context: &Context, limit: usize) -> Result<Document, String> {
-        let mut planes = self.0.pages.restore_with_limit(context, limit)?.into_iter();
+        if self.restore_bytes() > limit {
+            return Err(NO_MEMORY.into());
+        }
+        let compact = self.restore_bytes() < self.raw_bytes() || context.prefer_compact_tiles();
+        let mut planes = self.0.pages.decode(context, compact)?.into_iter();
         let mut doc = self.0.metadata.clone();
         for layer in &mut doc.layers {
             layer.pixels = planes.next().ok_or(BAD)?;
