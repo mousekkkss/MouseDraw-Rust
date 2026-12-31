@@ -195,10 +195,10 @@ impl Region<'_> {
             #[cfg(test)]
             let use_runs = use_runs && !pressure::legacy();
             if use_runs && matches!(l.blend, Blend::Normal | Blend::Multiply) {
-                use mousedraw_ink::blend::over_opaque;
+                use mousedraw_ink::blend::blend_span;
                 if matte.is_none() && vector.is_none() && base.is_empty() {
-                    if over_opaque(out, source, l.blend, |_, _| constant) { continue; }
-                } else if over_opaque(out, source, l.blend, |i, src_alpha| {
+                    if blend_span(out, source, l.blend, |_, _| constant) { continue; }
+                } else if blend_span(out, source, l.blend, |i, src_alpha| {
                     let factor = matte.as_ref().map_or(constant, |read| {
                         mul(alpha, l.mask_strength(read(i)))
                     });

@@ -168,7 +168,7 @@ impl Brush {
     }
 }
 mod opaque;
-pub use opaque::over_opaque;
+pub use opaque::blend_span;
 const HIGH: u64 = u16::MAX as u64;
 const WHITE: f64 = HIGH as f64;
 #[inline]

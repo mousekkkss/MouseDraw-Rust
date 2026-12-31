@@ -1,4 +1,4 @@
-//! Whole opaque destinations let us dispatch the pigment operation once.
+//! A uniform blend mode lets us dispatch the pigment operation once.
 //! Never replace partial layer opacity with a rounded source alpha.
 use super::*;
 
@@ -25,16 +25,44 @@ fn multiply(d: Color, s: Color, opacity: u16) -> Color {
     [c(0), c(1), c(2), u16::MAX]
 }
 
-/// Blend over an entirely opaque destination. The callback receives the
+#[inline]
+fn partial(d: Color, s: Color, opacity: u16) -> Color {
+    if s[3] == 0 || opacity == 0 { return d; }
+    let weight = u64::from(s[3]) * u64::from(opacity);
+    if d[3] == u16::MAX { return normal(d, s, weight); }
+    if d[3] == 0 { return [s[0], s[1], s[2], mul(s[3], opacity)]; }
+    let lo = u64::from(d[3]) * (HIGH * HIGH - weight);
+    let hi = weight * HIGH;
+    let cov = lo + hi;
+    // cov <= M^3 for M=65535. Even the rounded numerator below is less
+    // than 2^64. Multiplying by floor((2^64-1)/cov) and taking the high
+    // half yields the exact quotient or its predecessor. Both candidates
+    // fit since (65535+1)*M^3 < 2^64. Share the one division across RGB.
+    let reciprocal = u64::MAX / cov;
+    let c = |i: usize| {
+        let n = lo * u64::from(d[i]) + hi * u64::from(s[i]) + cov / 2;
+        let floor = ((u128::from(n) * u128::from(reciprocal)) >> 64) as u64;
+        (floor + u64::from((floor + 1) * cov <= n)) as u16
+    };
+    [c(0), c(1), c(2), ((cov + HIGH * HIGH / 2) / (HIGH * HIGH)) as u16]
+}
+
+/// Normal over arbitrary layers, or multiply over opaque layers.
+/// The callback receives the
 /// index and original source alpha in scan order, including zeroes, so
 /// clipping state can be updated. On rejection neither it nor dst is touched.
 #[inline]
-pub fn over_opaque(dst: &mut [Color], src: &[Color], mode: Blend,
+pub fn blend_span(dst: &mut [Color], src: &[Color], mode: Blend,
                    mut opacity: impl FnMut(usize, u16) -> u16) -> bool {
-    if !matches!(mode, Blend::Normal | Blend::Multiply)
-        || src.len() != dst.len() || !dst.iter().all(|p| p[3] == u16::MAX)
-    {
+    if !matches!(mode, Blend::Normal | Blend::Multiply) || src.len() != dst.len() {
         return false;
+    }
+    if !dst.iter().all(|p| p[3] == u16::MAX) {
+        if mode == Blend::Multiply { return false; }
+        for (i, (d, &s)) in dst.iter_mut().zip(src).enumerate() {
+            *d = partial(*d, s, opacity(i, s[3]));
+        }
+        return true;
     }
     let iter = dst.iter_mut().zip(src).enumerate();
     if mode == Blend::Normal {
@@ -53,6 +81,31 @@ pub fn over_opaque(dst: &mut [Color], src: &[Color], mode: Blend,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn straight_partial_words_match_independent_integer_divisions() {
+        let mut state = 17173u32;
+        let mut word = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u16
+        };
+        for i in 0..524288 {
+            let mut d = [word(), word(), word(), word()];
+            let mut s = [word(), word(), word(), word()];
+            let mut k = word();
+            if i < 32768 {
+                let pick = |n| [0, 1, 32767, 32768, 65533, 65534, 65535, 2][n & 7usize];
+                d[3] = pick(i);
+                s[3] = pick(i >> 3);
+                k = pick(i >> 6);
+                d[1] = pick(i >> 9);
+                s[1] = pick(i >> 12);
+            }
+            assert_eq!(partial(d,s,k), compute::<false>(d,s,k,Blend::Normal,0,0,1.));
+        }
+    }
 
     #[test]
     fn opaque_spans_keep_all_alpha_and_rounding_boundaries() {
@@ -74,7 +127,7 @@ mod tests {
                 let mut actual = dst.clone();
                 let mut calls = 0;
                 let factor = |i:usize| if i % 2 == 0 { w } else { (i as u16).wrapping_mul(10539) };
-                assert!(over_opaque(&mut actual, &src, m, |i,a| {
+                assert!(blend_span(&mut actual, &src, m, |i,a| {
                     assert_eq!((i,a), (calls, src[i][3]));
                     calls += 1;
                     factor(i)
@@ -88,10 +141,10 @@ mod tests {
         }
         let refuse = |_,_| panic!("partial mutation");
         let intact = dst.clone();
-        assert!(!over_opaque(&mut dst, &src, Blend::Dissolve, refuse));
-        assert!(!over_opaque(&mut dst, &src[1..], Blend::Normal, refuse));
+        assert!(!blend_span(&mut dst, &src, Blend::Dissolve, refuse));
+        assert!(!blend_span(&mut dst, &src[1..], Blend::Normal, refuse));
         dst[65535][3] = 65534;
-        assert!(!over_opaque(&mut dst, &src, Blend::Multiply, refuse));
+        assert!(!blend_span(&mut dst, &src, Blend::Multiply, refuse));
         dst[65535][3] = 65535;
         assert!(intact == dst);
     }
