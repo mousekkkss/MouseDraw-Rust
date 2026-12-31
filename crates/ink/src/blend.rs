@@ -339,6 +339,12 @@ pub fn blend_at(d: Color, s: Color, opacity: u16, mode: Blend, x: u32, y: u32) -
 
 #[inline]
 fn blend_strength(d: Color, s: Color, opacity: u16, mode: Blend, x: u32, y: u32, strength:f64) -> Color {
+    compute::<false>(d, s, opacity, mode, x, y, strength)
+}
+
+#[inline]
+fn compute<const FAST: bool>(d: Color, s: Color, opacity: u16, mode: Blend,
+                             x: u32, y: u32, strength: f64) -> Color {
     if s[3] == 0 || opacity == 0 {
         return d;
     }
@@ -360,6 +366,15 @@ fn blend_strength(d: Color, s: Color, opacity: u16, mode: Blend, x: u32, y: u32,
         }
         // Integer source-over fits in 64 bits even at full opacity.
         let source = u64::from(s[3]) * u64::from(opacity);
+        if FAST && d[3] == u16::MAX {
+            // Both weights and the shared denominator have a common HIGH.
+            // Their sum is HIGH². Dividing them first leaves the rounded
+            // quotient identical, including at partial layer opacity.
+            let dest = HIGH * HIGH - source;
+            let c = |i: usize| ((u64::from(d[i]) * dest + u64::from(s[i]) * source
+                + HIGH * HIGH / 2) / (HIGH * HIGH)) as u16;
+            return [c(0), c(1), c(2), u16::MAX];
+        }
         let a = source * HIGH;
         let b = u64::from(d[3]) * (HIGH * HIGH - source);
         let cov = a + b;
@@ -375,7 +390,13 @@ fn blend_strength(d: Color, s: Color, opacity: u16, mode: Blend, x: u32, y: u32,
     let sa = (f64::from(s[3]) * f64::from(opacity)) / (WHITE * WHITE);
     let a = rgb(d);
     let b = rgb(s);
-    let mixed = intersection(mode, a, b);
+    let mixed = if FAST && mode == Blend::Multiply {
+        std::array::from_fn(|i| a[i] * b[i])
+    } else if FAST && mode == Blend::Screen {
+        std::array::from_fn(|i| 1. - (1. - a[i]) * (1. - b[i]))
+    } else {
+        intersection(mode, a, b)
+    };
     let remain = da * (1. - sa);
     let cov = remain + sa;
     // Only the intersecting pigment changes. Coverage and the alpha of
@@ -401,6 +422,8 @@ pub fn interpolate(a: Color, b: Color, fade: u16) -> Color {
     let c = |i: usize| ((lo * u64::from(a[i]) + hi * u64::from(b[i]) + total / 2) / total) as u16;
     [c(0), c(1), c(2), ((total + HIGH / 2) / HIGH) as u16]
 }
+#[cfg(test)]
+mod pressure;
 #[cfg(test)]
 mod tests {
     use super::*;

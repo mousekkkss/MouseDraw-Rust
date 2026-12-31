@@ -114,7 +114,7 @@ fn row_plans_match_full_stack_through_gaps_and_clipping_chains() {
         l.visible = i % 8 != 1;
         l.opacity = if i % 17 == 1 { 0 } else { 54239 };
         if i % 13 == 4 {
-            let p = mousedraw_tone::Adjustment::new(29, [0; 3], [255; 3]).unwrap();
+            let p = mousedraw_tone::Adjustment::new(83, [0; 3], [255; 3]).unwrap();
             crate::effect::set_adjustment(l, &p).unwrap();
             continue;
         }
