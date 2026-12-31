@@ -150,6 +150,15 @@ fn capped_union_reads_original_spans_across_retraces_selections_and_lift() {
 
 #[test]
 fn soft_round_density_survives_single_contacts_packet_splits_and_lift() {
+    compare_density(false);
+}
+
+#[test]
+fn textured_density_is_identical_across_packet_splits_caches_masks_and_lift() {
+    compare_density(true);
+}
+
+fn compare_density(textured: bool) {
     let points: Vec<_> = (0..32)
         .map(|i| {
             let t = i as f32 * 0.6;
@@ -166,6 +175,8 @@ fn soft_round_density_survives_single_contacts_packet_splits_and_lift() {
         (143., true, false, true, 0.62, 0.69),
         (143., false, true, true, 0.62, 0.00087),
         (143., true, true, false, 0.62, 0.00862),
+        (960., true, true, true, 0.62, 0.0039),
+        (961., false, false, false, 0.39, 0.77),
         (1024., false, true, false, 0.62, 0.13),
         (2048., true, true, true, 0.62, 0.016),
         (4096., true, false, false, 0.62, 0.17),
@@ -201,7 +212,7 @@ fn soft_round_density_survives_single_contacts_packet_splits_and_lift() {
             flow,
             spacing: if size > 960. { 0.008 } else { 0.12 },
             hardness: 0.64,
-            ..super::round::brush(size, false)
+            ..super::round::brush(size, textured)
         }
         .for_precision(fine);
         if opacity == 1. {
@@ -249,6 +260,16 @@ fn soft_round_density_survives_single_contacts_packet_splits_and_lift() {
 #[test]
 #[ignore = "paired accounting for temporary coverage buffers on a real stroke"]
 fn synthetic_capped_contours() {
+    contour_memory(false);
+}
+
+#[test]
+#[ignore = "paired resident buffers and CPU times for textured contacts"]
+fn synthetic_textured_contours() {
+    contour_memory(true);
+}
+
+fn contour_memory(textured: bool) {
     let base = Field {
         pixels: (0..WIDTH * HEIGHT).map(pigment).collect(),
         writes: 0,
@@ -274,8 +295,14 @@ fn synthetic_capped_contours() {
         (960., true, 0.62),
         (1536., true, 0.62),
     ] {
+        if textured && !soft { continue; }
         let b = if soft {
-            super::round::brush(size, false)
+            Brush {
+                opacity,
+                hardness: 0.55,
+                spacing: 0.17,
+                ..super::round::brush(size, textured)
+            }
         } else {
             Brush {
                 size,
@@ -331,7 +358,7 @@ fn synthetic_capped_contours() {
         }
         assert!(bytes[1] > 0 && bytes[0] >= 8 * bytes[1]);
         println!(
-            "measurement capped_contours size={size} soft={soft} opacity={opacity} full_bytes={} compact_bytes={} full_p50_ns={} compact_p50_ns={}",
+            "measurement capped_contours textured={textured} size={size} soft={soft} opacity={opacity} full_bytes={} compact_bytes={} full_p50_ns={} compact_p50_ns={}",
             bytes[0], bytes[1], times[0][5], times[1][5]
         );
     }

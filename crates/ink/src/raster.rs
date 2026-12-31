@@ -452,7 +452,7 @@ impl Raster {
         // A single down, short packet and standalone up must see the
         // very same density as the multi-contact packet kernel.
         let dry = !continuous && tool == Tool::Brush && circle.is_some()
-            && surface.immutable_pickup() && brush.texture.is_none()
+            && surface.immutable_pickup()
             && self.can_batch(brush, dab.color);
         let solid = if (compact || opaque)
             && prior.is_none_or(|p| p.hardness == 1.) && dab.ratio == 1.
@@ -530,7 +530,9 @@ impl Raster {
                         x, y, pixels: &pixels[..n], base, mask, ink: dab.color,
                         erase: tool == Tool::Eraser, cap,
                     };
-                    let (first, end) = if dry {
+                    let (first, end) = if dry && let Some(paper) = head.texture() {
+                        self.textured_coverage(span, arc.as_ref().unwrap(), paper, cache, fine)
+                    } else if dry {
                         self.coverage.round(&mut self.changes, span, arc.as_ref().unwrap(), fine)
                     } else {
                         self.coverage.union(&mut self.changes, span, &head, fill)

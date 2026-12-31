@@ -38,11 +38,9 @@ impl Brush {
         #[cfg(test)]
         let stationary = stationary && (!crate::tests::measurement::serial_scatter()
             || (b.count == 1 && b.scatter == 0.));
-        // Plain round heads need one A16 scanline, even at the largest
-        // brush size. Keep the existing working-set limit for paper.
-        // The packet's actual extent is checked against SPAN below.
-        let maximum = if b.texture.is_none() { SPAN as f32 } else { 960. };
-        if !(128.0..=maximum).contains(&b.size) || b.spacing > 0.35
+        // A wide textured head projects one extra f32 scanline. Its
+        // actual extent is bounded again before allocating either line.
+        if !(128.0..=SPAN as f32).contains(&b.size) || b.spacing > 0.35
             || b.shape != TipShape::Round || b.ratio != 1. || b.angle != 0.
             || b.symmetry != Symmetry::None || b.paint_mode != Default::default()
             || b.tip.is_some() || b.dual.is_some() || b.sequence.is_some() || b.paper.is_some()
@@ -63,7 +61,7 @@ impl Brush {
         // Fine contacts always accumulate density against the original,
         // even at full opacity. Standard contacts at full opacity composite
         // directly after every impression and must keep that rounding.
-        cap != 0 && (cap != u16::MAX || (b.contact == Contact::Fine && b.texture.is_none()))
+        cap != 0 && (cap != u16::MAX || b.contact == Contact::Fine)
     }
 }
 
@@ -89,7 +87,7 @@ impl Raster {
         let make = |dab| Mark::fixed(dab, seed);
         let prepare = |dab| Head::new(b, make(dab), false, Arm::Original, [w,h]);
         let cap = mul(unit(b.opacity), ink[3]);
-        let compact = surface.immutable_pickup() && b.texture.is_none();
+        let compact = surface.immutable_pickup();
         for (index, group) in dabs.chunks(LIMIT).enumerate() {
             // Only the last group of a consumed stroke can omit persistence.
             // Dense, long segments may need several groups for one release.
@@ -176,9 +174,9 @@ impl Raster {
                 }
                 if let Some(texture) = paper {
                     let projected = &mut factors[..line.len()];
-                    if last && !prior {
-                        // No previously projected tiles and no future reader.
-                        // Sample the exact covered span directly, once per pixel.
+                    if (last && !prior) || b.size > 960. {
+                        // A wide footprint would recycle the bounded tile cache
+                        // before its next reader. Project only this exact span.
                         let py = y as f32 + 0.5;
                         for (i, dst) in projected.iter_mut().enumerate() {
                             let px = (x + i as u32) as f32 + 0.5;
@@ -251,7 +249,7 @@ impl Raster {
         }
     }
 
-    fn project(&mut self, texture: &Paper<'_>, mut x: u32, y: u32, mut factors: &mut [f32]) {
+    pub(super) fn project(&mut self, texture: &Paper<'_>, mut x: u32, y: u32, mut factors: &mut [f32]) {
         while !factors.is_empty() {
             let key = (x / SIDE as u32, y / SIDE as u32);
             let column = x as usize % SIDE;

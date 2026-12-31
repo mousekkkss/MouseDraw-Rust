@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -43,6 +43,8 @@ jobs:
         run: |
           set -euo pipefail
           case "$GROUP" in
+            ink-bench) cargo test --locked --release -p mousedraw-ink --lib --no-fail-fast
+                       cargo test --locked --release -p mousedraw-ink --lib contours -- --ignored --nocapture --test-threads=1 ;;
             trial) cargo test --locked -p mousedraw-studio --lib --features device-trial trial:: ;;
             images) cargo test --locked -p mousedraw-interchange -p mousedraw-gallery -p mousedraw-smart -p mousedraw-edits --lib --no-fail-fast ;;
             storage) cargo test --locked -p mousedraw-workset -p mousedraw-mds -p mousedraw-legacy --lib --no-fail-fast

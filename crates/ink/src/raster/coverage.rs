@@ -235,6 +235,35 @@ impl Coverage {
 }
 
 impl Raster {
+    /// Dry texture changes contact density, never ink colour. Retain the
+    /// identical A16 state across short runs, grouped motion, and pen-up.
+    pub(super) fn textured_coverage(
+        &mut self,
+        span: Span<'_>,
+        arc: &CircleRow<'_>,
+        paper: &crate::head::Paper<'_>,
+        cache: bool,
+        fine: bool,
+    ) -> (usize, usize) {
+        let mut factors = [1.; TILE_ROW];
+        let cached = cache && span.pixels.len() <= TILE_ROW && paper.stationary();
+        if cached {
+            self.project(paper, span.x, span.y, &mut factors[..span.pixels.len()]);
+        }
+        let x = span.x;
+        let py = span.y as f32 + 0.5;
+        self.coverage.apply(&mut self.changes, span, false, |i, a| {
+            let px = (x + i as u32) as f32 + 0.5;
+            let f = if cached { factors[i] } else { paper.factor(px, py) };
+            if fine {
+                let density = arc.density(px, f);
+                (f64::from(a) + f64::from(u16::MAX - a) * density + 0.5) as u16
+            } else {
+                a + mul(u16::MAX - a, arc.textured(px, f))
+            }
+        })
+    }
+
     pub(super) fn present_coverage(
         &mut self,
         surface: &mut impl Surface,
