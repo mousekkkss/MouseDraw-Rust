@@ -56,7 +56,8 @@ impl Rows {
             };
             previous = row;
         }
-        let mut data = Vec::with_capacity(count * SIDE);
+        let mut data = Vec::new();
+        data.try_reserve_exact(count * SIDE).ok()?;
         for &y in &offsets[..count] {
             let start = y as usize * SIDE;
             data.extend_from_slice(&source[start..start + SIDE]);
@@ -92,8 +93,10 @@ impl Rows {
             return None;
         }
         let mut index = [0; SIDE];
-        let mut unique = Vec::with_capacity(LIMIT);
-        let mut seen = HashMap::with_capacity(LIMIT);
+        let mut unique = Vec::new();
+        unique.try_reserve_exact(LIMIT).ok()?;
+        let mut seen = HashMap::new();
+        seen.try_reserve(LIMIT).ok()?;
         let mut last = None;
         for (y, row) in source.chunks_exact(SIDE).enumerate() {
             let id = if last == Some(row) {
@@ -112,7 +115,8 @@ impl Rows {
             last = Some(row);
             index[y] = id;
         }
-        let mut data = Vec::with_capacity(unique.len() * SIDE);
+        let mut data = Vec::new();
+        data.try_reserve_exact(unique.len() * SIDE).ok()?;
         for row in unique { data.extend_from_slice(row); }
         let solid = Self::constant(&data);
         Some(Box::new(Self { index: index[1..].try_into().unwrap(), solid, data: data.into_boxed_slice(), full: OnceLock::new(), source: Default::default() }))

@@ -48,6 +48,17 @@ use std::{
 type Result<T> = std::result::Result<T, String>;
 const LIMIT: usize = 8usize.saturating_mul(1 << 30);
 const BUDGET: &str = "工程解码超过当前内存预算，请提高内存上限或按图层读取。原文件未修改";
+
+// The project may have passed logical admission before the OS put the
+// process under pressure. Reserve large buffers before any infallible
+// growth, reusing existing workspace wherever possible.
+fn prepare_buffer<T: Clone>(out: &mut Vec<T>, len: usize, value: T) -> Result<()> {
+    if len > out.len() {
+        out.try_reserve_exact(len - out.len()).map_err(|_| BUDGET)?;
+    }
+    out.resize(len, value);
+    Ok(())
+}
 const CONFLICT: &str = "文件已被替换、修改或另一个保存任务抢先完成。请重新打开或另存为新文件";
 const INVALID: &str = "MDS 2 工程目录或块引用无效";
 const DAMAGED: &str = "MDS 2 数据块损坏或截断";

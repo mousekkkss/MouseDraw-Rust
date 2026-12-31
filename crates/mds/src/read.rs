@@ -428,7 +428,8 @@ impl<R: Read + Seek> Reader<R> {
             return view.paint(&mut self.input,&mut doc,&index).map(|pixels|(size,pixels));
         }
         let empty = rgba8(sample(&doc, 0, 0, true));
-        let mut pixels = vec![0; len];
+        let mut pixels = Vec::new();
+        crate::prepare_buffer(&mut pixels, len, 0)?;
         if empty != [0; 4] {
             for dst in pixels.chunks_exact_mut(4) {
                 dst.copy_from_slice(&empty);
@@ -662,6 +663,7 @@ impl<R: Read + Seek> Reader<R> {
                 .block(thumb)
                 .and_then(|bytes| thumbnail::validate(&bytes));
             if let Err(e) = checked {
+                if e == BUDGET { return Err(e); }
                 loader.warn(format!("封面无法读取，重新保存时会重建。{e}"))?;
             }
         }
@@ -728,7 +730,9 @@ pub(crate) fn cover(input: &mut (impl Read + Seek), head: Head) -> Result<Vec<u8
 }
 
 fn decode_tile(bytes: &[u8]) -> Result<Tile> {
-    let pixels = bytes
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(bytes.len()/8).map_err(|_| BUDGET)?;
+    pixels.extend(bytes
         .chunks_exact(8)
         .map(|p| {
             [
@@ -737,8 +741,7 @@ fn decode_tile(bytes: &[u8]) -> Result<Tile> {
                 u16::from_le_bytes([p[4], p[5]]),
                 u16::from_le_bytes([p[6], p[7]]),
             ]
-        })
-        .collect();
+        }));
     Tile::from_pixels(pixels).ok_or_else(|| DAMAGED.into())
 }
 
@@ -818,7 +821,9 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
     }
     fn remember(&mut self, block: Block) {
         let mut ledger=self.cache.ledger.lock().unwrap_or_else(|e|e.into_inner());
-        if ledger.len()<crate::LEDGER_LIMIT{
+        // Optional cache entries may be omitted. The checked index and
+        // document always remain authoritative.
+        if ledger.len()<crate::LEDGER_LIMIT && ledger.try_reserve(1).is_ok() {
             ledger.insert(block.digest,block);
         }
     }
@@ -837,7 +842,8 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         // compact page leaves it for the next iteration. A damaged read
         // cannot escape this scratch buffer or enter the shared ledger.
         block.check(RGBA, u64::MAX)?;
-        self.samples.resize(mousedraw_canvas::PIXELS, [0; 4]);
+        self.seen.try_reserve(1).map_err(|_| BUDGET)?;
+        crate::prepare_buffer(&mut self.samples, mousedraw_canvas::PIXELS, [0; 4])?;
         block.read_into(self.input, 0, bytemuck::cast_slice_mut(&mut self.samples),
             &mut self.compressed).inspect_err(|error| {
                 if self.repair && error == DAMAGED { self.damaged.insert(block); }
@@ -921,6 +927,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
                 Ok(entries)
             }
             Err(e) => {
+                if e == BUDGET { return Err(e); }
                 self.warn(format!("{}的索引损坏，已恢复为默认面。{e}", label()))?;
                 Ok(Vec::new())
             }
@@ -994,12 +1001,12 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             self.pulse()?;
             match self.block(block) {
                 Ok(data) => {
-                    let values = data
-                        .chunks_exact(2)
-                        .map(|v| u16::from_le_bytes([v[0], v[1]]))
-                        .collect();
+                    let mut values = Vec::new();
+                    values.try_reserve_exact(data.len()/2).map_err(|_| BUDGET)?;
+                    values.extend(data.chunks_exact(2).map(|v| u16::from_le_bytes([v[0], v[1]])));
                     selection.set_page([x, y], values)?;
                 }
+                Err(e) if e == BUDGET => return Err(e),
                 Err(e) => self.warn(format!("选区图块 ({x},{y}) 损坏，已恢复为默认选区。{e}"))?,
             }
         }

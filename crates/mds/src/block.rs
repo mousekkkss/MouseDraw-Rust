@@ -113,7 +113,8 @@ impl Block {
 
     pub fn read(self, input: &mut (impl Read + Seek)) -> Result<Vec<u8>> {
         self.check(self.kind, u64::MAX)?;
-        let mut raw = vec![0; self.raw as usize];
+        let mut raw = Vec::new();
+        crate::prepare_buffer(&mut raw, self.raw as usize, 0)?;
         self.read_into(input, 0, &mut raw, &mut Vec::new())?;
         Ok(raw)
     }
@@ -133,7 +134,7 @@ impl Block {
             0 => read(raw)?,
             1 => {
                 let stored = self.stored as usize;
-                if packed.len() < stored { packed.resize(stored, 0); }
+                if packed.len() < stored { crate::prepare_buffer(packed, stored, 0)?; }
                 let encoded = &mut packed[..stored];
                 read(encoded)?;
                 if snap::raw::decompress_len(encoded).map_err(|_| DAMAGED)? != raw.len() {

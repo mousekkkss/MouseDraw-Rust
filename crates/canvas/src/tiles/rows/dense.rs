@@ -97,23 +97,32 @@ enum Samples {
     Rgb16(u16, Box<[[u16; 3]]>),
 }
 
+// Compression is optional. If an allocation cannot be reserved the
+// caller keeps the original page, or transfers its checked decode buffer.
+fn packed_words<T>(src: &[Color], map: impl FnMut(&Color) -> T) -> Option<Box<[T]>> {
+    let mut words = Vec::new();
+    words.try_reserve_exact(src.len()).ok()?;
+    words.extend(src.iter().map(map));
+    Some(words.into_boxed_slice())
+}
+
 impl Samples {
     fn encode(src: &[Color]) -> Option<Self> {
         if let Some(tint) = Tint::detect(src) {
             if src.iter().all(|p| p[3] as u8 == (p[3] >> 8) as u8) {
-                return Some(Self::Alpha8(tint, src.iter().map(|p| p[3] as u8).collect()));
+                return Some(Self::Alpha8(tint, packed_words(src, |p| p[3] as u8)?));
             }
-            return Some(Self::Alpha(tint, src.iter().map(|p| p[3]).collect()));
+            return Some(Self::Alpha(tint, packed_words(src, |p| p[3])?));
         }
         let alpha = src[0][3];
         if src.iter().all(|p| p[3] == alpha) {
             if src.iter().all(|p| p[..3].iter().all(|&v| v as u8 == (v >> 8) as u8)) {
-                return Some(Self::Rgb8(alpha, src.iter().map(|p| [p[0] as u8, p[1] as u8, p[2] as u8]).collect()));
+                return Some(Self::Rgb8(alpha, packed_words(src, |p| [p[0] as u8, p[1] as u8, p[2] as u8])?));
             }
-            return Some(Self::Rgb16(alpha, src.iter().map(|p| [p[0], p[1], p[2]]).collect()));
+            return Some(Self::Rgb16(alpha, packed_words(src, |p| [p[0], p[1], p[2]])?));
         }
         if src.iter().all(|&p| p.into_iter().all(|v| v as u8 == (v >> 8) as u8)) {
-            return Some(Self::Rgba8(src.iter().map(|p| p.map(|v| v as u8)).collect()));
+            return Some(Self::Rgba8(packed_words(src, |p| p.map(|v| v as u8))?));
         }
         None
     }

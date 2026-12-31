@@ -42,7 +42,8 @@ impl Plane {
             return Ok(Vec::new());
         };
         let bytes = index.read(stream)?;
-        let mut entries = Vec::with_capacity(self.count());
+        let mut entries = Vec::new();
+        entries.try_reserve_exact(self.count()).map_err(|_| crate::BUDGET)?;
         let mut prior = None;
         for record in bytes.chunks_exact(ENTRY) {
             let [a, b, c, d] = record[..4].try_into().unwrap();
