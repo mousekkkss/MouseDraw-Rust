@@ -126,20 +126,20 @@ impl Samples {
         if src.iter().all(|p| p[3] == alpha) {
             if src.iter().all(|p| p[..3].iter().all(|&v| v as u8 == (v >> 8) as u8)) {
                 if alpha == 0 && let Some(page) = Sparse::pack(src, PIXELS*3, true) { return Some(Self::Sparse(page)); }
-                if let Some(page) = Palette::pack(src) { return Some(Self::Palette(page)); }
+                if let Some(page) = Palette::pack::<true>(src) { return Some(Self::Palette(page)); }
                 return Some(Self::Rgb8(alpha, packed_words(src, |p| [p[0] as u8, p[1] as u8, p[2] as u8])?));
             }
             if alpha == 0 && let Some(page) = Sparse::pack(src, PIXELS*6, false) { return Some(Self::Sparse(page)); }
-            if let Some(page) = Palette::pack(src) { return Some(Self::Palette(page)); }
+            if let Some(page) = Palette::pack::<true>(src) { return Some(Self::Palette(page)); }
             return Some(Self::Rgb16(alpha, packed_words(src, |p| [p[0], p[1], p[2]])?));
         }
         if src.iter().all(|&p| p.into_iter().all(|v| v as u8 == (v >> 8) as u8)) {
             if let Some(page) = Sparse::pack(src, PIXELS*4, true) { return Some(Self::Sparse(page)); }
-            if let Some(page) = Palette::pack(src) { return Some(Self::Palette(page)); }
+            if let Some(page) = Palette::pack::<false>(src) { return Some(Self::Palette(page)); }
             return Some(Self::Rgba8(packed_words(src, |p| p.map(|v| v as u8))?));
         }
         Sparse::pack(src, BYTES, false).map(Self::Sparse)
-            .or_else(|| Palette::pack(src).map(Self::Palette))
+            .or_else(|| Palette::pack::<false>(src).map(Self::Palette))
     }
 
     fn bytes(&self) -> usize {
@@ -668,7 +668,16 @@ fn tint_edges_keep_hidden_words_and_admit_only_exact_alpha_bytes() {
             assert!(tile.matches_pixels(&data));
             assert!(tile.contiguous_pixels().is_none());
             data[0] = [7, 0, 997, 0];
-            // One different hidden colour prevents single-pigment packing.
+            // A different hidden colour still rules out single-pigment
+            // storage. The multi-colour encoding must preserve the RGB.
+            assert!(Tint::detect(&data).is_none());
+            let mixed = Tile::compact_samples(&data, true).unwrap();
+            assert!(mixed.matches_pixels(&data));
+            assert_eq!(mixed.pixel(0), [7, 0, 997, 0]);
+            assert!(mixed.buffer_bytes() <= (unit * PIXELS + PIXELS / 2) + 512);
+            for (i, p) in data.iter_mut().take(17).enumerate() {
+                *p = [i as u16 + 1, 0, 997, 0];
+            }
             assert!(Tile::compact_samples(&data, true).is_none());
         }
     }

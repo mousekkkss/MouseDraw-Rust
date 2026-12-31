@@ -5,6 +5,7 @@ use super::{CLEAR, Color, PIXELS, packed_words};
 
 enum Alpha {
     InTable,
+    Fixed(u16),
     Bytes(Box<[u8]>),
     Words(Box<[u16]>),
 }
@@ -21,7 +22,7 @@ fn rgb(p: Color) -> u64 {
 }
 
 impl Palette {
-    pub(super) fn pack(src: &[Color]) -> Option<Box<Self>> {
+    pub(super) fn pack<const FIXED: bool>(src: &[Color]) -> Option<Box<Self>> {
         debug_assert_eq!(src.len(), PIXELS);
         // Reject ordinary photos without allocating. Include the trailing
         // strip to catch a predominantly flat tile with one changed corner.
@@ -39,12 +40,20 @@ impl Palette {
         }
         let mut index = Vec::new();
         index.try_reserve_exact(PIXELS / 2).ok()?;
-        let mut cache = [0u8; 64];
+        // Keep this very small to avoid an extra per-page allocation.
+        // Mix two groups of bits so evenly spaced colour ramps also
+        // distribute across the lookup. Every hit compares all 48 bits.
+        let bucket = |key: u64| {
+            let product = key.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            usize::from(((product >> 56) ^ (product >> 19)) as u8)
+        };
+        let mut cache = [0u8; 256];
+        for (i, &k) in keys[..filled].iter().enumerate() { cache[bucket(k)] = i as u8; }
         let mut explicit_alpha = false;
         let mut byte_alpha = true;
         let mut find = |p: Color| -> Option<u8> {
             let key = rgb(p);
-            let bucket = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) as usize;
+            let bucket = bucket(key);
             let mut i = usize::from(cache[bucket]);
             if keys[i] != key {
                 if let Some(pos) = keys[..filled].iter().position(|v| *v == key) {
@@ -58,14 +67,19 @@ impl Palette {
                 }
                 cache[bucket] = i as u8;
             }
-            explicit_alpha |= table[i][3] != p[3];
-            byte_alpha &= p[3] as u8 == (p[3] >> 8) as u8;
+            if !FIXED {
+                explicit_alpha |= table[i][3] != p[3];
+                byte_alpha &= p[3] as u8 == (p[3] >> 8) as u8;
+            }
             Some(i as u8)
         };
         for pair in src.chunks_exact(2) {
             index.push(find(pair[0])? | (find(pair[1])? << 4));
         }
-        let alpha = if !explicit_alpha {
+        let alpha = if FIXED {
+            debug_assert!(src.iter().all(|p| p[3] == src[0][3]));
+            Alpha::Fixed(src[0][3])
+        } else if !explicit_alpha {
             Alpha::InTable
         } else if byte_alpha {
             Alpha::Bytes(packed_words(src, |p| p[3] as u8)?)
@@ -77,7 +91,7 @@ impl Palette {
 
     pub(super) fn bytes(&self) -> usize {
         size_of::<Self>() + self.index.len() + match &self.alpha {
-            Alpha::InTable => 0,
+            Alpha::InTable | Alpha::Fixed(_) => 0,
             Alpha::Bytes(v) => v.len(),
             Alpha::Words(v) => v.len() * 2,
         }
@@ -93,7 +107,7 @@ impl Palette {
     pub(super) fn pixel(&self, i: usize) -> Color {
         let mut p = self.base(i);
         p[3] = match &self.alpha {
-            Alpha::InTable => p[3],
+            Alpha::InTable | Alpha::Fixed(_) => p[3],
             Alpha::Bytes(v) => u16::from(v[i]) * 257,
             Alpha::Words(v) => v[i],
         };
@@ -104,7 +118,7 @@ impl Palette {
     pub(super) fn fill(&self, at: usize, out: &mut [Color]) {
         let range = at..at + out.len();
         match &self.alpha {
-            Alpha::InTable => {
+            Alpha::InTable | Alpha::Fixed(_) => {
                 for (p, i) in out.iter_mut().zip(range) { *p = self.base(i); }
             }
             Alpha::Bytes(src) => {
@@ -125,6 +139,7 @@ impl Palette {
     pub(super) fn alpha(&self, at: usize, out: &mut [u16]) {
         let range = at..at + out.len();
         match &self.alpha {
+            Alpha::Fixed(a) => out.fill(*a),
             Alpha::InTable => {
                 for (a, i) in out.iter_mut().zip(range) { *a = self.base(i)[3]; }
             }
@@ -153,7 +168,7 @@ mod tests {
                 };
                 [id * 13 + 1, 11, id, alpha]
             }).collect();
-            let encoded = Palette::pack(&pixels).unwrap();
+            let encoded = Palette::pack::<false>(&pixels).unwrap();
             for i in 0..PIXELS { assert_eq!(encoded.pixel(i), pixels[i]); }
             for (i, n) in [(0, 128), (1, 1), (3, 129), (127, 383), (PIXELS-1, 1)] {
                 let mut buf = vec![CLEAR; n];
@@ -164,9 +179,9 @@ mod tests {
                 assert!(alpha.iter().zip(&buf).all(|(&a, c)| a == c[3]));
             }
             pixels[PIXELS / 2] = [1001, 1234, 65535, 0];
-            assert!(Palette::pack(&pixels).is_none());
+            assert!(Palette::pack::<false>(&pixels).is_none());
             pixels[PIXELS - 1] = [3011, 3012, 3013, 0];
-            assert!(Palette::pack(&pixels).is_none());
+            assert!(Palette::pack::<false>(&pixels).is_none());
         }
     }
 
