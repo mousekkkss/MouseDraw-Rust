@@ -90,6 +90,14 @@ final class DevicePolicy {
 
     void saving(boolean enabled) { saving = enabled; }
 
+    // Only background work sees this hint. Keep the current pointer rate
+    // unless the OS saver or thermal status independently requests a change.
+    static boolean lowOnBattery(int plugged, boolean low, int level, int scale) {
+        if (plugged != 0) return false;
+        return low || (level >= 0 && scale > 0 && level <= scale
+                && (long) level * 100 <= (long) scale * 15);
+    }
+
     boolean constrained() {
         return saving || thermal >= PowerManager.THERMAL_STATUS_MODERATE;
     }

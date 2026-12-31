@@ -5,6 +5,19 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class DevicePolicyTest {
+    @Test public void lowBatteryHintsYieldOnlyOffExternalPower() {
+        assertTrue(DevicePolicy.lowOnBattery(0, true, -1, -1));
+        assertTrue(DevicePolicy.lowOnBattery(0, false, 30, 200));
+        assertFalse(DevicePolicy.lowOnBattery(0, false, 31, 200));
+        assertFalse(DevicePolicy.lowOnBattery(0, false, -1, 100));
+        assertFalse(DevicePolicy.lowOnBattery(0, false, 0, 0));
+        assertFalse(DevicePolicy.lowOnBattery(0, false, Integer.MAX_VALUE, Integer.MAX_VALUE));
+        assertFalse(DevicePolicy.lowOnBattery(-1, true, 2, 100));
+        for (int source : new int[] {1, 2, 4, 8}) {
+            assertFalse(DevicePolicy.lowOnBattery(source, true, 2, 100));
+        }
+    }
+
     private static final class Votes implements DevicePolicy.RateTarget {
         int views, surfaces;
         boolean high, rejectView, rejectSurface;

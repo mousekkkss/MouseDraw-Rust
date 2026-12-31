@@ -36,13 +36,35 @@ pub fn power_saver() -> Option<Event> {
     let mut status = mem::MaybeUninit::<SYSTEM_POWER_STATUS>::uninit();
     // SAFETY: the OS writes a complete structure on success. Preserve
     // the previous hint on error or an unknown future value.
-    let flag = unsafe {
+    let status = unsafe {
         if GetSystemPowerStatus(status.as_mut_ptr()) == 0 {
             return None;
         }
-        status.assume_init().SystemStatusFlag
+        status.assume_init()
     };
-    (flag <= 1).then_some(Event::PowerSaver(flag == 1))
+    energy_hint(status.SystemStatusFlag, status.ACLineStatus, status.BatteryFlag,
+        status.BatteryLifePercent).map(Event::PowerSaver)
+}
+
+// Yield speculative work on a low, discharging battery, even when the
+// user has disabled OS saver. Never infer a battery from unknown flags.
+fn energy_hint(saver: u8, ac: u8, flags: u8, percent: u8) -> Option<bool> {
+    let discharging = ac == 0 && flags & (128 | 8) == 0;
+    let low = discharging && (percent <= 15 || flags & 4 != 0);
+    (saver <= 1).then_some(saver == 1 || low)
+}
+
+#[test]
+fn background_energy_hint_preserves_unknown_and_charging_states() {
+    assert_eq!(energy_hint(1, 1, 8, 91), Some(true));
+    assert_eq!(energy_hint(0, 0, 2, 15), Some(true));
+    assert_eq!(energy_hint(0, 0, 2, 16), Some(false));
+    assert_eq!(energy_hint(0, 0, 4, 255), Some(true));
+    for (ac, flags, percent) in [(1, 4, 3), (0, 128, 0), (0, 255, 0),
+                                (255, 2, 3), (0, 8, 10), (0, 2, 255)] {
+        assert_eq!(energy_hint(0, ac, flags, percent), Some(false));
+    }
+    assert_eq!(energy_hint(255, 0, 2, 5), None);
 }
 
 pub struct MemoryProbe {

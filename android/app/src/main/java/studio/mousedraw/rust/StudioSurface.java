@@ -1,6 +1,9 @@
 package studio.mousedraw.rust;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.PowerManager;
@@ -118,12 +121,30 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         policy.release(this);
     }
 
+    // One sticky snapshot on resume or a power transition, never a timer,
+    // per-frame binder call or a stream of percentage-change broadcasts.
+    private boolean lowOnBattery() {
+        try {
+            Intent battery = getContext().registerReceiver(null,
+                    new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (battery == null) return false;
+            boolean low = Build.VERSION.SDK_INT >= 28
+                    && battery.getBooleanExtra(BatteryManager.EXTRA_BATTERY_LOW, false);
+            return DevicePolicy.lowOnBattery(
+                    battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1), low,
+                    battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
+                    battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     void constraints() {
         if (!active || power == null) return;
         try {
             boolean saving = power.isPowerSaveMode();
             policy.saving(saving);
-            renderer.controls(RenderLoop.POWER_SAVER, saving ? 1 : 0);
+            renderer.controls(RenderLoop.POWER_SAVER, saving || lowOnBattery() ? 1 : 0);
             if (policy.constrained()) stopBoost();
             if (Build.VERSION.SDK_INT >= 29) thermal(power.getCurrentThermalStatus());
         } catch (RuntimeException unavailable) {

@@ -92,6 +92,10 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
     @Override protected void onStart() {
         super.onStart();
         IntentFilter power = new IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+        power.addAction(Intent.ACTION_BATTERY_LOW);
+        power.addAction(Intent.ACTION_BATTERY_OKAY);
+        power.addAction(Intent.ACTION_POWER_CONNECTED);
+        power.addAction(Intent.ACTION_POWER_DISCONNECTED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(powerChanged, power, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(powerChanged, power);
         if (Build.VERSION.SDK_INT >= 29) {
