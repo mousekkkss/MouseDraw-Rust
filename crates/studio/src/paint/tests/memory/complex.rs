@@ -153,18 +153,21 @@ fn synthetic_layered_brush() {
     assert_eq!(doc.layers.len(), layers as usize);
     let (before, loaded_bytes) = fingerprint(&doc);
     let audit = |doc: &Document| {
+        if full == 0 {return [0; 5];}
         let mut unique = std::collections::HashSet::new();
+        let mut references = 0usize;
         let mut links = 0usize;
         let mut resident = 0usize;
         for layer in &doc.layers {
             for t in std::iter::once(&layer.pixels).chain(layer.mask.iter()) {
                 for (_, page) in t.iter() {
                     links += 1;
+                    references += (page.buffer_bytes()+512).min(BYTES);
                     if unique.insert(Arc::as_ptr(page)) { resident += page.buffer_bytes(); }
                 }
             }
         }
-        [links, unique.len(), resident, mousedraw_workset::Spool::restore_charge(doc), cap]
+        [links, unique.len(), resident, references, cap]
     };
     let pages_open = audit(&doc);
     if full>0 {eprintln!("dense_open {pages_open:?}");}
