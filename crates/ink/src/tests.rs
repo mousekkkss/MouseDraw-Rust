@@ -86,6 +86,7 @@ impl Surface for Grid {
         self.mask.as_ref().map(|v| &v[Self::range(x, y, 13)])
     }
 
+    fn unmasked_layer(&self) -> bool { self.mask.is_none() && !self.mask_paint && !self.locked }
     fn alpha_lock(&self) -> bool {
         self.locked
     }

@@ -6,6 +6,9 @@ impl Brush {
     /// Tile ownership only affects the scanline writes, never input filtering,
     /// spacing, tip selection, paper coordinates or random draws.
     pub fn supports_tile_workers(&self, ink: Color) -> bool {
+        // An immutable non-linear coat still reads only its own pixel.
+        // Coordinates for dissolve remain absolute in each partition.
+        if self.supports_coated_packets(ink) { return true; }
         let c = &self.controls;
         if self.dual.is_some() || self.uses_liquid() || self.sample_lower
             || self.needs_length() || self.paint_mode != Default::default()

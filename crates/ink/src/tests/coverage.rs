@@ -21,6 +21,7 @@ impl<S: Surface> Surface for Painting<'_, S> {
     fn mask(&self, x: u32, y: u32) -> Option<&[u16]> {
         self.current.mask(x, y)
     }
+    fn unmasked_layer(&self) -> bool { self.current.unmasked_layer() }
     fn immutable_pickup(&self) -> bool {
         self.immutable
     }
@@ -462,6 +463,81 @@ fn rectangular_image_coats_match_scalar_in_all_modes_and_dissolve_coordinates() 
             }
             assert_eq!(a.finish_at(*up, &mut gold), z.finish_at(*up, &mut fast));
             assert!(gold.pixels == fast.current.pixels, "up {mode:?} fine={fine}");
+        }
+    }
+}
+
+#[test]
+fn coated_packets_preserve_each_sample_boundary_small_pressure_and_immutable_base() {
+    use crate::blend::Blend;
+    let path: Vec<_> = (0..24).map(|i| {
+        let t = i as f32 * 1.67;
+        InkPoint::new(40. + 60. * t.sin(), 12. + 25. * t.cos(),
+            0.04 + 0.86 * (t * 0.41).sin().abs(), i * 4167)
+    }).collect();
+    for fine in [false, true] {
+        for kind in 0..9 {
+            let size = [171., 512., 4096.][kind % 3];
+            let mut b = super::round::brush(size, true);
+            b.stabilization = 0.07;
+            b.opacity = 0.817;
+            b.spacing = 17. / size;
+            b.flow = if kind == 6 { 0.000017 } else { 0.58 };
+            b.pressure_size = true;
+            b.hardness = 0.68;
+            if kind != 0 && kind != 6 {
+                b.tip = Some(if kind % 3 == 1 {
+                    Texture::new(11, 17, (0..187).map(|i| pigment(i)[3]).collect()).unwrap()
+                } else {
+                    Texture::colored(11, 17, (0..187).map(pigment).collect()).unwrap()
+                });
+                b.ratio = 0.72;
+                b.angle = -0.73;
+            }
+            b.paint_mode = match kind {
+                3 => PaintMode::Color(Blend::Multiply),
+                4 => PaintMode::Color(Blend::Dissolve),
+                5 => PaintMode::Clear,
+                7 => PaintMode::Behind,
+                8 => PaintMode::Color(Blend::Screen),
+                _ => PaintMode::default(),
+            };
+            if !matches!(kind, 3..=5) {
+                b.paper = Some(Paper { depth: 0.65, stretch: 1.16 });
+            }
+            let mut original = Grid::blank(21);
+            for (i, p) in original.pixels.iter_mut().enumerate() { *p = pigment(i * 5); }
+            let mut gold = original.clone();
+            let mut fast = Painting { original: &original, current: original.clone(), immutable: true };
+            fast.current.span = 67;
+            let b = b.for_precision(fine);
+            let mut slow = Stroke::new(b.clone(), Tool::Brush, INK, 43).scalar_reference();
+            let mut pen = Stroke::new(b, Tool::Brush, INK, 43);
+            assert!(pen.can_batch_layer(), "case {kind} fine={fine}");
+            let (mut expected, mut actual) = (Vec::new(), Vec::new());
+            let mut begin = 0;
+            for end in [1, 5, 7, 14, 18] {
+                if begin == 7 {
+                    slow.start_segment();
+                    pen.start_segment();
+                }
+                for &p in &path[begin..end] {
+                    slow.push_into(p, &mut gold, &mut expected);
+                }
+                pen.push_batch_into(&path[begin..end], &mut fast, &mut actual);
+                assert_eq!(actual, expected);
+                if let Some(at) = gold.pixels.iter().zip(&fast.current.pixels).position(|(a,b)| a != b) {
+                    panic!("case={kind} fine={fine} end={end} i={at} {:?} {:?}",
+                        gold.pixels[at], fast.current.pixels[at]);
+                }
+                begin = end;
+            }
+            let (&up, rest) = path[begin..].split_last().unwrap();
+            for &p in rest { slow.push_into(p, &mut gold, &mut expected); }
+            slow.finish_at_into(up, &mut gold, &mut expected);
+            pen.finish_batch_at_into(rest, up, &mut fast, &mut actual);
+            assert_eq!(actual, expected);
+            assert!(gold.pixels == fast.current.pixels, "lift case={kind} fine={fine}");
         }
     }
 }

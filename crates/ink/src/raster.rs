@@ -8,6 +8,7 @@ use std::collections::HashMap;
 mod pull;
 mod round;
 mod packet;
+mod coated;
 mod dual;
 mod solid;
 mod coverage;

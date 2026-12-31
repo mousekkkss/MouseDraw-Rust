@@ -1,0 +1,299 @@
+//! Folding dry contacts with a stable paper or rectangular tip.
+//! Every mark is visited in path order and rounded at the original stage.
+//! Only the projection onto the immutable base waits for the packet end.
+use super::{Brush, Color, Dab, Deposit, Head, Page, Projection, Raster, SIDE, Surface, Tool};
+use crate::{
+    Contact, PaintMode, Symmetry, TipShape, color::{mul, over_span, unit},
+    dynamics::Mark, head::{CircleRow, ImageRow}, symmetry::Arm,
+};
+
+const CHUNK: usize = 48;
+const WIDTH: usize = 128;
+
+impl Brush {
+    pub(crate) fn supports_coated_packets(&self, ink: Color) -> bool {
+        let b = self;
+        let image = b.tip.is_some();
+        if !(128.0..=4096.).contains(&b.size) || b.spacing > 0.35
+            || !image && (!b.paper_enabled() || b.shape != TipShape::Round
+                || b.ratio != 1. || b.angle != 0. || b.paint_mode != PaintMode::default())
+            || b.symmetry != Symmetry::None || b.dual.is_some() || b.sequence.is_some()
+            || b.grain != 0. || b.head_depth != 0. || b.uses_liquid() || b.sample_lower
+            || b.count != 1 || b.scatter != 0. || b.airbrush_hz != 0.
+            || b.tilt || b.projection || b.follow_direction || b.follow_initial || b.follow_azimuth
+            || b.rotation != 0. || b.fixed_angle.is_some() || b.start_angle_jitter != 0.
+            || b.angle_jitter != 0. || b.background_mix != 0. || b.temperature != 0.
+            || b.purity != 0. || b.hue_shift != 0. || b.hue_jitter != 0.
+            || b.saturation_jitter != 0. || b.value_jitter != 0. || b.start_hue_jitter != 0.
+            || b.start_saturation_jitter != 0. || b.start_value_jitter != 0.
+            || b.controls != Default::default() || b.dynamics != Default::default()
+            || b.needs_length() || b.continuous(Tool::Brush)
+        {
+            return false;
+        }
+        // Standard, uncapped source-over composites after each dab.
+        // Only admit strokes already using immutable pigment pages.
+        mul(unit(b.opacity), ink[3]) != 0 && (b.dynamic_ceiling()
+            || b.contact == Contact::Fine || b.paint_mode != PaintMode::default()
+            || unit(b.opacity) != u16::MAX)
+    }
+}
+
+enum Stamp<'a> {
+    Image(ImageRow<'a>),
+    Round(CircleRow<'a>),
+}
+
+struct Run<'a> {
+    stamp: Stamp<'a>,
+    dab: &'a Dab,
+    left: u32,
+    right: u32,
+}
+
+struct Line {
+    paint: [Color; WIDTH],
+    peak: [u16; WIDTH],
+    touched: [bool; WIDTH],
+    sheet: [f32; WIDTH],
+}
+
+impl Line {
+    // No intermediate blend over a layer. A later stamp in this packet
+    // depends only on accumulated pigment and the highest local ceiling.
+    #[inline]
+    fn ink<const FINE: bool, const COLOR: bool>(&mut self, i: usize, c: Color, word: u16, density: f64) {
+        let mut paint = self.paint[i];
+        if COLOR {
+            let mut d = Deposit { original: [0; 4], paint };
+            if FINE { d.add_density([0; 4], c, density); }
+            else { d.add([0; 4], c, word); }
+            paint = d.paint;
+        } else {
+            let a = paint[3];
+            paint = c;
+            paint[3] = if FINE {
+                let before = f64::from(a);
+                (before + (65535. - before) * density + 0.5) as u16
+            } else {
+                a + mul(u16::MAX - a, word)
+            };
+        }
+        self.paint[i] = paint;
+        self.touched[i] = true;
+    }
+
+    fn merge<const FINE: bool, const PEAK: bool, const COLOR: bool>(
+        &mut self, runs: &[Run<'_>], x: u32, n: usize, material: bool, per_tip: bool,
+    ) {
+        for run in runs {
+            let a = run.left.max(x);
+            let b = run.right.min(x + n as u32);
+            if a >= b { continue; }
+            let dab = run.dab;
+            let indices = (a - x) as usize..(b - x) as usize;
+            match &run.stamp {
+                Stamp::Image(row) => {
+                    for i in indices {
+                        let px = (x + i as u32) as f32 + 0.5;
+                        let raw = per_tip.then_some(self.sheet[i]);
+                        let (word, coverage, ink) = row.sample::<PEAK>(px, dab.flow, dab.color, raw);
+                        if if FINE { coverage == 0. || dab.flow == 0. } else { word == 0 } {
+                            continue;
+                        }
+                        if PEAK {
+                            let factor = if material { self.sheet[i] } else { 1. };
+                            self.peak[i] = self.peak[i].max(unit(dab.ceiling * factor));
+                        }
+                        self.ink::<FINE, COLOR>(i, ink, word, f64::from(coverage) * f64::from(dab.flow));
+                    }
+                }
+                Stamp::Round(row) => {
+                    for i in indices {
+                        let px = (x + i as u32) as f32 + 0.5;
+                        if FINE {
+                            let density = row.material_density(px);
+                            if density == 0. { continue; }
+                            self.ink::<true, false>(i, dab.color, 0, density);
+                        } else {
+                            let word = row.textured(px, 1.);
+                            if word == 0 { continue; }
+                            self.ink::<false, false>(i, dab.color, word, 0.);
+                        }
+                        self.peak[i] = self.peak[i].max(unit(dab.ceiling * self.sheet[i]));
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply(&mut self, runs: &[Run<'_>], x: u32, n: usize, material: bool, per_tip: bool,
+             fine: bool, peak: bool, color: bool) {
+        macro_rules! merge {
+            ($fine:literal, $peak:literal) => {
+                if color {
+                    self.merge::<$fine, $peak, true>(runs, x, n, material, per_tip)
+                } else {
+                    self.merge::<$fine, $peak, false>(runs, x, n, material, per_tip)
+                }
+            };
+        }
+        match (fine, peak) {
+            (false, false) => merge!(false, false),
+            (false, true) => merge!(false, true),
+            (true, false) => merge!(true, false),
+            (true, true) => merge!(true, true),
+        }
+    }
+}
+
+impl Raster {
+    pub(crate) fn can_coat(&self, b: &Brush, ink: Color) -> bool {
+        !self.scalar && !self.capture && self.epochs.is_empty() && b.supports_coated_packets(ink)
+    }
+
+    pub(crate) fn coated_packet(&mut self, surface: &mut impl Surface, b: &Brush, ink: Color,
+                                seed: u64, dabs: &[Dab], terminal: bool) {
+        let [w, h] = surface.size();
+        let cap = mul(unit(b.opacity), ink[3]);
+        let peak = b.dynamic_ceiling();
+        let fine = b.contact == Contact::Fine;
+        let color = b.tip.as_ref().is_some_and(|tip| tip.rgb().is_some());
+        let custom = b.paint_mode != PaintMode::default();
+        let mut line = Line {
+            paint: [[0;4]; WIDTH], peak: [0; WIDTH], touched: [false; WIDTH], sheet: [1.; WIDTH],
+        };
+        for (index, group) in dabs.chunks(CHUNK).enumerate() {
+            let last = terminal && index + 1 == dabs.len().div_ceil(CHUNK);
+            let mut heads = Vec::with_capacity(group.len());
+            let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+            let mut visits = 0_u64;
+            let eligible = group.len() >= 2 && group.iter().all(|dab| {
+                if dab.color != ink || dab.texture != group[0].texture { return false; }
+                let head = Head::new(b, Mark::fixed(*dab, seed), false, Arm::Original, [w, h]);
+                let bounds @ [x, y, r, end] = head.bounds(w, h);
+                if x >= r || y >= end { return true; }
+                if head.texture().is_some_and(|p| !p.stationary()) { return false; }
+                let circle = head.material_circle(dab.flow);
+                if circle.is_none() && head.image_row(y).is_none() { return false; }
+                let rectangle = head.rectangle();
+                visits += u64::from(r - x) * u64::from(end - y);
+                left = left.min(x); top = top.min(y);
+                right = right.max(r); bottom = bottom.max(end);
+                heads.push((head, circle, rectangle, dab, bounds));
+                true
+            });
+            let width = right.saturating_sub(left);
+            let height = bottom.saturating_sub(top);
+            if !eligible || heads.len() < 2 || width > 8192 || height > 8192
+                || u64::from(width) * u64::from(height) > visits * 2 {
+                for &dab in group {
+                    self.draw_at(surface, Tool::Brush, b, Projection {
+                        mark: Mark::fixed(dab, seed), prior: None, arm: Arm::Original,
+                        index: 0, overlaps: 0, all: &[], crop: None,
+                    }, [0.; 2]);
+                }
+                continue;
+            }
+            let sheet = heads[0].0.texture();
+            let material = sheet.is_some_and(|p| p.material());
+            let mut runs = Vec::with_capacity(heads.len());
+            for y in top..bottom {
+                runs.clear();
+                let (mut x, mut stop) = (right, left);
+                for (head, circle, rectangle, dab, [l, t, r, end]) in &heads {
+                    if y < *t || y >= *end { continue; }
+                    let (stamp, (a, b)) = if let Some(circle) = circle {
+                        let row = circle.row(y);
+                        let span = row.clip(*l, *r);
+                        (Stamp::Round(row), span)
+                    } else {
+                        let span = rectangle.as_ref().map_or((*l, *r), |v| v.clip(y, *l, *r));
+                        (Stamp::Image(head.image_row(y).unwrap()), span)
+                    };
+                    if a >= b { continue; }
+                    x = x.min(a);
+                    stop = stop.max(b);
+                    runs.push(Run { stamp, dab, left: a, right: b });
+                }
+                while x < stop {
+                    let mut end = stop.min(x.saturating_add(WIDTH as u32));
+                    if let Some((edge, odd)) = self.partition {
+                        let cell = x / edge;
+                        end = end.min((cell + 1).saturating_mul(edge));
+                        if (((cell ^ (y / edge)) & 1) != 0) != odd { x = end; continue; }
+                    }
+                    let before = surface.baseline_row(x, y).expect("immutable deposit");
+                    let current = surface.row(x, y);
+                    let n = before.len().min(current.len()).min((end - x) as usize);
+                    assert!(n > 0, "empty coated span");
+                    line.touched[..n].fill(false);
+                    line.paint[..n].fill([0; 4]);
+                    if peak { line.peak[..n].fill(0); }
+                    parts(x, y, n, |key, at, range| {
+                        if let Some(page) = self.pages.get(&key) {
+                            let span = at..at + range.len();
+                            line.paint[range.clone()].copy_from_slice(&page.pigment[span.clone()]);
+                            if let Some(v) = &page.peaks {
+                                line.peak[range].copy_from_slice(&v[span]);
+                            }
+                        }
+                    });
+                    if let Some(paper) = sheet {
+                        let py = y as f32 + 0.5;
+                        for (i, sample) in line.sheet[..n].iter_mut().enumerate() {
+                            let px = (x + i as u32) as f32 + 0.5;
+                            *sample = if material { paper.factor(px, py) } else { paper.sample(px, py) };
+                        }
+                    }
+                    line.apply(&runs, x, n, material, sheet.is_some() && !material, fine, peak, color);
+                    if !last {
+                        parts(x, y, n, |key, at, range| {
+                            if !line.touched[range.clone()].contains(&true) { return; }
+                            let page = self.pages.entry(key).or_insert_with(|| Page::for_layer(peak, true));
+                            let dst = at..at + range.len();
+                            page.pigment[dst.clone()].copy_from_slice(&line.paint[range.clone()]);
+                            if let Some(v) = &mut page.peaks {
+                                v[dst].copy_from_slice(&line.peak[range]);
+                            }
+                        });
+                    }
+                    self.changes.clear();
+                    self.changes.extend_from_slice(&current[..n]);
+                    let mut first = n;
+                    let mut limit = 0;
+                    for i in 0..n {
+                        if !line.touched[i] { continue; }
+                        let pigment = line.paint[i];
+                        let ceiling = if peak { mul(cap, line.peak[i]) } else { cap };
+                        let weight = mul(pigment[3], ceiling);
+                        let dst = if custom {
+                            b.lay_ink(before[i], pigment, weight, false, x + i as u32, y)
+                        } else {
+                            over_span(before[i], pigment, weight)
+                        };
+                        if current[i] != dst {
+                            self.changes[i] = dst;
+                            first = first.min(i);
+                            limit = i + 1;
+                        }
+                    }
+                    self.flush(surface, x, y, first, limit);
+                    x += n as u32;
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn parts(x: u32, y: u32, n: usize, mut visit: impl FnMut(super::Key, usize, std::ops::Range<usize>)) {
+    let mut i = 0;
+    while i < n {
+        let col = x as usize + i;
+        let end = n.min(i + SIDE - col % SIDE);
+        visit(((col / SIDE) as u32, y / SIDE as u32),
+            (y as usize % SIDE) * SIDE + col % SIDE, i..end);
+        i = end;
+    }
+}

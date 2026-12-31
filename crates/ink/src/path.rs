@@ -215,6 +215,20 @@ impl Stroke {
         self.tool == Tool::Brush && self.raster.can_batch(&self.brush, self.color)
     }
 
+    /// The editor can additionally guarantee a selection-free immutable
+    /// snapshot. Other Surface implementations must explicitly opt in.
+    pub fn can_batch_layer(&self) -> bool {
+        self.can_batch() || (self.tool == Tool::Brush && self.closed.is_none()
+            && self.ribbon.is_none() && self.pull.is_none()
+            && self.raster.can_coat(&self.brush, self.color))
+    }
+
+    fn accepts_packet(&self, surface: &impl Surface) -> bool {
+        !surface.mask_paint() && !surface.alpha_lock()
+            && (self.can_batch() || (surface.immutable_pickup()
+                && surface.unmasked_layer() && self.can_batch_layer()))
+    }
+
     fn wet_packet(&self) -> bool {
         let b = &self.brush;
         #[cfg(test)]
@@ -232,7 +246,7 @@ impl Stroke {
     pub fn push_batch_into(
         &mut self, points: &[InkPoint], surface: &mut impl Surface, out: &mut Vec<Dab>,
     ) {
-        if points.len() < 3 || !self.can_batch() || surface.mask_paint() || surface.alpha_lock() {
+        if points.len() < 3 || !self.accepts_packet(surface) {
             for &point in points { self.push_into(point, surface, out); }
             return;
         }
@@ -254,7 +268,7 @@ impl Stroke {
         }
         let start = out.len();
         self.trace_packet(points, surface.size(), out);
-        self.raster.packet(surface, &self.brush, self.color, self.seed, &out[start..], false);
+        self.project_packet(surface, &out[start..], false);
     }
 
     /// Consume the last uninterrupted run and a real hardware release. The
@@ -268,7 +282,7 @@ impl Stroke {
             return self.finish_at_into(raw, surface, out);
         }
         let Some(up) = raw.checked().filter(|_| {
-            points.len() >= 3 && self.can_batch() && !surface.mask_paint() && !surface.alpha_lock()
+            points.len() >= 3 && self.accepts_packet(surface)
         }) else {
             self.push_batch_into(points, surface, out);
             return self.finish_at_into(raw, surface, out);
@@ -282,8 +296,16 @@ impl Stroke {
             preview(&self.brush, self.tool, self.color, self.seed, size, &mut self.cursor, out)
                 .trace(end);
         }
-        self.raster.packet(surface, &self.brush, self.color, self.seed, &out[start..], true);
+        self.project_packet(surface, &out[start..], true);
         self.cursor.point
+    }
+
+    fn project_packet(&mut self, surface: &mut impl Surface, dabs: &[Dab], terminal: bool) {
+        if self.raster.can_coat(&self.brush, self.color) {
+            self.raster.coated_packet(surface, &self.brush, self.color, self.seed, dabs, terminal);
+        } else {
+            self.raster.packet(surface, &self.brush, self.color, self.seed, dabs, terminal);
+        }
     }
 
     fn trace_packet(&mut self, points: &[InkPoint], size: [u32; 2], out: &mut Vec<Dab>) {

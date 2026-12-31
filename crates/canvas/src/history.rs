@@ -197,6 +197,9 @@ impl Surface for Target<'_> {
     fn has_baseline(&self) -> bool {
         true
     }
+    fn unmasked_layer(&self) -> bool {
+        self.selection.is_none() && self.mask_row.is_none() && !self.lock
+    }
     fn immutable_pickup(&self) -> bool {
         // The baseline shares pre-stroke tiles, and Tiles::row supplies an
         // immutable transparent span for every absent page.
@@ -468,7 +471,7 @@ impl Editor {
         if points.len() < 3 || self.doc.edit_mask { return false; }
         let Some(live) = self.live.as_ref() else { return false; };
         live.restore.is_none() && live.lower.is_none() && live.before.base.selection.is_none()
-            && live.stroke.can_batch() && !self.doc.active_layer().alpha_lock
+            && live.stroke.can_batch_layer() && !self.doc.active_layer().alpha_lock
     }
 
     /// Seal the final worker run together with a supplied hardware release.

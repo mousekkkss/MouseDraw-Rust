@@ -111,6 +111,11 @@ pub trait Surface {
         false
     }
 
+    /// Explicit opt-in for folding dry bitmap or paper contacts across
+    /// an entire packet. No position in this surface may have a selection.
+    /// Other surfaces retain individual deposits by default.
+    fn unmasked_layer(&self) -> bool { false }
+
     /// Visible substrate for smudge pickup only, excluding paper and the
     /// active layer. A missing span is transparent. Never written by ink.
     fn lower_row(&self, _x: u32, _y: u32) -> Option<&[Color]> {
