@@ -59,6 +59,11 @@ pub(super) struct Header {
 }
 
 impl Header {
+    #[cfg(test)]
+    pub(super) fn predictive(self) -> bool {
+        self.encoding == Encoding::Predict
+    }
+
     pub(super) fn bytes(self) -> u64 {
         (self.length + HEADER) as u64
     }
@@ -134,7 +139,7 @@ impl Codec {
         })
     }
 
-    pub(super) fn compress(&mut self, key: Key) -> Result<Header, String> {
+    pub(super) fn compress(&mut self, key: Key, compact: bool) -> Result<Header, String> {
         let unit = key.kind.pixel();
         let first = &self.source[..unit];
         let (encoding, length) = if self.source.chunks_exact(unit).all(|b| b == first) {
@@ -155,7 +160,7 @@ impl Codec {
                 (Encoding::Raw, self.source.len())
             }
         };
-        let (encoding, length) = if key.kind == Kind::Rgba
+        let (encoding, length) = if compact && key.kind == Kind::Rgba
             && matches!(encoding, Encoding::Raw | Encoding::Snappy | Encoding::Rgb16)
             && let Some(n) = predict::pack(&self.source, &mut self.restored, length)
         {

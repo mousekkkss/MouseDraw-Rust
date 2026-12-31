@@ -80,3 +80,29 @@ fn shared_segment_only_trusts_a_still_live_page_after_rechecking_disk() {
     assert!(prior.upgrade().is_none());
     assert_eq!(spool.used_bytes(), 0);
 }
+
+#[test]
+fn additional_coding_respects_remaining_quota_and_never_changes_existing_blocks() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 4096u64 << 20).unwrap();
+    let ctx = Context::standalone();
+    let make = |v: u16| {
+        let mut tiles = Tiles::default();
+        let pixels = (0..PIXELS as u16).map(|i| [i, i*3, i*2+v, !i]).collect();
+        tiles.set([0,0],Some(Arc::new(Tile::from_pixels(pixels).unwrap())));
+        tiles
+    };
+    let first = spool.store(&[make(1)], &ctx).unwrap();
+    let a = &first.0.planes[0][0].1;
+    assert!(!a.header.predictive());
+    spool.set_limit((2048u64 << 20) + spool.used_bytes());
+    let second = spool.store(&[make(2)], &ctx).unwrap();
+    let b = &second.0.planes[0][0].1;
+    if cfg!(target_endian="little") {
+        assert!(b.header.predictive());
+        assert!(b.header.bytes() < a.header.bytes());
+    }
+    for (arc, n) in [(&first,1),(&second,2)] {
+        assert_eq!(arc.restore(&ctx).unwrap()[0].pixel(17,0), [17,51,34+n,!17]);
+    }
+}

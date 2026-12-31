@@ -1,12 +1,19 @@
 """Build isolated baseline and current binaries, alternate the exact same workload."""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
 from layered import prepare
 
-PREDICT = "--predict" in sys.argv
+SPARE = "--spare" in sys.argv
+DECODE = "--decode" in sys.argv
+PREDICT = "--predict" in sys.argv or SPARE or DECODE
 BASE = "13704129faeb8639450cedfb3778e0d28f2933db" if PREDICT else "7b0f4a14dc8aa7ce51fdf14c9727bc47ca4af7a2"
+if DECODE:
+    BASE = "4bbc50d10a94d7e5d0aac6be2c5770176b637dd5"
+if SPARE:
+    os.environ["MD_TEST_SPARE_DISK"] = "1"
 
 
 def main(paired):

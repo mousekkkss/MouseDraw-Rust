@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [contacts-pair, locality, wash-base, wash-pair, churn-isolate, quota, quota-two, tone-base, tone-pair, render-pass, churn, churn-pair, contacts, contacts-wide, fixed-input, end-input, dual-lanes, disk-base, disk-pair, disk-predict, long-input, dense-pair, dense-unique, dense-all, dense-four, view-grid, dense-pages, edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
+        options: [contacts-pair, locality, wash-base, wash-pair, churn-isolate, quota, quota-two, tone-base, tone-pair, render-pass, churn, churn-pair, contacts, contacts-wide, fixed-input, end-input, dual-lanes, disk-base, disk-pair, disk-predict, disk-decode, disk-spare, long-input, dense-pair, dense-unique, dense-all, dense-four, view-grid, dense-pages, edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
         default: image
 permissions:
   contents: read
@@ -55,7 +55,7 @@ jobs:
           if [[ "$SUITE" == paired || "$SUITE" == history-pair || "$SUITE" == idle-pair || "$SUITE" == restore-pair || "$SUITE" == reclaim-pair ]]; then opts+=(--compare); fi
           python3 -u tools/layered.py "$CASE" "${opts[@]}"
   compare:
-    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && !contains(fromJSON('["tone-base","tone-pair","wash-base","wash-pair","render-pass","disk-base","disk-pair","disk-predict","adjacent-base","adjacent-pair","coat-base","coat-pair","layer-math","spans","baseline","paired","layer-smoke","history","history-pair","burst","constrained","churn","churn-pair","contacts","contacts-wide","quota","quota-two","churn-isolate","locality","contacts-pair","idle-pages","idle-pair","tower","dense-pages","dense-pair","dense-unique","dense-all","dense-four","restore-live","restore-pace","cycle-check","cycle-pair","cycle-long","reclaim-pair","restore-base","restore-pair"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/alpha2-performance') && !contains(fromJSON('["tone-base","tone-pair","wash-base","wash-pair","render-pass","disk-base","disk-pair","disk-predict","disk-decode","disk-spare","adjacent-base","adjacent-pair","coat-base","coat-pair","layer-math","spans","baseline","paired","layer-smoke","history","history-pair","burst","constrained","churn","churn-pair","contacts","contacts-wide","quota","quota-two","churn-isolate","locality","contacts-pair","idle-pages","idle-pair","tower","dense-pages","dense-pair","dense-unique","dense-all","dense-four","restore-live","restore-pace","cycle-check","cycle-pair","cycle-long","reclaim-pair","restore-base","restore-pair"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     env:
@@ -208,6 +208,8 @@ jobs:
           opts=()
           if [[ "$SUITE" == disk-pair ]]; then opts+=(--compare); fi
           if [[ "$SUITE" == disk-predict ]]; then opts+=(--compare --predict); fi
+          if [[ "$SUITE" == disk-decode ]]; then opts+=(--compare --decode); fi
+          if [[ "$SUITE" == disk-spare ]]; then opts+=(--compare --spare); fi
           python3 -u tools/disk-pressure.py "${opts[@]}"
       - name: Compare adjacent history verification and cold reconstruction
         if: startsWith(inputs.suite, 'adjacent-')

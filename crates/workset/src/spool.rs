@@ -57,6 +57,14 @@ struct Location {
 }
 
 impl Disk {
+    // Additional entropy coding saves scarce space but costs CPU on a
+    // cold read. Leave large spools on the fast path while at least two
+    // GiB of their configured allowance remain.
+    fn compact_writes(&self) -> bool {
+        let account = lock(&self.account);
+        account.limit.saturating_sub(account.used) <= 2 << 30
+    }
+
     fn find(&self, key: Key) -> Option<Arc<Block>> {
         let mut index = lock(&self.blocks);
         let entry = index.get_mut(&key)?;
@@ -289,6 +297,7 @@ struct Writer<'a> {
     // History can have thousands of tiles. Throttle by a bounded working
     // unit, while still checking cancellation before every block.
     history: bool,
+    compact_writes: bool,
     work: std::cell::Cell<std::time::Instant>,
     codec: Codec,
     files: Vec<Arc<Segment>>,
@@ -306,6 +315,7 @@ impl<'a> Writer<'a> {
             disk,
             context,
             history: false,
+            compact_writes: disk.compact_writes(),
             work: std::cell::Cell::new(std::time::Instant::now()),
             codec: Codec::new(),
             files: Vec::new(),
@@ -358,12 +368,18 @@ impl<'a> Writer<'a> {
                 return Ok(block);
             }
         }
-        let header = self.codec.compress(key)?;
+        let mut header = self.codec.compress(key, self.compact_writes)?;
         if self
             .files
             .last()
             .is_none_or(|s| s.size() + header.bytes() > SEGMENT_BYTES)
         {
+            // Sample again at each segment boundary. A single very large
+            // operation can itself move the store out of the fast tier.
+            if !self.compact_writes && self.disk.compact_writes() {
+                self.compact_writes = true;
+                header = self.codec.compress(key, true)?;
+            }
             self.files.push(Segment::open(self.disk)?);
         }
         let segment = Arc::clone(self.files.last().ok_or(WRITE)?);

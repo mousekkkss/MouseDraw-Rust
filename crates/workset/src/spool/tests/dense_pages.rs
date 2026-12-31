@@ -68,7 +68,8 @@ fn dense_scratch_pages(){
         doc.validate().unwrap();
         let expected=digest(&doc);
         let dir=tempdir().unwrap();
-        let disk=Spool::new(dir.path(),CAP as u64).unwrap();
+        let quota=if std::env::var_os("MD_TEST_SPARE_DISK").is_some() { 4096u64 << 20 } else { CAP as u64 };
+        let disk=Spool::new(dir.path(),quota).unwrap();
         let start=Instant::now();
         let snap=disk.freeze_history(&doc,None,CAP,&ctx).unwrap();
         let first=start.elapsed().as_micros();
