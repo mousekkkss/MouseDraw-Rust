@@ -163,8 +163,9 @@ fn cancelled_contact_and_new_contact_do_not_share_a_report_even_with_a_reused_id
     paint.lane=None;
     paint.diagnostics.begin();
     let begin=|paint:&mut Paint,editor:&mut Editor|{
+        let received=Instant::now();
         assert!(paint.start(editor,spec(),InkPoint::new(16.,12.,0.75,7000)));
-        paint.observe_input(event(Phase::Down,0),Instant::now(),1);
+        paint.observe_input(event(Phase::Down,0),received,1);
     };
     begin(&mut paint,&mut editor);
     paint.cancel(&mut editor);
@@ -193,10 +194,14 @@ fn offscreen_feedback_is_acknowledged_only_when_the_gpu_callback_encodes(){
     let mut editor=Editor::new(Document::new(128,32,Depth::Sixteen).unwrap());
     let mut paint=Paint::default();
     paint.diagnostics.begin();
+    // Match Desk::pointer. The worker can finish a batch before start
+    // or point returns, so receipt must precede dispatch.
+    let down=Instant::now();
     assert!(paint.start(&mut editor,spec(),InkPoint::new(12.,16.,1.,7000)));
-    paint.observe_input(event(Phase::Down,0),Instant::now(),4);
+    paint.observe_input(event(Phase::Down,0),down,4);
+    let motion=Instant::now();
     paint.point(&mut editor,InkPoint::new(75.,16.,1.,8000));
-    paint.observe_input(event(Phase::Move,1),Instant::now(),4);
+    paint.observe_input(event(Phase::Move,1),motion,4);
     let bounds=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(128.,32.));
     let mut view=crate::View::new([128,32]);
     view.fitted=false;
@@ -216,6 +221,8 @@ fn offscreen_feedback_is_acknowledged_only_when_the_gpu_callback_encodes(){
     // progress probes still have to observe the raster acknowledgements.
     paint.finish_all(&mut editor,&mut Timing::default());
     let row=&paint.diagnostics.run.as_ref().unwrap().stats.lanes[0];
+    assert_eq!(row.worker_points,2);
+    assert_eq!((row.point_dispatch.n,row.point_start.n),(2,2));
     assert_eq!((row.point_worker.n,row.point_adoption.n),(2,2));
     assert_eq!(row.point_clean_batch+row.point_dirty_batch,2);
     assert_eq!(row.point_progress_dropped,0);
