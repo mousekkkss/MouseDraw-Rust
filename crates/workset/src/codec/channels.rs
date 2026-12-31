@@ -57,6 +57,15 @@ pub(super) fn pack(raw: &[u8], dst: &mut [u8], limit: usize) -> Option<(Encoding
 pub(super) fn expand(encoding: Encoding, data: &[u8], raw: &mut [u8]) -> Result<(),String> {
     use Encoding::*;
     if raw.len()!=BYTES {return Err(BAD.into());}
+    // Aligned byte expansion can use packed u16 lanes. The unaligned or
+    // big-endian path below accepts exactly the same little-endian bytes.
+    #[cfg(target_endian="little")]
+    if encoding==Rgba8 && data.len()==4*PIXELS
+        && let Ok(words)=bytemuck::try_cast_slice_mut::<u8,u16>(raw)
+    {
+        for (word,&v) in words.iter_mut().zip(data) { *word=u16::from(v)*257; }
+        return Ok(());
+    }
     let out:&mut [[u8;8]]=bytemuck::cast_slice_mut(raw);
     match encoding {
         Rgba8 if data.len()==4*PIXELS => {
@@ -69,9 +78,10 @@ pub(super) fn expand(encoding: Encoding, data: &[u8], raw: &mut [u8]) -> Result<
             }
         }
         Rgb16 if data.len()==2+6*PIXELS => {
-            for (to,p) in out.iter_mut().zip(data[2..].chunks_exact(6)) {
-                to[..6].copy_from_slice(p);
-                to[6..].copy_from_slice(&data[..2]);
+            let pairs:&[[u8;6]]=bytemuck::cast_slice(&data[2..]);
+            let [a,b]=[data[0],data[1]];
+            for (to,&[r,s,g,h,u,v]) in out.iter_mut().zip(pairs) {
+                *to=[r,s,g,h,u,v,a,b];
             }
         }
         Tint8 | Tint16 => {
