@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(test)] mod pressure;
 use mousedraw_workset::Context as Worker;
 use mousedraw_tone::{Levels,Automatic};
 pub(super) struct Study{

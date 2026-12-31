@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
+        options: [edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
         default: image
 permissions:
   contents: read
@@ -149,6 +149,8 @@ jobs:
             ora-pair) python3 -u tools/ora-pressure.py; exit 0 ;;
             export-base) python3 -u tools/export-pressure.py; exit 0 ;;
             export-pair) python3 -u tools/export-pressure.py --compare; exit 0 ;;
+            edit-base) python3 -u tools/edit-pressure.py; exit 0 ;;
+            edit-pair) python3 -u tools/edit-pressure.py --compare; exit 0 ;;
             png-parts) package=interchange; test=individual_ora_encoding_parts ;;
             png-stream) package=interchange; test=compare_streamed_rgba_exports ;;
             image) package=ink; test=paired_layered_image_spans ;;
