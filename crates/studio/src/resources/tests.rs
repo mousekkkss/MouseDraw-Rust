@@ -78,6 +78,50 @@ fn drain(d: &mut Desk) {
     }
 }
 #[test]
+fn queued_spill_makes_progress_while_the_next_stroke_is_live() {
+    use mousedraw_canvas::{Brush, Depth, StrokeSpec, Tile, Tiles, Tool, tiles::{EDGE, PIXELS}};
+    use std::{collections::BTreeSet, sync::Arc};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut d = Desk::new(tmp.path().to_owned(), true, None);
+    d.event(crate::Event::MemoryBudget { total_mib: 512, available_mib: 256, low: false });
+    d.editor = Editor::new(Document::new(32 * EDGE, EDGE, Depth::Sixteen).unwrap());
+    let keys: BTreeSet<_> = (0..32).map(|x| [x, 0]).collect();
+    for i in 1..=9 {
+        let tile = Tile::from_pixels(vec![[i, 16387, 1, 45678]; PIXELS]).unwrap();
+        let page = Arc::new(tile.compact_rows().unwrap());
+        let mut plane = Tiles::default();
+        for &key in &keys { plane.set(key, Some(page.clone())); }
+        d.editor.edit_plane("row", plane, keys.clone()).unwrap();
+    }
+    let pool = d.resources.queue().unwrap();
+    pool.set_drawing(true);
+    d.resources.begin_spill(&d.editor, &d.data, false).unwrap();
+    assert!(d.editor.begin(StrokeSpec {
+        brush: Brush::studio_default(Tool::Brush), tool: Tool::Brush,
+        seed: 42, color: [12, 9, 5, 65535],
+    }));
+    d.poll_resources();
+    drain(&mut d);
+    assert!(d.editor.drawing());
+    assert_eq!(d.editor.parked().count(), 3);
+    assert_eq!(d.editor.history_bytes(), 24 * MIB);
+    d.editor.cancel();
+    d.poll_resources();
+    drain(&mut d);
+    assert!(d.resources.warning.is_empty());
+    for expected in (0..9).rev() {
+        d.step_history(false);
+        drain(&mut d);
+        assert_eq!(d.editor.doc().current_plane().pixel(0, 0)[0], expected);
+    }
+    for expected in 1..=9 {
+        d.step_history(true);
+        drain(&mut d);
+        assert_eq!(d.editor.doc().current_plane().pixel(0, 0)[0], expected);
+    }
+}
+
+#[test]
 fn small_memory_spills_after_contact_then_restores_the_entire_chain() {
     use mousedraw_canvas::{Brush, Depth, StrokeSpec, Tile, Tiles, Tool, tiles::{EDGE, PIXELS}};
     use std::{collections::BTreeSet, sync::Arc};

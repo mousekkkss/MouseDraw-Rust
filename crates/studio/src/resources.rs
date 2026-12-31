@@ -61,6 +61,7 @@ struct Spill {
     id: HistoryId,
     root: PathBuf,
     task: Ticket<(Spool, FrozenDocument)>,
+    expedited: bool,
 }
 struct Retrieve {
     id: HistoryId,
@@ -251,7 +252,7 @@ impl Resources {
             let frozen = disk.freeze_history(&snapshot, prior.as_ref(), restore_limit.saturating_sub(MIB), ctx)?;
             Ok((disk, frozen))
         })?;
-        self.cold.saving = Some(Spill { id, root, task });
+        self.cold.saving = Some(Spill { id, root, task, expedited: false });
         Ok(())
     }
 }
@@ -450,20 +451,29 @@ impl Desk {
         }
         if !interactive {
             r.cold.prune(&self.editor, &pool);
-            if self.editor.history_bytes() > hot
-                && r.limits.scratch > 0
-                && !r.cold.busy()
-                && self.now >= r.cold.retry_at
-                && let Err(e) = r.begin_spill(
-                    &self.editor,
-                    &self.data,
-                    low || self.editor.history_bytes() > limit * 3 / 4
-                        || r.compact() && self.editor.history_bytes() > hot.saturating_mul(2),
-                )
-            {
-                r.warning = e;
-                r.cold.retry_at = self.now + 20.;
-            }
+        }
+        let resident = self.editor.history_bytes();
+        // A train of contacts may never leave an 80 ms scheduling gap.
+        // Save only immutable older entries and keep the latest in RAM.
+        // Ordinary spill remains paused while painting. An urgent spill
+        // must use an ordinary queue slot before it can join the save lane.
+        let urgent = resident > limit / 2
+            || (low || r.compact()) && resident > hot.saturating_mul(2);
+        if (!interactive || urgent)
+            && resident > hot
+            && r.limits.scratch > 0
+            && !r.cold.busy()
+            && self.now >= r.cold.retry_at
+            && let Err(e) = r.begin_spill(&self.editor, &self.data, low || urgent)
+        {
+            r.cold.retry_at = self.now + if Scheduler::queue_full(&e) { 0.25 } else { 20. };
+            r.warning = e;
+        }
+        if urgent && let Some(spill) = r.cold.saving.as_mut()
+            && !spill.expedited
+        {
+            spill.task.promote_pending_save();
+            spill.expedited = true;
         }
     }
     pub fn resource_wake(&self, ctx: &egui::Context) {

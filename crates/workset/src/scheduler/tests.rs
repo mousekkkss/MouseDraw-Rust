@@ -4,6 +4,34 @@ use std::sync::mpsc::channel;
 const LIMIT: Duration = Duration::from_secs(5);
 
 #[test]
+fn queued_history_can_follow_a_save_during_continuous_input() {
+    let pool = Scheduler::new(3, 5, 120).unwrap();
+    pool.set_drawing(true);
+    let (release, gate) = channel();
+    let (ready, running) = channel();
+    let active = pool.submit(Priority::Save, 40, move |_| {
+        ready.send(()).unwrap();
+        gate.recv_timeout(LIMIT).map_err(|_| "timed out".to_owned())
+    }).unwrap();
+    running.recv_timeout(LIMIT).unwrap();
+    let still_idle = pool.submit(Priority::Idle, 2, |_| Ok(0)).unwrap();
+    let history = pool.submit(Priority::Idle, 3, |ctx| Ok(ctx.priority)).unwrap();
+    let first = pool.submit(Priority::Save, 1, |_| Ok(1)).unwrap();
+    assert!(history.promote_pending_save());
+    assert!(!history.promote_pending_save());
+    assert!(!first.promote_pending_save());
+    assert_eq!(pool.stats().queued_by_priority, [0, 2, 0, 1]);
+    assert_eq!(pool.submit(Priority::Interactive, 1, |_| Ok(5)).unwrap().join().unwrap(), 5);
+    release.send(()).unwrap();
+    active.join().unwrap();
+    assert_eq!(first.join().unwrap(), 1);
+    assert_eq!(history.join().unwrap(), Priority::Save);
+    assert!(!still_idle.is_finished());
+    still_idle.cancel();
+    assert!(!still_idle.promote_pending_save());
+}
+
+#[test]
 fn a_device_hint_serializes_large_jobs_without_rejecting_or_cancelling_them() {
     let pool = Scheduler::new(5, 12, 100).unwrap();
     assert_eq!(pool.stats().background_limit, 4);

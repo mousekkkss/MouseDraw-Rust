@@ -490,6 +490,30 @@ pub struct Ticket<T> {
 }
 
 impl<T> Ticket<T> {
+    /// Let an already admitted disk write make progress when a long
+    /// foreground operation pauses ordinary work. Never submit a second
+    /// copy, jump a waiting save or consume another reserved queue slot.
+    /// A job already picked up by a worker continues with its own policy.
+    pub fn promote_pending_save(&self) -> bool {
+        let Some(shared) = self.shared.upgrade() else { return false };
+        let mut state = shared.lock();
+        if self.flag.cancelled() || state.closed {
+            return false;
+        }
+        for old in [Priority::Background, Priority::Idle] {
+            let queue = &mut state.jobs[old as usize];
+            if let Some(i) = queue.iter().position(|job| Arc::ptr_eq(&job.flag, &self.flag)) {
+                let mut job = queue.remove(i).expect("locked queue");
+                job.priority = Priority::Save;
+                state.jobs[Priority::Save as usize].push_back(job);
+                drop(state);
+                shared.wake.notify_all();
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn cancel(&self) {
         if self.is_finished() {
             return;

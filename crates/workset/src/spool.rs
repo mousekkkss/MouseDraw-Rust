@@ -220,6 +220,10 @@ struct Directory {
 struct Writer<'a> {
     disk: &'a Arc<Disk>,
     context: &'a Context,
+    // History can have thousands of tiles. Throttle by a bounded working
+    // unit, while still checking cancellation before every block.
+    history: bool,
+    units: std::cell::Cell<u8>,
     codec: Codec,
     files: Vec<Arc<Segment>>,
     created: Vec<Arc<Block>>,
@@ -235,6 +239,8 @@ impl<'a> Writer<'a> {
         Self {
             disk,
             context,
+            history: false,
+            units: std::cell::Cell::new(0),
             codec: Codec::new(),
             files: Vec::new(),
             created: Vec::new(),
@@ -243,6 +249,15 @@ impl<'a> Writer<'a> {
             counted: HashSet::new(),
             directory: Directory::default(),
         }
+    }
+
+    fn step(&self) -> Result<(), String> {
+        let n = self.units.get();
+        self.units.set((n + 1) % 32);
+        if self.history && n != 0 && !self.context.cancelled() {
+            return Ok(());
+        }
+        self.context.checkpoint()
     }
 
     fn stage(&mut self, key: Key, original: Resident) -> Result<Arc<Block>, String> {
@@ -311,7 +326,7 @@ impl<'a> Writer<'a> {
         let mut plane = Vec::new();
         plane.try_reserve_exact(n).map_err(|_| TOO_LARGE)?;
         for (coord, tile) in tiles.iter() {
-            self.context.checkpoint()?;
+            self.step()?;
             let id = Arc::as_ptr(tile) as usize;
             let block = if let Some(block) = self.aliases.get(&id) {
                 Arc::clone(block)
@@ -333,7 +348,7 @@ impl<'a> Writer<'a> {
     // version. Damaged blocks fall back to a fresh write from live pixels.
     fn unchanged(&mut self, stored: &Arc<Plane>) -> Result<bool, String> {
         for (_, block) in stored.iter() {
-            self.context.checkpoint()?;
+            self.step()?;
             if !Arc::ptr_eq(&block.segment.charge.disk, self.disk)
                 || block.load(&mut self.codec).is_err()
             {
@@ -349,7 +364,7 @@ impl<'a> Writer<'a> {
 
     fn selection(&mut self, selection: &Selection) -> Result<(), String> {
         for (coord, page) in selection.shared_pages() {
-            self.context.checkpoint()?;
+            self.step()?;
             let key = self.codec.mask(page.values())?;
             let block = self.stage(key, Resident::Selection(Arc::downgrade(page)))?;
             self.page(coord, &block)?;
@@ -360,11 +375,11 @@ impl<'a> Writer<'a> {
 
     fn finish(mut self) -> Result<Archive, String> {
         for file in &self.files {
-            self.context.checkpoint()?;
+            self.step()?;
             file.sync()?;
         }
         for block in &self.created {
-            self.context.checkpoint()?;
+            self.step()?;
             block.load(&mut self.codec)?;
         }
         self.context.checkpoint()?;
@@ -507,8 +522,9 @@ impl Spool {
             return Err("暂存图层数量超出上限".into());
         }
         let mut writer = Writer::new(&self.disk, context);
+        writer.history = charge.is_some();
         for (i, plane) in planes.iter().enumerate() {
-            context.checkpoint()?;
+            writer.step()?;
             if let Some(prev) = prior
                 && prev.0.tokens.get(i).is_some_and(|token| token.matches(plane))
                 && writer.unchanged(&prev.0.pages.0.planes[i])?
