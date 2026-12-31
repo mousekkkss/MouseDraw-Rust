@@ -609,7 +609,7 @@ pub(crate) struct Stamp<'a> {
 // addition. At each larger half-word, both adjacent doubles stay on
 // the correct side of the destination integer after adding 0.5.
 #[inline]
-fn pigment_word(v: f64) -> u16 {
+pub(crate) fn pigment_word(v: f64) -> u16 {
     if v < 0.5 { 0 } else { (v + 0.5) as u16 }
 }
 

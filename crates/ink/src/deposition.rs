@@ -74,6 +74,6 @@ impl Transfer {
             let cap = allowed.clamp(0., 1.) * 65535.;
             if value > cap { value -= (value - cap) * self.glaze; }
         }
-        value.round() as u16
+        crate::texture::pigment_word(value)
     }
 }

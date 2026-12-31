@@ -92,7 +92,7 @@ impl Cell {
     ) -> Self {
         if src.paint[3] == 0 { return Self::default(); }
         let a = tip.map_or(src.paint[3], |d| d.density(src.paint[3], second));
-        let amount = transfer.contact(a, peak).round() as u16;
+        let amount = crate::texture::pigment_word(transfer.contact(a, peak));
         Self { base: src.original, ink: src.paint, amount }
     }
 }
@@ -256,6 +256,7 @@ impl Pass<'_> {
         for y in b.top..b.end {
             let mut x = b.left;
             let mut index = (r + (y - b.top)) as usize * stride + r as usize;
+            let lows = minima(halo, index, (b.right-b.left) as usize, &offsets);
             while x < b.right {
                 let old = surface.row(x, y);
                 let selection = surface.mask(x, y);
@@ -269,7 +270,7 @@ impl Pass<'_> {
                     if cell.ink[3] == 0 || (self.locked && cell.base[3] == 0) { continue; }
                     let limit = selection.map_or(self.cap, |s| mul(self.cap, s[i]));
                     if limit == 0 { continue; }
-                    let edge = edge(halo, index + i, &offsets);
+                    let edge = edge(halo[index+i], &lows, (x-b.left) as usize + i);
                     let result = self.color(cell, edge, limit, x + i as u32, y);
                     if result != old[i] {
                         colors[i] = result;
@@ -294,7 +295,7 @@ impl Pass<'_> {
         let mut ink = cell.ink;
         let keep = 1. - self.strength * edge * 0.47;
         for channel in &mut ink[..3] {
-            *channel = (f64::from(*channel) * keep).round() as u16;
+            *channel = crate::texture::pigment_word(f64::from(*channel) * keep);
         }
         if self.mask {
             paint_mask(cell.base, ink, weight, self.tool == Tool::Eraser)
@@ -308,17 +309,67 @@ impl Pass<'_> {
     }
 }
 
+// Apply the same eight taps per radius to contiguous columns. Keep each
+// minimum in integer space, then do the three ordered divisions per cell.
+// The temporary is 192 bytes even on a wide canvas.
 #[inline]
-fn edge(halo: &[u16], index: usize, offsets: &[[usize; 4]; 3]) -> f64 {
-    let a = halo[index];
+fn minima(halo: &[u16], index: usize, n: usize, offsets: &[[usize; 4]; 3]) -> [[u16; SIDE]; 3] {
+    let mut out = [[0; SIDE]; 3];
+    let src = &halo[index..index+n];
+    for (row, &axes) in out.iter_mut().zip(offsets) {
+        let dst = &mut row[..n];
+        dst.copy_from_slice(src);
+        for d in axes {
+            let l = &halo[index-d..index-d+n];
+            let r = &halo[index+d..index+d+n];
+            for i in 0..n {
+                dst[i] = dst[i].min(l[i]).min(r[i]);
+            }
+        }
+    }
+    out
+}
+
+#[inline]
+fn edge(a: u16, lows: &[[u16; SIDE]; 3], x: usize) -> f64 {
     if a == 0 { return 0.; }
     let mut sum = 0.;
-    for &axes in offsets {
-        let mut low = a;
-        for d in axes {
-            low = low.min(halo[index + d]).min(halo[index - d]);
-        }
-        sum += 1. - f64::from(low) / f64::from(a);
+    for low in lows {
+        sum += 1. - f64::from(low[x]) / f64::from(a);
     }
     sum / 3.
+}
+
+#[test]
+fn clipped_edge_spans_equal_independent_24_tap_neighborhoods() {
+    for n in 1..=SIDE {
+        for r in 1..=18 {
+            let stride = n + 2*r;
+            let src: Vec<_> = (0..stride*(2*r+3)).map(|k| {
+                if (k+7)%29 == 0 { 0 } else { ((k*5317+1453) ^ (k*533)) as u16 }
+            }).collect();
+            let offsets = [1,2,3].map(|i| {
+                let d = ((r*i+1)/3).max(1);
+                let q = ((d*707+500)/1000).max(1);
+                [d, stride*d, q*(stride+1), q*(stride-1)]
+            });
+            for y in r..r+3 {
+                let start = y*stride+r;
+                let lows = minima(&src,start,n,&offsets);
+                for x in 0..n {
+                    let j = start+x;
+                    let a = src[j];
+                    let mut sum = 0f64;
+                    if a != 0 {
+                        for axes in offsets {
+                            let mut lo = a;
+                            for d in axes { lo = lo.min(src[j-d]).min(src[j+d]); }
+                            sum += 1. - f64::from(lo) / f64::from(a);
+                        }
+                    }
+                    assert_eq!(edge(a,&lows,x).to_bits(), (sum/3.).to_bits());
+                }
+            }
+        }
+    }
 }
