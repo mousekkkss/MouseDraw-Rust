@@ -448,7 +448,9 @@ mod tests {
             2 => [v, x, x.rotate_left(4), 65535],
             3 => [v, x, x.rotate_left(4), 61337],
             5 | 6 | 7 => {
-                let [r,g,b] = [v,x,x>>4].map(|c| (c as u8 as u16)*257);
+                // Vary all 128 rows. A four-bit shift repeats after 32
+                // rows and legitimately chooses the shorter row directory.
+                let [r,g,b] = [v,x,x>>8].map(|c| (c as u8 as u16)*257);
                 [r,g,b,match kind {5=>65535,6=>3987,_=>0}]
             }
             _ => [v, x, x.rotate_left(4), x.wrapping_add(19)],
@@ -467,7 +469,7 @@ mod tests {
             }
             let mut page = candidate.unwrap();
             let stored = page.buffer_bytes();
-            assert!(stored >= bytes * PIXELS && stored <= bytes * PIXELS + 256);
+            assert!(stored >= bytes * PIXELS && stored <= bytes * PIXELS + 256, "kind {kind}, stored {stored}");
             assert_eq!(page.is_opaque(), matches!(kind, 2 | 5));
             let mut alpha = [0; SIDE];
             page.copy_alpha_span(11 * SIDE, &mut alpha);
