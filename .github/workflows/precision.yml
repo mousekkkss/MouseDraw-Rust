@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, burst]
+        options: [io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, burst]
         default: image
 permissions:
   contents: read
@@ -123,7 +123,9 @@ jobs:
         if: startsWith(inputs.suite, 'io-')
         run: |
           set -euo pipefail
-          if [[ "$CASE" == io-pair ]]; then
+          if [[ "$CASE" == io-sample ]]; then
+            python3 -u tools/file-pressure.py --compare --cold
+          elif [[ "$CASE" == io-pair ]]; then
             python3 -u tools/file-pressure.py --compare
           else
             python3 -u tools/file-pressure.py

@@ -181,6 +181,51 @@ impl Tile {
         }
     }
 
+    /// Read the selected local columns of a single row. The returned
+    /// accessor is indexed by position in `columns`, including repeated
+    /// and out-of-order samples. No lock is held across another tile.
+    #[inline]
+    pub fn sample_row<'a>(
+        &'a self, y: usize, columns: &'a [u8], scratch: &'a mut [Color; SIDE],
+    ) -> impl Fn(usize) -> Color + 'a {
+        assert!(y < SIDE);
+        let at = y * SIDE;
+        let values = if columns.len() <= SIDE / 4
+            && let Storage::Dense(page) = &self.storage
+            && page.full.get().is_none()
+        {
+            let guard = page.encoded.read().unwrap_or_else(|e| e.into_inner());
+            match &*guard {
+                Some(Samples::Alpha([r, g, b, _], src)) => {
+                    for &col in columns {
+                        let i = usize::from(col);
+                        scratch[i] = [*r, *g, *b, src[at + i]];
+                    }
+                    &scratch[..]
+                }
+                Some(Samples::Opaque(src)) => {
+                    for &col in columns {
+                        let i = usize::from(col);
+                        let [r, g, b] = src[at + i];
+                        scratch[i] = [r, g, b, u16::MAX];
+                    }
+                    &scratch[..]
+                }
+                Some(Samples::Rgba8(src)) => {
+                    for &col in columns {
+                        let i = usize::from(col);
+                        scratch[i] = src[at + i].map(|v| u16::from(v) * 257);
+                    }
+                    &scratch[..]
+                }
+                None => &page.full.get().unwrap()[at..at + SIDE],
+            }
+        } else {
+            self.scan(at, scratch)
+        };
+        move |k| values[usize::from(columns[k])]
+    }
+
     /// Mask consumers can reuse the same alpha plane across all siblings.
     /// Point samples and addressable pages never need a scratch allocation.
     #[inline]
@@ -274,6 +319,31 @@ mod tests {
             assert_eq!(page.buffer_bytes(), BYTES);
             assert!(!page.is_opaque());
             assert_eq!(page.pixel(75), values[75]);
+        }
+    }
+
+    #[test]
+    fn sampled_rows_match_promoted_pixels_without_pin_or_alias() {
+        let mut scratch = [CLEAR; SIDE];
+        for kind in 0..=3 {
+            let values: Vec<_> = (0..PIXELS).map(|i| fixture(i, kind)).collect();
+            let original = Tile::from_pixels(values.clone()).unwrap();
+            let tile = original.compact_for_memory().unwrap_or(original);
+            for y in [0, 17, SIDE - 1] {
+                let bytes = tile.buffer_bytes();
+                for n in [0, 1, 7, 32, 33, SIDE] {
+                    let xs: Vec<_> = (0..n).map(|i| (127 - i * 22 % SIDE) as u8).collect();
+                    let sampled = tile.sample_row(y, &xs, &mut scratch);
+                    for (index, &col) in xs.iter().enumerate() {
+                        assert_eq!(sampled(index), values[y * SIDE + usize::from(col)]);
+                    }
+                }
+                assert_eq!(tile.buffer_bytes(), bytes);
+            }
+            let _ = tile.pixels();
+            let sampled = tile.sample_row(70, &[7, 0, 7], &mut scratch);
+            assert_eq!(sampled(0), values[70 * SIDE + 7]);
+            assert_eq!(sampled(0), sampled(2));
         }
     }
 

@@ -26,6 +26,7 @@ fn bands<const STACK: bool>(doc: &Document, [w, h]: [u32; 2], ctx: &Context) -> 
     let columns = coverage(doc.width, w);
     let rows = coverage(doc.height, h);
     let sx: Vec<_> = (0..w).map(|x| source(x, w, doc.width)).collect();
+    let local_x: Vec<_> = sx.iter().map(|&x| (x % EDGE) as u8).collect();
     let mut pixels = Vec::with_capacity((4 * w * h) as usize);
     // Downsampling never visits a source pixel twice. Working storage is
     // at most 384 x EDGE colours, including on very large canvases.
@@ -42,12 +43,14 @@ fn bands<const STACK: bool>(doc: &Document, [w, h]: [u32; 2], ctx: &Context) -> 
         let cy = cy as u32;
         band.clear();
         band.resize(w as usize * yr.len(), CLEAR);
-        if STACK { base.fill(0); }
-        for layer in &doc.layers {
+        if STACK && doc.layers.first().is_some_and(|l| l.clip) { base.fill(0); }
+        for (layer_index, layer) in doc.layers.iter().enumerate() {
             ctx.checkpoint()?;
             // Every non-clipped sibling starts a new base even when
             // hidden, completely masked, or missing a sparse page.
-            if STACK && !layer.clip { base.fill(0); }
+            let track_base = STACK && !layer.clip
+                && doc.layers.get(layer_index + 1).is_some_and(|l| l.clip);
+            if track_base { base[..w as usize * yr.len()].fill(0); }
             let opacity = mul(layer.opacity, layer.fill_opacity);
             if !layer.visible || opacity == 0 {
                 continue;
@@ -69,27 +72,27 @@ fn bands<const STACK: bool>(doc: &Document, [w, h]: [u32; 2], ctx: &Context) -> 
                     opacity
                 };
                 if constant == 0 { return; }
+                let xs = &local_x[xr.start as usize..xr.end as usize];
                 for (row, y) in yr.clone().enumerate() {
                     let sy = source(y, h, doc.height);
-                    let start = (sy % EDGE * EDGE) as usize;
-                    let src = tile.map(|t| t.scan(start, &mut src_line));
-                    let weights = matte.map(|m| m.scan(start, &mut mask_line));
-                    let coverage = vector_tile.map(|m| m.scan(start, &mut vector_line));
+                    let local_y = (sy % EDGE) as usize;
+                    let src = tile.map(|t| t.sample_row(local_y, xs, &mut src_line));
+                    let weights = matte.map(|m| m.sample_row(local_y, xs, &mut mask_line));
+                    let coverage = vector_tile.map(|m| m.sample_row(local_y, xs, &mut vector_line));
                     let line = row * w as usize;
-                    for at in xr.start as usize..xr.end as usize {
+                    for (i, at) in (xr.start as usize..xr.end as usize).enumerate() {
                         let x = sx[at];
-                        let i = (x % EDGE) as usize;
-                        let mut factor = weights
-                            .map_or(constant, |row| mul(opacity, layer.mask_strength(row[i][3])));
+                        let mut factor = weights.as_ref()
+                            .map_or(constant, |row| mul(opacity, layer.mask_strength(row(i)[3])));
                         if STACK && let Some((_, default)) = vector {
-                            factor = mul(factor, coverage.map_or(default, |p| p[i][3]));
+                            factor = mul(factor, coverage.as_ref().map_or(default, |p| p(i)[3]));
                         }
                         let dst = &mut band[line + at];
                         // Adjustments take their input and their base alpha
                         // from the current backdrop. Raster siblings use
                         // the original unassociated source, even over paper.
-                        let color = src.map_or(*dst, |page| page[i]);
-                        if STACK {
+                        let color = src.as_ref().map_or(*dst, |page| page(i));
+                        if STACK && (layer.clip || track_base) {
                             let alpha = &mut base[line + at];
                             if layer.clip { factor = mul(factor, *alpha); }
                             else { *alpha = mul(color[3], factor); }

@@ -29,20 +29,24 @@ def run(binary, case, seq):
 def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--compare", action="store_true")
+    cli.add_argument("--cold", action="store_true")
     args = cli.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp)
         order = ["current"]
         if args.compare:
             base = "987dde0351204d3a8ed8443ccc55defd63cb4b2f"
+            if args.cold:
+                base = "c890e8d2bf5f115b93db6d5747c183f7fd1a510e"
             prior = path / "prior"
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
             tests = Path("crates/mds/src/tests.rs")
             module = tests.with_suffix("") / "io_pressure.rs"
             (prior / module).write_bytes(module.read_bytes())
-            with (prior / tests).open("a") as f:
-                f.write("\nmod io_pressure;\n")
+            if "mod io_pressure;" not in (prior / tests).read_text():
+                with (prior / tests).open("a") as f:
+                    f.write("\nmod io_pressure;\n")
             prepare(prior, path / "prior.bin", "mds")
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), path / "current.bin", "mds")
