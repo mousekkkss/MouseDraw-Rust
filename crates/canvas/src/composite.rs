@@ -53,6 +53,15 @@ impl Region<'_> {
         } else {
             vec![]
         };
+        // Reuse one decoded source and two independent alpha strips for
+        // this sibling stack. No page stays expanded after composition.
+        let mut decoded = Vec::new();
+        let mut strip = [CLEAR; tiles::SIDE];
+        let mut matte_scratch = Vec::new();
+        let mut vector_scratch = Vec::new();
+        let width = out.len();
+        #[cfg(test)]
+        let width = if pressure::individual_reads() { 0 } else { width };
         for l in layers.iter().filter(|l| l.parent == parent) {
             let alpha = mul(l.opacity, l.fill_opacity);
             if alpha == 0 || !l.visible {
@@ -63,22 +72,23 @@ impl Region<'_> {
             }
             let vector=crate::vector_mask::for_layer(self.doc,l);
             let vector_tile=vector.and_then(|(v,_)|v.tile(self.key));
-            let weight=|alpha:u16,index:usize| match vector {
+            let vector_alpha = vector_tile.map(|m| m.alpha_reader(self.start, width, &mut vector_scratch));
+            let weight=|alpha:u16,i:usize| match vector {
                 None=>alpha,
-                Some((_,base))=>mul(alpha,vector_tile.map_or(base,|v|v.pixel(index)[3])),
+                Some((_,base))=>mul(alpha,vector_alpha.as_ref().map_or(base,|read|read(i))),
             };
             // Adjustment layers take their input from the composited siblings
             // below them. They never add alpha to a transparent background.
             if !l.group && let Some(program)=crate::effect::compiled(l){
                 let mask=l.mask.as_ref().filter(|_|l.mask_enabled&&l.mask_density!=0);
                 let page=mask.and_then(|_|l.mask_tile(self.doc.dimensions(),self.key));
-                let tile=page.as_deref();
+                let matte = page.as_deref().map(|m| m.alpha_reader(self.start, width, &mut matte_scratch));
                 for (i,dst) in out.iter_mut().enumerate(){
                     let index=self.start+i;
                     let mut factor=if mask.is_some(){
-                        mul(alpha,l.mask_strength(tile.map_or(l.mask_default,|m|m.pixel(index)[3])))
+                        mul(alpha,l.mask_strength(matte.as_ref().map_or(l.mask_default, |read| read(i))))
                     }else{alpha};
-                    factor=weight(factor,index);
+                    factor=weight(factor,i);
                     if l.clip{factor=mul(factor,base[i]);}
                     else if !base.is_empty(){base[i]=mul(dst[3],factor);}
                     if factor!=0&&dst[3]!=0{
@@ -91,8 +101,6 @@ impl Region<'_> {
             }
             let pass = l.group && l.passthrough && l.blend == Blend::Normal;
             let local;
-            let full;
-            let mut strip = [CLEAR; tiles::SIDE];
             let mut isolated_alpha = None;
             let source = if l.group {
                 if pass && alpha == u16::MAX && l.mask.is_none() && vector.is_none() && base.is_empty() {
@@ -120,8 +128,13 @@ impl Region<'_> {
                 // Revealing a compressed layer should not retain a second
                 // 128 KiB copy of every tile after the projection is gone.
                 if out.len() == PIXELS {
-                    full = tile.read_pixels();
-                    full.as_ref()
+                    if let Some(data) = tile.contiguous_pixels() {
+                        data
+                    } else {
+                        decoded.resize(PIXELS, CLEAR);
+                        tile.copy_pixels(&mut decoded);
+                        &decoded
+                    }
                 } else {
                     tile.scan(self.start, &mut strip[..out.len()])
                 }
@@ -137,7 +150,7 @@ impl Region<'_> {
                 None
             };
             let page = mask.and_then(|_| l.mask_tile(self.doc.dimensions(),self.key));
-            let matte = page.as_deref();
+            let matte = page.as_deref().map(|m| m.alpha_reader(self.start, width, &mut matte_scratch));
             let constant = if mask.is_some() && matte.is_none() {
                 mul(alpha, l.mask_strength(l.mask_default))
             } else {
@@ -167,12 +180,12 @@ impl Region<'_> {
             }
             for (i, (dst, &src)) in out.iter_mut().zip(source).enumerate() {
                 let index = self.start + i;
-                let mut factor = if let Some(m) = matte {
-                    mul(alpha, l.mask_strength(m.pixel(index)[3]))
+                let mut factor = if let Some(read) = &matte {
+                    mul(alpha, l.mask_strength(read(i)))
                 } else {
                     constant
                 };
-                factor=weight(factor,index);
+                factor=weight(factor,i);
                 if l.clip {
                     factor = mul(factor, base[i]);
                 } else if !base.is_empty() {

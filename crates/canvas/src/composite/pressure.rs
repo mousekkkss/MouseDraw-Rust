@@ -5,6 +5,12 @@ use std::{sync::Arc, time::Instant};
 
 const KEY: Coord = [65, 59];
 
+std::thread_local! {
+    static INDIVIDUAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn individual_reads() -> bool { INDIVIDUAL.get() }
+
 fn fixture(count: usize, compact: bool) -> Document {
     let mut d = Document::new(16384, 16384, Depth::Sixteen).unwrap();
     let page = |data| {
@@ -78,18 +84,21 @@ fn paired_masked_regions() {
         let docs = [fixture(count, false), fixture(count, true)];
         let expected = flatten_tile(&docs[0], KEY, false);
         let before = docs.each_ref().map(resident);
-        let mut samples = [Vec::new(), Vec::new()];
+        let mut samples = [Vec::new(), Vec::new(), Vec::new()];
         for i in 0..13 {
-            for j in [i % 2, 1 - i % 2] {
+            for j in [i % 3, (i + 1) % 3, (i + 2) % 3] {
+                // Use the same cold pages to isolate mask read granularity.
+                INDIVIDUAL.set(j == 2);
                 let start = Instant::now();
-                let colors = flatten_tile(&docs[j], KEY, false);
+                let colors = flatten_tile(&docs[j.min(1)], KEY, false);
                 let elapsed = start.elapsed().as_nanos();
+                INDIVIDUAL.set(false);
                 assert_eq!(colors, expected);
                 if i >= 2 { samples[j].push(elapsed); }
             }
         }
         assert_eq!(docs.each_ref().map(resident), before);
         let elapsed = samples.map(|mut seq| { seq.sort_unstable(); seq[5] });
-        println!("masked_region layers={count} resident={before:?} raw_p50_ns={} compact_p50_ns={}", elapsed[0], elapsed[1]);
+        println!("masked_region layers={count} resident={before:?} raw_p50_ns={} compact_p50_ns={} per_pixel_p50_ns={}", elapsed[0], elapsed[1], elapsed[2]);
     }
 }

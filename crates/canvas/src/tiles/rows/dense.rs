@@ -112,6 +112,27 @@ impl Dense {
         }
     }
 
+    // One shared read per region. Never keep this guard while resolving
+    // another page: a second mask may alias this one during promotion.
+    fn copy_alpha(&self, start: usize, dst: &mut [u16]) {
+        let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
+        let range = start..start + dst.len();
+        match &*guard {
+            Some(Samples::Alpha(_, src)) => dst.copy_from_slice(&src[range]),
+            Some(Samples::Opaque(_)) => dst.fill(u16::MAX),
+            Some(Samples::Rgba8(src)) => {
+                for (a, p) in dst.iter_mut().zip(&src[range]) {
+                    *a = u16::from(p[3]) * 257;
+                }
+            }
+            None => {
+                for (a, p) in dst.iter_mut().zip(&self.full.get().unwrap()[range]) {
+                    *a = p[3];
+                }
+            }
+        }
+    }
+
     pub(super) fn promote(&self) -> &[Color] {
         if let Some(pixels) = self.full.get() {
             return pixels;
@@ -146,6 +167,27 @@ impl Tile {
             scratch
         } else {
             self.span(start, scratch.len())
+        }
+    }
+
+    /// Mask consumers can reuse the same alpha plane across all siblings.
+    /// Point samples and addressable pages never need a scratch allocation.
+    #[inline]
+    pub(crate) fn alpha_reader<'a>(
+        &'a self, start: usize, count: usize, scratch: &'a mut Vec<u16>,
+    ) -> impl Fn(usize) -> u16 + 'a {
+        let values = if count > 1 && let Storage::Dense(page) = &self.storage
+            && page.full.get().is_none()
+        {
+            scratch.resize(count, 0);
+            page.copy_alpha(start, scratch);
+            Some(&scratch[..])
+        } else {
+            None
+        };
+        move |i| match values {
+            Some(row) => row[i],
+            None => self.pixel(start + i)[3],
         }
     }
 
