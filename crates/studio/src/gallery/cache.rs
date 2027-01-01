@@ -184,6 +184,15 @@ impl Cache {
             .err()
             .map(String::as_str)
     }
+    /// A foreground project read reserves the document budget by
+    /// itself. Drop the speculative tickets, including an already running
+    /// high-resolution pass, before queueing that read. Leave resident
+    /// images intact. No cancellation is recorded as a failed preview.
+    pub(super) fn pause(&mut self) {
+        self.tasks.clear();
+        self.todo.clear();
+        self.seen.clear();
+    }
     pub fn clear_failures(&mut self) {
         self.textures.retain(|_, value| value.thumb.is_ok());
     }

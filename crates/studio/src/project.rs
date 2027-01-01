@@ -196,10 +196,13 @@ impl Projects {
     fn io_pending(&self) -> bool {
         self.current.io.busy() || self.tabs.iter().any(|t| t.file.io.busy())
     }
+    pub(crate) fn awaiting_open(&self) -> bool {
+        self.opening.is_some() || self.ready.is_some() || self.activate.is_some()
+    }
     // Returning to the gallery submits a save. An older cover can still
     // be on screen until the resulting revision reaches the library.
     pub(crate) fn gallery_progress(&self) -> Option<&'static str> {
-        let reading = self.opening.is_some() || self.ready.is_some() || self.activate.is_some();
+        let reading = self.awaiting_open();
         let mut writing = false;
         for file in std::iter::once(&self.current).chain(self.tabs.iter().map(|t| &t.file)) {
             if file.io.failed.is_some() && !file.io.writing() {

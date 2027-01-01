@@ -72,3 +72,39 @@ fn selected_document_after_thumbnail() {
         }
     }
 }
+
+#[test]
+fn project_selection_cancels_only_speculation_and_can_retry_the_preview() {
+    let mut g = Gallery::default();
+    let ctx = egui::Context::default();
+    let pool = Scheduler::new(2, 8, 128 << 20).unwrap();
+    pool.set_drawing(true);
+    let first = Card::study(0);
+    let next = Card::study(1);
+    g.cache.begin(&ctx, true, false);
+    g.cache.prefill(&ctx, &first, 192);
+    g.cache.fetch(&next, 256, true);
+    g.finish_covers(&pool, &ctx, false);
+    assert_eq!(pool.stats().queued, 1);
+    let mut selected = (*next).clone();
+    selected.kind = Kind::Project;
+    g.open_card(Arc::new(selected));
+    assert!(g.launch.is_some());
+    assert_eq!(pool.stats().queued, 0);
+    assert_eq!(pool.stats().cancelled, 1);
+    for pending in [false, true] {
+        if pending { g.launch = None; }
+        g.cache.begin(&ctx, true, false);
+        assert!(g.cache.fetch(&first, 192, true).is_some());
+        g.cache.fetch(&next, 256, true);
+        g.finish_covers(&pool, &ctx, pending);
+        assert!(g.cache.tasks.is_empty());
+        assert!(g.cache.failure(&next, 256).is_none());
+    }
+    g.cache.begin(&ctx, true, false);
+    g.cache.fetch(&next, 256, true);
+    g.finish_covers(&pool, &ctx, false);
+    assert_eq!(pool.stats().queued, 1);
+    pool.set_drawing(false);
+    g.cache.tasks.pop().unwrap().task.join().unwrap();
+}

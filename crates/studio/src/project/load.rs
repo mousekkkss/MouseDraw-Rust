@@ -212,6 +212,9 @@ impl Desk {
             self.message = "请等待当前工程载入完成".into();
             return;
         }
+        if self.gallery.open {
+            self.gallery.pause_covers();
+        }
         #[cfg(feature = "open-probe")]
         crate::open_probe::event("admit");
         let budget = self.resources.limits.bytes();

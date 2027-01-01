@@ -254,6 +254,20 @@ impl Default for Gallery {
     }
 }
 impl Gallery {
+    pub(crate) fn pause_covers(&mut self) {
+        self.cache.pause();
+    }
+    fn finish_covers(&mut self, pool: &Scheduler, ctx: &Context, opening: bool) {
+        // The gallery can stay on screen for several more frames. A
+        // failed or cancelled open will resume normal requests next frame.
+        if opening || self.launch.is_some()
+            || self.work.study.is_some() || self.work.tasks.study.is_some()
+        {
+            self.pause_covers();
+        } else {
+            self.cache.submit(pool, &self.root, ctx);
+        }
+    }
     pub fn release_textures(&mut self) {
         self.cache = cache::Cache::default();
     }
@@ -468,7 +482,10 @@ impl Gallery {
                 self.study_title = card.title.clone();
                 self.work.study = Some(i);
             }
-            _ => self.launch = Some(card),
+            _ => {
+                self.pause_covers();
+                self.launch = Some(card);
+            }
         }
     }
     fn enter_root(&mut self, root: PathBuf) {
@@ -936,7 +953,7 @@ impl Desk {
             ctx.request_repaint();
         }
         if let Ok(pool) = self.resources.queue() {
-            g.cache.submit(&pool, &g.root, ctx);
+            g.finish_covers(&pool, ctx, self.projects.awaiting_open());
         }
         self.gallery = g;
     }
