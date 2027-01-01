@@ -61,6 +61,27 @@ fn generate(k: u32, seed: u32) -> Vec<Color> {
             24 if i == PIXELS - 1 => [8191, 67, p[2], 0],
             24 => [8191, 66, p[2], p[3]],
             25 => [514, 1285, byte()[2], byte()[3]],
+            26..=32 => {
+                // Striped ramps, hard edges, short last bands, random
+                // repeated photographic rows and a near-miss at one word.
+                let line = (y / (4 + seed as usize % 13)) as u16;
+                let id = (seed as u16).wrapping_mul(997);
+                let value = id.wrapping_add(line).wrapping_add(x as u16 * 3);
+                let base = [id / 256, id, value, if x < 5 { 0 } else { value.wrapping_mul(7) }];
+                match k {
+                    26 => base,
+                    27 => base.map(|v| u16::from(v as u8)*257),
+                    28 => [line * 1331, id, 512, 65535],
+                    29 => base.map(|v| v.wrapping_mul(value ^ value.rotate_left(7))),
+                    30 if x == SIDE - 1 && line == 1 => [0, 65534, 1, 0],
+                    30 => base,
+                    31 => [65535u16.wrapping_sub(value), id, value, value.wrapping_mul(5)],
+                    _ => {
+                        let edge = x / 16;
+                        [line + (edge*edge) as u16, id, value, (x as u16)*211]
+                    }
+                }
+            }
             _ => CLEAR,
         }
     }).collect()
@@ -69,7 +90,9 @@ fn generate(k: u32, seed: u32) -> Vec<Color> {
 #[test]
 #[ignore="inspect exact compact representations and bounded row readers"]
 fn cold_line_footprint() {
-    for k in 0..if std::env::var_os("MD_CHANNEL_PAIR").is_some() { 26 } else { 18 } {
+    let range = if std::env::var_os("MD_RUNS").is_some() { 26..33 }
+        else if std::env::var_os("MD_CHANNEL_PAIR").is_some() { 0..26 } else { 0..18 };
+    for k in range {
         let src: Vec<_> = (0..192).map(|i| generate(k,i)).collect();
         let raw: Vec<_> = src.iter().map(|s|Tile::from_pixels(s.clone()).unwrap()).collect();
         let start = Instant::now();

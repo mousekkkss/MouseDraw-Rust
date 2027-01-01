@@ -15,6 +15,11 @@ if "--channels" in sys.argv:
     os.environ["MD_CHANNEL_PAIR"] = "1"
 
 
+if "--runs" in sys.argv:
+    BASE = "abedf1ef44631a98b1a0af496f3cd7c8c92f61f5"
+    os.environ["MD_RUNS"] = "1"
+
+
 def main(paired):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -44,9 +49,10 @@ def main(paired):
                 raise RuntimeError(run.stdout[-1000:])
             cases = [s.split("page_case ")[1] for s in run.stdout.splitlines() if "page_case " in s]
             count = 26 if "--channels" in sys.argv else 18
-            assert len(cases) == count
+            indices = range(26, 33) if "--runs" in sys.argv else range(count)
+            assert len(cases) == len(indices)
             sizes = {int(k): int(n) for k,n,*_ in (s.split() for s in cases)}
-            assert set(sizes) == set(range(count))
+            assert set(sizes) == set(indices)
             if reference is None:
                 reference = sizes
             assert all(sizes[i] <= n for i,n in reference.items())
