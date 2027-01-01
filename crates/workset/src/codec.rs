@@ -11,6 +11,7 @@ use snap::raw::{Decoder, Encoder, decompress_len, max_compress_len};
 use std::io::Read;
 
 pub(super) const HEADER: usize = 24;
+pub(super) const SCRATCH_MEMORY: &str = "工作内存不足，无法暂存或恢复图块";
 const BAD: &str = "暂存图块损坏，无法完整恢复";
 const TRUNCATED: &str = "暂存文件读取失败或已截断";
 
@@ -111,7 +112,7 @@ fn workspace(buffer: &mut Vec<u8>, n: usize) -> bool {
 }
 
 fn resize(buffer: &mut Vec<u8>, n: usize) -> Result<(), String> {
-    try_resize(buffer, n).then_some(()).ok_or_else(|| "工作内存不足，无法暂存或恢复图块".into())
+    try_resize(buffer, n).then_some(()).ok_or_else(|| SCRATCH_MEMORY.into())
 }
 
 impl Codec {

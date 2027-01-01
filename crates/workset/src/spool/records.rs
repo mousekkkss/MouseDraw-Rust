@@ -68,8 +68,25 @@ impl Records {
         Ok(&block[i % WIDTH])
     }
 
-    pub(super) fn insert(&self, n: usize, record: Record) -> Result<(), &'static str> {
-        self.slot(n, true)?.set(record).map_err(|_| BAD)
+    // A refused allocation can leave some parent directories initialized.
+    // Only retry locating the exact unpublished cell. Its Record, file
+    // offset, payload and quota reservation are all single-use.
+    pub(super) fn insert_with_retry(
+        &self, n: usize, record: Record, reclaim: impl FnOnce() -> bool,
+    ) -> Result<(), &'static str> {
+        let slot = match self.slot(n, true) {
+            Err(NO_MEMORY) => {
+                if !reclaim() { return Err(NO_MEMORY); }
+                self.slot(n, true)?
+            }
+            other => other?,
+        };
+        slot.set(record).map_err(|_| BAD)
+    }
+
+    #[cfg(test)]
+    fn insert(&self, n: usize, record: Record) -> Result<(), &'static str> {
+        self.insert_with_retry(n, record, || false)
     }
 
     #[inline]

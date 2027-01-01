@@ -162,3 +162,87 @@ fn linear_search_has_a_hard_page_bound_without_limiting_indexed_archives() {
     assert_eq!(save(&doc).unwrap().page_count(), n + 1);
     assert_eq!(disk.used_bytes(), used);
 }
+
+#[test]
+fn capture_retries_only_a_scratch_denial_after_real_index_growth() {
+    let dir = tempdir().unwrap();
+    let disk = Spool::new(dir.path(), 1 << 20).unwrap();
+    let ctx = Context::standalone();
+    let old = disk.store(&[solid(41)], &ctx).unwrap();
+    let used = disk.used_bytes();
+    let inputs = [solid(318)];
+    let mut selection = Selection::new([128,128], 0);
+    selection.row_mut(0, 0)[0] = 1951;
+    for kind in [Kind::Rgba, Kind::Selection] {
+        for denials in [1, 2] {
+            let mut writer = Writer::new(&disk.disk, &ctx, Weak::new(), &inputs)
+                .with_selection(Some(&selection));
+            let mut empty = 0;
+            let first = writer.capture("test", |_| {
+                empty += 1;
+                Err(SCRATCH_MEMORY.into())
+            });
+            assert_eq!(first.unwrap_err(), SCRATCH_MEMORY);
+            assert_eq!(empty, 1);
+            assert!(writer.index.is_some());
+            writer.plane(None).unwrap();
+            let mut invalid = 0;
+            assert!(writer.capture("test", |codec| {
+                invalid += 1;
+                codec.mask(&[])
+            }).is_err());
+            assert_eq!(invalid, 1);
+            assert!(writer.index.is_some());
+            let mut attempts = 0;
+            let result = writer.capture("test", |codec| {
+                attempts += 1;
+                if attempts <= denials { return Err(SCRATCH_MEMORY.into()); }
+                match kind {
+                    Kind::Rgba => codec.pixels(inputs[0].tile([0,0]).unwrap()),
+                    Kind::Selection => codec.mask(selection.page([0,0]).unwrap()),
+                }
+            });
+            assert_eq!(attempts, 2);
+            assert!(writer.index.is_none());
+            if denials == 1 {
+                assert_eq!(result.unwrap().kind, kind);
+                writer.selection(&selection).unwrap();
+                let archived = writer.finish().unwrap();
+                assert_eq!(archived.restore(&ctx).unwrap()[0].pixel(0,0)[0], 318);
+            } else {
+                assert_eq!(result.unwrap_err(), SCRATCH_MEMORY);
+                drop(writer);
+            }
+            assert_eq!(disk.used_bytes(), used);
+            assert_eq!(old.restore(&ctx).unwrap()[0].pixel(0,0)[0], 41);
+            assert_eq!(inputs[0].pixel(0,0)[0], 318);
+            assert_eq!(selection.value(0,0), 1951);
+        }
+    }
+}
+
+#[test]
+fn scratch_retry_counts_future_planes_and_selection_before_discarding_indexes() {
+    let dir = tempdir().unwrap();
+    let disk = Spool::new(dir.path(), 1 << 20).unwrap();
+    let ctx = Context::standalone();
+    let tile = page(391);
+    let mut plane = Tiles::default();
+    for x in 0..64 { plane.set([x, 0], Some(tile.clone())); }
+    let inputs = vec![plane; WriteIndex::SCAN_PAGES / 64];
+    let mut selection = Selection::new([8192, 128], 0);
+    selection.row_mut(0, 0)[0] = 31;
+    let mut writer = Writer::new(&disk.disk, &ctx, Weak::new(), &inputs)
+        .with_selection(Some(&selection));
+    writer.plane(None).unwrap();
+    let mut attempts = 0;
+    let result = writer.capture("test", |_| {
+        attempts += 1;
+        Err(SCRATCH_MEMORY.into())
+    });
+    assert_eq!(result.unwrap_err(), SCRATCH_MEMORY);
+    assert_eq!(attempts, 1);
+    assert!(writer.index.is_some());
+    drop(writer);
+    assert_eq!(disk.used_bytes(), 0);
+}

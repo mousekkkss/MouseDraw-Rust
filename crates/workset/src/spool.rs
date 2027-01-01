@@ -1,6 +1,6 @@
 use crate::{
     Context,
-    codec::{Codec, Header, Key, Kind},
+    codec::{Codec, Header, Key, Kind, SCRATCH_MEMORY},
     scheduler::ColdRead,
 };
 use mousedraw_canvas::{
@@ -442,6 +442,7 @@ struct Writer<'a> {
     created: Vec<Stored>,
     // All input planes remain borrowed and immutable for the whole operation.
     inputs: &'a [Tiles],
+    selection_pages: usize,
     index: Option<WriteIndex>,
     directory: Directory,
 }
@@ -452,7 +453,7 @@ impl<'a> Writer<'a> {
     fn problem(&self, stage: &'static str, reason: &str) {
         let kind = match reason {
             NO_MEMORY => "memory",
-            "工作内存不足，无法暂存或恢复图块" => "scratch",
+            SCRATCH_MEMORY => "scratch",
             BAD => "directory",
             FULL => "quota",
             WRITE => "write",
@@ -481,8 +482,51 @@ impl<'a> Writer<'a> {
             next_slot: 0,
             created: Vec::new(),
             inputs,
+            selection_pages: 0,
             index: Some(WriteIndex::default()),
             directory: Directory { pool, ..Directory::default() },
+        }
+    }
+
+    fn with_selection(mut self, selection: Option<&Selection>) -> Self {
+        self.selection_pages = selection.map_or(0, |s| {
+            s.shared_pages().size_hint().1.unwrap_or(usize::MAX)
+        });
+        self
+    }
+
+    // No retry when the first allocation fails, the indexes are already
+    // gone, or the complete write would exceed the bounded scan fallback.
+    // Count all references here, including the unfinished plane and masks.
+    #[cold]
+    fn reclaim_index(&mut self, _stage: &'static str) -> bool {
+        let Some(index) = &self.index else { return false; };
+        if (index.local.is_empty() && index.aliases.is_empty() && index.counted.is_empty())
+            || self.directory.pages >= WriteIndex::SCAN_PAGES || self.context.cancelled()
+        {
+            return false;
+        }
+        let Some(left) = WriteIndex::SCAN_PAGES.checked_sub(self.selection_pages) else { return false; };
+        if self.inputs.iter().try_fold(left, |n, plane| n.checked_sub(plane.len())).is_none() {
+            return false;
+        }
+        writer_note!(_stage, "pages={} local={} aliases={} counted={} scratch={}",
+            self.directory.pages, index.local.len(), index.aliases.len(), index.counted.len(),
+            self.codec.reserved());
+        self.index = None;
+        true
+    }
+
+    fn capture(
+        &mut self, retry: &'static str, mut read: impl FnMut(&mut Codec) -> Result<Key, String>,
+    ) -> Result<Key, String> {
+        match read(&mut self.codec) {
+            Err(error) if error == SCRATCH_MEMORY && self.reclaim_index(retry) => {
+                drop(error);
+                self.context.checkpoint()?;
+                read(&mut self.codec)
+            }
+            result => result,
         }
     }
 
@@ -554,14 +598,14 @@ impl<'a> Writer<'a> {
         let segment = Arc::clone(self.files.last().ok_or(WRITE)?);
         let offset = writer_result!(self, "append", segment.append(header, &self.codec))?;
         let slot = self.next_slot;
-        writer_result!(self, "record_slot", segment.records.insert(slot, Record {
+        writer_result!(self, "record_slot", segment.records.insert_with_retry(slot, Record {
             offset,
             header,
             identity: Identity {
                 proof: self.codec.proof(header),
                 resident: Mutex::new(original),
             },
-        }))?;
+        }, || self.reclaim_index("record_retry")))?;
         self.next_slot += 1;
         let block = Stored { segment, slot };
         if let Some(index) = &mut self.index
@@ -692,7 +736,8 @@ impl<'a> Writer<'a> {
             {
                 old.clone()
             } else {
-                let key = writer_result!(self, "scratch_pixels", self.codec.pixels(tile))?;
+                let key = writer_result!(self, "scratch_pixels",
+                    self.capture("pixels_retry", |codec| codec.pixels(tile)))?;
                 self.stage(key, Resident::Rgba(Arc::downgrade(tile)))?
             };
             let slot = [self.directory.planes.len() as u32, plane.len() as u32];
@@ -739,7 +784,8 @@ impl<'a> Writer<'a> {
     fn selection(&mut self, selection: &Selection) -> Result<(), String> {
         for (coord, page) in selection.shared_pages() {
             self.step()?;
-            let key = writer_result!(self, "scratch_selection", self.codec.mask(page.values()))?;
+            let key = writer_result!(self, "scratch_selection",
+                self.capture("selection_retry", |codec| codec.mask(page.values())))?;
             let block = self.stage(key, Resident::Selection(Arc::downgrade(page)))?;
             self.page(coord, &block, &[])?;
             writer_result!(self, "selection_slot", WriteIndex::slot(&mut self.index, &mut self.directory.selection))?;
@@ -854,7 +900,7 @@ impl Spool {
         if planes.len() > MAX_LAYERS * 2 {
             return Err("暂存图层数量超出上限".into());
         }
-        let mut writer = Writer::new(&self.disk, context, Weak::new(), planes);
+        let mut writer = Writer::new(&self.disk, context, Weak::new(), planes).with_selection(selection);
         for _ in planes {
             writer.plane(None)?;
         }
@@ -988,7 +1034,7 @@ impl Spool {
         }
         let write = |prior: Option<Prior<'_>>| -> Result<Archive, String> {
             let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
-            let mut writer = Writer::new(&self.disk, context, pool, &planes);
+            let mut writer = Writer::new(&self.disk, context, pool, &planes).with_selection(selection.as_ref());
             writer.history = charge.is_some();
             writer.sibling = previous.sibling;
             let aliases = charge.as_ref().is_some_and(|(n, full, _)| n < full);
