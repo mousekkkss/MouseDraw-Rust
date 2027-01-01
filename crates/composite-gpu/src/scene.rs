@@ -3,9 +3,12 @@
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use mousedraw_canvas::{Blend, Coord, Document, EDGE, Layer, LayerId, Tile, feather, mul};
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::BTreeMap,
     sync::{Arc, Weak, atomic::AtomicUsize},
 };
+
+mod index;
+use index::Stacks;
 
 pub(crate) const PAGE: u32 = 512;
 pub(crate) const RAW_PER_PAGE: u32 = (PAGE / EDGE) * (PAGE / EDGE);
@@ -355,12 +358,12 @@ impl Scene {
             area: Rect::NOTHING,
             total: 0,
         };
-        let mut stacks = BTreeMap::<Coord, Stack>::new();
+        let mut stacks = Stacks::viewport(low, high);
         planner.collect(None, 0, false, false, &mut stacks)?;
-        if stacks.is_empty() {
+        if stacks.data.is_empty() {
             return Ok(None);
         }
-        let mut tiles: Vec<_> = stacks.into_values().collect();
+        let mut tiles = stacks.data;
         if tiles.iter().any(|s| s.cost() > RAW_CAPACITY) {
             return Err(());
         }
@@ -407,7 +410,7 @@ impl Planner<'_, '_> {
         depth: usize,
         replaying: bool,
         inherited: bool,
-        stacks: &mut BTreeMap<Coord, Stack>,
+        stacks: &mut Stacks,
     ) -> Result<(), ()> {
         let doc = self.doc;
         let low = self.low;
@@ -420,7 +423,10 @@ impl Planner<'_, '_> {
         } else {
             children.map_or(0, Vec::len)
         };
-        for index in 0..count {
+        let first = if tree.is_empty() {
+            stacks.flat_start(doc, low, high)
+        } else { 0 };
+        for index in first..count {
             let order = children.map_or(index, |v| v[index]);
             let layer = &doc.layers[order];
             let vector=mousedraw_canvas::vector_mask::for_layer(doc,layer);
@@ -450,19 +456,12 @@ impl Planner<'_, '_> {
                 if depth >= MAX_GROUP_DEPTH || (replaying && replay) {
                     return Err(());
                 }
-                let mut sub = BTreeMap::new();
+                let mut sub = Stacks::default();
                 self.collect(Some(layer.id), depth + 1, replaying || replay, pass, &mut sub)?;
-                for (coord, child) in sub {
-                    let full = stacks.len() as u32 >= self.max_tiles;
-                    let stack = match stacks.entry(coord) {
-                        Entry::Occupied(e) if layer.clip && e.get().base != base => continue,
-                        Entry::Occupied(e) => e.into_mut(),
-                        Entry::Vacant(_) if layer.clip => continue,
-                        Entry::Vacant(_) if full => return Err(()),
-                        Entry::Vacant(e) => e.insert(Stack {
-                            coord, leaves: Vec::new(), base, grouped: true,
-                        }),
-                    };
+                for child in sub.data {
+                    let coord = child.coord;
+                    let Some(stack) = stacks.at(coord, layer.clip, base, self.max_tiles, || true)?
+                        else { continue; };
                     self.total += 2 + if replay { child.leaves.len() + 1 } else { 0 };
                     if self.total > MAX_SCENE_ENTRIES {
                         return Err(());
@@ -514,7 +513,7 @@ impl Planner<'_, '_> {
                 // Adjustments never introduce alpha on transparent paper or
                 // consult their stale compatibility raster. The clip base
                 // follows the unmodified alpha of the underlying composite.
-                for stack in stacks.values_mut() {
+                for stack in &mut stacks.data {
                     if layer.clip && stack.base != base { continue; }
                     self.total += 1;
                     if self.total > MAX_SCENE_ENTRIES { return Err(()); }
@@ -537,26 +536,17 @@ impl Planner<'_, '_> {
                 && opacity == u16::MAX && vector.is_none()
                 && (layer.mask.is_none() || !layer.mask_enabled || layer.mask_density == 0);
             for (coord, tile) in layer.pixels.iter_rect(low, high) {
-                let full = stacks.len() as u32 >= self.max_tiles;
-                let stack = match stacks.entry(coord) {
-                    Entry::Occupied(e) if layer.clip && e.get().base != base => continue,
-                    Entry::Occupied(e) => e.into_mut(),
-                    Entry::Vacant(_) if layer.clip => continue,
-                    Entry::Vacant(e) => {
-                        let origin = pos2((coord[0] * EDGE) as f32, (coord[1] * EDGE) as f32);
-                        let [width, height] = doc.tile_size(coord);
-                        let r = Rect::from_min_size(origin, vec2(width as f32, height as f32));
-                        // Include the halo for fractional zoom and rotation.
-                        let bounds = self.view.screen(r.expand(self.half_texel))
-                            .expand(1. / self.ppp).intersect(self.visible);
-                        if !bounds.is_positive() {
-                            continue;
-                        }
-                        if full { return Err(()); }
-                        self.area = self.area.union(bounds);
-                        e.insert(Stack { coord, leaves: Vec::new(), base, grouped: false })
-                    }
-                };
+                let Some(stack) = stacks.at(coord, layer.clip, base, self.max_tiles, || {
+                    let origin = pos2((coord[0] * EDGE) as f32, (coord[1] * EDGE) as f32);
+                    let [width, height] = doc.tile_size(coord);
+                    let r = Rect::from_min_size(origin, vec2(width as f32, height as f32));
+                    // Include the halo for fractional zoom and rotation.
+                    let bounds = self.view.screen(r.expand(self.half_texel))
+                        .expand(1. / self.ppp).intersect(self.visible);
+                    if !bounds.is_positive() { return false; }
+                    self.area = self.area.union(bounds);
+                    true
+                })? else { continue; };
                 if replaces && !stack.leaves.is_empty() && tile.is_opaque() {
                     self.total -= stack.leaves.len();
                     stack.leaves.clear();
