@@ -11,6 +11,7 @@ mod packet;
 mod coated;
 mod published;
 pub use published::CoatBlock;
+use published::Peaks;
 mod dual;
 mod solid;
 mod coverage;
@@ -34,7 +35,7 @@ struct Page {
     frozen: Option<CoatBlock>,
     pigment: Box<[Color]>,
     mono: Option<Mono>,
-    peaks: Option<Box<[u16]>>,
+    peaks: Option<Peaks>,
 }
 
 // A dry foreground-colour contact only changes coverage. Preserve its
@@ -75,7 +76,8 @@ impl Page {
                 None => None,
             },
             peaks: match &self.peaks {
-                Some(v) => Some(copy(v)?),
+                Some(Peaks::Owned(v)) => Some(Peaks::Owned(copy(&v[..])?.try_into().ok()?)),
+                Some(Peaks::Shared(v)) => Some(Peaks::Shared(v.clone())),
                 None => None,
             },
         })
@@ -104,7 +106,7 @@ impl Page {
                 mem.words([0; 4], n)?
             } else { Box::default() },
             mono,
-            peaks: if dynamic { Some(mem.words(0, n)?) } else { None },
+            peaks: if dynamic { Some(Peaks::Owned(mem.words(0, n)?.try_into().ok()?)) } else { None },
         })
     }
 
@@ -165,7 +167,7 @@ impl Page {
             + self.frozen.as_ref().map_or(0, CoatBlock::bytes)
             + std::mem::size_of_val(&self.pigment[..])
             + self.mono.as_ref().map_or(0, |m| std::mem::size_of_val(&m.alpha[..]))
-            + self.peaks.as_deref().map_or(0, std::mem::size_of_val)
+            + self.peaks.as_ref().map_or(0, Peaks::bytes)
     }
 }
 #[test]
@@ -174,7 +176,7 @@ fn tail_snapshot_retains_all_exact_planes_and_rejects_partial_epochs() {
     raster.checkpoint();
     for (x, shared, tint) in [(0, false, None), (1, true, None), (2, true, Some([1, 4, 9, 17]))] {
         let mut src = Page::for_layer(true, shared, tint);
-        src.peaks.as_mut().unwrap()[3] = 4711;
+        src.peaks.as_mut().unwrap().raise(&raster.memory, 3, 4711).unwrap();
         if let Some(m) = &mut src.mono { m.alpha[3] = 23; }
         if !src.data.is_empty() { src.data[3].original = [7; 4]; }
         if !src.pigment.is_empty() { src.pigment[3] = [13; 4]; }
@@ -888,11 +890,12 @@ impl Raster {
                                 let local_cap=if material {
                                     unit(dab.ceiling*head.shared_limit(&variants,px,py))
                                 } else { local_cap };
-                                let high = &mut peaks[index];
-                                raised = local_cap > *high;
-                                *high = (*high).max(local_cap);
-                                if deposition.is_some() { peak = *high; }
-                                else { limit = mul(limit, *high); }
+                                let Some((high, changed)) = peaks.raise(&self.memory, index, local_cap) else {
+                                    return;
+                                };
+                                raised = changed;
+                                if deposition.is_some() { peak = high; }
+                                else { limit = mul(limit, high); }
                             }
                             // Even a saturated constant-color pixel may
                             // become more opaque if the pen presses harder.

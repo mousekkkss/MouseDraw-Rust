@@ -154,11 +154,11 @@ impl Plane {
                         Page::allocate(dynamic, share, (ink[..3] == dab.color[..3]).then_some(ink), mem)
                     }) else { return; };
                     let mut raised = false;
-                    if let Some(peaks) = page.peaks.as_deref_mut() {
+                    if let Some(peaks) = &mut page.peaks {
                         let paper = if material { head.shared_limit(variants, px, py) } else { 1. };
                         let limit = unit(dab.ceiling * paper);
-                        raised = peaks[k] < limit;
-                        peaks[k] = peaks[k].max(limit);
+                        let Some((_, changed)) = peaks.raise(mem, k, limit) else { return; };
+                        raised = changed;
                     }
                     let update = |deposit: &mut Deposit| {
                         let prior = deposit.paint;

@@ -72,6 +72,11 @@ if OPENING:
     BASE = "0c2e87fa56c1d02efa959ae254b2c130d529c6e2"
 
 
+if "--peak-sharing" in sys.argv:
+    assert OPENING
+    BASE = "7325c367784e8b9c774d63c25a48f94e2429087f"
+
+
 def run(binary, rev, seq, params, reference):
     with tempfile.TemporaryFile() as fp:
         with subprocess.Popen([binary, "trains::independent_footprint", "--ignored", "--nocapture",

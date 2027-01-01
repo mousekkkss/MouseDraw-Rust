@@ -3,15 +3,108 @@
 //! inverted, and a later dab never samples its own displayed projection.
 use super::{Color, Page, Raster, SIDE, Surface, mul, over_span};
 use crate::StrokeMemory;
+use std::mem::{size_of, size_of_val};
 use std::sync::Arc;
+
+#[cfg(test)]
+mod tests;
 
 const _: () = assert!(SIDE == 32);
 const GRID: u32 = 4;
 pub(super) const EDGE: u32 = GRID * SIDE as u32;
 
+// Keep only the pressure plane alive across frames. Pointing back to a
+// Channels would pin the old pigment as long as the ceiling stayed fixed.
+// Boxed arrays keep both Page's optional plane and the Arc payload small.
+type Words = Box<[u16; SIDE * SIDE]>;
+type Shared = Arc<Words>;
+const SHARED_BYTES: usize = size_of::<Words>() + 2 * size_of::<usize>();
+
+#[derive(Clone)]
+pub(super) enum Peaks {
+    Owned(Words),
+    Shared(Shared),
+}
+
+impl std::ops::Deref for Peaks {
+    type Target = [u16];
+    #[inline]
+    fn deref(&self) -> &[u16] {
+        match self {
+            Self::Owned(v) => &v[..],
+            Self::Shared(v) => &v[..],
+        }
+    }
+}
+
+#[cfg_attr(feature = "heap-trace", track_caller)]
+fn duplicate<T: Copy>(mem: &StrokeMemory, src: &[T]) -> Option<Box<[T]>> {
+    #[cfg(test)]
+    if !mem.refused() && !tests::allow_copy(size_of_val(src)) {
+        mem.refuse();
+        return None;
+    }
+    mem.copy_words(src)
+}
+
+impl Peaks {
+    fn publish(self) -> Shared {
+        match self {
+            Self::Owned(words) => Arc::new(words),
+            Self::Shared(words) => words,
+        }
+    }
+
+    // Charge the full plane to every snapshot independently of its current
+    // reference count. Dropping a reader never changes another owner's bill.
+    pub(super) fn bytes(&self) -> usize {
+        size_of_val(&self[..]) + if matches!(self, Self::Shared(_)) { SHARED_BYTES } else { 0 }
+    }
+
+    #[inline]
+    pub(super) fn update(&mut self, mem: &StrokeMemory, at: usize, src: &[u16]) -> Option<()> {
+        let dst = at..at + src.len();
+        match self {
+            Self::Owned(v) => v[dst].copy_from_slice(src),
+            Self::Shared(v) => {
+                // A changed color or contact pressure need not raise the
+                // accumulated ceiling. Compare exact A16 words before COW.
+                if &v[dst.clone()] == src { return Some(()); }
+                if let Some(words) = Arc::get_mut(v) {
+                    words[dst].copy_from_slice(src);
+                } else {
+                    let mut words: Words = duplicate(mem, &v[..])?.try_into().ok()?;
+                    words[dst].copy_from_slice(src);
+                    *self = Self::Owned(words);
+                }
+            }
+        }
+        Some(())
+    }
+
+    // An individual dab may follow a published batch. Keep the ordinary
+    // unshared path a simple max, and use the same COW check on fallback.
+    #[inline]
+    pub(super) fn raise(&mut self, mem: &StrokeMemory, index: usize, value: u16) -> Option<(u16, bool)> {
+        let old = match self {
+            Self::Owned(v) => {
+                let old = v[index];
+                v[index] = old.max(value);
+                old
+            }
+            Self::Shared(v) => {
+                let old = v[index];
+                if value > old { self.update(mem, index, &[value])?; }
+                old
+            }
+        };
+        Some((old.max(value), value > old))
+    }
+}
+
 struct Channels {
     colors: Box<[Color]>,
-    peaks: Option<Box<[u16]>>,
+    peaks: Option<Shared>,
     cap: u16,
 }
 
@@ -31,13 +124,17 @@ impl CoatBlock {
         if colors.len() != SIDE * SIDE || peaks.as_ref().is_some_and(|p| p.len() != SIDE * SIDE) {
             return None;
         }
+        let peaks = match peaks {
+            Some(v) => Some(Arc::new(v.try_into().ok()?)),
+            None => None,
+        };
         Some(Self(Arc::new(Channels { colors, peaks, cap })))
     }
 
     pub fn bytes(&self) -> usize {
-        std::mem::size_of::<Channels>() + 2 * std::mem::size_of::<usize>()
-            + std::mem::size_of_val(&self.0.colors[..])
-            + self.0.peaks.as_deref().map_or(0, std::mem::size_of_val)
+        size_of::<Channels>() + 2 * size_of::<usize>()
+            + size_of_val(&self.0.colors[..])
+            + self.0.peaks.as_ref().map_or(0, |v| size_of_val(&v[..]) + SHARED_BYTES)
     }
 
     #[inline]
@@ -70,50 +167,48 @@ impl Page {
     #[inline]
     pub(super) fn channels(&self) -> (&[Color], Option<&[u16]>) {
         if let Some(block) = &self.frozen {
-            (&block.0.colors, block.0.peaks.as_deref())
+            (&block.0.colors, block.0.peaks.as_ref().map(|v| &v[..]))
         } else {
             (&self.pigment, self.peaks.as_deref())
         }
     }
 
-    // A retained frame needs an independent plane. Otherwise we can
-    // simply resume writing the original buffer. A refusal is sticky.
+    // A retained frame needs independent pigment. Its ceiling remains
+    // shared until an actual word changes. A refusal is sticky.
     #[cold]
     pub(super) fn thaw(&mut self, mem: &StrokeMemory) -> Option<()> {
+        if mem.refused() { return None; }
         let frozen = self.frozen.take().expect("published block");
         match Arc::try_unwrap(frozen.0) {
             Ok(channels) => {
                 self.pigment = channels.colors;
-                self.peaks = channels.peaks;
+                self.peaks = channels.peaks.map(Peaks::Shared);
             }
             Err(old) => {
-                let Some(mut colors) = mem.words([0; 4], SIDE * SIDE) else {
+                let Some(colors) = duplicate(mem, &old.colors) else {
                     self.frozen = Some(CoatBlock(old));
                     return None;
                 };
-                colors.copy_from_slice(&old.colors);
-                let peaks = if let Some(src) = &old.peaks {
-                    let Some(mut next) = mem.words(0, SIDE * SIDE) else {
-                        self.frozen = Some(CoatBlock(old));
-                        return None;
-                    };
-                    next.copy_from_slice(src);
-                    Some(next)
-                } else { None };
                 self.pigment = colors;
-                self.peaks = peaks;
+                self.peaks = old.peaks.clone().map(Peaks::Shared);
             }
         }
         Some(())
     }
 
     fn freeze(&mut self, mem: &StrokeMemory, cap: u16) -> Option<CoatBlock> {
+        if mem.refused() { return None; }
         if let Some(v) = &self.frozen {
             debug_assert_eq!(v.0.cap, cap);
             return Some(v.clone());
         }
         if !self.data.is_empty() || !self.expand_pigment(mem) { return None; }
-        let block = CoatBlock::new(std::mem::take(&mut self.pigment), self.peaks.take(), cap)?;
+        if self.pigment.len() != SIDE * SIDE { return None; }
+        let block = CoatBlock(Arc::new(Channels {
+            colors: std::mem::take(&mut self.pigment),
+            peaks: self.peaks.take().map(Peaks::publish),
+            cap,
+        }));
         self.frozen = Some(block.clone());
         Some(block)
     }

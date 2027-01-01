@@ -37,6 +37,7 @@ impl StrokeMemory {
                     Some("history.rs") => "target",
                     Some("raster.rs") => "pigment",
                     Some("coated.rs") => "material",
+                    Some("published.rs") => "published",
                     Some("coverage.rs") => "coverage",
                     Some("packet.rs") => "packet",
                     Some("path.rs") => "stroke",
@@ -61,6 +62,20 @@ impl StrokeMemory {
             return None;
         }
         words.resize(n, fill);
+        Some(words.into_boxed_slice())
+    }
+
+    // Copy retained planes without first writing a full buffer of zeros.
+    #[cfg_attr(feature = "heap-trace", track_caller)]
+    pub(crate) fn copy_words<T: Copy>(&self, src: &[T]) -> Option<Box<[T]>> {
+        if self.refused() { return None; }
+        if self.0.is_none() { return Some(src.into()); }
+        let mut words = Vec::new();
+        if words.try_reserve_exact(src.len()).is_err() {
+            self.refuse();
+            return None;
+        }
+        words.extend_from_slice(src);
         Some(words.into_boxed_slice())
     }
 

@@ -264,11 +264,10 @@ impl Block<'_> {
                 }
             }
             let (limit, raised) = if PEAK {
-                let high = &mut page.peaks.as_mut().expect("material peaks")[self.offset + i];
                 let candidate = ceiling(i);
-                let raised = candidate > *high;
-                *high = (*high).max(candidate);
-                (mul(self.cap, *high), raised)
+                let (high, raised) = page.peaks.as_mut().expect("material peaks")
+                    .raise(self.memory, self.offset + i, candidate)?;
+                (mul(self.cap, high), raised)
             } else {
                 (self.cap, false)
             };

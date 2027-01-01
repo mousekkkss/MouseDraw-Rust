@@ -315,17 +315,17 @@ impl Raster {
                             if page.mono.as_ref().is_some_and(|m| color || m.tint[..3] != ink[..3]) {
                                 if !page.expand_pigment(&self.memory) { return; }
                             }
-                            let fresh = &line.paint[range.clone()];
+                            if let Some(v) = &mut page.peaks {
+                                if v.update(&self.memory, at, &line.peak[range.clone()]).is_none() { return; }
+                            }
+                            let fresh = &line.paint[range];
                             if let Some(mono) = &mut page.mono {
-                                for (a, p) in mono.alpha[dst.clone()].iter_mut().zip(fresh) {
+                                for (a, p) in mono.alpha[dst].iter_mut().zip(fresh) {
                                     debug_assert!(p[3] == 0 || mono.tint[..3] == p[..3]);
                                     *a = p[3];
                                 }
                             } else {
-                                page.pigment[dst.clone()].copy_from_slice(fresh);
-                            }
-                            if let Some(v) = &mut page.peaks {
-                                v[dst].copy_from_slice(&line.peak[range]);
+                                page.pigment[dst].copy_from_slice(fresh);
                             }
                         });
                     }
