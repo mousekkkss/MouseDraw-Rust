@@ -25,7 +25,10 @@ impl Wake {
         self.0.attached.load(Ordering::Acquire)
     }
     pub fn begin(&self) {
-        self.0.queued.store(false, Ordering::Release);
+        // A second producer may have published into an already queued
+        // frame without invoking the callback again. Acquire its release
+        // before this frame probes the nonblocking result channels.
+        self.0.queued.swap(false, Ordering::AcqRel);
     }
     pub fn notify(&self) {
         if self.active() && !self.0.queued.swap(true, Ordering::AcqRel) {

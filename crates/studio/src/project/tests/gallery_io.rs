@@ -90,9 +90,11 @@ fn sleeping_gallery_wakes_on_open_completion() {
     });
     d.poll_resources();
     let (release, hold) = mpsc::channel();
+    let (owner, worker) = mpsc::channel();
     let pool = d.resources.queue().unwrap();
     d.projects.opening = Some(
         pool.submit(Priority::Interactive, 1, move |_| {
+            owner.send(std::thread::current().id()).unwrap();
             hold.recv_timeout(Duration::from_secs(30))
                 .map_err(|e| e.to_string())?;
             Err("测试结束".into())
@@ -102,18 +104,35 @@ fn sleeping_gallery_wakes_on_open_completion() {
     assert!(repaint(&d) <= Duration::from_millis(32));
     let (signal, wake) = mpsc::channel();
     d.wake.bind(Arc::new(move || {
-        let _ = signal.send(());
+        let _ = signal.send(std::thread::current().id());
     }));
     wake.recv_timeout(Duration::from_secs(2)).unwrap();
     d.wake.begin();
     assert!(repaint(&d) >= Duration::from_millis(200));
     message(&mut d, "正在打开工程…");
-    release.send(()).unwrap();
-    wake.recv_timeout(Duration::from_secs(10)).unwrap();
-    // Poll exactly as a woken native frame would. A worker publishes its
-    // result before notifying the UI and only sets its finish flag later.
+    // A catalogue scan or any other producer can wake the same frame.
+    // Force that interleaving while the opener is still blocked.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    let opener = worker.recv_timeout(remaining()).unwrap();
+    d.wake.notify();
+    let previous = wake.recv_timeout(remaining()).unwrap();
+    assert_ne!(previous, opener);
     d.wake.begin();
     d.tick_projects();
+    assert!(d.projects.opening.is_some());
+
+    release.send(()).unwrap();
+    loop {
+        // Never poll without a wake. If the opener itself issued the
+        // callback, exactly the first tick must consume its reply. If
+        // another producer won, the same frame can cover both replies.
+        assert!(!remaining().is_zero());
+        let source = wake.recv_timeout(remaining()).unwrap();
+        d.wake.begin();
+        d.tick_projects();
+        if source == opener || d.projects.opening.is_none() { break; }
+    }
     assert!(d.projects.opening.is_none());
     assert_eq!(d.projects.gallery_progress(), None);
     assert_eq!(d.message, "测试结束");
