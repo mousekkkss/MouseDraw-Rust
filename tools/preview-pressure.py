@@ -15,20 +15,26 @@ FRAME = 64 * 64 * 4
 
 
 def prepare(root, binary):
-    # A worktree checkout can give the baseline shader a newer timestamp.
-    # Invalidate this package explicitly before building each test binary.
-    subprocess.run(["cargo", "clean", "--manifest-path", str(root / "Cargo.toml"),
+    # A newer baseline checkout can shadow candidate dependencies too.
+    # Rebuild each path dependency, while retaining identical registry crates.
+    manifest = str(root / "Cargo.toml")
+    deps = json.loads(subprocess.check_output([
+        "cargo", "metadata", "--locked", "--no-deps", "--format-version=1",
+        "--manifest-path", manifest], text=True))["packages"]
+    subprocess.run(["cargo", "clean", "--manifest-path", manifest,
                     "--target-dir", str(Path("target").resolve()), "--release",
-                    "-p", "mousedraw-preview"], check=True)
+                    *[f'-p{p["name"]}' for p in deps]], check=True)
     command = ["cargo", "test", "--locked", "--manifest-path", str(root / "Cargo.toml"),
                "--release", "-p", "mousedraw-preview", "--test", "impressions", "--no-run",
                "--target-dir", str(Path("target").resolve()), "--message-format=json"]
-    for line in subprocess.check_output(command, text=True).splitlines():
+    build = subprocess.run(command, text=True, stdout=subprocess.PIPE)
+    for line in build.stdout.splitlines():
         entry = json.loads(line)
         if entry.get("executable") and entry["target"]["name"] == "impressions":
             shutil.copy2(entry["executable"], binary)
         if entry.get("reason") == "compiler-message" and entry["message"]["level"] == "error":
             print(entry["message"]["rendered"])
+    build.check_returncode()
     assert binary.is_file()
 
 
