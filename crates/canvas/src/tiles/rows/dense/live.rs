@@ -98,8 +98,8 @@ impl Tiles {
         let Some(Storage::Dense(page)) = current.storage_mut() else { return None; };
         let Samples::Alpha(_, data) = page.encoded.get_mut().unwrap_or_else(|e| e.into_inner()).as_mut()?
             else { return None; };
-        page.source = None;
         data[range].copy_from_slice(src);
+        page.source = None;
         Some(true)
     }
 
@@ -134,9 +134,10 @@ impl Tiles {
             && let Some(Samples::Alpha(t, data)) = page.encoded.get_mut().unwrap_or_else(|e|e.into_inner())
             && t.rgb == rgb
         {
-            debug_assert!(t.clear_zero && page.full.get().is_none());
-            page.source = None;
+            debug_assert!(t.clear_zero);
             for (a, p) in data[range].iter_mut().zip(src) { *a = p[3]; }
+            debug_assert!(page.full.get().is_none());
+            page.source = None;
             return true;
         }
         if matches!(tile.storage(), Some(Storage::Dense(_))) && mixed::write(tile, rgb, start, src, transient) {

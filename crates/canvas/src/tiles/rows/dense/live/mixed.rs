@@ -52,8 +52,8 @@ pub(super) fn write(tile: &mut Arc<Tile>, rgb: [u16; 3], at: usize, src: &[Color
     {
         let Some(lane) = order.channel() else { return false; };
         if !order.accepts(*fixed, src) { return false; }
-        page.source = None;
         put(data, at, lane, src);
+        page.source = None;
         return true;
     }
     let Some(Storage::Dense(page)) = tile.storage() else { return false; };

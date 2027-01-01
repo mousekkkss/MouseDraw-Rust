@@ -11,7 +11,9 @@ mod bank_cost;
 mod plan;
 mod solid;
 use solid::Solid;
-use dense::{Dense, Ramp};
+use dense::Ramp;
+#[cfg(test)]
+use dense::Dense;
 pub(super) use dense::Body;
 pub use dense::ColdBatch;
 
