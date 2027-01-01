@@ -1,10 +1,10 @@
-//! Diagnostic for large bitmap tips. Interior pixels often see the same
+//! Local interpolation state for large bitmap tips. Interior pixels often see the same
 //! four texels with a different subpixel phase. Keep each f32 projection,
 //! alpha sample and the four ordered f64 premultiplied additions.
 use super::{View, pigment_word};
 use crate::Color;
 
-struct Cell {
+pub(crate) struct Cell {
     index: usize,
     alpha: [f32; 4],
     weights: [f64; 4],
@@ -12,24 +12,34 @@ struct Cell {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Sample {
-    coverage: f32,
+pub(crate) struct Sample {
+    pub(crate) coverage: f32,
     total: f64,
     value: [f64; 3],
 }
 
 impl Sample {
     #[inline(always)]
-    fn finish(self, ink: Color) -> (u32, Color) {
-        let bits = self.coverage.to_bits();
-        if self.total == 0. { return (bits, ink); }
+    pub(crate) fn ink(self, ink: Color) -> Color {
+        if self.total == 0. { return ink; }
         let [r,g,b] = self.value.map(|v| pigment_word(v / self.total));
-        (bits, [r,g,b,ink[3]])
+        [r,g,b,ink[3]]
+    }
+
+    #[cfg(test)]
+    fn finish(self, ink: Color) -> (u32, Color) {
+        (self.coverage.to_bits(), self.ink(ink))
     }
 }
 
 impl Cell {
-    const EMPTY: Self = Self { index: usize::MAX, alpha:[0.;4], weights:[0.;4], rgb:[[0.;3];4] };
+    /// Bound estimation only. Each projected address is checked again
+    /// against the previous index, even at a wrap or rounded boundary.
+    pub(crate) fn useful(view: View<'_>, dx: f32, dy: f32) -> bool {
+        view.colored() && dx.abs()*view.w as f32 + dy.abs()*view.h as f32 <= 0.5
+    }
+
+    pub(crate) const EMPTY: Self = Self { index: usize::MAX, alpha:[0.;4], weights:[0.;4], rgb:[[0.;3];4] };
 
     #[inline]
     fn update(&mut self, view: View<'_>, a: usize) {
@@ -45,7 +55,7 @@ impl Cell {
     }
 
     #[inline(always)]
-    fn sample<const CACHE: bool>(&mut self, view: View<'_>, u: f32, v: f32) -> Sample {
+    pub(crate) fn sample<const CACHE: bool>(&mut self, view: View<'_>, u: f32, v: f32) -> Sample {
         let x = u * view.w as f32 - 0.5;
         let y = v * view.h as f32 - 0.5;
         let (col, row) = (x as u32, y as u32);
@@ -70,9 +80,12 @@ impl Cell {
     }
 }
 
+#[cfg(test)]
 const INK: Color = [62631,341,30217,32341];
+#[cfg(test)]
 type Line = [[f32; 2];128];
 
+#[cfg(test)]
 fn pass<const CACHE: bool, const SHAPE: usize>(
     input: &Line, out: &mut [(u32,Color);128], view: View<'_>,
 ) {

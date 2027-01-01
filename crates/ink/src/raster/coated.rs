@@ -91,15 +91,16 @@ impl Line {
     }
 
     #[inline]
-    fn image<const FINE: bool, const PEAK: bool, const COLOR: bool, const INNER: bool>(
+    fn image<const FINE: bool, const PEAK: bool, const COLOR: bool, const INNER: bool, const CELL: bool>(
         &mut self, row: &ImageRow<'_>, dab: &Dab, x: u32, indices: std::ops::Range<usize>,
         material: bool, per_tip: bool,
     ) {
+        let mut cell = crate::texture::cells::Cell::EMPTY;
         for i in indices {
             let px = (x + i as u32) as f32 + 0.5;
             let factor = if per_tip { self.sheet[i] } else { 1. };
-            let (word, coverage, ink) = row.coated::<FINE, PEAK, COLOR, INNER>(
-                px, dab.flow, dab.color, factor);
+            let (word, coverage, ink) = row.coated::<FINE, PEAK, COLOR, INNER, CELL>(
+                px, dab.flow, dab.color, factor, &mut cell);
             if if FINE { coverage == 0. || dab.flow == 0. } else { word == 0 } {
                 continue;
             }
@@ -125,9 +126,13 @@ impl Line {
                     if row.interior(a, b) {
                         #[cfg(test)]
                         crate::tests::measurement::INTERIOR.with(|v| v.set(v.get() + indices.len()));
-                        self.image::<FINE, PEAK, COLOR, true>(row, dab, x, indices, material, per_tip);
+                        if COLOR && indices.len() >= 24 && row.repeats_color() {
+                            self.image::<FINE, PEAK, true, true, true>(row, dab, x, indices, material, per_tip);
+                        } else {
+                            self.image::<FINE, PEAK, COLOR, true, false>(row, dab, x, indices, material, per_tip);
+                        }
                     } else {
-                        self.image::<FINE, PEAK, COLOR, false>(row, dab, x, indices, material, per_tip);
+                        self.image::<FINE, PEAK, COLOR, false, false>(row, dab, x, indices, material, per_tip);
                     }
                 }
                 Stamp::Round(row) => {

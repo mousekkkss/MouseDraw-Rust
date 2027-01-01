@@ -25,6 +25,10 @@ if "--repeat" in sys.argv:
     BASE = "839f5ec132a2066bf78317eaf6ef80e9ad7e0ede"
 
 
+if "--cells" in sys.argv:
+    BASE = "1323819cf29eed4abc2887d1f14a7b5a8e0e0bb3"
+
+
 def main(paired):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)

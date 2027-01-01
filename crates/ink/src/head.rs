@@ -1,6 +1,6 @@
 use crate::dynamics::Mark;
 use crate::symmetry::Arm;
-use crate::texture::{Address, View};
+use crate::texture::{Address, View, cells::Cell};
 use crate::{Brush, Dab, DabShape, Texture};
 
 pub(crate) struct Head<'a> {
@@ -420,29 +420,54 @@ impl ImageRow<'_> {
         inside(left) && inside(right - 1)
     }
 
+    #[inline]
+    pub(crate) fn repeats_color(&self) -> bool {
+        let p = &self.head.primary;
+        Cell::useful(self.view, 0.5*p.cos*p.inv_x, 0.5*p.sin*p.inv_y)
+    }
+
+    /// After the interior guard, both axes have two valid neighbours.
+    /// Keep one cell per row of one impression, never across tip changes.
+    #[inline(always)]
+    fn repeated_color(&self, x: f32, cell: &mut Cell) -> crate::texture::cells::Sample {
+        let p = &self.head.primary;
+        let dx = x - p.x;
+        let u = (dx * p.cos + self.sin_y) * p.inv_x;
+        let v = (self.cos_y - dx * p.sin) * p.inv_y;
+        cell.sample::<true>(self.view, 0.5*(p.orient_u(u)+1.), 0.5*(v+1.))
+    }
+
     /// For stationary sheets the entire pressure-independent transfer has
     /// already been sampled at this pixel. The packet gate excludes dual,
     /// head depth, grain and motion. Do not change arithmetic order here.
     #[inline]
-    pub(crate) fn coated<const FINE: bool, const PEAK: bool, const RGB: bool, const INNER: bool>(
-        &self, x: f32, flow: f32, ink: crate::Color, factor: f32,
+    pub(crate) fn coated<const FINE: bool, const PEAK: bool, const RGB: bool, const INNER: bool, const CELL: bool>(
+        &self, x: f32, flow: f32, ink: crate::Color, factor: f32, cell: &mut Cell,
     ) -> (u16, f32, crate::Color) {
-        let Some((edge, tap)) = self.project::<INNER>(x) else { return (0, 0., ink); };
         debug_assert!(self.head.depth == 0. && self.head.grain == 0. && self.head.secondary.is_none());
         debug_assert_eq!(FINE, self.head.fine);
         debug_assert_eq!(RGB, self.view.colored());
-        let coverage = edge * tap.coverage() * factor;
-        let word = if FINE && PEAK {
-            if coverage == 0. || flow == 0. { return (0, 0., ink); }
-            // Fine deposits with a peak use unquantized coverage, even
-            // when the corresponding 16-bit word would have rounded to 0.
-            0
-        } else {
-            let w = crate::color::unit(coverage * flow);
-            if w == 0 { return (0, 0., ink); }
-            w
+        let amount = |coverage: f32| {
+            if FINE && PEAK {
+                // A sub-word density may still raise a fine opacity peak.
+                (coverage != 0. && flow != 0.).then_some(0)
+            } else {
+                let word = crate::color::unit(coverage * flow);
+                (word != 0).then_some(word)
+            }
         };
-        (word, coverage, if RGB { tap.ink(ink) } else { ink })
+        if CELL {
+            debug_assert!(INNER && RGB);
+            let tap = self.repeated_color(x, cell);
+            let coverage = self.head.primary.area * tap.coverage * factor;
+            let Some(word) = amount(coverage) else { return (0, 0., ink); };
+            (word, coverage, tap.ink(ink))
+        } else {
+            let Some((edge,tap)) = self.project::<INNER>(x) else { return (0, 0., ink); };
+            let coverage = edge * tap.coverage() * factor;
+            let Some(word) = amount(coverage) else { return (0, 0., ink); };
+            (word, coverage, if RGB { tap.ink(ink) } else { ink })
+        }
     }
 
     /// A sub-word fine deposit may still raise an opacity peak. With
