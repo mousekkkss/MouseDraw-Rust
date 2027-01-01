@@ -14,7 +14,10 @@ def main(experiment):
     # Production link profile on both sides, including the whole application.
     os.environ["CARGO_PROFILE_RELEASE_LTO"] = "thin"
     compare = None
-    if experiment == "handoff":
+    if experiment == "headers":
+        base = "954ade58d3115f4bb1255dfa00c7617e3fc3d3b0"
+        cases = [CASES["shallow512"][2], CASES["shallow512"][1], CASES["shallow-rgb4"][0]]
+    elif experiment == "handoff":
         base = "c847084c2da228be41af106176d9301315cbf915"
         cases = [CASES["shallow512"][1], CASES["shallow512"][2], CASES["shallow-huge"][0]]
     elif experiment == "prefix":
