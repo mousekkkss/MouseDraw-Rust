@@ -50,6 +50,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ env.MD_PAIRED_TRIAL == '1' && '0' || '1' }}
+      - name: Verify synthetic frame and worker accounting
+        if: inputs.trial
+        run: python3 -B tools/test_offline_trial.py
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin

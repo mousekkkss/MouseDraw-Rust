@@ -15,6 +15,7 @@ import struct
 import zlib
 import sys
 import time
+from typing import NamedTuple
 import zipfile
 
 from release_android import certificate, sdk
@@ -106,6 +107,174 @@ def fixture(index):
     return base64.b64encode(stream.getvalue()).decode("ascii")
 
 
+def counter(value, label):
+    require(type(value) is int and 0 <= value < 1 << 64, f"Invalid {label} counter")
+    return value
+
+
+def timing(series, label):
+    """Nearest-rank tails below these counts would just relabel the maximum."""
+    n = counter(series["n"], label)
+    fields = ("p50_us", "p95_us", "p99_us", "max_us")
+    values = [series[k] for k in fields]
+    if n:
+        for v in values:
+            counter(v, label)
+        require(values == sorted(values), f"Unordered {label} timings")
+    else:
+        require(all(v is None for v in values), f"Unexpected {label} timings without samples")
+    return dict(n=n, p50_us=values[0], p95_us=values[1] if n >= 20 else None,
+                p99_us=values[2] if n >= 100 else None, max_us=values[3])
+
+
+def submission(sheet):
+    """Only consecutive interactive presents within the same refresh period count."""
+    frames = sheet["aggregate"]["frames"]
+    ceilings = sheet["refresh_upper_hz"]
+    rates = frames["interactive"]
+    require(ceilings == [60, 75, 90, 120, 144, 165, 180, 240, 65535]
+            and len(rates) == len(ceilings), "Invalid refresh buckets")
+    active = total = elapsed = 0
+    buckets = []
+    for ceiling, rate in zip(ceilings, rates):
+        observed = counter(rate["frames"], "interactive frames")
+        interval = timing(rate["interval"], "interactive interval")
+        n = interval["n"]
+        us = counter(rate["interval_sum_us"], "interactive time")
+        require(n <= max(0, observed - 1), "Too many interactive intervals")
+        active += observed
+        if not n:
+            require(us == 0, "Unexpected time without interactive intervals")
+            continue
+        require(0 < us and interval["max_us"] <= us <= n * interval["max_us"],
+                "Invalid interactive interval duration")
+        total += n
+        elapsed += us
+        buckets.append(dict(upper_hz=ceiling, interval_sum_us=us, **interval))
+    require(active <= frames["all"]["n"], "Too many interactive frames")
+    # Durations are additive. Quantiles from distinct histograms are not.
+    single = buckets[0] if len(buckets) == 1 else {}
+    return dict(intervals=total, interval_sum_us=elapsed,
+                submitted_hz=round(total * 1_000_000 / elapsed, 2) if total else None,
+                interval_us=single.get("p95_us"), interval_p99=single.get("p99_us"),
+                interval_scope="none" if not total else "single" if single else "per_refresh_bucket",
+                interval_buckets=buckets)
+
+
+def observations(sheet, expected, phase):
+    """Validate one engine, phase and depth. Do not pool diagnostics across trials."""
+    agg = sheet["aggregate"]
+    op, frames, lanes = agg["operations"], agg["frames"], agg["lanes"]
+    require(sheet["origin"] == "synthetic_pen_in_application"
+            and sheet["source_order"] == ["pen", "eraser", "mouse", "finger"]
+            and len(lanes) == 4, "Unexpected foreground input")
+    for field in ("schedule_error", "dropped_observations", "layer_no_projection"):
+        n = counter(op[field], field)
+        require(n == 0, f"Foreground observations incomplete ({field}={n})")
+    for source, lane in zip(sheet["source_order"], lanes):
+        for field in ("cancelled", "point_progress_dropped", "no_projection"):
+            n = counter(lane[field], field)
+            require(n == 0, f"Foreground observations incomplete ({source}.{field}={n})")
+    pen = lanes[0]
+    require(counter(pen["strokes"], "strokes") == counter(pen["lifts"], "lifts") == expected,
+            "Foreground pen count mismatch")
+    if phase == "interface":
+        require(op["layer_activate"]["n"] == op["layer_projection"]["n"] == 12,
+                "Layer activation did not reach a presented frame")
+
+    overall = timing(frames["all"], "frame")
+    require(overall["n"] > 0, "No foreground frames")
+    series = {k: timing(pen[k], k) for k in (
+        "down", "motion", "point_worker", "lift_worker", "lift_projection",
+        "point_dispatch", "point_start", "point_adoption", "batch_queue",
+        "batch_compute", "batch_delivery", "batch_seal_compute", "lift_adoption")}
+    require(series["point_worker"]["n"] == series["point_adoption"]["n"]
+            == counter(pen["point_clean_batch"], "clean points") + counter(pen["point_dirty_batch"], "dirty points"),
+            "Inconsistent worker observations")
+    for k in ("early_ink", "acquire", "layout", "encode_and_submit", "present"):
+        series[k] = timing(frames[k], k)
+    series["layer_show"] = timing(op["layer_projection"], "layer projection")
+    # Preserve the existing P95 field names. Include sample sizes and the
+    # corresponding maxima so short phases never appear to have zero latency.
+    metrics = {k: v["p95_us"] for k, v in series.items()}
+    for k in ("point_worker", "point_adoption", "lift_projection"):
+        metrics[k + "_p99"] = series[k]["p99_us"]
+    series["frame"] = overall
+    return dict(frame_p50=overall["p50_us"], frame_us=overall["p95_us"], frame_p99=overall["p99_us"],
+                samples={k: v["n"] for k, v in series.items()},
+                max_us={k: v["max_us"] for k, v in series.items()},
+                worker_resets=counter(op["worker_resets"], "worker resets"),
+                worker_replays=counter(pen["worker_replays"], "worker replays"),
+                **submission(sheet), **metrics)
+
+
+def measurements(data, count, reference, layered, failed):
+    engine = "reference" if reference else "current"
+    if data.get("reference_engine") is not reference:
+        raise failed("The wrong trial engine was loaded")
+    if (data.get("layered_synthetic") is not layered or data.get("depth_order") != [8, 16]
+            or data.get("origin") != "app_present_return" or data.get("input") != "synthetic_pressure_and_tilt"
+            or data.get("step_us") != 4167 or data.get("passes_per_depth") != 1):
+        raise failed("Unexpected synthetic scenario, clock or depth order")
+    if reference and not layered:
+        raise failed("Reference engine is for generated layers only")
+    rows = []
+    for phase, expected in (("controls", 8), ("imports", count), ("navigation", 0), ("interface", 0)):
+        if len(data[phase]) != 2:
+            raise failed("Missing trial depth")
+        for depth, sheet in zip((8, 16), data[phase]):
+            label = f"{engine} {phase} {depth}-bit"
+            try:
+                metrics = observations(sheet, expected, phase)
+            except (KeyError, IndexError, TypeError):
+                raise failed(f"{label} missing diagnostic fields") from None
+            except ValueError as error:
+                raise failed(f"{label} {error}") from None
+            rows.append(dict(engine=engine, phase=phase, depth=depth, presets_per_depth=count, **metrics))
+    return rows
+
+
+class Playback(NamedTuple):
+    paths: list | None
+    digests: list | None
+    summary: dict
+    rows: list
+
+
+def publish(results, report, failed):
+    """Release timings only after both sides have passed and matched."""
+    paired = len(results) == 2
+    engines = ("reference", "current") if paired else ("current",)
+    if len(results) != len(engines) or any(
+            not result.rows or any(row["engine"] != engine for row in result.rows)
+            for result, engine in zip(results, engines)):
+        raise failed("Unexpected trial engine order")
+    if paired:
+        expected, actual = results
+        if not expected.paths or expected.paths != actual.paths:
+            raise failed("Generated pen trajectories differ between engines")
+        if not expected.digests or expected.digests != actual.digests:
+            mismatch = [d for d, a, b in zip((8, 16), expected.digests or [], actual.digests or []) if a != b]
+            raise failed(f"Generated reference and candidate document contents differ at {mismatch}")
+        report("Both isolated engines matched after every generated sheet")
+    # This is the Actions attempt, not the number of engine launches or
+    # worker replays. A separate dispatch has its own run ID.
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    if any(not re.fullmatch("[1-9][0-9]{0,19}", s) for s in (attempt, run_id)):
+        raise failed("Invalid hosted trial identity")
+    identity = dict(run=run_id, workflow_attempt=int(attempt), workflow_retry=attempt != "1",
+                    mode="paired" if paired else "single", origin="synthetic_avd_present_return")
+    report("App submissions only. No optical latency or screen FPS. Null means unavailable. "
+           "P95 needs 20 samples and P99 needs 100. Mixed refresh tails are per bucket.")
+    for result, engine in zip(results, engines):
+        prefix = "layer_trial " if result.summary else "offline_trial "
+        if result.summary:
+            report("layer_trial_summary " + json.dumps(dict(**identity, engine=engine, **result.summary)))
+        for row in result.rows:
+            report(prefix + json.dumps(dict(**identity, **row), separators=(",", ":")))
+
+
 def exercise(emulator, apk, report, failed):
     command = emulator.command
     if command("shell", "getprop", "ro.product.cpu.abi") != "x86_64" or apk != APK:
@@ -113,21 +282,16 @@ def exercise(emulator, apk, report, failed):
     if "Success" not in command("install", "-t", "--no-streaming", apk, timeout=70):
         raise failed("Trial installation failed")
     paired = os.environ.get("MD_PAIRED_TRIAL") == "1"
+    results = []
     if paired:
         if os.environ.get("MOUSEDRAW_LAYER_TRIAL") != "1":
             raise failed("Paired mode is for generated layers only")
-        expected = playback(emulator, report, failed, True)
+        results.append(playback(emulator, report, failed, True))
         command("shell", "am", "force-stop", PACKAGE)
         command("shell", "run-as", PACKAGE, "mv", "files/bench", "files/completed-reference")
         command("shell", "input", "keyevent", "KEYCODE_HOME")
-    actual = playback(emulator, report, failed, False)
-    if paired:
-        if not expected[0] or expected[0] != actual[0]:
-            raise failed("Generated pen trajectories differ between engines")
-        if not expected[1] or expected[1] != actual[1]:
-            mismatch = [depth for depth, a, b in zip((8, 16), expected[1], actual[1]) if a != b]
-            raise failed(f"Generated reference and candidate document contents differ at {mismatch}")
-        report("Both isolated engines matched after every generated sheet")
+    results.append(playback(emulator, report, failed, False))
+    publish(results, report, failed)
 
 
 def playback(emulator, report, failed, reference):
@@ -151,7 +315,8 @@ def playback(emulator, report, failed, reference):
     else:
         raise failed("Emulator did not reach a stable launcher")
     private = f"run-as {PACKAGE} "
-    command("shell", private + "mkdir -p files/bench")
+    command("shell", private + "mkdir -p files")
+    command("shell", private + "mkdir files/bench")
     layered = os.environ.get("MOUSEDRAW_LAYER_TRIAL") == "1"
     extended = os.environ.get("MOUSEDRAW_ALL_PRESETS") == "1"
     count = (8 if extended else 2) if layered else (64 if extended else 2)
@@ -180,16 +345,13 @@ def playback(emulator, report, failed, reference):
         raise failed("Trial did not finish")
     emulator.app_errors(pid)
     data = json.loads(raw)
-    if data.get("reference_engine") is not reference:
-        raise failed("The wrong trial engine was loaded")
     counts = data["counts"]
     status = data.get("status", "")
     if not re.fullmatch("[a-z]{1,18}", status):
         raise failed("Invalid trial status")
-    report(f"Trial {status}, {int(counts['commits'])} commits, {int(counts['pages'])} verified pages")
+    report(f"Engine status {status}, {int(counts['commits'])} commits, {int(counts['pages'])} verified pages")
     expected_commits = 2 * (count + 8)
     if (data["schema"] != 3 or status != "ok" or counts["imported"] != 2 * count
-            or any(len(data[k]) != 2 for k in ("imports", "controls", "navigation", "interface"))
             or counts["gesture_pairs"] != 100 or counts["layer_taps"] != 24
             or counts["dial_frames"] != 38 or counts["pick_frames"] != 38
             or counts["changed_imported"] != 2 * count or counts["rejected"] != 0
@@ -199,61 +361,31 @@ def playback(emulator, report, failed, reference):
         fields = ("imported", "changed_imported", "rejected", "samples", "controls", "undo_redo", "gesture_pairs")
         report("Generated playback counters " + " ".join(f"{k}={int(counts[k])}" for k in fields))
         raise failed("Trial outcome mismatch")
-    for sheet, expected in ([(s, 8) for s in data["controls"]] + [(s, count) for s in data["imports"]]
-                            + [(s, 0) for s in data["navigation"] + data["interface"]]):
-        agg = sheet["aggregate"]
-        pen = agg["lanes"][0]
-        if (sheet["origin"] != "synthetic_pen_in_application" or pen["strokes"] != expected
-                or pen["lifts"] != expected or pen["cancelled"] or agg["operations"]["schedule_error"]
-                or agg["frames"]["all"]["n"] == 0):
-            raise failed("Foreground observations incomplete")
-    for session in data["interface"]:
-        op = session["aggregate"]["operations"]
-        if op["layer_activate"]["n"] != 12 or op["layer_projection"]["n"] != 12:
-            raise failed("Layer activation did not reach a presented frame")
+    rows = measurements(data, count, reference, layered, failed)
     report("Both touch layouts passed 24 layer taps, 38 diameter and 38 foreground sampling frames")
     report(f"Checked {count} generated presets per depth and {41 * expected_commits} input samples")
-    if bool(data.get("layered_synthetic")) != layered:
-        raise failed("Unexpected synthetic scenario")
+    summary = {}
     if layered:
         if counts["sheet_layers"] != [48, 128] or counts["mask_layers"] != [10, 26]:
             raise failed("Incorrect mask or layer count")
-        if not all(counts["reload_us"]):
+        if (len(counts.get("generated_paths", [])) != expected_commits
+                or len(counts.get("generated", [])) != 2 or any(len(d) != 32 for d in counts["generated"])):
+            raise failed("Missing generated trajectories or document digests")
+        try:
+            for key in ("initial_ready_ms", "save_wait_ms", "reload_us"):
+                require(len(counts[key]) == 2, "Missing per-depth timing")
+                summary[key] = [counter(v, key) for v in counts[key]]
+            for key in ("gpu_peak_bytes", "max_upload_bytes", "peak_backlog"):
+                summary[key] = counter(counts[key], key)
+        except (KeyError, TypeError, ValueError):
+            raise failed("Incomplete layer summary") from None
+        if not all(summary["reload_us"]):
             raise failed("Both project reloads must be measured")
         report("4K/48 and 8K/128 generated workflows passed exact MDS reload")
-        for key in ("initial_ready_ms", "save_wait_ms", "reload_us", "gpu_peak_bytes",
-                    "max_upload_bytes", "peak_backlog"):
-            report(f"layer_trial {key}={counts[key]}")
-        for phase in ("controls", "imports", "navigation", "interface"):
-            for i, item in enumerate(data[phase]):
-                agg = item["aggregate"]
-                frames = agg["frames"]
-                intervals = max(frames["interactive"], key=lambda x: x["interval"]["n"])
-                n = intervals["interval"]["n"]
-                hz = n * 1e6 / max(1, intervals["interval_sum_us"])
-                # Only aggregate timings from the generated AVD session.
-                # These intervals overlap and must not be summed to
-                # estimate a frame or touch-to-screen latency.
-                lanes = agg["lanes"][0]
-                metrics = {k: lanes[k]["p95_us"] for k in (
-                    "down", "motion", "point_worker", "lift_worker", "lift_projection",
-                    "point_dispatch", "point_start", "point_adoption", "batch_queue",
-                    "batch_compute", "batch_delivery", "batch_seal_compute", "lift_adoption")}
-                for k in ("early_ink", "acquire", "layout", "encode_and_submit", "present"):
-                    metrics[k] = frames[k]["p95_us"]
-                for k in ("point_worker", "point_adoption", "lift_projection"):
-                    metrics[k + "_p99"] = lanes[k]["p99_us"]
-                metrics["frame_p50"] = frames["all"]["p50_us"]
-                metrics["frame_p99"] = frames["all"]["p99_us"]
-                metrics["interval_p99"] = intervals["interval"]["p99_us"]
-                metrics["layer_show"] = agg["operations"]["layer_projection"]["p95_us"]
-                report("layer_trial " + json.dumps(dict(phase=phase, depth=[8, 16][i],
-                       intervals=n, submitted_hz=round(hz, 2), interval_us=intervals["interval"]["p95_us"],
-                       frame_us=frames["all"]["p95_us"], **metrics)))
     else:
         report("Both 6K depths passed generated imports, pen contacts, undo, redo and exact MDS reload")
     report("Two-finger pan, rotation and scaling passed without adding a stroke or changing revision")
-    return counts.get("generated_paths"), counts.get("generated")
+    return Playback(counts.get("generated_paths"), counts.get("generated"), summary, rows)
 
 
 if __name__ == "__main__":
