@@ -11,6 +11,18 @@ import tempfile
 TEST = "paint::tests::memory::complex::synthetic_layered_brush"
 # Device report, address-space limit, canvas, layers, bits, size, local texture, full layers.
 CASES = {
+    # A tight process address space is stronger than a limit on live
+    # pixel storage. Also report the same amount of available system
+    # memory to the production resource manager.
+    "shallow512": [(512, 192, 4096, 48, 16, 1024, 0, 0),
+                   (512, 192, 8192, 128, 16, 1024, 0, 0),
+                   (512, 224, 4096, 48, 16, 2048, 0, 0)],
+    "shallow1024": [(1024, 320, 8192, 128, 16, 2048, 0, 0),
+                    (1024, 384, 8192, 128, 8, 4096, 0, 0)],
+    "shallow2048": [(2048, 512, 16384, 128, 16, 2048, 0, 0),
+                    (2048, 640, 16384, 128, 16, 4096, 0, 0)],
+    "shallow3072": [(3072, 736, 16384, 256, 16, 4096, 0, 0)],
+    "shallow4096": [(4096, 864, 16384, 256, 16, 4096, 0, 0)],
     "head512": [(512, 256, 4096, 48, 16, 2048, 0, 0)],
     "head1024": [(1024, 464, 8192, 128, 8, 4096, 0, 0)],
     "head2048": [(2048, 640, 8192, 128, 16, 4096, 0, 0)],
@@ -326,6 +338,8 @@ def main():
         if args.case == "burst" or args.case.startswith(("stack", "restore-", "dense", "distinct", "churn", "repeat", "quota")):
             os.environ["MD_TEST_BURST"] = "1"
         for ix, case in enumerate(CASES[args.case]):
+            if args.case.startswith("shallow"):
+                os.environ.update(MD_TEST_FREE=str(case[1]), MD_TEST_BURST="1")
             # Keep the 5-contact, all-history stress separate. The unmodified
             # release cannot spill the 4,096px series within its restore cap.
             single = args.case.startswith("cross") or (args.case == "wide" and case[5] == 4096)
