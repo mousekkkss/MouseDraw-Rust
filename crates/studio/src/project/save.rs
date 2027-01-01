@@ -24,16 +24,15 @@ fn snapshot(editor: &Editor) -> Option<(u64, Document)> {
 struct Admission {
     slots: usize,
     pause_tidy: bool,
-    wait_for_cursor: bool,
 }
 impl Admission {
     fn unrestricted(pause_tidy: bool) -> Self {
-        Self { slots: usize::MAX, pause_tidy, wait_for_cursor: false }
+        Self { slots: usize::MAX, pause_tidy }
     }
     fn background(tabs: &[Tab], constrained: bool, android: bool) -> Self {
         let limit: usize = if constrained { 1 } else if android { 2 } else { 4 };
         let outstanding = tabs.iter().map(|t| t.file.io.snapshots()).sum();
-        Self { slots: limit.saturating_sub(outstanding), pause_tidy: constrained, wait_for_cursor: false }
+        Self { slots: limit.saturating_sub(outstanding), pause_tidy: constrained }
     }
 }
 impl Projects {
@@ -187,6 +186,10 @@ pub struct Writes {
     first: f64,
     last: f64,
     queued: std::collections::VecDeque<Destination>,
+    // Only requests made behind a pending Undo/Redo belong to this suffix.
+    // Keep the FIFO itself as the sole owner of the selected paths.
+    after_history: usize,
+    report_history_refusal: bool,
     active: Option<WriteJob>,
     reissue: Option<Reissue>,
     // This permits a fresh automatic library capture. Never hold a
@@ -242,6 +245,8 @@ impl Writes {
             first: 0.,
             last: 0.,
             queued: Default::default(),
+            after_history: 0,
+            report_history_refusal: false,
             active: None,
             reissue: None,
             auto_retry: None,
@@ -255,19 +260,24 @@ impl Writes {
         }
     }
     pub fn request(&mut self, kind: Destination) {
+        self.request_at_cursor(kind, false);
+    }
+    fn available_requests(&self) -> usize {
+        self.queued.len() - self.after_history
+    }
+    pub(super) fn request_at_cursor(&mut self, kind: Destination, pending: bool) {
         if self.embedded&&matches!(kind,Destination::Library){return;}
-        if matches!(kind, Destination::Library)
+        if !pending && matches!(kind, Destination::Library)
             && self.reissue.as_ref().is_some_and(|r| matches!(r.kind, Destination::Library))
         {
             // A new explicit request is for the current revision and takes
             // the place of the unstarted implicit save.
             self.reissue = None;
         }
+        let ready = self.available_requests();
+        let group = if pending { ready..self.queued.len() } else { 0..ready };
         if matches!(kind, Destination::Library)
-            && self
-                .queued
-                .iter()
-                .any(|v| matches!(v, Destination::Library))
+            && self.queued.range(group).any(|v| matches!(v, Destination::Library))
         {
             return;
         }
@@ -275,7 +285,39 @@ impl Writes {
         if !kind.is_copy() || matches!(self.retry, Some(Retry::Copy(_))) {
             self.clear_failure();
         }
-        self.queued.push_back(kind);
+        if pending {
+            self.queued.push_back(kind);
+            self.after_history += 1;
+        } else {
+            // A pause has to checkpoint the visible image even without a
+            // future frame. It cannot fulfil a later user's destination.
+            self.queued.insert(ready, kind);
+        }
+    }
+    pub(super) fn finish_history(&mut self, applied: bool) -> bool {
+        let held = std::mem::take(&mut self.after_history);
+        if applied || held == 0 { return false; }
+        self.queued.truncate(self.queued.len() - held);
+        // An older copy may still deliver its own success message.
+        self.report_history_refusal = self.writing();
+        true
+    }
+    // An untitled project's first library save must not take the name
+    // selected for a later Save As. Compare leaf names conservatively:
+    // aliased directories need no filesystem access on the input thread.
+    fn reserved_names(&self) -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        for dest in &self.queued {
+            let Destination::Named(path, _) = dest else { continue; };
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue; };
+            let name = name.split(':').next().unwrap_or_default().trim_end_matches([' ', '.']);
+            let mut leaf = String::new();
+            names.try_reserve(1).map_err(|_| SNAPSHOT_MEMORY)?;
+            leaf.try_reserve_exact(name.len()).map_err(|_| SNAPSHOT_MEMORY)?;
+            leaf.push_str(name);
+            names.push(leaf);
+        }
+        Ok(names)
     }
     fn clear_failure(&mut self) {
         self.failed = None;
@@ -317,6 +359,8 @@ impl Writes {
         if !editor.drawing() {
             self.discard = Some(editor.revision());
             self.queued.clear();
+            self.after_history = 0;
+            self.report_history_refusal = false;
             self.reissue = None;
         }
     }
@@ -341,7 +385,10 @@ impl Writes {
             Some(LogJob::Clean(task)) => task.observe_save_progress(),
             Some(LogJob::Compact(..)) | None => false,
         };
-        let pending = self.writing() || self.log.is_some() || self.waiting_log;
+        // No amount of write polling advances a foreground undo. Its
+        // protected requests resume on the next normal history poll.
+        let pending = self.active.is_some() || self.reissue.is_some()
+            || self.available_requests() != 0 || self.log.is_some() || self.waiting_log;
         if !pending && self.log_retry > 0. && self.discard.is_none() && self.retire_child.is_none()
             && let Some(editor) = editor
             && editor.committed_unsaved() && !editor.drawing()
@@ -588,18 +635,22 @@ fn recovery_and_allocation_retry_deadlines_survive_a_deferred_quiet_save() {
 
 // A name collision chooses a sibling without overwriting the original. The
 // codec's create-only commit still protects the result against a late race.
-fn available(dir: &Path, title: &str) -> Result<PathBuf, String> {
+fn available(dir: &Path, title: &str, reserved: &[String]) -> Result<PathBuf, String> {
     if !dir.is_absolute() {
         return Err("尚未选择工程目录".into());
     }
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let title = safe_name(title);
     for n in 1..=10000 {
-        let path = dir.join(if n == 1 {
+        let name = if n == 1 {
             format!("{title}.mds")
         } else {
             format!("{title} {n}.mds")
-        });
+        };
+        // Include case-insensitive volumes and non-ASCII Windows names.
+        if reserved.iter().any(|leaf| leaf.chars().flat_map(char::to_uppercase)
+            .eq(name.chars().flat_map(char::to_uppercase))) { continue; }
+        let path = dir.join(name);
         if !path.try_exists().map_err(|e| e.to_string())? {
             return Ok(path);
         }
@@ -629,6 +680,9 @@ impl Project {
         let path = self.path.clone();
         let dir = self.directory.clone();
         let title = self.title.clone();
+        let reserved = if path.is_none() && matches!(dest, Destination::Library) {
+            self.io.reserved_names()?
+        } else { Vec::new() };
         let kind = dest.clone();
         let estimate=match &dest{
             Destination::Named(_,SaveKind::Legacy)=>mousedraw_legacy::write_reservation(&doc),
@@ -653,7 +707,7 @@ impl Project {
                     if let Some(p) = path {
                         (p, base)
                     } else {
-                        (available(&dir, &title)?, None)
+                        (available(&dir, &title, &reserved)?, None)
                     }
                 }
                 Destination::Named(p, SaveKind::Legacy) => {
@@ -789,11 +843,6 @@ impl Project {
         admission: &mut Admission,
     ) -> Feedback {
         let mut out = Feedback::default();
-        // A cold undo can still be waiting for its preceding spill, or
-        // its read can be done but not yet applied. Leave the explicit
-        // destination queue intact in either case. Journal work, completed
-        // jobs, forced checkpoints and other tabs still make progress.
-        let dispatch = !controlled && !admission.wait_for_cursor;
         if self.io.discard.is_some() && !self.io.discarding(editor) {
             self.io.discard = None;
         }
@@ -805,7 +854,8 @@ impl Project {
             // the autosave, before we observe that eviction here. Only two
             // adjacent library requests share a destination. Never skip over
             // a copy, a change of file or an explicit history operation.
-            let followed_by_flush = matches!(&job.kind, Destination::Library)
+            let followed_by_flush = self.io.available_requests() != 0
+                && matches!(&job.kind, Destination::Library)
                 && matches!(self.io.queued.front(), Some(Destination::Library));
             if result.is_err()
                 && let Some(start) = &job.admission
@@ -823,7 +873,7 @@ impl Project {
                 // A successful in-flight write can also satisfy that flush,
                 // but never consume a request for newer or in-progress ink.
                 if followed_by_flush && result.is_ok() && job.revision == editor.revision()
-                    && dispatch && !editor.drawing()
+                    && !controlled && !editor.drawing()
                 {
                     self.io.queued.pop_front();
                 }
@@ -867,6 +917,7 @@ impl Project {
             self.io.last_seen = Some(editor.revision());
         }
         if self.io.active.is_none() && self.io.discard.is_none() {
+            let dispatch = !controlled && self.io.available_requests() != 0;
             let delayed_save = dispatch || (!controlled && self.io.queued.is_empty());
             let due = dirty
                 && !self.io.embedded
@@ -878,7 +929,7 @@ impl Project {
             if self.io.reissue.is_some() && controlled {
                 return out;
             }
-            if (due || self.io.reissue.is_some() || dispatch && !self.io.queued.is_empty())
+            if (due || self.io.reissue.is_some() || dispatch)
                 && !pool.save_slot_available()
             {
                 return out;
@@ -949,10 +1000,6 @@ impl Desk {
     }
 
     pub(super) fn tick_writes(&mut self, pool: &Scheduler) {
-        self.pump_writes(pool, self.resources.cold.pending_step());
-    }
-
-    pub(super) fn pump_writes(&mut self, pool: &Scheduler, wait_for_cursor: bool) {
         let enabled = self.data.is_absolute();
         let controlled = self.save_controlled();
         let low = self.low_memory();
@@ -969,8 +1016,6 @@ impl Desk {
                 Ok(())
             }).ok();
         }
-        let mut foreground = Admission::unrestricted(constrained);
-        foreground.wait_for_cursor = wait_for_cursor;
         let feedback = p.current.process(
             &mut self.editor,
             pool,
@@ -979,10 +1024,17 @@ impl Desk {
             enabled,
             controlled,
             &p.journal_cache,
-            &mut foreground,
+            &mut Admission::unrestricted(constrained),
         );
         if let Some(s) = feedback.alert {
             self.message = s;
+            if p.current.io.report_history_refusal {
+                self.message.push('。');
+                self.message.push_str(Self::HISTORY_SAVE_REFUSED);
+            }
+        }
+        if p.current.io.report_history_refusal && !p.current.io.writing() {
+            p.current.io.report_history_refusal = false;
         }
         if let Some(path) = feedback.share
             && self.android

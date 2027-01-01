@@ -106,6 +106,14 @@ pub enum Closing {
     All,
 }
 
+pub struct SavePicker {
+    key: u64,
+    // Leave a rejected picker in flight until its own reply arrives,
+    // so a late path can never be attributed to a newer request.
+    kind: Option<SaveKind>,
+    after_history: bool,
+}
+
 pub struct Projects {
     pub presets: Vec<(String, u32, u32, u32)>,
     pub current: Project,
@@ -141,7 +149,7 @@ pub struct Projects {
     android_staged: Option<PathBuf>,
     ready: Option<Opened>,
     pub launch: Option<ReadMode>,
-    pub picking: Option<(u64, SaveKind)>,
+    pub picking: Option<SavePicker>,
     pub closing: Option<Closing>,
     pub leaving: Option<Closing>,
     // A rejected final stroke has no revision to trigger the dirty prompt.
@@ -345,7 +353,11 @@ impl Desk {
         } else {
             SaveKind::Copy
         };
-        self.projects.picking = Some((self.projects.current.key, kind));
+        self.projects.picking = Some(SavePicker {
+            key: self.projects.current.key,
+            kind: Some(kind),
+            after_history: self.resources.cold.pending_step(),
+        });
         let suffix = if legacy {
             " - 兼容版"
         } else if change_path {
@@ -358,24 +370,41 @@ impl Desk {
         });
     }
     pub fn project_destination(&mut self, path: Option<PathBuf>) {
-        let (Some((key, kind)), Some(path)) = (self.projects.picking.take(), path) else {
+        let (Some(picker), Some(path)) = (self.projects.picking.take(), path) else {
             return;
         };
-        if self.projects.current.key != key {
+        if self.projects.current.key != picker.key {
             self.message = "工程已切换，请重新选择另存位置".into();
             return;
         }
+        let Some(kind) = picker.kind else {
+            self.message = Self::HISTORY_SAVE_REFUSED.into();
+            return;
+        };
         if self.projects.contains(&path).is_some()
             || self.projects.current.source.as_ref() == Some(&path)
         {
             self.message = "请为副本选择新的文件名，已打开的工程和导入原件不能覆盖".into();
             return;
         }
-        self.projects
-            .current
-            .io
-            .request(Destination::Named(path, kind));
+        self.projects.current.io.request_at_cursor(
+            Destination::Named(path, kind), self.resources.cold.pending_step());
         self.context.request_repaint();
+    }
+    const HISTORY_SAVE_REFUSED: &str = "撤销或重做未完成，随后的保存请求已取消。请确认画面后重新保存或重新选择另存位置";
+
+    pub(crate) fn finish_history_saves(&mut self, applied: bool) {
+        let mut rejected = self.projects.current.io.finish_history(applied);
+        if let Some(picker) = &mut self.projects.picking
+            && std::mem::take(&mut picker.after_history) && !applied
+        {
+            picker.kind = None;
+            rejected = true;
+        }
+        if rejected {
+            if !self.message.is_empty() { self.message.push('。'); }
+            self.message.push_str(Self::HISTORY_SAVE_REFUSED);
+        }
     }
     pub fn save_project(&mut self) {
         if self.ai_guard(None){return;}
@@ -383,7 +412,8 @@ impl Desk {
         if self.keep_canvas_draft() { return; }
         self.history_on_save();
         if self.smart_save(){return;}
-        self.projects.current.io.request(Destination::Library);
+        self.projects.current.io.request_at_cursor(
+            Destination::Library, self.resources.cold.pending_step());
         self.context.request_repaint();
     }
     pub fn prompt_close(&mut self, all: bool) {
@@ -494,14 +524,9 @@ impl Desk {
                 tab.file.io.request(Destination::Library);
             }
         }
-        // The platform may stop producing frames immediately. Save the
-        // visible revision without waiting for another history poll.
-        self.poll_projects(true);
+        self.tick_projects();
     }
     pub fn tick_projects(&mut self) {
-        self.poll_projects(false);
-    }
-    fn poll_projects(&mut self, flushing: bool) {
         // A close or activation requested while the worker was still
         // running must not consume a clean editor on the final refusal.
         if self.paint.refused_contact
@@ -513,11 +538,7 @@ impl Desk {
             return;
         };
         self.poll_loads(&pool);
-        if flushing {
-            self.pump_writes(&pool, false);
-        } else {
-            self.tick_writes(&pool);
-        }
+        self.tick_writes(&pool);
         self.tick_hibernation(&pool);
         self.poll_close();
     }

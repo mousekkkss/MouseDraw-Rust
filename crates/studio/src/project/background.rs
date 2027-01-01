@@ -77,8 +77,7 @@ impl App {
         }
         // Leave the user-facing requests in the desk queue for the next
         // ordinary foreground dispatch. In particular do not open a picker.
-        // Only the foreground owner advances a pending history cursor.
-        desk.pump_writes(&pool, false);
+        desk.tick_writes(&pool);
         let projects = &mut desk.projects;
         let (mut pending, mut progress) = projects.current.io.paused_work(Some(&desk.editor), &pool);
         for tab in &mut projects.tabs {

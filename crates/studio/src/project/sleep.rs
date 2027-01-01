@@ -317,6 +317,7 @@ impl Desk {
         view: Option<View>,
     ) {
         self.submit_lan();
+        if self.resources.cold.pending_step() { self.finish_history_saves(false); }
         self.resources.cold.pause();
         let view = view.unwrap_or_else(|| View::new(editor.doc().dimensions()));
         let previous = mem::replace(&mut self.projects.current, file);

@@ -410,6 +410,9 @@ impl Desk {
                 cold.repeat = None;
                 cold.repetitions = 0;
                 self.message.clear();
+                // An intentional reversal keeps the current image. A
+                // changed branch cannot satisfy an earlier save request.
+                self.finish_history_saves(current);
             }
             // A key on a new branch still belongs to the new branch.
             if current { return; }
@@ -480,6 +483,7 @@ impl Desk {
             Err(e) => {
                 self.resources.cold.repetitions = 0;
                 self.message = e;
+                self.finish_history_saves(false);
             }
         }
     }
@@ -492,6 +496,7 @@ impl Desk {
             self.resources.cold.reading = None;
             self.resources.cold.repetitions = 0;
             self.message = "已保留新的编辑操作".into();
+            self.finish_history_saves(false);
             return None;
         }
         let result = req.task.try_take()?;
@@ -514,10 +519,12 @@ impl Desk {
             Ok(false) => {
                 self.resources.cold.repetitions = 0;
                 self.message.clear();
+                self.finish_history_saves(false);
             }
             Err(e) => {
                 self.resources.cold.repetitions = 0;
                 self.message = format!("无法恢复历史记录  {e}");
+                self.finish_history_saves(false);
             }
         }
         None
@@ -566,6 +573,7 @@ impl Desk {
         pool.adapt(load);
         let hot = self.hot_history_target();
         let active_spill = self.resources.compact() || self.prefer_pressure_spill();
+        let pending_step = self.resources.cold.pending_step();
         let next = self.poll_retrieve(hot).filter(|step| !self.precede_wide_read(*step));
         self.poll_standby(&pool, interactive, low);
         self.poll_early_spill(&pool, hot, next.is_none());
@@ -729,6 +737,7 @@ impl Desk {
             if drawing || !step.current(&self.editor) {
                 r.cold.repetitions = 0;
                 self.message = "已保留新的编辑操作".into();
+                self.finish_history_saves(false);
             } else if r.limits.scratch != 0 && r.cold.saving.as_ref()
                 .is_some_and(|write| between || write.before_read == Some(step))
             {
@@ -737,6 +746,11 @@ impl Desk {
             } else {
                 self.start_retrieve(step.id, step.redo, true);
             }
+        }
+        // A successful read can immediately enqueue another key. Release
+        // the requested destinations only at the end of the whole run.
+        if pending_step && !self.resources.cold.pending_step() {
+            self.finish_history_saves(true);
         }
     }
     pub fn resource_wake(&self, ctx: &egui::Context) {

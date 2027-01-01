@@ -6,6 +6,7 @@ use crate::{App, Event};
 use mousedraw_canvas::{Tile, Tiles, tiles::{EDGE, PIXELS}};
 use mousedraw_workset::Spool;
 
+mod boundaries;
 mod picker;
 
 fn color(revision: u16) -> [u16; 4] {
