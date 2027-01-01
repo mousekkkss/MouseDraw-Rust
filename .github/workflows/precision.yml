@@ -9,7 +9,7 @@ on:
       workload:
         type: choice
         description: Additional scale or pressure case for shallow-extra only
-        options: [budget, scale, dense, rgb4, huge, giant, smaller]
+        options: [budget, scale, dense, rgb4, huge, giant, smaller, mul4, color4, cross4, cross8, cross16]
         default: budget
       trace_extra:
         type: boolean

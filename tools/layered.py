@@ -108,6 +108,19 @@ CASES = {
 }
 
 
+# Same address, frame and history bounds as the mixed five-contact cases.
+# Revisit partially painted pages using fresh seeds without a settle barrier.
+STREAKS = {
+    "shallow-mul4": ("rgb4", "multiply,multiply,multiply,multiply,multiply"),
+    "shallow-color4": ("rgb4", "color,color,color,color,color"),
+    "shallow-cross4": ("rgb4", "color,multiply,color,multiply,color"),
+    "shallow-cross8": ("huge", "multiply,color,multiply,color,multiply"),
+    "shallow-cross16": ("giant", "color,multiply,multiply,color,multiply"),
+}
+for series, (origin, _) in STREAKS.items():
+    CASES[series] = CASES["shallow-" + origin]
+
+
 def prepare(root, binary, package="studio", example=None, features=None, integration=None):
     target = str(Path("target").resolve())
     def cargo(*args, **opts):
@@ -455,6 +468,9 @@ def main():
             }[args.case]
         if args.case.startswith("grain"):
             os.environ["MD_TEST_BRUSHES"] = ",".join(["grain"] * 10)
+        if args.case in STREAKS:
+            assert args.paced and args.proof and not args.compare
+            os.environ["MD_TEST_BRUSHES"] = STREAKS[args.case][1]
         if args.case.startswith("quota"):
             os.environ["MD_TEST_SCRATCH_TRACE"] = "1"
         if args.case.startswith(("repeat", "quota")):
