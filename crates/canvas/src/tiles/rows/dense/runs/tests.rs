@@ -33,6 +33,46 @@ fn word(x: usize, y: usize, count: usize) -> Color {
     ]
 }
 
+#[test]
+fn packed_row_ids_preserve_every_value_at_every_bit_offset() {
+    for start in 0..ROW_LIMIT {
+        let index = std::array::from_fn(|y| ((start + 37 * y) % ROW_LIMIT) as u8);
+        let packed = PackedRows::pack(&index);
+        assert_eq!(packed.0[MAP_BYTES - 1], 0);
+        for (y, &id) in index.iter().enumerate() {
+            assert_eq!(packed.id(y), id, "row {y}, first {start}");
+        }
+    }
+}
+
+#[test]
+fn one_box_for_short_steps_preserves_the_original_header_budget_and_last_row() {
+    // The previous box held a byte per row plus a tagged slice and width.
+    let previous = SIDE + 3 * size_of::<usize>();
+    assert_eq!(size_of::<Ramps>(), previous);
+    assert_eq!(size_of::<Step>(), 26);
+    for count in 1..=4 {
+        for unique in [SIDE / 4, SIDE / 2] {
+            let raw: Vec<_> = (0..PIXELS).map(|i| {
+                let y = i / SIDE;
+                let id = if y < unique { y } else if y == SIDE - 1 { unique - 1 }
+                    else { (13 * y + 1) % unique };
+                word(i % SIDE, id, count)
+            }).collect();
+            let page = check(&raw);
+            assert_eq!(usize::from(page.rows.id(SIDE - 1)), unique - 1);
+            assert_eq!(page.rows.steps().unwrap().len(), count);
+            if count <= 2 && unique <= ROW_LIMIT {
+                assert!(matches!(&page.rows, Segments::Inline(..)));
+                assert_eq!(page.bytes(), previous);
+            } else {
+                assert!(matches!(&page.rows, Segments::Stepped(..)));
+                assert_eq!(page.bytes(), previous + count * size_of::<Step>());
+            }
+        }
+    }
+}
+
 fn check_sparse_reads(raw: &[Color]) {
     let page = Tile::compact_samples(raw, true).unwrap();
     let bytes = page.buffer_bytes();
@@ -92,7 +132,7 @@ fn small_stepped_grids_project_unsorted_columns_before_byte_and_word_wrapping() 
             }
         }).collect();
         let ramps = Ramps::pack(&Rows::pack(&raw).unwrap()).unwrap();
-        assert!(matches!(&ramps.rows, Segments::Stepped(v) if v.len() == count.max(1)));
+        assert_eq!(ramps.rows.steps().unwrap().len(), count.max(1));
         let page = Tile::compact_samples(&raw, true).unwrap();
         for n in 2..=8 {
             for m in 2..=8 {
@@ -120,8 +160,9 @@ fn stepped_rows_preserve_hidden_rgb_word_wrap_and_nonconsecutive_repeats() {
             word(i % SIDE, row, count)
         }).collect();
         let ramps = check(&raw);
-        assert!(matches!(&ramps.rows, Segments::Stepped(v) if v.len() == count));
-        assert_eq!(ramps.bytes(), size_of::<Ramps>() + count * size_of::<Step>());
+        assert_eq!(ramps.rows.steps().unwrap().len(), count);
+        let extra = if count <= 2 { 0 } else { count * size_of::<Step>() };
+        assert_eq!(ramps.bytes(), size_of::<Ramps>() + extra);
         assert!(ramps.bytes() < 16 * size_of::<Line>());
     }
 }
@@ -138,10 +179,10 @@ fn irregular_rows_retain_only_actual_segments_including_the_last_possible_offset
         }).collect();
         let ramps = check(&raw);
         let count: usize = (0..SIDE / 2).map(bands).sum();
-        assert!(matches!(&ramps.rows, Segments::Individual(width, v)
+        assert!(matches!(&ramps.rows, Segments::Individual(width, _, v)
             if *width as usize == kind && v.len() == count));
         assert_eq!(ramps.bytes(), size_of::<Ramps>() + count * size_of::<Run>());
-        if kind == 4 { assert_eq!(ramps.index[SIDE - 1], 252); }
+        if kind == 4 { assert_eq!(ramps.rows.id(SIDE - 1), 252); }
     }
 }
 
@@ -155,7 +196,7 @@ fn equal_segment_counts_allow_moving_boundaries_and_one_pixel_tails() {
         p
     }).collect();
     let ramps = check(&raw);
-    assert!(matches!(&ramps.rows, Segments::Individual(2, v) if v.len() == 128));
+    assert!(matches!(&ramps.rows, Segments::Individual(2, _, v) if v.len() == 128));
 }
 
 #[test]
@@ -165,7 +206,7 @@ fn mixed_lengths_cannot_be_inferred_from_a_whole_number_average() {
         word(i % SIDE, y, [2, 1, 3, 2][y % 4])
     }).collect();
     let ramps = check(&raw);
-    assert!(matches!(&ramps.rows, Segments::Individual(0, v) if v.len() == 128));
+    assert!(matches!(&ramps.rows, Segments::Individual(0, _, v) if v.len() == 128));
 }
 
 #[test]
@@ -181,7 +222,7 @@ fn late_hidden_channel_bias_slope_or_boundary_changes_disallow_a_shared_step() {
             pixel
         }).collect();
         let ramps = check(&raw);
-        assert!(matches!(&ramps.rows, Segments::Individual(_, v)
+        assert!(matches!(&ramps.rows, Segments::Individual(_, _, v)
             if v.len() == 16 + usize::from(change == 2)));
     }
 }
@@ -193,7 +234,7 @@ fn stepped_byte_wrap_checks_high_bytes_even_under_full_transparency() {
         [x * 107 + y, x * 71 + y, x * 93 + y, 0].map(|v| (v & 255) as u16 * 257)
     }).collect();
     let ramps = check(&raw);
-    assert!(matches!(&ramps.rows, Segments::Stepped(v) if v.len() == 1 && v[0].base.bytes));
+    assert!(matches!(ramps.rows.steps(), Some([step]) if step.base.bytes));
     check_sparse_reads(&raw);
     raw[PIXELS - 1][1] ^= 256;
     let rows = Rows::pack(&raw).unwrap();

@@ -96,8 +96,7 @@ impl Step {
         Run { bias, ..self.base }
     }
 
-    fn verified(lines: &[Line]) -> Option<Box<[Self]>> {
-        let mut slots = [Self::default(); 4];
+    fn verified<'a>(lines: &[Line], slots: &'a mut [Self; 4]) -> Option<&'a [Self]> {
         let used = &mut slots[..lines[0].len()];
         for (i, step) in used.iter_mut().enumerate() {
             step.base = lines[0].0[i];
@@ -111,23 +110,82 @@ impl Step {
                 if step.at(row as u8) != line.0[i] { return None; }
             }
         }
-        let mut steps = Vec::new();
-        steps.try_reserve_exact(used.len()).ok()?;
-        steps.extend_from_slice(used);
-        Some(steps.into_boxed_slice())
+        Some(used)
     }
 }
 
+// A stepped row id addresses at most 64 distinct rows. On 32-bit hosts
+// inline up to 32 distinct rows to stay within the original box.
+const ROW_BITS: usize = if cfg!(target_pointer_width = "64") { 6 } else { 5 };
+const ROW_LIMIT: usize = 1 << ROW_BITS;
+// A zero guard byte allows even the final row to use a two-byte load.
+const MAP_BYTES: usize = SIDE * ROW_BITS / 8 + 1;
+
+struct PackedRows([u8; MAP_BYTES]);
+
+impl PackedRows {
+    fn pack(index: &[u8; SIDE]) -> Self {
+        let mut data = [0; MAP_BYTES];
+        if ROW_BITS == 6 {
+            // Four ids fill exactly three bytes. Leave the guard untouched.
+            for (&[a, b, c, d], bytes) in index.as_chunks::<4>().0.iter()
+                .zip(data.as_chunks_mut::<3>().0)
+            {
+                *bytes = [a | b << 6, b >> 2 | c << 4, c >> 4 | d << 2];
+            }
+            return Self(data);
+        }
+        for (y, &id) in index.iter().enumerate() {
+            debug_assert!(usize::from(id) < ROW_LIMIT);
+            let bit = y * ROW_BITS;
+            let [lo, hi] = (u16::from(id) << (bit % 8)).to_le_bytes();
+            data[bit / 8] |= lo;
+            data[bit / 8 + 1] = hi;
+        }
+        Self(data)
+    }
+
+    #[inline(always)]
+    fn id(&self, y: usize) -> u8 {
+        let bit = y * ROW_BITS;
+        let at = bit / 8;
+        let pair = u16::from_le_bytes([self.0[at], self.0[at + 1]]);
+        (pair >> (bit % 8)) as u8 & (ROW_LIMIT - 1) as u8
+    }
+}
+
+// Keep the tag, map and records together. The common one- and two-step
+// pages fit in the same space as a full byte index and a boxed slice.
+#[repr(u8)]
 enum Segments {
+    Inline([Step; 2], PackedRows),
     // index[y] points at the first run; the terminal end == SIDE delimits it.
     // The width is zero for mixed rows. Uniform rows can use a single
     // bounds check for the entire group without appending dummy records.
-    Individual(u8, Box<[Run]>),
+    Individual(u8, [u8; SIDE], Box<[Run]>),
     // index[y] is the original distinct-row number.
-    Stepped(Box<[Step]>),
+    Stepped([u8; SIDE], Box<[Step]>),
 }
 
 impl Segments {
+    #[inline(always)]
+    fn id(&self, y: usize) -> u8 {
+        match self {
+            Self::Inline(_, index) => index.id(y),
+            Self::Individual(_, index, _) | Self::Stepped(index, _) => index[y],
+        }
+    }
+
+    #[inline]
+    fn steps(&self) -> Option<&[Step]> {
+        match self {
+            Self::Inline(pair, _) if pair[0].base.end as usize == SIDE => Some(&pair[..1]),
+            Self::Inline(pair, _) => Some(pair),
+            Self::Stepped(_, steps) => Some(steps),
+            Self::Individual(..) => None,
+        }
+    }
+
     // Row samples use the original X as the scratch index. Grid samples
     // instead occupy consecutive output slots, including repeated columns.
     #[inline(always)]
@@ -147,19 +205,18 @@ impl Segments {
     // local so a sample can use a selected run directly.
     fn gather<const SCATTER: bool>(&self, id: u8, xs: &[u8], dst: &mut [Color]) {
         let [a, b] = match self {
-            Self::Individual(1, data) => {
+            Self::Individual(1, _, data) => {
                 let a = data[usize::from(id)];
                 return Self::emit::<SCATTER>(xs, dst, |x| a.pixel(x));
             }
-            Self::Individual(2, data) => data.as_chunks::<2>().0[usize::from(id) / 2],
-            Self::Stepped(steps) => match &**steps {
-                [s] => {
-                    let a = s.at(id);
+            Self::Individual(2, _, data) => data.as_chunks::<2>().0[usize::from(id) / 2],
+            Self::Inline([a, b], _) => {
+                let a = a.at(id);
+                if usize::from(a.end) == SIDE {
                     return Self::emit::<SCATTER>(xs, dst, |x| a.pixel(x));
                 }
-                [a, b] => [a.at(id), b.at(id)],
-                _ => return self.gather_other::<SCATTER>(id, xs, dst),
-            },
+                [a, b.at(id)]
+            }
             _ => return self.gather_other::<SCATTER>(id, xs, dst),
         };
         Self::emit::<SCATTER>(xs, dst, |x| {
@@ -172,7 +229,7 @@ impl Segments {
     fn gather_other<const SCATTER: bool>(&self, id: u8, xs: &[u8], dst: &mut [Color]) {
         let line;
         let runs = match self {
-            Self::Individual(width, data) => {
+            Self::Individual(width, _, data) => {
                 let tail = &data[usize::from(id)..];
                 let len = if *width == 0 {
                     tail.iter().take(4).position(|r| usize::from(r.end) == SIDE)
@@ -180,14 +237,17 @@ impl Segments {
                 } else { usize::from(*width) };
                 &tail[..len]
             }
-            Self::Stepped(steps) => {
+            Self::Stepped(_, steps) => {
                 line = match &**steps {
                     [a, b, c] => [a.at(id), b.at(id), c.at(id), Run::default()],
                     [a, b, c, d] => [a.at(id), b.at(id), c.at(id), d.at(id)],
-                    _ => unreachable!("short stepped rows handled in gather"),
+                    [a, b] => [a.at(id), b.at(id), Run::default(), Run::default()],
+                    [a] => [a.at(id), Run::default(), Run::default(), Run::default()],
+                    _ => unreachable!("one to four verified steps"),
                 };
                 &line[..steps.len()]
             }
+            Self::Inline(..) => unreachable!("inline rows handled in gather"),
         };
         match runs {
             [a] => Self::emit::<SCATTER>(xs, dst, |x| a.pixel(x)),
@@ -228,15 +288,19 @@ impl Segments {
     fn point(&self, id: u8, x: usize) -> Color {
         let at = usize::from(id);
         let run = match self {
-            Self::Stepped(steps) => {
+            Self::Inline([a, b], _) => {
+                let step = if x < a.base.end as usize { a } else { b };
+                return step.base.point(x, id, step.delta);
+            }
+            Self::Stepped(_, steps) => {
                 let step = Self::pick(steps, x, |s| s.base.end);
                 return step.base.point(x, id, step.delta);
             }
-            Self::Individual(1, runs) => &runs[at],
-            Self::Individual(2, runs) => Self::pick(&runs.as_chunks::<2>().0[at / 2], x, |r| r.end),
-            Self::Individual(3, runs) => Self::pick(&runs.as_chunks::<3>().0[at / 3], x, |r| r.end),
-            Self::Individual(4, runs) => Self::pick(&runs.as_chunks::<4>().0[at / 4], x, |r| r.end),
-            Self::Individual(_, _) => return self.run(id, x).pixel(x),
+            Self::Individual(1, _, runs) => &runs[at],
+            Self::Individual(2, _, runs) => Self::pick(&runs.as_chunks::<2>().0[at / 2], x, |r| r.end),
+            Self::Individual(3, _, runs) => Self::pick(&runs.as_chunks::<3>().0[at / 3], x, |r| r.end),
+            Self::Individual(4, _, runs) => Self::pick(&runs.as_chunks::<4>().0[at / 4], x, |r| r.end),
+            Self::Individual(..) => return self.run(id, x).pixel(x),
         };
         run.point(x, 0, [0; 4])
     }
@@ -251,8 +315,9 @@ impl Segments {
             else { &runs[3] }
         }
         match self {
-            Self::Individual(_, runs) => *select(&runs[id as usize..], x, |r| r.end),
-            Self::Stepped(steps) => select(steps, x, |s| s.base.end).at(id),
+            Self::Individual(_, _, runs) => *select(&runs[id as usize..], x, |r| r.end),
+            Self::Stepped(_, steps) => select(steps, x, |s| s.base.end).at(id),
+            Self::Inline([a, b], _) => (if x < a.base.end as usize { a } else { b }).at(id),
         }
     }
 
@@ -272,7 +337,6 @@ impl Segments {
 }
 
 pub(super) struct Ramps {
-    index: [u8; SIDE],
     rows: Segments,
 }
 
@@ -295,9 +359,21 @@ impl Ramps {
         for (line, row) in lines.iter_mut().zip(rows) {
             *line = Line::encode(row, false).or_else(|| Line::encode(row, true))?;
         }
-        let rows = if let Some(steps) = Step::verified(lines) {
-            Segments::Stepped(steps)
-        } else {
+        let mut slots = [Step::default(); 4];
+        if let Some(steps) = Step::verified(lines, &mut slots) {
+            if steps.len() <= 2 && lines.len() <= ROW_LIMIT {
+                let pair = [steps[0], steps.get(1).copied().unwrap_or_default()];
+                let rows = Segments::Inline(pair, PackedRows::pack(&index));
+                return Some(Box::new(Self { rows }));
+            }
+            let mut data = Vec::new();
+            if data.try_reserve_exact(steps.len()).is_ok() {
+                data.extend_from_slice(steps);
+                let rows = Segments::Stepped(index, data.into_boxed_slice());
+                return Some(Box::new(Self { rows }));
+            }
+        }
+        let rows = {
             let mut runs = Vec::new();
             runs.try_reserve_exact(lines.iter().map(Line::len).sum()).ok()?;
             let mut offsets = [0; SIDE / 2];
@@ -309,25 +385,26 @@ impl Ramps {
                 runs.extend_from_slice(&line.0[..n]);
             }
             for id in &mut index { *id = offsets[*id as usize]; }
-            Segments::Individual(width as u8, runs.into_boxed_slice())
+            Segments::Individual(width as u8, index, runs.into_boxed_slice())
         };
-        Some(Box::new(Self { index, rows }))
+        Some(Box::new(Self { rows }))
     }
 
     pub(super) fn bytes(&self) -> usize {
         size_of::<Self>() + match &self.rows {
-            Segments::Individual(_, v) => std::mem::size_of_val(&**v),
-            Segments::Stepped(v) => std::mem::size_of_val(&**v),
+            Segments::Inline(..) => 0,
+            Segments::Individual(_, _, v) => std::mem::size_of_val(&**v),
+            Segments::Stepped(_, v) => std::mem::size_of_val(&**v),
         }
     }
 
     #[inline(always)]
     pub(super) fn pixel(&self, y: usize, x: usize) -> Color {
-        self.rows.point(self.index[y], x)
+        self.rows.point(self.rows.id(y), x)
     }
 
     pub(super) fn sample_row(&self, y: usize, columns: &[u8], scratch: &mut [Color; SIDE]) {
-        self.rows.gather::<true>(self.index[y], columns, scratch);
+        self.rows.gather::<true>(self.rows.id(y), columns, scratch);
     }
 
     pub(super) fn copy_grid(&self, xs: &[u8], ys: &[u8], stride: usize, dst: &mut [Color]) {
@@ -335,16 +412,19 @@ impl Ramps {
         // every row. Project its horizontal term once and step vertically.
         // Keep the original byte mode until both integer terms are added.
         if xs.len() <= 8 && (2..=8).contains(&ys.len())
-            && let Segments::Stepped(steps) = &self.rows
+            && let Some(steps) = self.rows.steps()
         {
+            let mut ids = [0; 8];
+            let ids = &mut ids[..ys.len()];
+            for (id, &y) in ids.iter_mut().zip(ys) { *id = self.rows.id(usize::from(y)); }
             for (i, &x) in xs.iter().enumerate() {
                 let step = Segments::pick(steps, usize::from(x), |s| s.base.end);
                 let bias = std::array::from_fn(|c| {
                     step.base.bias[c].wrapping_add(step.base.slope[c].wrapping_mul(u16::from(x)))
                 });
                 let column = Run { bias, slope: step.delta, ..step.base };
-                for (&y, out) in ys.iter().zip(dst.chunks_mut(stride)) {
-                    out[i] = column.pixel(usize::from(self.index[usize::from(y)]));
+                for (&id, out) in ids.iter().zip(dst.chunks_mut(stride)) {
+                    out[i] = column.pixel(usize::from(id));
                 }
             }
             return;
@@ -352,7 +432,7 @@ impl Ramps {
         let mut prior: Option<(u8, &[Color])> = None;
         for (&y, out) in ys.iter().zip(dst.chunks_mut(stride)) {
             let row = &mut out[..xs.len()];
-            let id = self.index[usize::from(y)];
+            let id = self.rows.id(usize::from(y));
             if let Some((previous, source)) = prior && previous == id {
                 row.copy_from_slice(source);
             } else {
@@ -369,7 +449,7 @@ impl Ramps {
         if start % SIDE == 0 && dst.len() % SIDE == 0 {
             let mut prior: Option<(u8, &[Color; SIDE])> = None;
             for (i, row) in dst.as_chunks_mut::<SIDE>().0.iter_mut().enumerate() {
-                let id = self.index[start / SIDE + i];
+                let id = self.rows.id(start / SIDE + i);
                 if let Some((previous, src)) = prior && previous == id {
                     *row = *src;
                 } else {
@@ -384,10 +464,11 @@ impl Ramps {
             let at = start + offset;
             let (y, x) = (at / SIDE, at % SIDE);
             let width = (SIDE - x).min(dst.len() - offset);
-            if offset >= SIDE && self.index[y-1] == self.index[y] {
+            let id = self.rows.id(y);
+            if offset >= SIDE && self.rows.id(y - 1) == id {
                 dst.copy_within(offset - SIDE..offset - SIDE + width, offset);
             } else {
-                self.rows.span(self.index[y], x, &mut dst[offset..offset+width], Run::pixel);
+                self.rows.span(id, x, &mut dst[offset..offset+width], Run::pixel);
             }
             offset += width;
         }
@@ -398,7 +479,7 @@ impl Ramps {
         while offset < dst.len() {
             let (y, x) = ((start + offset) / SIDE, (start + offset) % SIDE);
             let width = (SIDE - x).min(dst.len() - offset);
-            self.rows.span(self.index[y], x, &mut dst[offset..offset+width], Run::alpha);
+            self.rows.span(self.rows.id(y), x, &mut dst[offset..offset+width], Run::alpha);
             offset += width;
         }
     }
