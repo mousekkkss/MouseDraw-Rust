@@ -108,6 +108,7 @@ fn short_suffix(doc: Document, size: u32, kind: &str, count: usize) {
     assert!(ed.begin(spec));
     ed.pack_on_release();
     if std::env::var_os("MD_TRAIN_RECOVER").is_some() { ed.recover_on_release(); }
+    if std::env::var_os("MD_TRAIN_COMPACT").is_some() { ed.pack_large_on_release(); }
     let mut dabs = Vec::new();
     let start = Instant::now();
     if !all {

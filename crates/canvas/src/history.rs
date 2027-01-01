@@ -749,10 +749,11 @@ impl Editor {
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
-            // A live colour prefix has already allocated its 32-row
-            // pigment buffers on the heap. Reuse that space as the final
-            // pass releases them, instead of growing a second arena.
-            transient: live.pack_stroke && live.wide && (live.retry || live.dirty.is_empty()),
+            // Reuse a colour prefix's heap storage during ordinary input.
+            // During an active trim or a retry the image may instead pass
+            // through several owners and outlive that raster thread's heap.
+            transient: live.pack_stroke && live.wide &&
+                (live.retry || live.compact_multiply || live.dirty.is_empty()),
             seal_band: (live.pack_stroke && pending.is_some() && !mask && (eight || live.wide))
                 .then_some((depth, None)),
             retry_multiply: (live.retry || live.compact_multiply) && !eight && pending.is_some() && !mask && !lock

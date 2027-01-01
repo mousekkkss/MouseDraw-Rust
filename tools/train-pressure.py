@@ -49,6 +49,13 @@ if RECOVER:
     os.environ["MD_TRAIN_RECOVER"] = "1"
 
 
+LOW_PEAK = "--compact" in sys.argv
+if LOW_PEAK:
+    assert ROW_FINAL and not RECOVER
+    BASE = "49496cbe47f02a211791ba1a0632dfa2edb333a2"
+    os.environ["MD_TRAIN_COMPACT"] = "1"
+
+
 def run(binary, rev, seq, params, reference):
     with tempfile.TemporaryFile() as fp:
         with subprocess.Popen([binary, "trains::independent_footprint", "--ignored", "--nocapture",
@@ -84,6 +91,10 @@ def main():
             marker = '    if std::env::var_os("MD_TRAIN_RECOVER").is_some() { ed.recover_on_release(); }'
             data = probe.read_text()
             assert data.count(marker) == 1
+            compact = '    if std::env::var_os("MD_TRAIN_COMPACT").is_some() { ed.pack_large_on_release(); }'
+            assert data.count(compact) == 1
+            if not LOW_PEAK:
+                data = data.replace(compact, "")
             probe.write_text(data.replace(marker, ""))
             prepare(old, folder / "prior", "canvas")
             order = ["prior", "current", "current", "prior", "current", "prior"]
