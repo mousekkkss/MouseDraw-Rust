@@ -6,6 +6,8 @@ use crate::{App, Event};
 use mousedraw_canvas::{Tile, Tiles, tiles::{EDGE, PIXELS}};
 use mousedraw_workset::Spool;
 
+mod picker;
+
 fn color(revision: u16) -> [u16; 4] {
     [211 + revision, 53681, 37, if revision == 1 { 0 } else { 4873 }]
 }
