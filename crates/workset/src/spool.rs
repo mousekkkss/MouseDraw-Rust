@@ -22,6 +22,7 @@ mod buffers;
 #[cfg(any(test, feature = "diagnostics"))]
 mod decode_trace;
 mod ownership;
+mod records;
 mod recall;
 use ownership::Account;
 use recall::{Prior, Recent};
@@ -50,7 +51,7 @@ struct Disk {
     account: Account,
     // The cache is owned by Spool, never by the segments it references.
     recent: Weak<Recent>,
-    // The index owns metadata only. Its file and pixel handles are weak.
+    // The index holds a weak segment handle and a stable slot number.
     blocks: Mutex<HashMap<Key, Location>>,
     stale: AtomicUsize,
 }
@@ -64,7 +65,7 @@ struct Disk {
 // compare the entire decoded payload, including hidden color channels.
 struct Location {
     segment: Weak<Segment>,
-    record: Arc<Record>,
+    slot: usize,
 }
 
 impl Disk {
@@ -80,7 +81,7 @@ impl Disk {
         let entry = index.get(&key)?;
         Some(Stored {
             segment: entry.segment.upgrade()?,
-            record: Arc::clone(&entry.record),
+            slot: entry.slot,
         })
     }
 
@@ -95,7 +96,7 @@ impl Disk {
             if index.len() == index.capacity() && index.try_reserve(1).is_err() { break; }
             index.insert(block.header.key, Location {
                 segment: Arc::downgrade(&block.segment),
-                record: Arc::clone(&block.record),
+                slot: block.slot,
             });
             block.segment.published.fetch_add(1, Ordering::Relaxed);
         }
@@ -135,6 +136,7 @@ struct Segment {
     file: Mutex<File>,
     charge: Charge,
     published: AtomicUsize,
+    records: records::Records,
 }
 
 impl Segment {
@@ -143,6 +145,7 @@ impl Segment {
         Ok(Arc::new(Self {
             file: Mutex::new(file),
             published: AtomicUsize::new(0),
+            records: records::Records::default(),
             charge: Charge {
                 disk: Arc::clone(disk),
                 size: AtomicU64::new(0),
@@ -182,7 +185,7 @@ impl Drop for Segment {
     }
 }
 
-// One allocation per new block. Its address remains the deduplication
+// The address in a segment's non-moving metadata remains the deduplication
 // identity even when a later lookup reacquires the segment from the index.
 struct Record {
     offset: u64,
@@ -193,12 +196,15 @@ struct Record {
 #[derive(Clone)]
 struct Stored {
     segment: Arc<Segment>,
-    record: Arc<Record>,
+    slot: usize,
 }
 
 impl std::ops::Deref for Stored {
     type Target = Record;
-    fn deref(&self) -> &Record { &self.record }
+    #[inline]
+    fn deref(&self) -> &Record {
+        self.segment.records.get(self.slot).expect("published segment slot")
+    }
 }
 
 // Sharing this small witness with the index neither pins a segment nor
@@ -245,7 +251,11 @@ fn reuse<T>(
 }
 
 impl Stored {
-    fn id(&self) -> usize { Arc::as_ptr(&self.record) as usize }
+    fn id(&self) -> usize { std::ptr::from_ref::<Record>(self) as usize }
+
+    fn same_record(&self, other: &Stored) -> bool {
+        self.slot == other.slot && Arc::ptr_eq(&self.segment, &other.segment)
+    }
 
     fn read(&self, codec: &mut Codec) -> Result<(), String> {
         let mut file = lock(&self.segment.file);
@@ -397,6 +407,7 @@ struct Writer<'a> {
     work: std::cell::Cell<std::time::Instant>,
     codec: buffers::Workspace,
     files: Vec<Arc<Segment>>,
+    next_slot: usize,
     created: Vec<Stored>,
     // All input planes remain borrowed and immutable for the whole operation.
     inputs: &'a [Tiles],
@@ -415,6 +426,7 @@ impl<'a> Writer<'a> {
             work: std::cell::Cell::new(std::time::Instant::now()),
             codec: buffers::Workspace::take(pool.clone()),
             files: Vec::new(),
+            next_slot: 0,
             created: Vec::new(),
             inputs,
             index: Some(WriteIndex::default()),
@@ -480,19 +492,22 @@ impl<'a> Writer<'a> {
             }
             WriteIndex::slot(&mut self.index, &mut self.files)?;
             self.files.push(Segment::open(self.disk)?);
+            self.next_slot = 0;
         }
         WriteIndex::slot(&mut self.index, &mut self.created)?;
         let segment = Arc::clone(self.files.last().ok_or(WRITE)?);
         let offset = segment.append(header, &self.codec)?;
-        let record = Arc::new(Record {
+        let slot = self.next_slot;
+        segment.records.insert(slot, Record {
             offset,
             header,
             identity: Identity {
                 proof: self.codec.proof(header),
                 resident: Mutex::new(original),
             },
-        });
-        let block = Stored { segment, record };
+        })?;
+        self.next_slot += 1;
+        let block = Stored { segment, slot };
         if let Some(index) = &mut self.index
             && !WriteIndex::remember(&mut index.local, key, self.created.len() as u32)
         {
@@ -524,7 +539,7 @@ impl<'a> Writer<'a> {
             // plane and prior selection page. Count block identity, not CRC.
             !directory.planes.iter().flat_map(|p| p.iter())
                 .chain(prefix).chain(&directory.selection)
-                .any(|(_, old)| Arc::ptr_eq(&old.record, &block.record))
+                .any(|(_, old)| old.same_record(block))
         };
         if unique {
             directory.disk_bytes += block.header.bytes();

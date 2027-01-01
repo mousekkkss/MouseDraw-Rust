@@ -580,19 +580,21 @@ fn expired_version_reclaims_only_verified_bytes_already_charged_to_a_sibling() {
     let used = spool.used_bytes();
     let entry = &first.0.planes[1][0].1;
     let gone = Arc::downgrade(&first.0.planes[1]);
-    let record = Arc::downgrade(&entry.record);
+    let record = entry.id();
+    let segment = Arc::downgrade(&entry.segment);
+    let key = entry.header.key;
     let offset = entry.offset;
     let sibling = spool.store(&[solid(19)], &ctx).unwrap();
     drop(first);
     assert!(gone.upgrade().is_none());
-    // The owning directory is gone. Only the index holds this record,
-    // while the sibling independently keeps the segment readable.
-    assert_eq!(record.strong_count(), 1);
+    // The sibling now holds the only file handle. The weak index can
+    // still locate the retired version's slot in that same segment.
+    assert_eq!(segment.strong_count(), 1);
     spool.collect();
     spool.set_limit(used);
     for _ in 0..5 {
         let back = spool.store(&[solid(37)], &ctx).unwrap();
-        assert!(Arc::ptr_eq(&record.upgrade().unwrap(), &back.0.planes[0][0].1.record));
+        assert_eq!(record, back.0.planes[0][0].1.id());
         assert_eq!(back.restore(&ctx).unwrap()[0].pixel(0, 0)[0], 37);
         assert_eq!(spool.used_bytes(), used);
     }
@@ -606,14 +608,19 @@ fn expired_version_reclaims_only_verified_bytes_already_charged_to_a_sibling() {
     assert_eq!(sibling.restore(&ctx).unwrap()[0].pixel(0, 0)[0], 19);
     spool.set_limit(1 << 20);
     let fresh = spool.store(&[solid(37)], &ctx).unwrap();
-    assert!(record.upgrade().is_none());
+    // The damaged record is unreachable from new index lookups even
+    // though the sibling still owns the segment containing its slot.
+    assert_ne!(record, fresh.0.planes[0][0].1.id());
+    assert!(spool.disk.find(key).unwrap().same_record(&fresh.0.planes[0][0].1));
     assert_eq!(fresh.restore(&ctx).unwrap()[0].pixel(0, 0)[0], 37);
     assert!(spool.used_bytes() > used);
     drop((sibling, fresh));
+    assert!(segment.upgrade().is_none());
     assert_eq!(spool.used_bytes(), 0);
     spool.collect();
     assert!(lock(&spool.disk.blocks).is_empty());
 }
 mod pair_frames;
 mod records;
+mod record_cost;
 pub(super) mod write_index;

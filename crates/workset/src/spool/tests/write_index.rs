@@ -57,7 +57,7 @@ fn check(archive: &FrozenDocument, disk: &Spool, ctx: &Context) {
     assert_eq!(dir.raw_bytes, 30 * BYTES + 4 * PIXELS);
     assert_eq!(dir.disk_bytes, 8 * (HEADER + 8) as u64 + dir.selection[0].1.header.bytes());
     assert_eq!(disk.used_bytes(), dir.disk_bytes);
-    assert!(Arc::ptr_eq(&dir.selection[0].1.record, &dir.selection[1].1.record));
+    assert!(dir.selection[0].1.same_record(&dir.selection[1].1));
     let cap = archive.restore_bytes();
     assert!(archive.thaw_with_limit(ctx, cap - 1).is_err());
     let next = archive.thaw_with_limit(ctx, cap).unwrap();

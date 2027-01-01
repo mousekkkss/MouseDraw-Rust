@@ -35,12 +35,12 @@ fn shared_planes_and_repeated_lookups_retire_only_the_final_segment_owner() {
     let stored = &planes[0][0].1;
     let key = stored.header.key;
     let segment = Arc::downgrade(&stored.segment);
-    let record = Arc::downgrade(&stored.record);
-    assert!(planes[0].iter().all(|(_, b)| Arc::ptr_eq(&b.record, &stored.record)));
-    assert!(Arc::ptr_eq(&planes[2][1].1.record, &stored.record));
+    let record = stored.id();
+    assert!(planes[0].iter().all(|(_, b)| b.same_record(stored)));
+    assert!(planes[2][1].1.same_record(stored));
     assert!(Arc::ptr_eq(&planes[2][0].1.segment, &stored.segment));
-    assert!(!Arc::ptr_eq(&planes[2][0].1.record, &stored.record));
-    assert!(Arc::ptr_eq(&lock(&spool.disk.blocks)[&key].record, &stored.record));
+    assert!(!planes[2][0].1.same_record(stored));
+    assert!(spool.disk.find(key).unwrap().same_record(stored));
     assert_eq!(archive.raw_bytes(), 130 * BYTES);
     assert_eq!(archive.disk_bytes(), 2 * (HEADER + 8) as u64);
     let restored = archive.restore(&ctx).unwrap();
@@ -52,10 +52,10 @@ fn shared_planes_and_repeated_lookups_retire_only_the_final_segment_owner() {
 
     let sibling = spool.store(&[solid(42)], &ctx).unwrap();
     drop(archive);
-    assert_eq!(record.strong_count(), 1);
+    assert_eq!(segment.strong_count(), 1);
     for _ in 0..64 {
         let found = spool.disk.find(key).unwrap();
-        assert!(Arc::ptr_eq(&found.record, &record.upgrade().unwrap()));
+        assert_eq!(found.id(), record);
         drop(found.clone());
     }
     assert_eq!(spool.disk.stale.load(Ordering::Relaxed), 0);
@@ -66,7 +66,7 @@ fn shared_planes_and_repeated_lookups_retire_only_the_final_segment_owner() {
     assert_eq!(spool.used_bytes(), 0);
     assert_eq!(spool.disk.stale.load(Ordering::Relaxed), 2);
     spool.collect();
-    assert!(record.upgrade().is_none());
+    assert!(!lock(&spool.disk.blocks).contains_key(&key));
     assert_eq!(spool.disk.stale.load(Ordering::Relaxed), 0);
 }
 
@@ -88,7 +88,7 @@ fn a_failed_writer_never_counts_as_published_and_the_next_sweep_keeps_live_files
         pages.set([x, 0], Some(Arc::new(tile)));
     }
     let old = spool.store(&[pages], &ctx).unwrap();
-    let retired = Arc::downgrade(&old.0.planes[0][0].1.record);
+    let retired = Arc::downgrade(&old.0.planes[0][0].1.segment);
     drop(old);
     assert_eq!(spool.disk.stale.load(Ordering::Relaxed), 129);
     let next = spool.store(&[solid(257)], &ctx).unwrap();
