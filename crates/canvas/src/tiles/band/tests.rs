@@ -2,8 +2,162 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use crate::tiles::{PIXELS, EDGE};
 
+thread_local! {
+    static RESERVATIONS: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn reserve() -> Option<()> {
+    let Some((n, fail)) = RESERVATIONS.get() else { return Some(()); };
+    RESERVATIONS.set(Some((n + 1, fail)));
+    (n != fail).then_some(())
+}
+
+fn attempts(fail: usize, edit: impl FnOnce()) -> usize {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { RESERVATIONS.set(None); }
+    }
+    let _reset = Reset;
+    RESERVATIONS.set(Some((0, fail)));
+    edit();
+    RESERVATIONS.get().unwrap().0
+}
+
 fn page(n: u16) -> Arc<Tile> {
     Arc::new(Tile::from_pixels(vec![[n; 4]; PIXELS]).unwrap())
+}
+
+fn wide() -> Tiles {
+    let mut image = Tiles::default();
+    for xy in [[2, 1], [6, 1], [4, 7], [19, 7]] {
+        image.set(xy, Some(page(xy[0] as u16)));
+    }
+    image
+}
+
+fn row_slots(image: &Tiles, y: u32) -> &Arc<Vec<Slot>> {
+    let Band::Shared(v) = image.0.get(&y).unwrap() else { panic!("expected multiple columns") };
+    v
+}
+
+#[test]
+fn detached_write_stages_the_entire_directory_and_only_one_row_before_publish() {
+    let source = wide();
+    let token = source.token();
+    let ink = page(317);
+    for (x, y, count) in [(2, 1, 2), (3, 1, 2), (9, 4, 1)] {
+        let existed = source.tile([x, y]).is_some();
+        let mut edit = source.clone();
+        let new = || {
+            assert!(!existed, "existing page must not be remade");
+            Some(ink.clone())
+        };
+        for fail in 0..count {
+            assert_eq!(attempts(fail, || assert!(edit.page_or_new(x, y, new).is_none())), fail + 1);
+            assert!(edit.same(&source) && token.matches(&edit));
+            assert!(Arc::ptr_eq(row_slots(&source, 1), row_slots(&edit, 1)));
+        }
+        if !existed {
+            assert!(edit.page_or_new(x, y, || None).is_none());
+            assert!(edit.same(&source) && token.matches(&edit));
+        }
+        let used = attempts(usize::MAX, || {
+            let slot = edit.page_or_new(x, y, new).unwrap();
+            if existed { *slot = ink.clone(); }
+        });
+        assert_eq!(used, count);
+        assert!(token.matches(&source) && !token.matches(&edit));
+        assert!(Arc::ptr_eq(edit.tile([x, y]).unwrap(), &ink));
+        assert!(Arc::ptr_eq(row_slots(&source, 7), row_slots(&edit, 7)));
+        assert_eq!(edit.len(), source.len() + usize::from(!existed));
+        assert_eq!(source.pixel(2 * EDGE, EDGE), [2; 4]);
+        assert_eq!(attempts(0, || {
+            for _ in 0..32 {
+                assert!(edit.page_or_new(x, y, || panic!("already present")).is_some());
+            }
+        }), 0);
+    }
+}
+
+#[test]
+fn a_private_root_with_a_shared_row_or_weak_token_detaches_only_after_success() {
+    let old = wide();
+    let mut edit = old.clone();
+    edit.set([2, 9], Some(page(8)));
+    let root = Arc::as_ptr(&edit.0);
+    assert!(Arc::ptr_eq(row_slots(&edit, 1), row_slots(&old, 1)));
+    let p = page(999);
+    assert_eq!(attempts(0, || {
+        assert!(edit.page_or_new(4, 1, || Some(p.clone())).is_none());
+    }), 1);
+    assert!(edit.page_or_new(4, 1, || None).is_none());
+    assert_eq!(root, Arc::as_ptr(&edit.0));
+    assert!(Arc::ptr_eq(row_slots(&edit, 1), row_slots(&old, 1)));
+    assert_eq!(attempts(usize::MAX, || {
+        edit.page_or_new(4, 1, || Some(p.clone())).unwrap();
+    }), 1);
+    assert_eq!(root, Arc::as_ptr(&edit.0));
+    assert!(old.tile([4, 1]).is_none());
+    let row_token = Arc::downgrade(row_slots(&edit, 1));
+    assert_eq!(attempts(0, || assert!(edit.page_or_new(4, 1, || None).is_none())), 1);
+    assert!(row_token.upgrade().is_some());
+    edit.page_or_new(4, 1, || None).unwrap();
+    assert!(row_token.upgrade().is_none());
+    let token = edit.token();
+    for fail in 0..2 {
+        attempts(fail, || assert!(edit.page_or_new(4, 1, || None).is_none()));
+        assert!(token.matches(&edit));
+    }
+    *edit.page_or_new(4, 1, || None).unwrap() = page(22);
+    assert!(!token.matches(&edit));
+    assert_eq!(edit.pixel(4 * EDGE, EDGE), [22; 4]);
+}
+
+#[test]
+fn singleton_pair_and_private_growth_reject_without_exposing_a_fresh_page() {
+    let mut image = Tiles::default();
+    let p = page(120);
+    let make = || Some(p.clone());
+    for (x, expected) in [(9, 0), (1, 1), (4, 2)] {
+        let before = Arc::strong_count(&p);
+        assert_eq!(attempts(0, || assert!(image.page_or_new(x, 0, make).is_none())), 1);
+        assert_eq!(Arc::strong_count(&p), before);
+        assert!(image.tile([x, 0]).is_none());
+        assert_eq!(image.len(), expected);
+        assert_eq!(attempts(usize::MAX, || {
+            image.page_or_new(x, 0, make).unwrap();
+        }), 1);
+    }
+    assert_eq!(image.iter().map(|(k, _)| k[0]).collect::<Vec<_>>(), [1, 4, 9]);
+}
+
+#[test]
+fn every_flat_conversion_reservation_is_atomic_including_the_destination_column() {
+    let common = page(88);
+    for shared in [false, true] {
+        let mut image = Tiles::for_load(SMALL).unwrap();
+        for y in 0..4 {
+            for x in 0..8 { image.set([x, y], Some(common.clone())); }
+        }
+        let held = shared.then(|| image.clone());
+        let root = Arc::as_ptr(&image.0);
+        let make = || Some(common.clone());
+        assert!(image.page_or_new(8, 2, || None).is_none());
+        for fail in 0..5 {
+            let used = attempts(fail, || assert!(image.page_or_new(8, 2, make).is_none()));
+            assert_eq!(used, fail + 1);
+            assert_eq!(root, Arc::as_ptr(&image.0));
+            assert!(image.0.flat && image.within(8, 4));
+            assert_eq!(image.len(), SMALL);
+            assert_eq!(image.iter().filter(|(_, p)| Arc::ptr_eq(p, &common)).count(), SMALL);
+        }
+        assert_eq!(attempts(usize::MAX, || {
+            image.page_or_new(8, 2, make).unwrap();
+        }), 5);
+        assert!(!image.0.flat && !image.within(8, 4));
+        assert_eq!(image.len(), SMALL + 1);
+        assert!(held.is_none_or(|old| old.0.flat && old.len() == SMALL));
+    }
 }
 
 #[test]

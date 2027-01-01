@@ -9,6 +9,31 @@ mod tests;
 
 type Slot = (u32, Arc<Tile>);
 
+// A weak identity alone also requires detachment. The final get_mut
+// checks uniqueness again before any in-place write.
+#[inline]
+fn retained<T>(value: &Arc<T>) -> bool {
+    Arc::strong_count(value) != 1 || Arc::weak_count(value) != 0
+}
+
+fn reserved<T>(count: usize) -> Option<Vec<T>> {
+    let mut out = Vec::new();
+    #[cfg(test)]
+    if count != 0 { tests::reserve()?; }
+    out.try_reserve_exact(count).ok()?;
+    Some(out)
+}
+
+#[inline]
+fn room_for_one<T>(out: &mut Vec<T>) -> Option<()> {
+    if out.len() == out.capacity() {
+        #[cfg(test)]
+        tests::reserve()?;
+        out.try_reserve(1).ok()?;
+    }
+    Some(())
+}
+
 #[derive(Clone)]
 pub(super) enum Band {
     One(Slot),
@@ -135,21 +160,45 @@ impl Band {
         Self::Shared(Arc::new(pair))
     }
 
+    // A new second column and a copy of a shared row both need one
+    // buffer. Reserve the final length, including any new column, before
+    // copying either side of the edit. Only page handles are cloned.
+    fn detached(&self, x: u32, make: impl FnOnce() -> Option<Arc<Tile>>)
+        -> Option<(Arc<Vec<Slot>>, usize)>
+    {
+        let old = self.slots();
+        let (i, fresh) = match position(old, x) {
+            Ok(i) => (i, None),
+            Err(i) => (i, Some(make()?)),
+        };
+        let mut next = reserved(old.len().checked_add(usize::from(fresh.is_some()))?)?;
+        next.extend_from_slice(&old[..i]);
+        if let Some(page) = fresh { next.push((x, page)); }
+        next.extend_from_slice(&old[i..]);
+        Some((Arc::new(next), i))
+    }
+
     #[inline]
     fn add(&mut self, x: u32, make: impl FnOnce() -> Option<Arc<Tile>>) -> Option<&mut Arc<Tile>> {
-        if let Self::One(p) = self && p.0 != x {
-            *self = Self::pair(p, x, make()?);
-            return self.get_mut(&x);
+        let detach = match self {
+            Self::One(p) => p.0 != x,
+            Self::Shared(v) => retained(v),
+        };
+        if detach {
+            let (next, i) = self.detached(x, make)?;
+            *self = Self::Shared(next);
+            let Self::Shared(v) = self else { unreachable!() };
+            return Some(&mut Arc::get_mut(v)?[i].1);
         }
         match self {
             Self::One(p) => Some(&mut p.1),
             Self::Shared(v) => {
-                let slots = Arc::make_mut(v);
+                let slots = Arc::get_mut(v)?;
                 let i = match position(slots, x) {
                     Ok(i) => i,
                     Err(i) => {
                         let fresh = make()?;
-                        slots.try_reserve(1).ok()?;
+                        room_for_one(slots)?;
                         slots.insert(i, (x, fresh));
                         i
                     }
@@ -338,24 +387,79 @@ impl Directory {
 
     // Only reached when a new edit outgrows a small loaded plane. Stage
     // all row buffers before replacing the old root. No tile data moves.
-    fn group_rows(&mut self) -> Option<()> {
+    fn grouped(&self, growing: Option<u32>) -> Option<Self> {
         debug_assert!(self.flat);
-        let mut next = Vec::new();
-        next.try_reserve_exact(self.rows.len() + 1).ok()?;
+        let mut next = reserved(self.rows.len().checked_add(1)?)?;
         for group in self.rows.chunk_by(|a, b| a.0 == b.0) {
             let band = if group.len() == 1 {
                 group[0].1.clone()
             } else {
-                let mut slots = Vec::new();
-                slots.try_reserve_exact(group.len()).ok()?;
+                let extra = usize::from(growing == Some(group[0].0));
+                let mut slots = reserved(group.len().checked_add(extra)?)?;
                 slots.extend(group.iter().map(|(_, b)| b.slots()[0].clone()));
                 Band::Shared(Arc::new(slots))
             };
             next.push((group[0].0, band));
         }
-        self.rows = next;
-        self.flat = false;
+        Some(Self { rows: next, right: self.right, flat: false })
+    }
+
+    fn group_rows(&mut self) -> Option<()> {
+        *self = self.grouped(None)?;
         Some(())
+    }
+
+    fn detached(&self, x: u32, y: u32) -> Option<Self> {
+        let insert = if self.flat { self.page(x, y).is_none() } else { self.get(&y).is_none() };
+        if self.flat && insert && self.rows.len() >= SMALL {
+            return self.grouped(Some(y));
+        }
+        let mut rows = reserved(self.rows.len().checked_add(usize::from(insert))?)?;
+        rows.extend_from_slice(&self.rows);
+        Some(Self { rows, right: self.right, flat: self.flat })
+    }
+
+    #[inline]
+    fn add_row_page(&mut self, x: u32, y: u32, make: impl FnOnce() -> Option<Arc<Tile>>)
+        -> Option<&mut Arc<Tile>>
+    {
+        let rows = &mut self.rows;
+        match position(rows, y) {
+            Ok(i) => rows[i].1.add(x, make),
+            Err(i) => {
+                let fresh = make()?;
+                room_for_one(rows)?;
+                rows.insert(i, (y, Band::One((x, fresh))));
+                let Band::One((_, p)) = &mut rows[i].1 else { unreachable!() };
+                Some(p)
+            }
+        }
+    }
+
+    #[inline]
+    fn add_page(&mut self, x: u32, y: u32, make: impl FnOnce() -> Option<Arc<Tile>>)
+        -> Option<&mut Arc<Tile>>
+    {
+        if !self.flat { return self.add_row_page(x, y, make); }
+        let i = match self.rows.binary_search_by_key(&key(x, y), flat_key) {
+            Ok(i) => i,
+            Err(i) if self.rows.len() < SMALL => {
+                let fresh = make()?;
+                room_for_one(&mut self.rows)?;
+                self.rows.insert(i, (y, Band::One((x, fresh))));
+                self.right = self.right.max(x);
+                i
+            }
+            Err(_) => {
+                let fresh = make()?;
+                let mut next = self.grouped(Some(y))?;
+                next.add_row_page(x, y, || Some(fresh))?;
+                *self = next;
+                return self.get_mut(&y)?.unique_page(x);
+            }
+        };
+        let Band::One((_, p)) = &mut self.rows[i].1 else { unreachable!() };
+        Some(p)
     }
 
     pub(super) fn set(&mut self, x: u32, y: u32, page: Option<Arc<Tile>>) {
@@ -416,30 +520,14 @@ impl Tiles {
     pub(super) fn page_or_new(&mut self, x: u32, y: u32, make: impl FnOnce() -> Option<Arc<Tile>>)
         -> Option<&mut Arc<Tile>>
     {
-        let directory = Arc::make_mut(&mut self.0);
-        if directory.flat {
-            match directory.rows.binary_search_by_key(&key(x, y), flat_key) {
-                Ok(i) => return directory.rows[i].1.get_mut(&x),
-                Err(i) if directory.rows.len() < SMALL => {
-                    let fresh = make()?;
-                    directory.rows.try_reserve(1).ok()?;
-                    directory.rows.insert(i, (y, Band::One((x, fresh))));
-                    directory.right = directory.right.max(x);
-                    return directory.rows[i].1.get_mut(&x);
-                }
-                Err(_) => directory.group_rows()?,
-            }
+        if retained(&self.0) {
+            // The directory, the touched row and the new page must all
+            // be ready before a visible or weakly referenced root moves.
+            let mut next = self.0.detached(x, y)?;
+            next.add_page(x, y, make)?;
+            self.0 = Arc::new(next);
+            return Arc::get_mut(&mut self.0)?.get_mut(&y)?.unique_page(x);
         }
-        let rows = &mut directory.rows;
-        match position(rows, y) {
-            Ok(i) => rows[i].1.add(x, make),
-            Err(i) => {
-                let fresh = make()?;
-                rows.try_reserve(1).ok()?;
-                rows.insert(i, (y, Band::One((x, fresh))));
-                let Band::One((_, p)) = &mut rows[i].1 else { unreachable!() };
-                Some(p)
-            }
-        }
+        Arc::get_mut(&mut self.0)?.add_page(x, y, make)
     }
 }
