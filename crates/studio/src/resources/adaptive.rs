@@ -32,6 +32,10 @@ impl Adaptive {
         total_mib: u32,
         backlog: usize,
     ) -> Load {
+        // The work queue has no device-total field. Preserve the difference
+        // between a missing sample and a measured value below one MiB.
+        // This advisory does not change the OS low-memory flag or undo limits.
+        if total_mib != 0 && load.available_mib == 0 { load.low_memory = true; }
         // The previous frame itself can take longer than the idle cutoff
         // during a severe overload. Only discount time outside that work.
         let frame_seconds = f64::from(load.frame_ms.max(0.)) / 1000.;
@@ -114,7 +118,7 @@ impl Adaptive {
     }
 
     pub(super) fn single_worker(&self, load: Load) -> bool {
-        self.hot || load.low_memory || self.limited && load.available_mib < 192
+        self.hot || load.critical_memory()
     }
 
     pub(super) fn status(&self) -> &'static str {
@@ -296,15 +300,16 @@ mod tests {
             )
         };
         let l = a.observe(0., Load::default(), 0, 0);
-        assert!(!a.limited() && !a.single_worker(l));
+        assert!(!a.limited() && !a.single_worker(l) && !l.critical_memory());
         let l = sample(&mut a, 0.05, 0, 0);
-        assert!(a.limited() && a.single_worker(l));
+        assert!(a.limited() && a.single_worker(l) && l.critical_memory());
         let l = sample(&mut a, 0.1, 120, 0);
         assert!(a.limited() && a.single_worker(l));
         for (i, mib) in [191, 192, 224, 256].into_iter().enumerate() {
             let l = sample(&mut a, 0.11 + i as f64 * 0.01, mib, 0);
             assert!(a.limited());
             assert_eq!(a.single_worker(l), mib < 192);
+            assert_eq!(l.critical_memory(), mib < 192);
         }
         let l = sample(&mut a, 0.2, 550, 0);
         assert!(a.limited() && !a.single_worker(l));

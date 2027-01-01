@@ -42,12 +42,18 @@ pub struct Load {
 }
 
 impl Load {
+    /// Effective pressure for lossless storage and speculative work.
+    /// A zero sample with a known device capacity must set low_memory.
+    /// Do not infer a memory warning from high thermals or frame times.
+    pub fn critical_memory(self) -> bool {
+        self.low_memory || (1..192).contains(&self.available_mib)
+    }
+
     fn strain(self) -> u8 {
         let timing =
             self.target_ms.is_finite() && self.frame_ms.is_finite() && self.target_ms > 0.0;
-        if self.low_memory
+        if self.critical_memory()
             || self.thermal >= 3
-            || (1..192).contains(&self.available_mib)
             || timing && self.frame_ms > self.target_ms * 1.5
         {
             2
@@ -514,7 +520,7 @@ impl Context {
         if pages < 128 { return ColdRead::Heap; }
         let Some(shared) = &self.shared else { return ColdRead::Heap; };
         let queue = shared.lock();
-        if queue.load.low_memory { return ColdRead::Tight; }
+        if queue.load.critical_memory() { return ColdRead::Tight; }
         if queue.device.is_none() { return ColdRead::Heap; }
         match queue.load.available_mib {
             1..=768 => ColdRead::Tight,
@@ -527,7 +533,7 @@ impl Context {
     pub fn prefer_compact_tiles(&self) -> bool {
         self.shared.as_ref().is_some_and(|shared| {
             let queue = shared.lock();
-            queue.device.is_some() || queue.load.low_memory
+            queue.device.is_some() || queue.load.critical_memory()
         })
     }
 

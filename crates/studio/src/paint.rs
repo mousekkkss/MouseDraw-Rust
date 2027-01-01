@@ -1410,6 +1410,30 @@ mod tests {
     mod pacing;
 
     #[test]
+    fn low_free_memory_changes_new_writers_and_decodes_without_rewriting_limits() {
+        use crate::{Event, desk::Desk};
+        use mousedraw_workset::Priority;
+        for mobile in [true, false] {
+            let mut desk = Desk::new(Default::default(), mobile, None);
+            let limits = desk.resources.limits.clone();
+            for (free, compact) in [(4096, false), (192, false), (191, true), (96, true),
+                                    (0, true), (192, false), (4096, false)] {
+                desk.event(Event::MemoryBudget {
+                    total_mib: 8192, available_mib: free, low: false,
+                });
+                desk.poll_resources();
+                assert!(!desk.low_memory());
+                assert_eq!(desk.paint.compact, compact);
+                assert_eq!(desk.paint.parallel, !compact);
+                assert_eq!(desk.resources.limits, limits);
+                let job = desk.resources.queue().unwrap()
+                    .submit(Priority::Interactive, 1, |ctx| Ok(ctx.prefer_compact_tiles())).unwrap();
+                assert_eq!(job.join().unwrap(), compact);
+            }
+        }
+    }
+
+    #[test]
     fn extra_opening_work_requires_a_specific_constrained_budget() {
         let mut worker = Paint::default();
         for (input, expected) in [

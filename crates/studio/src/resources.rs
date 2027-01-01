@@ -500,7 +500,7 @@ impl Desk {
         self.paint.set_workload(
             self.resources.adaptive.urgent(),
             self.resources.adaptive.single_worker(load),
-            self.resources.compact() || low,
+            self.resources.compact() || load.critical_memory(),
         );
         let Ok(pool) = self.resources.queue() else {
             return;

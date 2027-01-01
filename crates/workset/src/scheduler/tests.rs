@@ -529,8 +529,20 @@ fn large_history_uses_expensive_ranges_only_when_free_memory_is_tight() {
         assert_eq!(read(), (Heap, expected));
     }
     pool.set_parallel_limits(None);
-    pool.adapt(Load { available_mib: 129, ..Default::default() });
+    let compact = || pool.submit(Priority::Interactive, 1, |ctx| {
+        Ok(ctx.prefer_compact_tiles())
+    }).unwrap().join().unwrap();
+    // A large machine under real pressure gets the same safe read path
+    // even when there is no permanent compact-device configuration.
+    for (free, large) in [(0, Heap), (192, Heap), (129, Tight), (191, Tight),
+                          (1, Tight), (192, Heap), (8192, Heap)] {
+        pool.adapt(Load { available_mib: free, ..Default::default() });
+        assert_eq!(read(), (Heap, large));
+        assert_eq!(compact(), large == Tight);
+    }
+    pool.adapt(Load { thermal: 4, gpu_busy: true, ..Default::default() });
     assert_eq!(read(), (Heap, Heap));
+    assert!(!compact());
     pool.adapt(Load { low_memory: true, ..Default::default() });
     assert_eq!(read(), (Heap, Tight));
 }
