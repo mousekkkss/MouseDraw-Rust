@@ -29,14 +29,18 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("probe", choices=["files", "rows"])
     parser.add_argument("--formats", action="store_true")
+    parser.add_argument("--lto", action="store_true")
     args = parser.parse_args()
+    if args.lto:
+        assert args.probe == "files" and not args.formats and os.environ.get("GITHUB_ACTIONS") == "true"
+        os.environ["CARGO_PROFILE_RELEASE_LTO"] = "thin"
     probe = args.probe
     if args.formats:
         assert probe == "files" and os.environ.get("GITHUB_ACTIONS") == "true"
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         old = root / "old"
-        revision = "HEAD" if args.formats else BASE
+        revision = "HEAD" if args.formats or args.lto else BASE
         subprocess.run(["git", "merge-base", "--is-ancestor", revision, "HEAD"], check=True)
         subprocess.run(["git", "worktree", "add", "--detach", old, revision], check=True)
         if probe == "files":
@@ -59,6 +63,8 @@ def main():
             # changes, and the temporary configuration is CI-only.
             from release_probe import configure
             configure("formats")
+        if args.lto:
+            os.environ["CARGO_PROFILE_RELEASE_LTO"] = "fat"
         prepare(Path.cwd(), root / "current", **build)
         for label in ("prior", "current", "current", "prior", "current", "prior"):
             benchmark(root / label, label, probe, test, count)
