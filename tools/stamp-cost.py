@@ -22,7 +22,11 @@ def main():
                 with (old / tests).open("a") as f:
                     f.write("\nmod stamp_cost;\n")
                 driver = tests.with_suffix("") / "stamp_cost.rs"
-                (old / driver).write_bytes(driver.read_bytes())
+                source = driver.read_text(encoding="utf-8")
+                setup = "let mut cursor = stamp.ordered(records.len());"
+                assert source.count(setup) == 1 and source.count("cursor(key)") == 1
+                (old / driver).write_text(source.replace(setup, "").replace(
+                    "cursor(key)", "stamp.get(key)"), encoding="utf-8")
                 prepare(old, path / "previous", "mds")
             finally:
                 subprocess.run(["git", "worktree", "remove", "--force", old], check=True)

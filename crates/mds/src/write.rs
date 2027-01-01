@@ -442,9 +442,10 @@ impl<W: Write> Writer<'_, W> {
         let count = tiles.len();
         let mut index = buffer(count.checked_mul(ENTRY).ok_or(LOW_MEMORY)?)?;
         let mut pages = crate::PageIndex::new(count, LOW_MEMORY)?;
+        let mut cursor = prior.as_ref().map(|p| p.pages.ordered(count));
         for (coord, tile) in tiles.iter() {
             self.pulse()?;
-            let old = prior.as_ref().and_then(|p| p.pages.get(&coord));
+            let old = cursor.as_mut().and_then(|find| find(&coord));
             let address=Arc::as_ptr(tile);
             let block = if let Some((token, block)) = old
                 && tile.matches_storage(token)

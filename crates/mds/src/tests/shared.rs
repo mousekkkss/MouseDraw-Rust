@@ -463,6 +463,15 @@ fn sparse_repairs_search_only_written_stamp_chunks_and_rebind_their_actual_lengt
         }
         let moved = pages.rebind(|b| Ok(Block { at: b.at + 1, ..*b })).unwrap();
         assert_eq!(moved.len(), count as usize);
+        // Add missing neighbours, skip several whole bands and remove
+        // all but the last page. Both readers must match exact lookup.
+        for stride in [1, 3, 32, 85, 317] {
+            let mut next = pages.ordered(640 / stride);
+            for i in (0u32..640).step_by(stride) {
+                let coord = [i % 64, i / 64];
+                assert_eq!(next(&coord).map(|s| s.1), pages.get(&coord).map(|s| s.1));
+            }
+        }
         for i in 0..320 {
             let pos = [2 * (i % 32), i / 32];
             let expected = (i < count).then_some(u64::from(i));

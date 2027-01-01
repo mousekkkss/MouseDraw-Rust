@@ -79,6 +79,30 @@ impl PageIndex {
         Some(&v[v.binary_search_by_key(&key, |p| p.0).ok()?].1)
     }
 
+    /// Checkpoint iterates the new plane in the same order. A match on
+    /// the next coordinate needs no binary search. For large deletions
+    /// use bounded lookups instead of walking an entire discarded plane.
+    pub(super) fn ordered<'a>(&'a self, count: usize) -> impl FnMut(&Coord) -> Option<&'a PageRef> + 'a {
+        let pieces = match self {
+            Self::Flat(v) => std::slice::from_ref(v),
+            Self::Paged { blocks, len } => &blocks[..len.div_ceil(PER_CHUNK)],
+        };
+        let sparse = count.saturating_mul(4) < self.len();
+        let mut entries = pieces.iter().flatten().peekable();
+        move |coord| {
+            if sparse { return self.get(coord); }
+            let key = [coord[1], coord[0]];
+            while let Some((at, _)) = entries.peek() {
+                match at.cmp(&key) {
+                    std::cmp::Ordering::Equal => return entries.next().map(|v| &v.1),
+                    std::cmp::Ordering::Greater => return None,
+                    std::cmp::Ordering::Less => { entries.next(); }
+                }
+            }
+            None
+        }
+    }
+
     pub(super) fn rebind(&self, translate: impl Fn(&Block) -> Result<Block>) -> Result<Self> {
         let mut next = Self::new(self.len(), write::LOW_MEMORY)?;
         let mut copy = |entries: &[Entry]| -> Result<()> {

@@ -29,8 +29,9 @@ fn ordered_stamp_work() {
             build += start.elapsed().as_nanos();
             let start = Instant::now();
             let stamp = black_box(stamp);
+            let mut cursor = stamp.ordered(records.len());
             for (key, expected) in black_box(&records) {
-                let (owner, block) = stamp.get(key).unwrap();
+                let (owner, block) = cursor(key).unwrap();
                 assert_eq!(owner.as_ptr(), Arc::as_ptr(&page));
                 assert_eq!(block, expected);
             }
