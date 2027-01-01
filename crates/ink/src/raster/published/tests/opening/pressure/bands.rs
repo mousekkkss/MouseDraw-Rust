@@ -67,6 +67,34 @@ fn check_split(sheet: &Bands, real: usize) {
 }
 
 #[test]
+fn a_terminal_row_requires_one_unbroken_recipe_and_exact_coordinates() {
+    let b = Brush { size: 4096., ..material() };
+    let mark = Dab { x: 69.5, y: 193.125, radius: 2048., angle: 0.43, ..stamp() };
+    let prepared = || {
+        let mut writer = raster();
+        mixed(0, || writer.coated_packet(&mut Bands::new(), &b, INK, 157, &[mark], false));
+        assert!(writer.terminal_source(15, 269, 112).is_some());
+        writer
+    };
+    let mut writer = prepared();
+    let second = prepared();
+    assert!(writer.terminal_source(15, 269, 114).is_none());
+    let cell = (2, 8);
+    let page = writer.pages.get_mut(&cell).unwrap();
+    let old = page.frozen.take().unwrap();
+    assert!(writer.terminal_source(15, 269, 112).is_none());
+    writer.pages.get_mut(&cell).unwrap().frozen = second.pages[&cell].frozen.clone();
+    // Identical pixels alone do not allow borrowing a different descriptor.
+    assert!(writer.terminal_source(15, 269, 112).is_none());
+    let Stored::Stamp { source, .. } = old else { unreachable!() };
+    for key in [[1, 8], [2, 7]] {
+        writer.pages.get_mut(&cell).unwrap().frozen = Some(Stored::Stamp { source: source.clone(), key });
+        assert!(writer.terminal_source(15, 269, 112).is_none());
+        assert!(writer.terminal_source(0, 269, 64).is_some());
+    }
+}
+
+#[test]
 fn wide_opening_stationary_lift_adopts_only_real_bands_and_keeps_stale_readers() {
     let b = Brush { size: 4096., angle: 0., ..material() };
     let point = InkPoint::new(-1983.75, 181.25, 1., 0);
@@ -114,7 +142,8 @@ fn wide_opening_mixed_bands_preserve_pressure_through_overlaps_and_multi_dab_pac
         Dab { x: 1146.25, flow: 0.72, mirror: [false, true], ..first },
     ];
     for terminal in [false, true] {
-        use crate::raster::coated::RECORDED;
+        use crate::raster::coated::{JOINED, RECORDED};
+        JOINED.set(0);
         RECORDED.set(0);
         let mut reference = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
         let mut writer = raster();
@@ -148,6 +177,9 @@ fn wide_opening_mixed_bands_preserve_pressure_through_overlaps_and_multi_dab_pac
         reference.coated_packet(&mut gold, &b, INK, 157, &marks, terminal);
         writer.coated_packet(&mut screen, &b, INK, 157, &marks, terminal);
         assert_eq!(RECORDED.get(), 0);
+        let joined = JOINED.replace(0);
+        assert_eq!(joined > 0, terminal);
+        assert!(joined <= (EDGE * EDGE) as usize);
         assert!(!writer.memory.refused() && !reference.memory.refused());
         screen.check(&gold);
         assert!(gold.0.iter().zip(&prior).all(|(s, p)| s.pixels != *p));

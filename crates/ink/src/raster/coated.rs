@@ -11,6 +11,7 @@ mod opening;
 mod quad;
 #[cfg(test)]
 thread_local! {
+    pub(in crate::raster) static JOINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(in crate::raster) static RECORDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(in crate::raster) static SEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -327,6 +328,8 @@ impl Raster {
             // Complete one horizontal band before opening the next.
             let mut changed = [false; 8192 / EDGE as usize + 1];
             let share = publish && !last;
+            let join_stamps = publish && last && fine && color && peak && b.size >= 2048.
+                && sheet.is_some_and(|p| p.material()) && Opening::active();
             let material = sheet.is_some_and(|p| p.material());
             let capture = |previous| {
                 Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap, previous)
@@ -409,37 +412,48 @@ impl Raster {
                     line.touched[..n].fill(false);
                     line.paint[..n].fill([0; 4]);
                     if peak { line.peak[..n].fill(0); }
-                    parts(x, y, n, |key, at, range| {
-                        if let Some(page) = self.pages.get(&key) {
-                            if let Some(super::published::Stored::Stamp { source, key }) = &page.frozen {
-                                // Earlier rows in this same impression have
-                                // already reserved the entire 32x32 block.
-                                if deferred.is_some_and(|s| std::sync::Arc::ptr_eq(s, source)) { return; }
-                                // A prior row can already have tagged the block with
-                                // both marks. The current row must start at mark one.
-                                let source = match together {
-                                    Some((first, both)) if std::sync::Arc::ptr_eq(both, source) => first,
-                                    _ => source,
-                                };
-                                if !source.seed_row(sheet, x, y, range.clone(), &mut line) {
-                                    source.registers(*key, at, &mut line.paint[range.clone()], &mut line.peak[range]);
+                    // The full terminal pigment is still reconstructed in path
+                    // order. A run of adjacent blocks with a single immutable
+                    // origin can bind the head and clip the row just once.
+                    if join_stamps && n >= 2 * SIDE
+                        && let Some(source) = self.terminal_source(x, y, n)
+                        && source.seed_row(sheet, x, y, 0..n, &mut line)
+                    {
+                        #[cfg(test)]
+                        JOINED.with(|v| v.set(v.get() + n));
+                    } else {
+                        parts(x, y, n, |key, at, range| {
+                            if let Some(page) = self.pages.get(&key) {
+                                if let Some(super::published::Stored::Stamp { source, key }) = &page.frozen {
+                                    // Earlier rows in this same impression have
+                                    // already reserved the entire 32x32 block.
+                                    if deferred.is_some_and(|s| std::sync::Arc::ptr_eq(s, source)) { return; }
+                                    // A prior row can already have tagged the block with
+                                    // both marks. The current row must start at mark one.
+                                    let source = match together {
+                                        Some((first, both)) if std::sync::Arc::ptr_eq(both, source) => first,
+                                        _ => source,
+                                    };
+                                    if !source.seed_row(sheet, x, y, range.clone(), &mut line) {
+                                        source.registers(*key, at, &mut line.paint[range.clone()], &mut line.peak[range]);
+                                    }
+                                    return;
                                 }
-                                return;
-                            }
-                            let span = at..at + range.len();
-                            let (colors, ceilings) = page.channels();
-                            if let Some(mono) = page.read_mono() {
-                                for (dst, i) in line.paint[range.clone()].iter_mut().zip(span.clone()) {
-                                    *dst = mono.color(i);
+                                let span = at..at + range.len();
+                                let (colors, ceilings) = page.channels();
+                                if let Some(mono) = page.read_mono() {
+                                    for (dst, i) in line.paint[range.clone()].iter_mut().zip(span.clone()) {
+                                        *dst = mono.color(i);
+                                    }
+                                } else {
+                                    line.paint[range.clone()].copy_from_slice(&colors[span.clone()]);
                                 }
-                            } else {
-                                line.paint[range.clone()].copy_from_slice(&colors[span.clone()]);
+                                if let Some(v) = ceilings {
+                                    line.peak[range].copy_from_slice(&v[span]);
+                                }
                             }
-                            if let Some(v) = ceilings {
-                                line.peak[range].copy_from_slice(&v[span]);
-                            }
-                        }
-                    });
+                        });
+                    }
                     #[cfg(test)]
                     crate::tests::measurement::COATED.with(|v| v.set(v.get() + n));
                     line.apply(&runs, x, n, material, sheet.is_some() && !material, fine, peak, color);

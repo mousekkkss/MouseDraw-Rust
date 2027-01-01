@@ -189,6 +189,26 @@ impl Raster {
         surface.tight_multiply(bytes as usize)
     }
 
+    /// A terminal scanline may cross several 32x32 blocks. Reuse the
+    /// immutable recipe only when its identity and *all* its coordinates
+    /// agree. A missing or promoted block uses the per-block reader.
+    #[inline]
+    pub(in crate::raster) fn terminal_source(&self, x: u32, y: u32, n: usize) -> Option<&Opening> {
+        let col = x / SIDE as u32;
+        let row = y / SIDE as u32;
+        let end = (x + n as u32 - 1) / SIDE as u32;
+        let source = |i| {
+            let Stored::Stamp { source, key: [u, v] } = self.pages.get(&(i, row))?.frozen.as_ref()?
+                else { return None; };
+            (u32::from(*u) == i && u32::from(*v) == row).then_some(source)
+        };
+        let first = source(col)?;
+        for i in col + 1..=end {
+            if !Arc::ptr_eq(first, source(i)?) { return None; }
+        }
+        Some(first.as_ref())
+    }
+
     /// The descriptor describes the *whole* 32x32 block. Once this exact
     /// impression has covered every intersecting block, later rows would
     /// only recompute registers that defer_stamp immediately discards.
