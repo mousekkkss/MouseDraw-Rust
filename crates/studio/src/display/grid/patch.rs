@@ -21,7 +21,7 @@ impl Cached {
 impl Frame<'_> {
     pub(in super::super) fn patch(
         &mut self, tile: &mut Cached, key: Coord, level: u32, lut: Option<&Lut>,
-        matte: Option<LayerMatte>,
+        matte: Option<LayerMatte>, background: &mut mousedraw_canvas::DisplayBackdrop,
     ) -> bool {
         if tile.parts == 0 || self.level != level || level > 6 { return false; }
         let doc = self.doc;
@@ -50,7 +50,9 @@ impl Frame<'_> {
         let color = texel(doc, [ox, oy], level, lut, matte);
         for i in parts {
             let src = source(i);
-            let p = self.slots.get_mut(&src).unwrap().get_or_insert_with(|| center(doc, src, block));
+            let p = self.slots.get_mut(&src).unwrap().get_or_insert_with(|| {
+                reduce(doc, src, block, background.flatten(doc, src))
+            });
             let (dx, sx, w) = axis(i % 3);
             let (dy, sy, h) = axis(i / 3);
             let mut patch = ColorImage::new([w, h], Color32::TRANSPARENT);

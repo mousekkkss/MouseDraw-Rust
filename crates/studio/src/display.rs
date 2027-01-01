@@ -59,6 +59,7 @@ impl Navigation {
 }
 #[derive(Default)]
 pub struct Projection {
+    pub(crate) background: mousedraw_canvas::DisplayBackdrop,
     flash: Option<Box<flash::Flash>>,
     navigation: Navigation,
     channels: channels::Tables,
@@ -187,6 +188,7 @@ impl Projection {
             Change::None => {}
             Change::All => {
                 self.tiles.clear();
+                self.background.clear();
                 self.navigation = Navigation::default();
             }
             Change::Tiles(keys) => {
@@ -239,6 +241,7 @@ impl Projection {
         (self.style_padding,self.style_global)=doc.style_reach();
         if !same_lut(self.lut.as_ref(),lut){
             self.tiles.clear();
+            self.background.clear();
             self.lut=lut.cloned();
         }
         let painter = ui.painter().with_clip_rect(view.rect);
@@ -274,6 +277,7 @@ impl Projection {
             }
             if scheduled {
                 self.tiles.clear();
+                self.background.clear();
                 return true;
             }
         }
@@ -413,7 +417,7 @@ impl Projection {
                 let t = e.into_mut();
                 if t.dirty {
                     if self.style_global || self.style_padding > 0 ||
-                        !frame.patch(t, key, level, self.lut.as_ref(), matte) {
+                        !frame.patch(t, key, level, self.lut.as_ref(), matte, &mut self.background) {
                         t.image.set(frame.image(key, level, self.lut.as_ref(), matte), TextureOptions::LINEAR);
                     }
                     t.dirty = false;

@@ -1,6 +1,8 @@
 //! A view of one region of a single tile. The picker and flattener traverse
 //! the same blend stack with the same absolute coordinates and mask defaults.
 mod rows;
+mod backdrop;
+pub use backdrop::DisplayBackdrop;
 pub use rows::CompositeRows;
 use crate::Layer;
 use crate::{

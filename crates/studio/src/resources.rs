@@ -424,6 +424,9 @@ impl Desk {
             self.resources.trim_gpu |= self.resources.limits.vram > 48
                 && self.resources.device.is_none_or(|d| d.atlas_mib > 48);
         }
+        self.projection.background.set_limit(if low { 0 } else if self.resources.compact() {
+            1
+        } else if self.resources.adaptive.limited() { 2 } else { 4 });
         self.paint.set_workload(
             self.resources.adaptive.urgent(),
             self.resources.adaptive.single_worker(load),

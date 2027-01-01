@@ -82,7 +82,10 @@ fn finish(sum: [u64;4], block: usize) -> Color {
 }
 
 fn center(doc: &Document, key: Coord, block: usize) -> Box<[Color]> {
-    let mut data = flatten_tile(doc, key, true);
+    reduce(doc, key, block, flatten_tile(doc, key, true))
+}
+
+fn reduce(doc: &Document, key: Coord, block: usize, mut data: Vec<Color>) -> Box<[Color]> {
     let [w,h] = doc.tile_size(key).map(|v|v as usize);
     if w != SIDE {
         for row in data.chunks_exact_mut(SIDE).take(h) {

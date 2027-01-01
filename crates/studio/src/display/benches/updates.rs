@@ -128,24 +128,33 @@ fn warm_grid() {
             let mut check = Check::default();
             check.frame(&doc, &keys, level, false);
             check.costs.clear();
+            let mut uncached = Check::default();
+            uncached.projection.background.set_limit(0);
+            uncached.frame(&doc, &keys, level, false);
+            uncached.costs.clear();
             let mut whole = Check::default();
             whole.frame(&doc, &keys, level, false);
             whole.costs.clear();
             for i in 0..7 {
                 alter(&mut doc, &mut check, [c, c], i);
+                uncached.projection.invalidate(Change::Tiles([[c, c]].into()));
                 whole.projection.invalidate(Change::Tiles([[c, c]].into()));
                 for tile in whole.projection.tiles.values_mut() { tile.parts = 0; }
                 if i % 2 == 0 {
                     check.frame(&doc, &keys, level, i == 0 || i == 6);
+                    uncached.frame(&doc, &keys, level, false);
                     whole.frame(&doc, &keys, level, false);
                 } else {
                     whole.frame(&doc, &keys, level, false);
+                    uncached.frame(&doc, &keys, level, false);
                     check.frame(&doc, &keys, level, false);
                 }
                 for key in &keys {
                     let old = whole.projection.tiles[&(*key, level)].image.id();
                     let new = check.projection.tiles[&(*key, level)].image.id();
+                    let prior = uncached.projection.tiles[&(*key, level)].image.id();
                     assert!(whole.shadow[&old].pixels == check.shadow[&new].pixels);
+                    assert!(whole.shadow[&old].pixels == uncached.shadow[&prior].pixels);
                 }
                 assert!(check.costs.last().unwrap()[1] < whole.costs.last().unwrap()[1]);
             }
@@ -155,6 +164,7 @@ fn warm_grid() {
                 let id = check.projection.tiles[&(*key, level)].image.id();
                 check.shadow[&id].pixels.hash(&mut content);
             }
+            println!("prefix_view {size} {layers} {dense} {level} {} {:?} {:?}", content.finish(), uncached.costs, check.costs);
             println!("warm_grid {size} {layers} {dense} {level} {} {:?} {:?}", content.finish(), whole.costs, check.costs);
         }
     }
