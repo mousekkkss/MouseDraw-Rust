@@ -226,6 +226,8 @@ fn synthetic_layered_brush() {
         checkpoints.push([bytes as u64 / 1024, other as u64 / 1024, on_disk / 1024, rss()[0]]);
     };
     sample(&desk);
+    let trace_shallow = arg("MD_TEST_SHALLOW_TRACE", 0) != 0;
+    if trace_shallow { eprintln!("lean_step open {:?} {loaded_bytes} cap={cap}", rss()); }
     for (i, name) in names.split(',').enumerate() {
         let spec = StrokeSpec {
             brush: preset(name, size),
@@ -269,6 +271,10 @@ fn synthetic_layered_brush() {
         memory.push(rss());
         assert!(desk.paint.worker_available());
         history.push(desk.editor.history_bytes());
+        if trace_shallow {
+            eprintln!("lean_step {i} {name} {:?} used={} park={} done={}", memory.last().unwrap(),
+                desk.editor.history_bytes(), desk.editor.parked().count(), desk.paint.committed);
+        }
         if let Some(watched) = watched.take() {
             let mut bytes = [0usize; 4];
             for (page, size) in watched {
@@ -342,6 +348,7 @@ fn synthetic_layered_brush() {
     }
     assert_eq!(desk.paint.backlog(), 0);
     assert_eq!(desk.paint.committed as usize, samples.len());
+    if trace_shallow { eprintln!("lean_step after_paint {:?}", rss()); }
     let (painted, painted_bytes) = fingerprint(desk.editor.doc());
     assert_ne!(painted, initial);
     let pages_finish = audit(desk.editor.doc());
@@ -415,6 +422,7 @@ fn synthetic_layered_brush() {
     memory.push(rss());
     assert_eq!(fingerprint(desk.editor.doc()).0, painted);
     let start = Instant::now();
+    if trace_shallow { eprintln!("lean_step save {:?}", rss()); }
     let saved = mds::save_with_limit(&path, desk.editor.doc(), Some(&base), 2, cap, &ctx).unwrap();
     let save_us = start.elapsed().as_micros();
     memory.push(rss());
@@ -431,6 +439,7 @@ fn synthetic_layered_brush() {
         churn.push((0, rss()));
     }
     let start = Instant::now();
+    if trace_shallow { eprintln!("lean_step reopen {:?}", rss()); }
     let (fresh, stamp) = open();
     let reopen_us = start.elapsed().as_micros();
     memory.push(rss());

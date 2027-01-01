@@ -132,6 +132,7 @@ def run(binary, label, case, seq, seed, single):
         # Diagnostic control only. Never used for normal comparisons or
         # production. Return large allocations to Linux on each last drop.
         env.update(MALLOC_MMAP_THRESHOLD_="131072", MALLOC_TRIM_THRESHOLD_="131072")
+    tracing = os.environ.get("MD_TEST_SHALLOW_TRACE") == "1"
     if single:
         env["MD_TEST_BRUSHES"] = "grain"
     if not seed.exists():
@@ -168,6 +169,22 @@ def run(binary, label, case, seq, seed, single):
                 if "trace_pages" in line or "trace_final " in line:
                     print(line[line.index("trace_"):], flush=True)
         print("profile", label, case, seq, process.returncode, usage.ru_maxrss, flush=True)
+        if tracing:
+            for line in result.splitlines():
+                if "lean_step " in line:
+                    print("shallow", label, line[line.index("lean_step "):], flush=True)
+            if process.returncode == -6 and shutil.which("gdb"):
+                with tempfile.TemporaryDirectory(dir=binary.parent) as trace:
+                    cmd = ["gdb", "-quiet", "-batch", "-nx", "-iex", "set auto-load off",
+                           "-iex", "set debuginfod enabled off", "-ex", "set disable-randomization off",
+                           "-ex", f"set exec-wrapper prlimit --as={limit << 20} --core=0 --",
+                           "-ex", "run", "-ex", "bt 26", "--args", binary, test, "--exact",
+                           "--ignored", "--nocapture", "--test-threads=1"]
+                    replay = subprocess.run(cmd, cwd=seed, timeout=180, env=dict(env, TMPDIR=trace),
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                    for line in replay.stdout.splitlines():
+                        if line.startswith("#") or "memory allocation of" in line or "lean_step " in line:
+                            print("shallow_trace", label, line.strip()[:205], flush=True)
         if process.returncode or "test result: ok. 1 passed" not in result:
             print(result[-2900:], flush=True)
             return None
@@ -204,6 +221,7 @@ def main():
     cli.add_argument("--coefficients", action="store_true")
     cli.add_argument("--texture-base", action="store_true")
     cli.add_argument("--locality", action="store_true")
+    cli.add_argument("--trace-limit", action="store_true")
     cli.add_argument("--arenas", action="store_true")
     cli.add_argument("--long", action="store_true")
     cli.add_argument("--hour", action="store_true")
@@ -288,6 +306,10 @@ def main():
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), path / "current.bin")
         failures = []
+        if args.trace_limit:
+            assert args.case.startswith("shallow") and not args.compare
+            os.environ["MD_TEST_SHALLOW_TRACE"] = "1"
+            order = ["current", "arena1", "mapped"]
         if args.arenas:
             assert not args.compare and args.case.startswith("churn")
             order = ["arena2", "arena1", "arena1", "arena2", "arena1", "arena2"]
@@ -346,7 +368,7 @@ def main():
             seed = path / f"generated-{ix}"
             first = None
             for seq, label in enumerate(order):
-                binary = "current" if args.arenas or args.mapping else label
+                binary = "current" if args.arenas or args.mapping or args.trace_limit else label
                 digests = run(path / (binary + ".bin"), label, case, seq, seed, single)
                 if not digests:
                     failures.append([case, label, seq])
