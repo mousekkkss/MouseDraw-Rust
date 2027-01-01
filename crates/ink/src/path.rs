@@ -460,7 +460,7 @@ impl Stroke {
     /// Restore only for brushes whose width or flow depends on the final
     /// path length. Position filtering takes place once, before recording.
     fn replay(&mut self, surface: &mut impl Surface, total: Option<f64>, initial: Option<f32>) {
-        let anchor = total.filter(|_| !self.raster.abandoned).and_then(|length| {
+        let anchor = total.filter(|_| self.raster.has_checkpoints()).and_then(|length| {
             let safe = length - self.brush.taper_end as f64;
             self.checkpoints
                 .iter()

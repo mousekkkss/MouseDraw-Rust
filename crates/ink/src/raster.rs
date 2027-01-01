@@ -54,6 +54,29 @@ impl Mono {
 }
 
 impl Page {
+    // A taper checkpoint is an optional shortcut. Failure here must
+    // fall back to the unabridged input log, not fail the stroke itself.
+    fn snapshot(&self) -> Option<Self> {
+        fn copy<T: Copy>(src: &[T]) -> Option<Box<[T]>> {
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(src.len()).ok()?;
+            buf.extend_from_slice(src);
+            Some(buf.into_boxed_slice())
+        }
+        Some(Self {
+            data: copy(&self.data)?,
+            pigment: copy(&self.pigment)?,
+            mono: match &self.mono {
+                Some(v) => Some(Mono { tint: v.tint, alpha: copy(&v.alpha)? }),
+                None => None,
+            },
+            peaks: match &self.peaks {
+                Some(v) => Some(copy(v)?),
+                None => None,
+            },
+        })
+    }
+
     #[cfg(test)]
     fn new(dynamic: bool) -> Self {
         Self::for_layer(dynamic, false, None)
@@ -136,6 +159,34 @@ impl Page {
     }
 }
 #[test]
+fn tail_snapshot_retains_all_exact_planes_and_rejects_partial_epochs() {
+    let mut raster = Raster::default();
+    raster.checkpoint();
+    for (x, shared, tint) in [(0, false, None), (1, true, None), (2, true, Some([1, 4, 9, 17]))] {
+        let mut src = Page::for_layer(true, shared, tint);
+        src.peaks.as_mut().unwrap()[3] = 4711;
+        if let Some(m) = &mut src.mono { m.alpha[3] = 23; }
+        if !src.data.is_empty() { src.data[3].original = [7; 4]; }
+        if !src.pigment.is_empty() { src.pigment[3] = [13; 4]; }
+        raster.pages.insert((x, 2), src);
+        let tail = raster.epochs.last_mut().unwrap();
+        tail.save_coverage(&raster.pages, (x, 2));
+        raster.pages.remove(&(x, 2));
+        tail.save_coverage(&raster.pages, (x, 2));
+        let old = tail.pages[&(x, 2)].as_ref().unwrap();
+        assert_eq!(old.peaks.as_ref().unwrap()[3], 4711);
+        match x {
+            0 => assert_eq!(old.data[3].original, [7; 4]),
+            1 => assert_eq!(old.pigment[3], [13; 4]),
+            _ => assert_eq!(old.mono.as_ref().unwrap().color(3), [1, 4, 9, 23]),
+        }
+    }
+    assert!(raster.has_checkpoints());
+    raster.epochs[0].copied = Epoch::LIMIT;
+    assert!(!raster.has_checkpoints());
+}
+
+#[test]
 fn tinted_page_expands_on_the_first_real_color_change() {
     let red = [63535, 213, 33, 4251];
     let blue = [512, 123, 62778, 64005];
@@ -207,15 +258,29 @@ struct Epoch {
 
 impl Epoch {
     fn save_coverage(&mut self, pages: &HashMap<Key, Page>, key: Key) {
-        self.pages.entry(key).or_insert_with(|| {
-            let page = pages.get(&key)?;
-            self.copied += page.bytes();
-            Some(page.clone())
-        });
+        if self.full() { return; }
+        if self.pages.len() == self.pages.capacity() && self.pages.try_reserve(1).is_err() {
+            self.copied = Self::LIMIT;
+            return;
+        }
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.pages.entry(key) {
+            let prior = if let Some(page) = pages.get(&key) {
+                self.copied += page.bytes();
+                if self.copied >= Self::LIMIT { return; }
+                let Some(snapshot) = page.snapshot() else {
+                    self.copied = Self::LIMIT;
+                    return;
+                };
+                Some(snapshot)
+            } else { None };
+            slot.insert(prior);
+        }
     }
 
+    const LIMIT: usize = 12 * 1024 * 1024;
+
     fn full(&self) -> bool {
-        self.copied + self.pages.len() * 48 + self.rows.estimated_bytes() >= 12 * 1024 * 1024
+        self.copied + self.pages.len() * 48 + self.rows.estimated_bytes() >= Self::LIMIT
     }
 }
 
@@ -321,6 +386,12 @@ impl Raster {
         self.epochs.push(Epoch::default());
     }
 
+    pub fn has_checkpoints(&self) -> bool {
+        // No visible change in the final span can mean that flush was
+        // skipped after an unsuccessful coverage snapshot.
+        !self.abandoned && !self.epochs.iter().any(Epoch::full)
+    }
+
     pub fn restore_tail(&mut self, index: usize, surface: &mut impl Surface) {
         self.settled = None;
         self.other_settled.clear();
@@ -328,7 +399,7 @@ impl Raster {
             epoch.rows.restore(surface);
             for (key, old) in epoch.pages {
                 if let Some(page) = old {
-                    self.pages.insert(key, page);
+                    *self.pages.get_mut(&key).expect("restoring prior pigment") = page;
                 } else {
                     self.pages.remove(&key);
                 }
@@ -359,12 +430,10 @@ impl Raster {
                 .save(surface, x + first as u32, x + last as u32, y);
         }
         if let Some(epoch) = self.epochs.last_mut() {
-            if first < last {
-                epoch
-                    .rows
-                    .save(surface, x + first as u32, x + last as u32, y);
-            }
-            if epoch.full() {
+            if epoch.full() || (first < last &&
+                (!epoch.rows.try_save(surface, x + first as u32, x + last as u32, y)
+                    || epoch.full()))
+            {
                 // The input log and the original document still exist.
                 // Fall back to a full replay without reducing quality.
                 self.epochs.clear();

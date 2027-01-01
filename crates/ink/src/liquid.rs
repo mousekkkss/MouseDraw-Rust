@@ -14,12 +14,20 @@ impl Originals {
     }
 
     pub fn save(&mut self, surface: &impl Surface, start: u32, end: u32, y: u32) {
+        assert!(self.try_save(surface, start, end, y), "cannot journal standalone surface");
+    }
+
+    pub fn try_save(&mut self, surface: &impl Surface, start: u32, end: u32, y: u32) -> bool {
         let width = surface.size()[0];
         let mut x = start - start % EDGE;
         while x < end {
             let stop = x.saturating_add(EDGE).min(width);
-            self.0.entry((x, y)).or_insert_with(|| {
-                let mut buffer = Vec::with_capacity((stop - x) as usize);
+            if self.0.len() == self.0.capacity() && self.0.try_reserve(1).is_err() {
+                return false;
+            }
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.0.entry((x, y)) {
+                let mut buffer = Vec::new();
+                if buffer.try_reserve_exact((stop - x) as usize).is_err() { return false; }
                 let mut cursor = x;
                 let mut scratch = crate::EMPTY_SCAN;
                 while cursor < stop {
@@ -29,10 +37,11 @@ impl Originals {
                     buffer.extend_from_slice(&row[..n]);
                     cursor += n as u32;
                 }
-                buffer.into_boxed_slice()
-            });
+                slot.insert(buffer.into_boxed_slice());
+            }
             x = stop;
         }
+        true
     }
 
     pub fn read(&self, surface: &impl Surface, x: u32, y: u32) -> Color {
