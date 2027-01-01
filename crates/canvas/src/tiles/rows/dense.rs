@@ -224,7 +224,7 @@ pub(in crate::tiles) struct Dense {
     // Never take a read lock for a hot page. On promotion the full view is
     // visible before the write lock drops the encoded buffer.
     encoded: RwLock<Option<Samples>>,
-    pub(super) full: OnceLock<Box<[Color]>>,
+    pub(super) full: OnceLock<RawPage>,
     pub(super) source: Option<std::sync::Weak<Tile>>,
     // Writable A16 pages recompute this value on demand after each edit.
     pub(super) opaque: Option<bool>,
@@ -308,7 +308,7 @@ impl Dense {
         if self.absorb_multiply() { return self.full.get().unwrap(); }
         let mut guard = self.encoded.write().unwrap_or_else(|e| e.into_inner());
         let out = self.full.get_or_init(|| {
-            guard.as_ref().unwrap().expand(0..PIXELS).into_boxed_slice()
+            guard.as_ref().unwrap().expand(0..PIXELS).into_boxed_slice().into()
         });
         *guard = None;
         out

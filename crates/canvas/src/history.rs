@@ -77,6 +77,7 @@ struct Live {
     discarded: Box<[Color; tiles::SIDE]>,
     pack_stroke: bool,
     retry: bool,
+    wide: bool,
     pigment: Option<[u16; 3]>,
     mask_row: Option<Box<[Color; tiles::SIDE]>>,
     stroke: Stroke,
@@ -160,6 +161,7 @@ impl Suspended {
 struct Target<'a> {
     seal_eight: bool,
     retry_multiply: bool,
+    transient: bool,
     memory: &'a mousedraw_ink::StrokeMemory,
     discarded: &'a mut [Color; tiles::SIDE],
     pixels: &'a mut Tiles,
@@ -227,7 +229,12 @@ impl Surface for Target<'_> {
     fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
         if !self.memory.refused() {
             let blank = self.mask_row.map_or(tiles::CLEAR, |r| r[0]);
-            if let Some(span) = self.pixels.ink_row(x, y, self.size[0], blank) {
+            let row = if self.transient {
+                self.pixels.transient_row(x, y, self.size[0], blank, true)
+            } else {
+                self.pixels.ink_row(x, y, self.size[0], blank)
+            };
+            if let Some(span) = row {
                 let key = tiles::coord(x, y);
                 self.change.mark(key);
                 self.dirty.insert(key);
@@ -577,6 +584,7 @@ impl Editor {
         }
         let mask_default = layer.mask_default;
         let sample_lower = spec.brush.sample_lower;
+        let wide = spec.brush.size >= 1024.;
         let mut stroke = Stroke::new(
             spec.brush.at_contact(spec.tool, self.doc.depth == Depth::Sixteen),
             spec.tool, spec.color, spec.seed,
@@ -587,6 +595,7 @@ impl Editor {
             before: self.capture_plane(),
             pack_stroke: false,
             retry: false,
+            wide,
             pigment: None,
             mask_row: mask.then(|| Box::new([[0, 0, 0, mask_default]; tiles::SIDE])),
             lower: (!mask && sample_lower && self.doc.active_index() != Some(0))
@@ -634,6 +643,7 @@ impl Editor {
         let Some(live) = self.live.as_mut() else { return false; };
         let size = self.doc.dimensions();
         let mut target = Target {
+            transient: live.pack_stroke && live.wide,
             seal_eight: false,
             retry_multiply: false,
             memory: &self.memory, discarded: &mut live.discarded,
@@ -662,6 +672,7 @@ impl Editor {
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
+            transient: live.pack_stroke && live.wide,
             seal_eight: false,
             retry_multiply: false,
             memory: &self.memory, discarded: &mut live.discarded,
@@ -721,6 +732,7 @@ impl Editor {
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
+            transient: live.pack_stroke && live.wide,
             seal_eight: eight && live.pack_stroke && pending.is_some() && !mask,
             retry_multiply: live.retry && !eight && pending.is_some() && !mask && !lock
                 && live.before.base.selection.is_none() && live.lower.is_none() && live.restore.is_none(),

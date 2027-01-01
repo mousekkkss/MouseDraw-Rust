@@ -28,6 +28,11 @@ if ROW_FINAL:
     os.environ["MD_TRAIN_FINAL"] = "1"
 
 
+if "--transient" in sys.argv:
+    assert ROW_FINAL and not RECOVER
+    BASE = "60fba0ca6a7d255e7f258dd91f785edcd66fc49b"
+
+
 if RECOVER:
     BASE = "89329104fbc6adb680e5812f3107462d16121b49"
     os.environ["MD_TRAIN_FINAL"] = "1"

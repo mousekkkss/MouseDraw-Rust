@@ -324,12 +324,17 @@ impl Codec {
         self.restored == self.source
     }
 
-    pub(super) fn tile(&self, compact: bool) -> Result<Tile, String> {
+    pub(super) fn tile(&self, compact: bool, transient: bool) -> Result<Tile, String> {
+        #[cfg(target_endian = "big")]
+        let _ = transient;
         // Try the verified bytes before allocating a full intermediate
         // tile. Compact pages must not keep a reference to this codec.
         #[cfg(target_endian = "little")]
         if let Ok(source) = bytemuck::try_cast_slice(&self.restored) {
             if compact && let Some(page) = Tile::compact_samples(source, true) {
+                return Ok(page);
+            }
+            if transient && let Some(page) = Tile::transient_copy(source) {
                 return Ok(page);
             }
             let mut pixels = Vec::new();

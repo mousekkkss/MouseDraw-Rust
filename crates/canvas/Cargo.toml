@@ -5,6 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+bytemuck = "1"
+memmap2 = "=0.9.12"
 mousedraw-style = { path = "../style" }
 mousedraw-tone = { path = "../tone" }
 mousedraw-ink = { path = "../ink" }

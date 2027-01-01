@@ -257,7 +257,7 @@ impl Block {
         matches!(&*lock(&self.identity.resident), Resident::Rgba(page) if tile.matches_storage(page))
     }
 
-    fn tile(&self, codec: &mut Codec, compact: bool) -> Result<Arc<Tile>, String> {
+    fn tile(&self, codec: &mut Codec, compact: bool, transient: bool) -> Result<Arc<Tile>, String> {
         // Keep the upgraded immutable page alive through verification.
         // Neither disk I/O nor hashing runs under the resident lock.
         if self.identity.proof.is_some() {
@@ -274,7 +274,7 @@ impl Block {
         let Resident::Rgba(live) = &mut *lock(&self.identity.resident) else {
             return Err(BAD.into());
         };
-        reuse(live, || codec.tile(compact))
+        reuse(live, || codec.tile(compact, transient))
     }
 
     fn selection(&self, codec: &mut Codec) -> Result<Arc<SelectionPage>, String> {
@@ -776,6 +776,7 @@ impl Archive {
     fn decode(&self, context: &Context, compact: bool, shared: &[Option<Tiles>]) -> Result<Vec<Tiles>, String> {
         context.checkpoint()?;
         let mut codec = buffers::Workspace::take(self.0.pool.clone());
+        let transient = self.page_count() >= 128 && context.prefer_compact_tiles();
         let mut decoded = HashMap::<usize, Arc<Tile>>::new();
         // Addresses are unique while the whole directory is borrowed.
         // An overflow only costs extra reads. Never carry a successful
@@ -813,11 +814,11 @@ impl Archive {
                 // When full, a fresh check still reuses the exact weak
                 // identity through Block::tile, including after a COW split.
                 let tile = if !self.0.repeated {
-                    block.tile(&mut codec, compact)?
+                    block.tile(&mut codec, compact, transient)?
                 } else if let Some(tile) = decoded.get(&id) {
                     Arc::clone(tile)
                 } else {
-                    let tile = block.tile(&mut codec, compact)?;
+                    let tile = block.tile(&mut codec, compact, transient)?;
                     if decoded.len() < 8192 && decoded.try_reserve(1).is_ok() {
                         decoded.insert(id, Arc::clone(&tile));
                     }

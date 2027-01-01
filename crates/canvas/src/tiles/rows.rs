@@ -9,7 +9,7 @@ mod dense;
 use dense::Dense;
 
 pub(super) enum Storage {
-    Raw(Box<[Color]>),
+    Raw(RawPage),
     Rows(Box<Rows>),
     Dense(Box<Dense>),
 }
@@ -148,7 +148,7 @@ impl Clone for Tile {
     fn clone(&self) -> Self {
         // Arc::make_mut always needs a writable page. Do not first inflate
         // the original, which may still be held by a parked history value.
-        Self::new(Storage::Raw(self.read_pixels().into_owned().into_boxed_slice()))
+        Self::new(Storage::Raw(self.read_pixels().into_owned().into_boxed_slice().into()))
     }
 }
 
@@ -312,11 +312,11 @@ impl Tile {
     pub(super) fn writable(&mut self) -> &mut [Color] {
         self.opaque = OnceLock::new();
         if let Storage::Dense(page) = &mut self.storage {
-            let data = page.full.take().unwrap_or_else(|| page.read(0..PIXELS).into_owned().into_boxed_slice());
+            let data = page.full.take().unwrap_or_else(|| page.read(0..PIXELS).into_owned().into_boxed_slice().into());
             self.storage = Storage::Raw(data);
         }
         if let Storage::Rows(rows) = &mut self.storage {
-            let data = rows.full.take().unwrap_or_else(|| rows.expand());
+            let data = rows.full.take().unwrap_or_else(|| rows.expand()).into();
             self.storage = Storage::Raw(data);
         }
         let Storage::Raw(raw) = &mut self.storage else { unreachable!() };
