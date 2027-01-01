@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_os = "linux")]
+mod export_memory;
 
 #[test]
 fn dialogs_fit_tablet_desktop_and_phone_and_do_not_touch_the_document(){

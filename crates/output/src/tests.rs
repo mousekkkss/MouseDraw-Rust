@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{Cursor,Read};
+mod row_buffers;
 #[cfg(target_os = "linux")]
 mod codec;
 #[cfg(target_os = "linux")]
