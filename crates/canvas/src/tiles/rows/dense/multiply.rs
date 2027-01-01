@@ -400,7 +400,7 @@ impl Tiles {
             return Some(true);
         }
         if let Some(mask) = mask
-            && mask::transfer(self, key, base, rgb, mask, &differs, &patch).is_some()
+            && mask::transfer(self, key, base, rgb, mask, &differs, &patch, (at, weights, touched)).is_some()
         {
             return Some(true);
         }

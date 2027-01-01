@@ -85,10 +85,46 @@ fn matches(mask: &MultiplyMask, origin: [u16; 2], old: &[u16]) -> bool {
 fn prepare(base: &Arc<Tile>, mask: &MultiplyMask, origin: [u16; 2]) -> Option<Arc<Tile>> {
     let reader = First { base: base.clone(), mask: mask.clone() };
     let next = Dense::pigment(Samples::First(reader, origin), None)?;
+    checked_page(next)
+}
+
+fn checked_page(next: Handle) -> Option<Arc<Tile>> {
     let mut header = Vec::<usize>::new();
     header.try_reserve_exact(2 + size_of::<Tile>().div_ceil(size_of::<usize>())).ok()?;
     drop(header);
     Some(Arc::new(Tile::new(Storage::Dense(next))))
+}
+
+// The archive still held the previous Multiply's input at down. Its
+// replacement is now a self-contained, immutable full view. A reader
+// of the RGBA prefix needs to keep that allocation, so reconstruct the
+// writer's A16 from the original dab, never from rounded RGBA values.
+#[cold]
+fn reconstruct(
+    base: &Tile, visible: &[Color], mask: &MultiplyMask, origin: [u16; 2],
+    (at, src, touched): (usize, &[u16], &[bool]),
+) -> Option<RawPage<u16>> {
+    let Storage::Dense(page) = base.storage()? else { return None; };
+    let input = page.full.get()?;
+    if !Multiply::accepts(base) { return None; }
+    let rgb = mask.rgb();
+    // Only a real change needs a new writer. In particular, skip empty
+    // and equivalent leading rows before allocating or replaying a tile.
+    if !src.iter().zip(touched).enumerate().any(|(i, (&w, &mark))| {
+        mark && Multiply::apply(rgb, input[at + i], w) != visible[at + i]
+    }) { return None; }
+    let mut weights = RawPage::<u16>::zeroed(true)?;
+    let mut check = [CLEAR; SIDE];
+    for (y, row) in weights.chunks_exact_mut(SIDE).enumerate() {
+        let start = y * SIDE;
+        mask.project(origin, start, row);
+        check.copy_from_slice(&input[start..start + SIDE]);
+        Multiply::compose(rgb, row, &mut check, false);
+        // Include the entire edge, transparent RGB and holes outside
+        // the new mark. No caller-visible write until the last word.
+        if visible[start..start + SIDE] != check { return None; }
+    }
+    Some(weights)
 }
 
 // On every decline the old pixels and the caller's unprojected registers
@@ -97,12 +133,28 @@ fn prepare(base: &Arc<Tile>, mask: &MultiplyMask, origin: [u16; 2]) -> Option<Ar
 pub(super) fn transfer(
     image: &mut Tiles, key: [u32; 2], base: &Arc<Tile>, rgb: [u16; 3], mask: &MultiplyMask,
     differs: &impl Fn(&Multiply) -> Option<bool>, patch: &impl Fn(&mut [u16]),
+    span: (usize, &[u16], &[bool]),
 ) -> Option<()> {
     if mask.rgb() != rgb { return None; }
     let current = image.tile(key)?;
     if !held(image, current, key[1]) { return None; }
     let origin = mask.origin(key)?;
-    let Some(Storage::Dense(page)) = current.storage() else { return None; };
+    let storage = current.storage()?;
+    if let Storage::Raw(raw) = storage {
+        let mut weights = reconstruct(base, raw, mask, origin, span)?;
+        patch(&mut weights);
+        let values = Multiply { base: base.clone(), rgb, weights,
+            #[cfg(feature = "heap-trace")] old_reads: Default::default() };
+        let next = checked_page(values.encode()?)?;
+        // A reader may have dropped the directory during verification.
+        // Prefer the original in-place RGBA edit in that case.
+        if !held(image, current, key[1]) { return None; }
+        *image.page_or_new(key[0], key[1], || None)? = next;
+        #[cfg(feature = "heap-trace")]
+        trace::installed(base);
+        return Some(());
+    }
+    let Storage::Dense(page) = storage else { return None; };
     if page.opaque.is_some() || page.full.get().is_some() { return None; }
     let identity = {
         let source = page.encoded.try_read().ok()?;
@@ -151,3 +203,6 @@ pub(super) fn transfer(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod repacked;
