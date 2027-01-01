@@ -66,9 +66,10 @@ def measure(binary, build, case, seq, seed, free, low):
     return result
 
 
-def main(base=None, tier=None, trace=False, pattern="color4"):
-    if pattern != "color4":
-        assert tier is not None and base is None
+def main(base=None, tier=None, trace=False, pattern="color4", group="all", repeat=False):
+    if pattern != "color4" or group != "all" or repeat:
+        assert tier is not None
+    assert not (repeat and base is not None)
     if trace:
         assert tier is not None and base is None
         os.environ["MD_TEST_SHALLOW_TRACE"] = "1"
@@ -87,7 +88,12 @@ def main(base=None, tier=None, trace=False, pattern="color4"):
         print("signal_pattern", pattern, flush=True)
         case = (tier, CAPS[tier], *case[2:])
         signals[-1] = (min(2048, tier * 2 // 3), 0)
-    order = ["current"] * 2
+    # Keep the original signal indices even for focused measurements.
+    # 1 exercises the normal report, 2 both alarms, 3 both sides of
+    # the threshold plus the normal report. Qualification runs all five.
+    selected = {"all": range(5), "1": (4,), "2": (2, 3), "3": (0, 1, 4)}[group]
+    print("signal_indices", *selected, flush=True)
+    order = ["current"] * (6 if repeat else 2)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         if base is not None:
@@ -103,7 +109,8 @@ def main(base=None, tier=None, trace=False, pattern="color4"):
         truth = None
         failures = []
         for seq, build in enumerate(order):
-            for i, (free, low) in enumerate(signals):
+            for i in selected:
+                free, low = signals[i]
                 os.environ.update(MD_TEST_FREE=str(free), MD_TEST_OS_LOW=str(low))
                 print("case_pair", "signal", i, build, seq, "free", free, "low", low, flush=True)
                 result = measure(root / build, build, case, seq, seed, free, low)
@@ -125,4 +132,6 @@ if __name__ == "__main__":
     parser.add_argument("--tier", type=int, choices=CAPS.keys())
     parser.add_argument("--pattern", choices=["color4", "cross4", "mul4"], default="color4")
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--group", choices=["all", "1", "2", "3"], default="all")
+    parser.add_argument("--repeat", action="store_true")
     main(**vars(parser.parse_args()))

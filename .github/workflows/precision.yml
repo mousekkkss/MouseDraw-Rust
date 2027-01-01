@@ -22,7 +22,7 @@ on:
         default: all
       scenario:
         type: choice
-        description: Optional one-based case within a single shallow memory tier
+        description: One shallow case or signal group (1 normal, 2 alarms, 3 non-alarm)
         options: [all, '1', '2', '3']
         default: all
       paced_paint:
@@ -32,7 +32,7 @@ on:
       build_probe:
         type: choice
         description: Optional shallow diagnostic only, excluded from normal qualification
-        options: [normal, measure, watch, one, full, balanced, fold, readers, cold, formats, hybrid, front]
+        options: [normal, measure, watch, one, full, balanced, fold, readers, cold, formats, hybrid, front, signal-gap]
         default: normal
       tight_trials:
         type: choice
@@ -100,6 +100,14 @@ jobs:
               budget|color4|'') ;;  # default 4K RGB train
               *) exit 2 ;;
             esac
+            case "$MD_FOOTPRINT_VARIANT" in
+              signal-gap) opts+=(bc5a81e0343f0edbaa0bd59d026626853b8e876a) ;;
+              normal) ;;
+              *) exit 2 ;;
+            esac
+            export MD_FOOTPRINT_VARIANT=normal
+            if [[ "${{ inputs.repeat_tight }}" == true ]]; then opts+=(--repeat); fi
+            opts+=(--group "${SCENARIO:-all}")
             python3 -u tools/pressure-signals.py --tier "${CASE#shallow}" "${opts[@]}"
             exit 0
           fi
