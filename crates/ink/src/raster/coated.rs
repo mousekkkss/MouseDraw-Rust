@@ -19,7 +19,10 @@ const CHUNK: usize = 48;
 const WIDTH: usize = 128;
 
 impl Brush {
-    pub(crate) fn supports_coated_packets(&self, ink: Color) -> bool {
+    /// Shared by the rasterizer and the packet scheduler. A compatible
+    /// brush is necessary but cannot override destination or pen limits.
+    #[doc(hidden)]
+    pub fn supports_coated_packets(&self, ink: Color) -> bool {
         let b = self;
         let image = b.tip.is_some();
         if !(128.0..=4096.).contains(&b.size) || b.spacing > 0.35
