@@ -451,7 +451,8 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
 
     // A worker can finish an old snapshot while Choreographer is stopped.
     // Keep polling the document writers only, on their existing owner.
-    // Rust provides a bounded delay and an absolute five-second deadline.
+    // After five seconds Rust slows the checks and bounds stalled writes.
+    // No frame, wake lock or synchronous wait on the activity is needed.
     private void startWriteChecks() {
         if (!ready || savingSince >= 0) return;
         savingSince = SystemClock.uptimeMillis();

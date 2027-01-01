@@ -206,6 +206,18 @@ impl Writes {
         self.writing() || self.log.is_some() || self.waiting_log
             || ((self.discard.is_some()||self.retire_child.is_some()) && (self.log_base.is_some()||self.parked.is_some()))
     }
+    /// Monitor only tickets that can still advance without a foreground
+    /// frame. A failed retirement awaiting a later retry is not a worker.
+    pub(super) fn paused_work(&self) -> (bool, bool) {
+        let main = self.active.as_ref().is_some_and(|job| job.task.observe_save_progress());
+        let recovery = match &self.log {
+            Some(LogJob::Write(task)) => task.observe_save_progress(),
+            Some(LogJob::Resume(task)) => task.observe_save_progress(),
+            Some(LogJob::Clean(task)) => task.observe_save_progress(),
+            Some(LogJob::Compact(..)) | None => false,
+        };
+        (self.writing() || self.log.is_some() || self.waiting_log, main || recovery)
+    }
     pub(super) fn child_retirement_error(&self)->Option<&str>{
         if self.log.is_none()&&(self.log_base.is_some()||self.parked.is_some()){
             self.log_warning.as_deref()

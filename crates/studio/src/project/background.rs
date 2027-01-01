@@ -5,6 +5,42 @@ use crate::App;
 use std::time::Duration;
 
 const GRACE: Duration = Duration::from_secs(5);
+const STALLED: Duration = Duration::from_secs(120);
+
+/// Fast polling ends at five seconds. A large save may still be encoding,
+/// appending or validating its new blocks. Only its own worker progress
+/// extends the slow fallback, never unrelated jobs or a repeated UI poll.
+#[derive(Default)]
+pub(super) struct WriteWatch {
+    previous: Duration,
+    advanced: Duration,
+}
+
+impl WriteWatch {
+    fn next(&mut self, elapsed: Duration, progress: bool) -> Option<Duration> {
+        if elapsed < self.previous {
+            // The platform restarted its monotonic pause timer.
+            self.advanced = Duration::ZERO;
+        }
+        self.previous = elapsed;
+        if progress {
+            self.advanced = elapsed;
+        }
+        if let Some(delay) = next_check(elapsed) {
+            return Some(delay);
+        }
+        let left = STALLED.checked_sub(elapsed.saturating_sub(self.advanced))?;
+        if left.is_zero() {
+            return None;
+        }
+        let interval = if elapsed < Duration::from_secs(15) {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(2)
+        };
+        Some(left.min(interval))
+    }
+}
 
 fn next_check(elapsed: Duration) -> Option<Duration> {
     let left = GRACE.checked_sub(elapsed)?;
@@ -29,6 +65,7 @@ impl App {
             || desk.paint.busy() || desk.editor.drawing()
             || !(desk.projects.io_pending() || desk.projects.any_dirty(&desk.editor))
         {
+            desk.projects.write_watch = WriteWatch::default();
             return None;
         }
         let pool = desk.resources.queue().ok()?;
@@ -41,8 +78,18 @@ impl App {
         // Leave the user-facing requests in the desk queue for the next
         // ordinary foreground dispatch. In particular do not open a picker.
         desk.tick_writes(&pool);
-        if !desk.projects.io_pending() { return None; }
-        next_check(elapsed)
+        let projects = &mut desk.projects;
+        let (mut pending, mut progress) = projects.current.io.paused_work();
+        for tab in &projects.tabs {
+            let (waiting, advanced) = tab.file.io.paused_work();
+            pending |= waiting;
+            progress |= advanced;
+        }
+        if !pending {
+            projects.write_watch = WriteWatch::default();
+            return None;
+        }
+        projects.write_watch.next(elapsed, progress)
     }
 }
 
@@ -261,5 +308,67 @@ mod tests {
         }
         assert_eq!(age, GRACE);
         assert!(next_check(Duration::MAX).is_none());
+    }
+
+    #[test]
+    fn slow_writes_keep_the_original_fast_cadence_and_time_out_only_without_progress() {
+        let mut watch = WriteWatch::default();
+        let mut age = Duration::ZERO;
+        while let Some(delay) = next_check(age) {
+            assert_eq!(watch.next(age, false), Some(delay));
+            age += delay;
+        }
+        let mut checks = 0;
+        while let Some(delay) = watch.next(age, false) {
+            assert!(delay >= Duration::from_millis(500));
+            age += delay;
+            checks += 1;
+            assert!(checks < 80);
+        }
+        assert_eq!(age, STALLED);
+        for secs in [4, 101, 204, 318, 437] {
+            assert!(watch.next(Duration::from_secs(secs), true).is_some());
+        }
+        let deadline = Duration::from_secs(437) + STALLED;
+        assert_eq!(watch.next(deadline - Duration::from_millis(10), false),
+            Some(Duration::from_millis(10)));
+        assert!(watch.next(deadline, false).is_none());
+        assert!(watch.next(Duration::MAX, false).is_none());
+        assert_eq!(watch.next(Duration::ZERO, false), next_check(Duration::ZERO));
+        assert!(watch.next(STALLED, false).is_none());
+    }
+
+    #[test]
+    fn observing_a_stalled_queue_is_not_progress_or_a_reason_to_discard_the_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = preview(root.path(), true);
+        let pool = app.desk.resources.queue().unwrap();
+        let (began, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let task = pool.submit(Priority::Interactive, pool.stats().memory_limit, move |_| {
+            began.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            Ok(())
+        }).unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        edit(&mut app, 0x7272);
+        app.event(Event::Pause);
+        let frames = app.desk.frame_count;
+        for age in [Duration::ZERO, GRACE, STALLED - Duration::from_millis(1)] {
+            assert!(app.service_paused_writes(age).is_some());
+        }
+        assert!(app.service_paused_writes(STALLED).is_none());
+        assert!(app.service_paused_writes(STALLED + GRACE).is_none());
+        assert!(app.desk.editor.committed_unsaved() && app.desk.projects.io_pending());
+        assert_eq!(app.desk.frame_count, frames);
+        release.send(()).unwrap();
+        task.join().unwrap();
+        // Polling may restart after a real resume/pause. Timeout did not
+        // cancel the authorized requests or mark their data as saved.
+        settle(&mut app);
+        assert!(!app.desk.editor.committed_unsaved());
+        let path = app.desk.projects.current.path.as_ref().unwrap();
+        let (doc, _) = mousedraw_mds::load(path, &Context::standalone()).unwrap();
+        assert_eq!(doc.active_layer().pixels.pixel(0, 0)[0], 0x7272);
     }
 }

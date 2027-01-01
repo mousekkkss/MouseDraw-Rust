@@ -92,6 +92,8 @@ pub struct Stats {
 struct Flag {
     cancelled: AtomicBool,
     finished: AtomicBool,
+    // One observer, the ticket owner. Only a paused project arms this.
+    awaiting_save_step: AtomicBool,
     owner: Option<Arc<AtomicBool>>,
 }
 
@@ -617,6 +619,12 @@ impl Context {
         if self.flag.cancelled() {
             return Err(CANCELLED.into());
         }
+        // Coalesce any number of successful checkpoints between owner
+        // polls. An unobserved job never writes this flag. The result
+        // channel alone orders publication of actual document contents.
+        if self.priority == Priority::Save && self.flag.awaiting_save_step.load(Ordering::Relaxed) {
+            self.flag.awaiting_save_step.store(false, Ordering::Relaxed);
+        }
         Ok(())
     }
 }
@@ -701,6 +709,13 @@ impl<T> Ticket<T> {
 
     pub fn is_finished(&self) -> bool {
         self.result.is_none() || self.flag.finished.load(Ordering::Acquire)
+    }
+
+    /// True once for a newly observed ticket, then only when its Save
+    /// worker has crossed a checkpoint since the last observation. Does
+    /// not signal, promote, poll the result, or alter cancellation.
+    pub fn observe_save_progress(&self) -> bool {
+        !self.flag.awaiting_save_step.swap(true, Ordering::Relaxed)
     }
 
     fn disconnected(&self) -> String {
@@ -954,6 +969,37 @@ mod workspace;
 mod cancellation_tests {
     use super::*;
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn a_save_observer_consumes_one_hint_per_checkpoint_batch_on_its_own_ticket() {
+        // Two ordinary save lanes plus the reserved interactive lane.
+        let pool = Scheduler::new(3, 4, 16).unwrap();
+        let (advance, wait) = channel();
+        let (reply, ready) = channel();
+        let task = pool.submit(Priority::Save, 1, move |ctx| {
+            reply.send(()).unwrap();
+            for _ in 0..2 {
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                for _ in 0..64 {
+                    ctx.checkpoint()?;
+                }
+                reply.send(()).unwrap();
+            }
+            Ok(123)
+        }).unwrap();
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(task.observe_save_progress());
+        assert!(!task.observe_save_progress());
+        pool.submit(Priority::Save, 1, |ctx| ctx.checkpoint()).unwrap().join().unwrap();
+        assert!(!task.observe_save_progress());
+        for _ in 0..2 {
+            advance.send(()).unwrap();
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(task.observe_save_progress());
+            assert!(!task.observe_save_progress());
+        }
+        assert_eq!(task.join().unwrap(), 123);
+    }
 
     #[test]
     fn an_actor_stop_is_observed_once_and_does_not_affect_other_sessions(){

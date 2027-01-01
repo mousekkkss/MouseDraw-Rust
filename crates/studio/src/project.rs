@@ -114,6 +114,7 @@ pub struct Projects {
     pub root: PathBuf,
     pub store: PathBuf,
     journal_cache: mds::JournalCache,
+    write_watch: background::WriteWatch,
     evicting: Option<Ticket<()>>,
     // Only affects background admission order. Never rearrange the UI tabs.
     next_write: usize,
@@ -156,6 +157,7 @@ impl Projects {
             root,
             store,
             journal_cache: Default::default(),
+            write_watch: Default::default(),
             evicting: None,
             next_write: 0,
             tabs: Vec::new(),
