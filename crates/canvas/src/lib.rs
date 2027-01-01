@@ -148,6 +148,12 @@ impl Document {
         Ok(doc)
     }
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_with_index(&mut tree::Index::new())
+    }
+
+    // The caller keeps the table local to this validation. Never cache
+    // positions across reorders or changes to the public layer vector.
+    fn validate_with_index(&self, ids: &mut tree::Index) -> Result<(), String> {
         if !(1..=MAX_SIDE).contains(&self.width)
             || !(1..=MAX_SIDE).contains(&self.height)
             || !self.dpi.is_finite()
@@ -158,9 +164,8 @@ impl Document {
         if !(1..=MAX_LAYERS).contains(&self.layers.len()) || self.active_index().is_none() {
             return Err("无效的图层目录".into());
         }
-        let mut ids = std::collections::BTreeSet::new();
-        for l in &self.layers {
-            if !ids.insert(l.id) || l.id == 0 {
+        for (pos, l) in self.layers.iter().enumerate() {
+            if l.id == 0 || !ids.insert(&self.layers, pos) {
                 return Err("图层标识冲突".into());
             }
             for plane in std::iter::once(&l.pixels).chain(l.mask.iter()) {
@@ -176,7 +181,7 @@ impl Document {
         {
             return Err("工程附加通道含越界图块".into());
         }
-        self.check_tree()?;
+        self.check_parents(|id| ids.find(&self.layers, id))?;
         if let Some(s) = &self.selection
             && s.size() != self.dimensions()
         {

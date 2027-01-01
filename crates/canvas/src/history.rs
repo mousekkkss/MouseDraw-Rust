@@ -962,13 +962,21 @@ impl Editor {
         }
         let mut next = self.doc.clone();
         f(&mut next)?;
+        self.accept_edit(label, next)
+    }
+
+    // One copy of the validation and accounting code for every tool.
+    // Nothing is published before all checks on the proposed layer tree.
+    #[inline(never)]
+    fn accept_edit(&mut self, label: &str, mut next: Document) -> Result<(), String> {
         crate::effect::prune(&mut next);
         crate::vector_mask::prune(&mut next);
         comps::prune(&mut next);
         if next.active != self.doc.active {
             next.edit_mask = false;
         }
-        next.validate()?;
+        let mut ids = crate::tree::Index::new();
+        next.validate_with_index(&mut ids)?;
         let old = std::mem::replace(&mut self.doc, next);
         let mut cost = old.layers.len() * size_of::<Layer>();
         for (key, plane) in &old.planes {
@@ -992,7 +1000,7 @@ impl Editor {
             cost = cost.saturating_add(s.bytes());
         }
         for l in &old.layers {
-            let n = self.doc.layers.iter().find(|n| n.id == l.id);
+            let n = ids.find(&self.doc.layers, l.id);
             if n.is_none_or(|n| !l.pixels.same(&n.pixels)) {
                 cost += l.pixels.len() * tiles::BYTES
             }

@@ -1,4 +1,6 @@
 use crate::{Blend, Document, Editor, Layer, LayerId, Selection, Tile, Tiles, mul, tiles};
+mod index;
+pub(crate) use index::Index;
 // Stable on-disk numbers shared by project import, filters and action replay.
 pub const LAYER_TAGS: &[&str] = &[
     "#d94643", "#e88130", "#ebbc3b", "#36a773", "#4288d5", "#9560bb", "#8d9296", "#27b5a2",
@@ -106,6 +108,12 @@ impl Document {
     }
     pub fn check_tree(&self) -> Result<(), String> {
         let map: BTreeMap<_, _> = self.layers.iter().map(|l| (l.id, l)).collect();
+        self.check_parents(|id| map.get(&id).copied())
+    }
+
+    pub(crate) fn check_parents<'a>(&'a self, resolve: impl Fn(LayerId) -> Option<&'a Layer>)
+        -> Result<(), String>
+    {
         if self.edit_mask && self.active_layer().mask.is_none() {
             return Err("当前层没有可编辑的蒙版".into());
         }
@@ -116,7 +124,7 @@ impl Document {
                 if depth >= 64 || layer.id == id {
                     return Err("图层组超过 64 层或存在循环".into());
                 }
-                let parent = map.get(&id).filter(|p| p.group).ok_or("图层组不存在")?;
+                let parent = resolve(id).filter(|p| p.group).ok_or("图层组不存在")?;
                 link = parent.parent;
                 depth += 1;
             }
