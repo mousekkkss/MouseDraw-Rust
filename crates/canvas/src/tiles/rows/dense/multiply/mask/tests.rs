@@ -263,3 +263,6 @@ fn terminal_mask_restores_the_whole_contact_after_a_later_refusal_or_cancel() {
     equality(next.doc().current_plane(), doc.current_plane());
     equality(&prefix, &held);
 }
+
+#[cfg(target_os = "linux")]
+mod pressure;
