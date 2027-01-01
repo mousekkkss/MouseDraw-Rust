@@ -100,15 +100,29 @@ impl<const N: usize> Line<N> {
     ) {
         let mut cell = crate::texture::cells::Cell::EMPTY;
         let mut at = indices.start;
-        if FINE && PEAK && COLOR && INNER && CELL && material && !per_tip && row.adjacent_color() {
+        if COLOR && INNER && CELL && !per_tip && row.adjacent_color() {
             if dab.flow == 0. { return; }
             while indices.end - at >= 4 {
+                #[cfg(test)]
+                crate::tests::measurement::RGB_GROUPS.with(|v| v.set(v.get() + 1));
                 let samples = row.color_group(x + at as u32, dab.color, &mut cell);
                 for (lane, (coverage, ink)) in samples.into_iter().enumerate() {
-                    if coverage == 0. { continue; }
+                    // A fine deposit may change a local ceiling even if
+                    // the equivalent word would round down to zero.
+                    let word = if FINE && PEAK {
+                        if coverage == 0. { continue; }
+                        0
+                    } else {
+                        let w = unit(coverage * dab.flow);
+                        if w == 0 { continue; }
+                        w
+                    };
                     let i = at + lane;
-                    self.peak[i] = self.peak[i].max(unit(dab.ceiling * self.sheet[i]));
-                    self.ink::<true, true>(i, ink, 0, f64::from(coverage) * f64::from(dab.flow));
+                    if PEAK {
+                        let factor = if material { self.sheet[i] } else { 1. };
+                        self.peak[i] = self.peak[i].max(unit(dab.ceiling * factor));
+                    }
+                    self.ink::<FINE, true>(i, ink, word, f64::from(coverage) * f64::from(dab.flow));
                 }
                 at += 4;
             }

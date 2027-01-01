@@ -483,17 +483,20 @@ fn coated_packets_preserve_each_sample_boundary_small_pressure_and_immutable_bas
             0.04 + 0.86 * (t * 0.41).sin().abs(), i * 4167)
     }).collect();
     for fine in [false, true] {
-        for kind in 0..9 {
-            let size = [171., 512., 4096.][kind % 3];
-            let mut b = super::round::brush(size, true);
+        for kind in 0..13 {
+            // Actual four-lane color packets with and without stationary
+            // paper. Include flows just above and below a rounded word.
+            crate::tests::measurement::RGB_GROUPS.set(0);
+            let size = if kind >= 9 { 4096. } else { [171., 512., 4096.][kind % 3] };
+            let mut b = super::round::brush(size, !matches!(kind, 10 | 12));
             b.stabilization = 0.07;
             b.opacity = 0.817;
             b.spacing = 17. / size;
-            b.flow = if kind == 6 { 0.000017 } else { 0.58 };
+            b.flow = match kind { 6 | 9 | 10 => 0.000017, 11 | 12 => 0.000001, _ => 0.58 };
             b.pressure_size = true;
             b.hardness = 0.68;
             if kind != 0 && kind != 6 {
-                b.tip = Some(if kind % 3 == 1 {
+                b.tip = Some(if kind < 9 && kind % 3 == 1 {
                     Texture::new(11, 17, (0..187).map(|i| pigment(i)[3]).collect()).unwrap()
                 } else {
                     Texture::colored(11, 17, (0..187).map(pigment).collect()).unwrap()
@@ -509,7 +512,7 @@ fn coated_packets_preserve_each_sample_boundary_small_pressure_and_immutable_bas
                 8 => PaintMode::Color(Blend::Screen),
                 _ => PaintMode::default(),
             };
-            if !matches!(kind, 3..=5) {
+            if !matches!(kind, 3..=5 | 10 | 12) {
                 b.paper = Some(Paper { depth: 0.65, stretch: 1.16 });
             }
             let mut original = Grid::blank(21);
@@ -545,6 +548,9 @@ fn coated_packets_preserve_each_sample_boundary_small_pressure_and_immutable_bas
             pen.finish_batch_at_into(rest, up, &mut fast, &mut actual);
             assert_eq!(actual, expected);
             assert!(gold.pixels == fast.current.pixels, "lift case={kind} fine={fine}");
+            if kind >= 9 {
+                assert!(crate::tests::measurement::RGB_GROUPS.get() > 0, "no groups {kind} {fine}");
+            }
         }
     }
 }

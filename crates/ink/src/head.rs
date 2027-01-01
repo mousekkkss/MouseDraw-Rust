@@ -435,7 +435,7 @@ impl ImageRow<'_> {
         Cell::adjacent(self.view, 0.5 * p.cos * p.inv_x, 0.5 * p.sin * p.inv_y)
     }
 
-    /// Interior RGB material only. Reproject each actual pixel from
+    /// Interior RGB samples only. Reproject each actual pixel from
     /// document coordinates, including reflection. No stepped UVs.
     #[inline(always)]
     pub(crate) fn color_group(

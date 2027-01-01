@@ -103,6 +103,8 @@ ADJACENT = "--adjacent-rgb" in sys.argv
 if ADJACENT:
     assert OPENING and not EDGE_SEAL and not DIRECT and "--compare" in sys.argv
     BASE = "8fe96dc96f8107686b47ac9bf327c354e7e984f5"
+    if "--group-classic" in sys.argv:
+        BASE = "1935f23f6c9b5a84956e870b7de9ba216fbd1107"
 
 
 def run(binary, rev, seq, params, reference):
