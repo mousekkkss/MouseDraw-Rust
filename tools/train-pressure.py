@@ -82,7 +82,9 @@ if "--exact-over" in sys.argv:
     BASE = "0691661c3269e7704861c42d847fd03f10f35f8e"
 
 
-FIRST = "--first-display" in sys.argv
+DIRECT = "--color-pages" in sys.argv
+EDGE_SEAL = "--edge-seal" in sys.argv
+FIRST = "--first-display" in sys.argv or DIRECT or EDGE_SEAL
 MOTION = "--motion" in sys.argv or FIRST
 if MOTION:
     assert OPENING and "--compare" in sys.argv
@@ -92,6 +94,9 @@ if MOTION:
 if FIRST:
     BASE = "782df9582d91d655535db21f7f522e54084ffb09"
     os.environ["MD_OPENING_READ"] = "1"
+    if DIRECT or EDGE_SEAL:
+        assert not (DIRECT and EDGE_SEAL)
+        BASE = "7e368cf7fd5775f8a155257b923ff3a42e281c8d" if DIRECT else "2153ab0457bc7101451dcf550e75a812c4fbc1f7"
 
 
 def run(binary, rev, seq, params, reference):
@@ -144,7 +149,7 @@ def main():
                 driver = test.read_text()
                 flag = "    if opening { ed.enable_opening_replay(); }"
                 assert driver.count(flag) == 1
-                (old / test).write_text(driver.replace(flag, ""))
+                (old / test).write_text(driver if DIRECT or EDGE_SEAL else driver.replace(flag, ""))
                 # Keep rounding separate from the A16 ownership experiment.
                 for rel in ("color.rs", "color/measure.rs"):
                     ink = Path("crates/ink/src") / rel
@@ -159,7 +164,15 @@ def main():
             probe.write_text(data.replace(marker, ""))
             prepare(old, folder / "prior", "canvas")
             order = ["prior", "current", "current", "prior", "current", "prior"]
-        prepare(Path.cwd(), folder / "current", "canvas")
+        candidate = Path.cwd()
+        if EDGE_SEAL:
+            # Do not mix the later allocation policy with this storage
+            # comparison. Both revisions already contain this driver.
+            candidate = folder / "sealed"
+            revision = "b3b2c3e1f9ad849cb1c47c4b55004d25b939d53b"
+            subprocess.run(["git", "merge-base", "--is-ancestor", revision, "HEAD"], check=True)
+            subprocess.run(["git", "worktree", "add", "--detach", candidate, revision], check=True)
+        prepare(candidate, folder / "current", "canvas")
         reference = {}
         types = (["strip", "strip_dual", "strip_wet", "strip_axes"] if STRIP else
                  ["round", "grain", "paper", "rgb"])
@@ -180,7 +193,7 @@ def main():
         if MOTION:
             types = ["plain", "fixed", "rise", "return"]
         if FIRST:
-            sizes = [2048, 4096]
+            sizes = [1024, 2048, 4096] if DIRECT or EDGE_SEAL else [2048, 4096]
             types = ["tap", "gap", "plain", "fixed", "rise", "return"]
         for seq, rev in enumerate(order):
             for bits, size, kind in product([8, 16], sizes, types):
