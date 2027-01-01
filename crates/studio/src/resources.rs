@@ -361,7 +361,14 @@ impl Desk {
         if self.geometry_history(redo){return;}
         if self.paths_history(redo){return;}
         if self.selection_history(redo){return;}
+        // An undo arriving before a terminal reply targets the newest
+        // pending stroke. If even its full replay failed, it has already
+        // been cancelled. Do not also undo an older local or shared edit.
+        let target = self.paint.pending_contact_id();
         self.finish_ink();
+        if !redo && target == Some(self.paint.last_refused_id) {
+            return;
+        }
         if self.shared_history(redo) {
             return;
         }

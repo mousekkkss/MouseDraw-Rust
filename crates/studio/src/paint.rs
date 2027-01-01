@@ -580,6 +580,9 @@ pub struct Paint {
     retained: usize,
     pub(crate) trim_after_shortage: bool,
     pub(crate) refused_contact: bool,
+    // The notification survives until the next frame and can refer to a
+    // different contact from the one the user just asked to undo.
+    pub(crate) last_refused_id: u64,
     prefix_us: u64,
     urgent: bool,
     parallel: bool,
@@ -636,6 +639,7 @@ impl Paint {
             retained: 0,
             trim_after_shortage: false,
             refused_contact: false,
+            last_refused_id: 0,
             prefix_us: pacing::prefix_us(60.),
             urgent: false,
             parallel: true,
@@ -859,6 +863,9 @@ impl Paint {
     pub fn busy(&self) -> bool {
         !self.trails.is_empty()
     }
+    pub(crate) fn pending_contact_id(&self) -> Option<u64> {
+        self.trails.back().map(|t| t.id)
+    }
     pub(crate) fn queued_contact(&self) -> bool {
         self.lane.is_some() && self.trails.len() > 1
     }
@@ -1004,6 +1011,7 @@ impl Paint {
             }
         }
         self.refused_contact = true;
+        self.last_refused_id = t.id;
         #[cfg(feature="diagnostics")]
         self.diagnostics.cancel(t.id);
         self.complete(editor, false);
