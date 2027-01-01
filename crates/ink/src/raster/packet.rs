@@ -18,6 +18,23 @@ const EXTENT: u32 = 2 * SPAN;
 
 mod uniform;
 
+// Grouping is optional. Reserve the entire row workspace before clipping
+// the prefix. A failed group can then use the ordinary ordered dab path
+// without changing the stroke or revoking a completed preview.
+#[inline]
+pub(super) fn scratch<T>(words: &mut Vec<T>, count: usize) -> bool {
+    debug_assert!(words.is_empty());
+    #[cfg(test)]
+    {
+        let n = retirement::DECLINE.get();
+        if n != 0 {
+            retirement::DECLINE.set(n - 1);
+            if n == 1 { return false; }
+        }
+    }
+    words.try_reserve_exact(count).is_ok()
+}
+
 /// Only the last *eligible* group of a consumed stroke visits each row
 /// exactly once. Earlier groups and the per-dab fallback can loop back.
 /// Keep the intersecting prefix until its final read in scanline order.
@@ -144,7 +161,8 @@ impl Raster {
             let mut bounds = [w, h, 0, 0];
             let mut visits = 0u64;
             let minimum = if last && compact && b.size >= 256. { 1 } else { 2 };
-            let ok = group.len() >= minimum && group.iter().copied().all(|dab| {
+            let can_group = group.len() >= minimum && scratch(&mut discs, group.len());
+            let ok = can_group && group.iter().copied().all(|dab| {
                 if dab.color != ink || dab.texture != group[0].texture { return false; }
                 let head = prepare(dab);
                 let Some(circle) = head.circle(dab.flow, true) else { return false; };
@@ -164,9 +182,18 @@ impl Raster {
             let height = bottom.saturating_sub(top);
             // Bound both work and scratch on scattered or far-off-page
             // input. Only an eligible last group can consume one disc.
+            let first = ok.then(|| prepare(group[0]));
+            let paper = first.as_ref().and_then(Head::texture);
+            let span = width.min(SPAN) as usize;
+            let mut alpha = Vec::new();
+            let mut factors = Vec::new();
+            let mut runs = Vec::new();
             if !ok || discs.len() < minimum || width > EXTENT || height > EXTENT
                 || u64::from(width) * u64::from(height) > visits * 2
+                || !scratch(&mut runs, discs.len()) || !scratch(&mut alpha, span)
+                || (paper.is_some() && !scratch(&mut factors, span))
             {
+                drop((runs, alpha, factors, discs));
                 for &dab in group {
                     // can_batch rejects tilt-dependent controls and paper.
                     self.draw_at(surface, Tool::Brush, b, Projection {
@@ -180,8 +207,8 @@ impl Raster {
             if width > SPAN || height > SPAN {
                 crate::tests::measurement::WIDE_PACKETS.with(|v| v.set(v.get() + 1));
             }
-            let first = prepare(group[0]);
-            let paper = first.texture();
+            alpha.resize(span, 0_u16);
+            if paper.is_some() { factors.resize(span, 1.); }
             let fine = b.contact == Contact::Fine;
             let prior = if compact { !self.coverage.is_empty() } else { !self.pages.is_empty() };
             let tail = if !last || !prior {
@@ -194,10 +221,6 @@ impl Raster {
             let read_only = last && prior;
             #[cfg(test)]
             let read_only = read_only && !crate::tests::measurement::fill_terminal_cache();
-            let span = width.min(SPAN) as usize;
-            let mut alpha = vec![0_u16; span];
-            let mut factors = if paper.is_some() { vec![1.; span] } else { Vec::new() };
-            let mut runs = Vec::with_capacity(discs.len());
             for y in top..bottom {
                 runs.clear();
                 let (mut x, mut stop) = (right, left);
@@ -503,7 +526,10 @@ mod retirement {
     use crate::{InkPoint, PreviewSampler, Texture};
     use std::{cell::Cell, sync::Arc, time::Instant};
 
-    thread_local! { pub(super) static HOLD: Cell<bool> = const { Cell::new(false) }; }
+    thread_local! {
+        pub(super) static HOLD: Cell<bool> = const { Cell::new(false) };
+        pub(super) static DECLINE: Cell<usize> = const { Cell::new(0) };
+    }
 
     #[test]
     fn clip_complete_and_partial_bands_without_losing_the_last_read() {
@@ -558,6 +584,10 @@ mod retirement {
     const INK: Color = [2759, 52184, 32905, 51421];
 
     fn paint(kind: &str, hold: bool, edge: usize, count: usize) -> Rows {
+        draw(kind, hold, edge, count, 0)
+    }
+
+    fn draw(kind: &str, hold: bool, edge: usize, count: usize, decline: usize) -> Rows {
         let base: Arc<[Color]> = vec![[341, 1179, 9326, 21863]; edge].into();
         let mut dst = Rows {
             lines: vec![base.clone(); edge], base, immutable: kind != "full",
@@ -567,6 +597,11 @@ mod retirement {
             size: edge as f32, opacity: 0.76, flow: 0.52, hardness: 0.64,
             spacing: 0.085, stabilization: 0., ..Brush::studio_default(Tool::Brush)
         };
+        if kind == "texture" {
+            brush.texture = Texture::new(5, 7, (0..35u16).map(|i| i * 1757).collect());
+            brush.texture_strength = 0.8;
+            brush.texture_angle = 0.43;
+        }
         let color = kind == "color";
         if color {
             let texels = (0..15u16).map(|i| [i * 2953, 32118 - i * 2129, i, 47192]).collect();
@@ -599,15 +634,17 @@ mod retirement {
         } else {
             at(0.56, 0.47)
         }).collect();
+        DECLINE.set(decline);
         HOLD.set(hold);
         let start = Instant::now();
         run(&mut raster, &mut dst, &tail, true);
         let us = start.elapsed().as_micros();
         HOLD.set(false);
-        assert!(dst.bottom.is_some());
+        assert_eq!(DECLINE.replace(0), 0);
+        assert_eq!(dst.bottom.is_some(), decline == 0);
         assert!(dst.lines != prefix);
         let final_bytes = bytes(&raster);
-        assert_eq!(final_bytes == 0, !hold);
+        assert_eq!(final_bytes == 0, !hold && decline == 0);
         if edge >= 1024 {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut digest = DefaultHasher::new();
@@ -618,6 +655,17 @@ mod retirement {
             println!("terminal_pages {kind} {hold} {initial} {final_bytes} {peak} {us} {}", digest.finish());
         }
         dst
+    }
+
+    #[test]
+    fn each_refused_group_buffer_preserves_the_entire_existing_prefix() {
+        for (kind, allocations) in [("full", 3), ("a16", 3), ("texture", 4), ("color", 2)] {
+            let grouped = paint(kind, false, 161, 5);
+            for index in 1..=allocations {
+                let ungrouped = draw(kind, false, 161, 5, index);
+                assert!(grouped.lines == ungrouped.lines, "{kind} buffer {index}");
+            }
+        }
     }
 
     #[test]

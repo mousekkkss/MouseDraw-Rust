@@ -192,11 +192,13 @@ impl Raster {
         };
         for (index, group) in dabs.chunks(CHUNK).enumerate() {
             let last = terminal && index + 1 == dabs.len().div_ceil(CHUNK);
-            let mut heads = Vec::with_capacity(group.len());
+            let mut heads = Vec::new();
+            let mut runs = Vec::new();
             let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
             let mut visits = 0_u64;
             let minimum = if last && b.size >= 256. { 1 } else { 2 };
-            let eligible = group.len() >= minimum && group.iter().all(|dab| {
+            let can_group = group.len() >= minimum && super::packet::scratch(&mut heads, group.len());
+            let eligible = can_group && group.iter().all(|dab| {
                 if dab.color != ink || dab.texture != group[0].texture || dab.depth != 0. {
                     return false;
                 }
@@ -216,7 +218,10 @@ impl Raster {
             let width = right.saturating_sub(left);
             let height = bottom.saturating_sub(top);
             if !eligible || heads.len() < minimum || width > 8192 || height > 8192
-                || u64::from(width) * u64::from(height) > visits * 2 {
+                || u64::from(width) * u64::from(height) > visits * 2
+                || !super::packet::scratch(&mut runs, heads.len())
+            {
+                drop((runs, heads));
                 for &dab in group {
                     self.draw_at(surface, Tool::Brush, b, Projection {
                         mark: Mark::fixed(dab, seed), prior: None, arm: Arm::Original,
@@ -235,7 +240,6 @@ impl Raster {
                 None
             };
             let material = sheet.is_some_and(|p| p.material());
-            let mut runs = Vec::with_capacity(heads.len());
             let mut current_scan = crate::EMPTY_SCAN;
             let mut prior_scan = crate::EMPTY_SCAN;
             for y in top..bottom {
