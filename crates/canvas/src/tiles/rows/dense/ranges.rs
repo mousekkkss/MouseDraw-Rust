@@ -316,6 +316,7 @@ mod tests {
         assert!(Ranges::pack(&source[..PIXELS-1]).is_none());
         let raw = (0..PIXELS).map(|i| [if i%2 == 0 {65535} else {0};4]).collect::<Vec<_>>();
         assert!(Ranges::pack(&raw).is_none());
+        assert!(Tile::compact_mapped_samples(&source).is_none());
         let p = Tile::compact_transient_samples(&source).unwrap();
         let Storage::Dense(page) = &p.storage else { panic!(); };
         assert!(matches!(*page.encoded.read().unwrap(), Some(Samples::Ranges(_))));

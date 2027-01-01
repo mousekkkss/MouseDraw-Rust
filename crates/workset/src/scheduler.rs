@@ -448,7 +448,24 @@ pub struct Context {
     priority: Priority,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ColdRead { Heap, Mapped, Tight }
+
 impl Context {
+    /// Only large reads opt into individually reclaimable buffers. Keep
+    /// CPU-heavy range decoding off the normal path on a compact device.
+    pub(super) fn cold_read(&self, pages: usize) -> ColdRead {
+        if pages < 128 { return ColdRead::Heap; }
+        let Some(shared) = &self.shared else { return ColdRead::Heap; };
+        let queue = shared.lock();
+        if queue.load.low_memory { return ColdRead::Tight; }
+        if queue.device.is_none() { return ColdRead::Heap; }
+        match queue.load.available_mib {
+            1..=768 => ColdRead::Tight,
+            _ => ColdRead::Mapped,
+        }
+    }
+
     /// Sample once at the beginning of a decode. Only influences the
     /// resident representation of losslessly interchangeable pixels.
     pub fn prefer_compact_tiles(&self) -> bool {

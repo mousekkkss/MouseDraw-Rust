@@ -1,6 +1,7 @@
 use crate::{
     Context,
     codec::{Codec, Header, Key, Kind},
+    scheduler::ColdRead,
 };
 use mousedraw_canvas::{
     Coord, Document, EDGE, MAX_LAYERS, MAX_SIDE, Selection, SelectionPage, Tile, Tiles,
@@ -257,7 +258,7 @@ impl Block {
         matches!(&*lock(&self.identity.resident), Resident::Rgba(page) if tile.matches_storage(page))
     }
 
-    fn tile(&self, codec: &mut Codec, compact: bool, transient: bool) -> Result<Arc<Tile>, String> {
+    fn tile(&self, codec: &mut Codec, compact: bool, mode: ColdRead) -> Result<Arc<Tile>, String> {
         // Keep the upgraded immutable page alive through verification.
         // Neither disk I/O nor hashing runs under the resident lock.
         if self.identity.proof.is_some() {
@@ -274,7 +275,7 @@ impl Block {
         let Resident::Rgba(live) = &mut *lock(&self.identity.resident) else {
             return Err(BAD.into());
         };
-        reuse(live, || codec.tile(compact, transient))
+        reuse(live, || codec.restore_tile(compact, mode))
     }
 
     fn selection(&self, codec: &mut Codec) -> Result<Arc<SelectionPage>, String> {
@@ -299,6 +300,60 @@ struct Directory {
     repeated: bool,
 }
 
+// These indexes accelerate the writer, but none is the owner of an input,
+// a staged block, or its charge. Drop all three together if growth fails.
+#[derive(Default)]
+struct WriteIndex {
+    local: HashMap<Key, Arc<Block>>,
+    aliases: HashMap<usize, Arc<Block>>,
+    counted: HashSet<usize>,
+}
+
+impl WriteIndex {
+    // Match the reader's bounded lookup size. Never trade a refused
+    // allocation for quadratic scans of a million-page document.
+    const SCAN_PAGES: usize = 8192;
+
+    #[inline]
+    fn growth() -> usize {
+        #[cfg(test)]
+        if tests::write_index::refuse() { return usize::MAX; }
+        1
+    }
+
+    fn remember<K: std::hash::Hash + Eq>(
+        table: &mut HashMap<K, Arc<Block>>, key: K, block: &Arc<Block>,
+    ) -> bool {
+        if table.len() == table.capacity() {
+            if let Some(existing) = table.get_mut(&key) {
+                existing.clone_from(block);
+                return true;
+            }
+            if table.try_reserve(Self::growth()).is_err() { return false; }
+        }
+        table.insert(key, Arc::clone(block));
+        true
+    }
+
+    fn first(seen: &mut HashSet<usize>, id: usize) -> Option<bool> {
+        if seen.len() == seen.capacity() {
+            if seen.contains(&id) { return Some(false); }
+            seen.try_reserve(Self::growth()).ok()?;
+        }
+        Some(seen.insert(id))
+    }
+
+    // A directory slot or a read-back witness is mandatory. Before
+    // refusing one, release the optional tables and ask only for the slot.
+    fn slot<T>(index: &mut Option<Self>, entries: &mut Vec<T>) -> Result<(), String> {
+        if entries.len() == entries.capacity() && entries.try_reserve(1).is_err() {
+            *index = None;
+            entries.try_reserve_exact(1).map_err(|_| NO_MEMORY)?;
+        }
+        Ok(())
+    }
+}
+
 struct Writer<'a> {
     disk: &'a Arc<Disk>,
     context: &'a Context,
@@ -313,15 +368,14 @@ struct Writer<'a> {
     codec: buffers::Workspace,
     files: Vec<Arc<Segment>>,
     created: Vec<Arc<Block>>,
-    local: HashMap<Key, Arc<Block>>,
     // All input planes remain borrowed and immutable for the whole operation.
-    aliases: HashMap<usize, Arc<Block>>,
-    counted: HashSet<usize>,
+    inputs: &'a [Tiles],
+    index: Option<WriteIndex>,
     directory: Directory,
 }
 
 impl<'a> Writer<'a> {
-    fn new(disk: &'a Arc<Disk>, context: &'a Context, pool: Weak<buffers::Pool>) -> Self {
+    fn new(disk: &'a Arc<Disk>, context: &'a Context, pool: Weak<buffers::Pool>, inputs: &'a [Tiles]) -> Self {
         Self {
             disk,
             context,
@@ -332,9 +386,8 @@ impl<'a> Writer<'a> {
             codec: buffers::Workspace::take(pool.clone()),
             files: Vec::new(),
             created: Vec::new(),
-            local: HashMap::new(),
-            aliases: HashMap::new(),
-            counted: HashSet::new(),
+            inputs,
+            index: Some(WriteIndex::default()),
             directory: Directory { pool, ..Directory::default() },
         }
     }
@@ -355,11 +408,14 @@ impl<'a> Writer<'a> {
     }
 
     fn stage(&mut self, key: Key, original: Resident) -> Result<Arc<Block>, String> {
-        let candidate = self
-            .local
-            .get(&key)
-            .cloned()
-            .or_else(|| self.disk.find(key));
+        // The table stores the newest block for a key. A collision must
+        // see the same candidate and the same full-byte comparison.
+        let local = match &self.index {
+            Some(index) => index.local.get(&key),
+            None if self.directory.pages >= WriteIndex::SCAN_PAGES => return Err(NO_MEMORY.into()),
+            None => self.created.iter().rev().find(|b| b.header.key == key),
+        };
+        let candidate = local.cloned().or_else(|| self.disk.find(key));
         if let Some(block) = candidate {
             // Always verify the bytes of cached pages against the live input.
             // A collision or a stale damaged page falls back to a fresh write.
@@ -392,9 +448,10 @@ impl<'a> Writer<'a> {
                 self.compact_writes = true;
                 header = self.codec.compress(key, true)?;
             }
-            self.files.try_reserve(1).map_err(|_| NO_MEMORY)?;
+            WriteIndex::slot(&mut self.index, &mut self.files)?;
             self.files.push(Segment::open(self.disk)?);
         }
+        WriteIndex::slot(&mut self.index, &mut self.created)?;
         let segment = Arc::clone(self.files.last().ok_or(WRITE)?);
         let offset = segment.append(header, &self.codec)?;
         let block = Arc::new(Block {
@@ -406,14 +463,16 @@ impl<'a> Writer<'a> {
                 resident: Mutex::new(original),
             }),
         });
-        self.local.try_reserve(1).map_err(|_| NO_MEMORY)?;
-        self.created.try_reserve(1).map_err(|_| NO_MEMORY)?;
-        self.local.insert(key, Arc::clone(&block));
+        if let Some(index) = &mut self.index
+            && !WriteIndex::remember(&mut index.local, key, &block)
+        {
+            self.index = None;
+        }
         self.created.push(Arc::clone(&block));
         Ok(block)
     }
 
-    fn page(&mut self, coord: Coord, block: &Arc<Block>) -> Result<(), String> {
+    fn page(&mut self, coord: Coord, block: &Arc<Block>, prefix: &[(Coord, Arc<Block>)]) -> Result<(), String> {
         if coord.iter().any(|&c| c >= MAX_SIDE.div_ceil(EDGE)) {
             return Err(BAD.into());
         }
@@ -426,8 +485,18 @@ impl<'a> Writer<'a> {
             .raw_bytes
             .checked_add(block.header.key.kind.length())
             .ok_or(TOO_LARGE)?;
-        self.counted.try_reserve(1).map_err(|_| NO_MEMORY)?;
-        if self.counted.insert(Arc::as_ptr(block) as usize) {
+        let id = Arc::as_ptr(block) as usize;
+        let first = self.index.as_mut().and_then(|x| WriteIndex::first(&mut x.counted, id));
+        let unique = if let Some(first) = first { first } else {
+            self.index = None;
+            if directory.pages > WriteIndex::SCAN_PAGES { return Err(NO_MEMORY.into()); }
+            // Include the unfinished plane as well as every completed
+            // plane and prior selection page. Count block identity, not CRC.
+            !directory.planes.iter().flat_map(|p| p.iter())
+                .chain(prefix).chain(&directory.selection)
+                .any(|(_, old)| Arc::ptr_eq(old, block))
+        };
+        if unique {
             directory.disk_bytes += block.header.bytes();
         } else {
             directory.repeated = true;
@@ -435,23 +504,46 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn alias(&self, tile: &Arc<Tile>, prefix: &Plane) -> Result<Option<Arc<Block>>, String> {
+        if let Some(index) = &self.index {
+            return Ok(index.aliases.get(&(Arc::as_ptr(tile) as usize)).cloned());
+        }
+        if self.directory.pages >= WriteIndex::SCAN_PAGES { return Err(NO_MEMORY.into()); }
+        // The block's weak witness can point at another equal page. Use
+        // the original COW inputs, so a reduced alias budget remains exact
+        // even after all three indexes were discarded mid-plane.
+        let written = self.directory.planes.iter().map(Arc::as_ref).chain([prefix]);
+        for (plane, stored) in self.inputs.iter().zip(written) {
+            for ((coord, original), (key, block)) in plane.iter().zip(stored) {
+                if coord != *key { return Err(BAD.into()); }
+                if Arc::ptr_eq(original, tile) { return Ok(Some(Arc::clone(block))); }
+            }
+        }
+        Ok(None)
+    }
+
     // Plane coordinates are emitted in (row, column) order. A one-tile
     // edit detaches the root, but its immutable neighbours still correspond
     // to the previous snapshot. Never infer identity from a coordinate.
-    fn plane(&mut self, tiles: &Tiles, prior: Option<&Plane>) -> Result<(), String> {
+    fn plane(&mut self, prior: Option<&Plane>) -> Result<(), String> {
+        let inputs = self.inputs;
+        let tiles = inputs.get(self.directory.planes.len()).ok_or(BAD)?;
         let n = tiles.len();
         if n > MAX_PAGES - self.directory.pages {
             return Err(TOO_LARGE.into());
         }
         let mut plane = Vec::new();
-        plane.try_reserve_exact(n).map_err(|_| TOO_LARGE)?;
+        if plane.try_reserve_exact(n).is_err() {
+            self.index = None;
+            plane.try_reserve_exact(n).map_err(|_| NO_MEMORY)?;
+        }
         let mut prev = prior.into_iter().flatten().peekable();
         for (coord, tile) in tiles.iter() {
             self.step()?;
-            let id = Arc::as_ptr(tile) as usize;
-            self.aliases.try_reserve(1).map_err(|_| NO_MEMORY)?;
-            let block = if let Some(block) = self.aliases.get(&id) {
-                Arc::clone(block)
+            let existing = self.alias(tile, &plane)?;
+            let remember = existing.is_none();
+            let block = if let Some(block) = existing {
+                block
             } else if let Some((_, old)) = {
                 while prev.peek().is_some_and(|(p, _)| (p[1], p[0]) < (coord[1], coord[0])) {
                     prev.next();
@@ -460,18 +552,20 @@ impl<'a> Writer<'a> {
             } && Arc::ptr_eq(&old.segment.charge.disk, self.disk)
                 && old.matches(tile) && (self.sibling || old.verify(&mut self.codec).is_ok())
             {
-                self.aliases.insert(id, Arc::clone(old));
                 Arc::clone(old)
             } else {
                 let key = self.codec.pixels(tile)?;
-                let block = self.stage(key, Resident::Rgba(Arc::downgrade(tile)))?;
-                self.aliases.insert(id, Arc::clone(&block));
-                block
+                self.stage(key, Resident::Rgba(Arc::downgrade(tile)))?
             };
-            self.page(coord, &block)?;
+            if remember && let Some(index) = &mut self.index
+                && !WriteIndex::remember(&mut index.aliases, Arc::as_ptr(tile) as usize, &block)
+            {
+                self.index = None;
+            }
+            self.page(coord, &block, &plane)?;
             plane.push((coord, block));
         }
-        self.directory.planes.try_reserve(1).map_err(|_| NO_MEMORY)?;
+        WriteIndex::slot(&mut self.index, &mut self.directory.planes)?;
         self.directory.planes.push(Arc::new(plane));
         Ok(())
     }
@@ -486,16 +580,18 @@ impl<'a> Writer<'a> {
             // only reference the immutable, validated directory directly
             // preceding them in the same call. No trust crosses calls.
             if !Arc::ptr_eq(&block.segment.charge.disk, self.disk)
-                || (!self.sibling && !self.counted.contains(&(Arc::as_ptr(block) as usize))
+                || (!self.sibling && !self.index.as_ref().is_some_and(|x|
+                    x.counted.contains(&(Arc::as_ptr(block) as usize)))
                     && block.verify(&mut self.codec).is_err())
             {
                 return Ok(false);
             }
         }
-        for (coord, block) in stored.iter() {
-            self.page(*coord, block)?;
+        for (i, (coord, block)) in stored.iter().enumerate() {
+            if self.index.is_none() { self.step()?; }
+            self.page(*coord, block, &stored[..i])?;
         }
-        self.directory.planes.try_reserve(1).map_err(|_| NO_MEMORY)?;
+        WriteIndex::slot(&mut self.index, &mut self.directory.planes)?;
         self.directory.planes.push(Arc::clone(stored));
         Ok(true)
     }
@@ -505,15 +601,16 @@ impl<'a> Writer<'a> {
             self.step()?;
             let key = self.codec.mask(page.values())?;
             let block = self.stage(key, Resident::Selection(Arc::downgrade(page)))?;
-            self.page(coord, &block)?;
-            self.directory.selection.try_reserve(1).map_err(|_| NO_MEMORY)?;
+            self.page(coord, &block, &[])?;
+            WriteIndex::slot(&mut self.index, &mut self.directory.selection)?;
             self.directory.selection.push((coord, block));
         }
         Ok(())
     }
 
     fn finish(mut self) -> Result<Archive, String> {
-        for file in &self.files {
+        self.index = None;
+        for file in std::mem::take(&mut self.files) {
             self.step()?;
             file.sync()?;
         }
@@ -600,9 +697,9 @@ impl Spool {
         if planes.len() > MAX_LAYERS * 2 {
             return Err("暂存图层数量超出上限".into());
         }
-        let mut writer = Writer::new(&self.disk, context, Weak::new());
-        for tiles in planes {
-            writer.plane(tiles, None)?;
+        let mut writer = Writer::new(&self.disk, context, Weak::new(), planes);
+        for _ in planes {
+            writer.plane(None)?;
         }
         if let Some(alpha) = selection {
             writer.selection(alpha)?;
@@ -670,6 +767,7 @@ impl Spool {
         context.checkpoint()?;
         let mut charge = doc.selection.as_ref().map_or(0, Selection::bytes);
         let mut tokens = Vec::new();
+        tokens.try_reserve_exact(planes(doc).count()).map_err(|_| NO_MEMORY)?;
         for plane in planes(doc) {
             let bytes = plane_charge(plane);
             charge = charge.checked_add(bytes).ok_or(NO_MEMORY)?;
@@ -687,7 +785,9 @@ impl Spool {
         context.checkpoint()?;
         doc.validate()?;
         let mut metadata = doc.clone();
-        let mut planes = Vec::with_capacity(metadata.layers.len() * 2);
+        let count = planes(&metadata).count();
+        let mut planes = Vec::new();
+        planes.try_reserve_exact(count).map_err(|_| NO_MEMORY)?;
         for layer in &mut metadata.layers {
             planes.push(std::mem::take(&mut layer.pixels));
             if let Some(mask) = &mut layer.mask {
@@ -702,7 +802,7 @@ impl Spool {
             return Err("暂存图层数量超出上限".into());
         }
         let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
-        let mut writer = Writer::new(&self.disk, context, pool);
+        let mut writer = Writer::new(&self.disk, context, pool, &planes);
         writer.history = charge.is_some();
         writer.sibling = sibling;
         let aliases = charge.as_ref().is_some_and(|(n, full, _)| n < full);
@@ -710,7 +810,7 @@ impl Spool {
             writer.step()?;
             // A prior plane may reference a different backing block from
             // another plane with the same live page. Under a shared budget
-            // visit every entry through Writer::aliases to unify them.
+            // visit every entry through Writer::alias to unify them.
             if !aliases && let Some(prev) = prior
                 && prev.matches(i, plane)
                 && writer.unchanged(&prev.pages().0.planes[i])?
@@ -718,7 +818,7 @@ impl Spool {
                 continue;
             }
             let old = prior.as_ref().and_then(|prev| prev.pages().0.planes.get(i)).map(Arc::as_ref);
-            writer.plane(plane, old)?;
+            writer.plane(old)?;
         }
         if let Some(alpha) = &selection {
             writer.selection(alpha)?;
@@ -776,7 +876,7 @@ impl Archive {
     fn decode(&self, context: &Context, compact: bool, shared: &[Option<Tiles>]) -> Result<Vec<Tiles>, String> {
         context.checkpoint()?;
         let mut codec = buffers::Workspace::take(self.0.pool.clone());
-        let transient = self.page_count() >= 128 && context.prefer_compact_tiles();
+        let mode = context.cold_read(self.page_count());
         let mut decoded = HashMap::<usize, Arc<Tile>>::new();
         // Addresses are unique while the whole directory is borrowed.
         // An overflow only costs extra reads. Never carry a successful
@@ -814,11 +914,11 @@ impl Archive {
                 // When full, a fresh check still reuses the exact weak
                 // identity through Block::tile, including after a COW split.
                 let tile = if !self.0.repeated {
-                    block.tile(&mut codec, compact, transient)?
+                    block.tile(&mut codec, compact, mode)?
                 } else if let Some(tile) = decoded.get(&id) {
                     Arc::clone(tile)
                 } else {
-                    let tile = block.tile(&mut codec, compact, transient)?;
+                    let tile = block.tile(&mut codec, compact, mode)?;
                     if decoded.len() < 8192 && decoded.try_reserve(1).is_ok() {
                         decoded.insert(id, Arc::clone(&tile));
                     }
@@ -844,14 +944,23 @@ fn page_charge(page: &Tile) -> usize {
 
 fn alias_charge(doc: &Document, limit: usize) -> Option<usize> {
     let mut total = doc.selection.as_ref().map_or(0, Selection::bytes);
-    let mut seen = HashSet::new();
+    let mut seen = Some(HashSet::new());
     let mut count = 0;
     for plane in planes(doc) {
         for (_, page) in plane.iter() {
             if count == MAX_PAGES { return None; }
+            let first = if let Some(first) = seen.as_mut()
+                .and_then(|s| WriteIndex::first(s, Arc::as_ptr(page) as usize))
+            {
+                first
+            } else {
+                seen = None;
+                if count >= WriteIndex::SCAN_PAGES { return None; }
+                !planes(doc).flat_map(Tiles::iter).take(count)
+                    .any(|(_, prior)| Arc::ptr_eq(page, prior))
+            };
             count += 1;
-            seen.try_reserve(1).ok()?;
-            let bytes = if seen.insert(Arc::as_ptr(page)) {
+            let bytes = if first {
                 page_charge(page)
             } else {
                 // The RGBA buffer is shared, the additional link is not.

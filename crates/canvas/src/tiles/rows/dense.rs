@@ -178,7 +178,6 @@ impl Samples {
                 }
                 duo::Order::pack(src, transient)
             })
-            .or_else(|| if transient { ranges::Ranges::pack(src).map(Self::Ranges) } else { None })
     }
 
     fn bytes(&self) -> usize {
@@ -255,14 +254,13 @@ pub(in crate::tiles) struct Dense {
 }
 
 impl Dense {
-    pub(super) fn pack(src: &[Color], transient: bool) -> Option<Box<Self>> {
-        let samples = Samples::encode(src, transient)?;
-        Some(Box::new(Self {
+    fn encoded_page(src: &[Color], samples: Samples) -> Box<Self> {
+        Box::new(Self {
             encoded: RwLock::new(Some(samples)),
             full: OnceLock::new(),
             source: None,
             opaque: Some(src.iter().all(|p| p[3] == u16::MAX)),
-        }))
+        })
     }
 
     pub(super) fn bytes(&self) -> usize { self.allocation(true) }
@@ -380,8 +378,17 @@ impl Tile {
 
     /// Use the usual lossless encodings, but let large history reads
     /// release A16 and two-channel planes independently of the worker heap.
-    pub fn compact_transient_samples(src: &[Color]) -> Option<Self> {
+    pub fn compact_mapped_samples(src: &[Color]) -> Option<Self> {
         Self::pack_samples(src, true, true)
+    }
+
+    /// Exhaust the cheaper formats first. Range encoding reduces the
+    /// resident footprint at a measurable cost on later point reads.
+    /// The caller opts into this last step only under memory pressure.
+    pub fn compact_transient_samples(src: &[Color]) -> Option<Self> {
+        if let Some(page) = Self::compact_mapped_samples(src) { return Some(page); }
+        let encoded = Samples::Ranges(ranges::Ranges::pack(src)?);
+        Some(Self::new(Storage::Dense(Dense::encoded_page(src, encoded))))
     }
 
     fn pack_samples(src: &[Color], dense: bool, transient: bool) -> Option<Self> {
@@ -399,7 +406,8 @@ impl Tile {
             return Some(Self::new(Storage::Rows(rows)));
         }
         if !dense { return None; }
-        Dense::pack(src, transient).map(|d| Self::new(Storage::Dense(d)))
+        let samples = Samples::encode(src, transient)?;
+        Some(Self::new(Storage::Dense(Dense::encoded_page(src, samples))))
     }
 
     /// Borrow an addressable strip or unpack just this strip into caller

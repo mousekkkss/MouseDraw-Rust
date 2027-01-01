@@ -3,6 +3,7 @@
 mod channels;
 mod pair;
 mod predict;
+use crate::scheduler::ColdRead;
 use mousedraw_canvas::{PIXELS, SIDE, Tile, tiles::BYTES};
 use snap::raw::{Decoder, Encoder, decompress_len, max_compress_len};
 use std::io::Read;
@@ -354,19 +355,27 @@ impl Codec {
         self.restored == self.source
     }
 
-    pub(super) fn tile(&self, compact: bool, transient: bool) -> Result<Tile, String> {
+    #[cfg(test)]
+    fn tile(&self, compact: bool, transient: bool) -> Result<Tile, String> {
+        self.restore_tile(compact, if transient { ColdRead::Tight } else { ColdRead::Heap })
+    }
+
+    pub(super) fn restore_tile(&self, compact: bool, mode: ColdRead) -> Result<Tile, String> {
         #[cfg(target_endian = "big")]
-        let _ = transient;
+        let _ = mode;
         // Try the verified bytes before allocating a full intermediate
         // tile. Compact pages must not keep a reference to this codec.
         #[cfg(target_endian = "little")]
         if let Ok(source) = bytemuck::try_cast_slice(&self.restored) {
             if compact {
-                let page = if transient { Tile::compact_transient_samples(source) }
-                    else { Tile::compact_samples(source, true) };
+                let page = match mode {
+                    ColdRead::Tight => Tile::compact_transient_samples(source),
+                    ColdRead::Mapped => Tile::compact_mapped_samples(source),
+                    ColdRead::Heap => Tile::compact_samples(source, true),
+                };
                 if let Some(page) = page { return Ok(page); }
             }
-            if transient && let Some(page) = Tile::transient_copy(source) {
+            if mode != ColdRead::Heap && let Some(page) = Tile::transient_copy(source) {
                 return Ok(page);
             }
             let mut pixels = Vec::new();

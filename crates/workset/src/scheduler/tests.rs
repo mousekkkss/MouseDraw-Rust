@@ -434,3 +434,24 @@ fn mobile_worker_reservations_never_exceed_the_interactive_ceiling() {
     }
     assert_eq!(fourth.join().unwrap(), 4);
 }
+
+#[test]
+fn large_history_uses_expensive_ranges_only_when_free_memory_is_tight() {
+    let pool = Scheduler::new(2, 4, 400).unwrap();
+    let read = || pool.submit(Priority::Interactive, 1, |ctx| {
+        Ok((ctx.cold_read(127), ctx.cold_read(128)))
+    }).unwrap().join().unwrap();
+    use ColdRead::*;
+    assert_eq!(read(), (Heap, Heap));
+    pool.set_parallel_limits(Some((128, 1)));
+    assert_eq!(read(), (Heap, Mapped));
+    for (available_mib, expected) in [(1024, Mapped), (769, Mapped), (768, Tight), (164, Tight), (0, Mapped)] {
+        pool.adapt(Load { available_mib, ..Default::default() });
+        assert_eq!(read(), (Heap, expected));
+    }
+    pool.set_parallel_limits(None);
+    pool.adapt(Load { available_mib: 129, ..Default::default() });
+    assert_eq!(read(), (Heap, Heap));
+    pool.adapt(Load { low_memory: true, ..Default::default() });
+    assert_eq!(read(), (Heap, Tight));
+}

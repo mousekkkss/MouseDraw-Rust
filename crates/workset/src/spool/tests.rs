@@ -609,3 +609,4 @@ fn expired_version_reclaims_only_verified_bytes_already_charged_to_a_sibling() {
     assert!(lock(&spool.disk.blocks).is_empty());
 }
 mod pair_frames;
+pub(super) mod write_index;
