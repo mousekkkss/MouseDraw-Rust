@@ -1,0 +1,59 @@
+"""Alternate the same complete project on one hosted CPU and memory cap."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from code_footprint import measure
+from layered import CASES, prepare, run
+
+
+def main(experiment):
+    assert os.environ.get("GITHUB_ACTIONS") == "true"
+    # Production link profile on both sides, including the whole application.
+    os.environ["CARGO_PROFILE_RELEASE_LTO"] = "thin"
+    if experiment == "motion":
+        base = "0c68917643875ddde4255d6c81a8a2e96fa250c7"
+        cases = [CASES["shallow512"][2], CASES["shallow-budget"][0],
+                 (4096, 1536, 8192, 128, 16, 2048, 0, 0)]
+    elif experiment == "restore":
+        base = "ff68514375d3860b6e96b0e79b476ddfa6677345"
+        cases = [CASES["shallow-rgb4"][0], CASES["shallow-huge"][0],
+                 CASES["shallow-giant"][0]]
+    elif experiment == "index":
+        base = "b0af16bc72986956c724529b33c3229a9aff8ae7"
+        cases = [CASES["shallow-rgb4"][0], CASES["shallow-smaller"][0],
+                 CASES["shallow512"][1]]
+    else:
+        raise ValueError("unknown comparison")
+    failures = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        prior = root / "baseline"
+        subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
+        subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
+        for name, source in (("prior", prior), ("current", Path.cwd())):
+            prepare(source, root / name)
+            measure(root / name)
+        os.environ.update(MD_TEST_SERIAL_TRUTH="1", MD_TEST_RECOVERY_COUNTS="1",
+                          MD_TEST_BURST="1", MD_TEST_PACED_PAINT="1")
+        for i, case in enumerate(cases):
+            seed = root / f"seed-{i}"
+            os.environ["MD_TEST_FREE"] = str(case[1])
+            first = None
+            for seq, name in enumerate(("prior", "current", "current", "prior",
+                                        "current", "prior", "prior", "current")):
+                print("case_pair", experiment, i, name, seq, flush=True)
+                digest = run(root / name, name, case, seq, seed, False)
+                if not digest:
+                    failures.append((i, name, seq))
+                elif first is None:
+                    first = digest
+                else:
+                    assert first == digest, (case, name, seq)
+        assert not failures, failures
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
