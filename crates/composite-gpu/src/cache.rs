@@ -390,6 +390,8 @@ impl SourceCache {
 
 #[cfg(test)]
 mod tests {
+    mod replay;
+
     use super::*;
     use egui::{Pos2, Rect, pos2};
     use mousedraw_canvas::{Depth, Document};
