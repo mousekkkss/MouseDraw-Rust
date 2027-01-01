@@ -278,3 +278,5 @@ fn segmented_history_grows_in_small_groups_and_retains_the_same_bounded_scan() {
         assert_eq!(disk.used_bytes(), 0);
     }
 }
+
+mod pending;
