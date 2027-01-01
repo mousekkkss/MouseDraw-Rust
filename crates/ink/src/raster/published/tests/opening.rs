@@ -8,7 +8,7 @@ type Table = [Option<CoatBlock>; 16];
 fn material() -> Brush {
     Brush {
         size: 2048., spacing: 0.085, opacity: 0.76, flow: 0.52, hardness: 0.63,
-        stabilization: 0., pressure_size: false, angle: 0.43, ratio: 0.82,
+        stabilization: 0., pressure_size: false, contact: Contact::Fine, angle: 0.43, ratio: 0.82,
         tip: Texture::colored(97, 89, (0..97*89).map(|i: u16| {
             let word = i.wrapping_mul(2087);
             [word, !word, word.rotate_left(3), word.max(1)]
