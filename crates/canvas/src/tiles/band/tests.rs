@@ -145,6 +145,35 @@ fn loaded_singletons_keep_repeated_rows_holes_and_the_last_column_distinct() {
 }
 
 #[test]
+fn loaded_plane_bounds_follow_edits_shared_columns_and_the_last_removal() {
+    let mut plane = Tiles::for_load(5).unwrap();
+    let p = page(51);
+    for xy in [[7, 5], [7, 3], [0, 3], [1, 6]] {
+        plane.set(xy, Some(p.clone()));
+    }
+    let first = plane.clone();
+    for xy in [[7, 5], [7, 5]] {
+        plane.set(xy, None);
+        assert!(!plane.within(7, 8));
+        assert!(plane.tile([7, 3]).is_some());
+    }
+    plane.set([7, 3], None);
+    assert!(plane.within(2, 7));
+    assert!(!plane.within(1, 7));
+    assert!(!plane.within(2, 6));
+    assert!(first.tile([7, 5]).is_some() && !first.within(7, 7));
+    assert!(plane.page_or_new(u32::MAX, 0, || None).is_none());
+    assert!(plane.within(2, 7));
+    plane.page_or_new(u32::MAX, 0, || Some(p.clone())).unwrap();
+    assert!(Arc::ptr_eq(plane.tile([u32::MAX, 0]).unwrap(), &p));
+    assert!(!plane.within(u32::MAX, 7));
+    for xy in [[u32::MAX, 0], [1, 6], [0, 3]] { plane.set(xy, None); }
+    assert!(plane.within(0, 0));
+    plane.set([0, 0], Some(p));
+    assert!(plane.within(1, 1) && !plane.within(0, 1));
+}
+
+#[test]
 fn small_plane_edits_detach_only_the_written_page_and_grow_back_to_rows() {
     let mut t = Tiles::for_load(SMALL).unwrap();
     let common = page(1101);

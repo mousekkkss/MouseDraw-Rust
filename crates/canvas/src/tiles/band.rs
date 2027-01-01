@@ -109,7 +109,12 @@ impl Band {
 
     #[inline]
     pub(super) fn range(&self, r: impl RangeBounds<u32>) -> impl Iterator<Item = (&u32, &Arc<Tile>)> {
-        bounded(self.slots(), r).iter().map(|(x, p)| (x, p))
+        let slots = match self {
+            Self::One(slot) if r.contains(&slot.0) => std::slice::from_ref(slot),
+            Self::One(_) => &[],
+            Self::Shared(slots) => bounded(slots, r),
+        };
+        slots.iter().map(|(x, p)| (x, p))
     }
 
     #[inline]
@@ -187,9 +192,29 @@ const SMALL: usize = 32;
 type Entry = (u32, Band);
 
 #[inline]
-fn flat_key((y, band): &Entry) -> [u32; 2] {
-    let Band::One((x, _)) = band else { unreachable!() };
-    [*y, *x]
+fn single(entry: &Entry) -> &Slot {
+    let Band::One(slot) = &entry.1 else { unreachable!() };
+    slot
+}
+
+// A single unsigned comparison has exactly the row-major order of
+// [y, x], including out-of-document queries at the u32 limits.
+#[inline]
+fn key(x: u32, y: u32) -> u64 {
+    (u64::from(y) << 32) | u64::from(x)
+}
+
+#[inline]
+fn flat_key(entry: &Entry) -> u64 {
+    key(single(entry).0, entry.0)
+}
+
+#[inline]
+fn flat_start(entries: &[Entry], y: u32) -> usize {
+    let Some(first) = entries.first() else { return 0; };
+    if y <= first.0 { return 0; }
+    if y > entries.last().unwrap().0 { return entries.len(); }
+    entries.partition_point(|e| e.0 < y)
 }
 
 // A flat row borrows consecutive singleton entries *in the root*. There
@@ -205,7 +230,7 @@ impl<'a> Edit<'a> {
         match self {
             Self::Row(row) => Some(row),
             Self::Flat(v) => {
-                let i = v.binary_search_by_key(&x, |entry| flat_key(entry)[1]).ok()?;
+                let i = v.binary_search_by_key(&x, |entry| single(entry).0).ok()?;
                 Some(&mut v[i].1)
             }
         }
@@ -245,7 +270,7 @@ impl<'a> Edit<'a> {
                 Self::slots(&mut slots[..n], &mut [])
             }
             Self::Flat(v) => {
-                let n = v.partition_point(|e| flat_key(e)[1] < end);
+                let n = v.partition_point(|e| single(e).0 < end);
                 Self::slots(&mut [], &mut v[..n])
             }
         })
@@ -255,6 +280,9 @@ impl<'a> Edit<'a> {
 #[derive(Clone, Default)]
 pub(super) struct Directory {
     rows: Vec<Entry>,
+    // For a flat plane this is the rightmost occupied column. No
+    // lookup or scan of the first row is necessary for a miss beyond it.
+    right: u32,
     flat: bool,
 }
 
@@ -268,10 +296,9 @@ impl Directory {
     #[inline]
     pub(super) fn page(&self, x: u32, y: u32) -> Option<&Arc<Tile>> {
         if !self.flat { return self.get(&y)?.get(&x); }
-        if y < self.rows.first()?.0 || y > self.rows.last()?.0 { return None; }
-        let i = self.rows.binary_search_by_key(&[y, x], flat_key).ok()?;
-        let Band::One((_, tile)) = &self.rows[i].1 else { unreachable!() };
-        Some(tile)
+        if x > self.right || y < self.rows.first()?.0 || y > self.rows.last()?.0 { return None; }
+        let i = self.rows.binary_search_by_key(&key(x, y), flat_key).ok()?;
+        Some(&single(&self.rows[i]).1)
     }
 
     #[inline]
@@ -280,16 +307,18 @@ impl Directory {
             let i = position(&self.rows, *y).ok()?;
             return Some(Edit::Row(&mut self.rows[i].1));
         }
-        let start = self.rows.partition_point(|e| e.0 < *y);
+        let start = flat_start(&self.rows, *y);
         let entries = &mut self.rows[start..];
         let n = entries.partition_point(|e| e.0 == *y);
-        (n != 0).then(|| Edit::Flat(&mut entries[..n]))
+        if n == 0 { None } else { Some(Edit::Flat(&mut entries[..n])) }
     }
 
     pub(super) fn is_empty(&self) -> bool { self.rows.is_empty() }
 
     pub(super) fn within(&self, columns: u32, rows: u32) -> bool {
-        self.rows.last().is_none_or(|p| p.0 < rows) && self.rows.iter().all(|p| p.1.within(columns))
+        self.rows.last().is_none_or(|p| p.0 < rows && if self.flat {
+            self.right < columns
+        } else { self.rows.iter().all(|p| p.1.within(columns)) })
     }
 
     pub(super) fn len(&self) -> usize {
@@ -300,7 +329,7 @@ impl Directory {
     pub(super) fn range(&self, r: impl RangeBounds<u32>) -> impl Iterator<Item = (&u32, &Band)> {
         // Repeated rows invalidate lower()'s dense-run shortcut.
         let entries = if self.flat {
-            bounded_by(&self.rows, r, |y| self.rows.partition_point(|e| e.0 < y))
+            bounded_by(&self.rows, r, |y| flat_start(&self.rows, y))
         } else {
             bounded(&self.rows, r)
         };
@@ -331,7 +360,7 @@ impl Directory {
 
     pub(super) fn set(&mut self, x: u32, y: u32, page: Option<Arc<Tile>>) {
         if self.flat {
-            let key = [y, x];
+            let key = key(x, y);
             let pos = if self.rows.last().is_none_or(|entry| flat_key(entry) < key) {
                 Err(self.rows.len())
             } else {
@@ -340,12 +369,18 @@ impl Directory {
             match pos {
                 Ok(i) => {
                     if let Some(tile) = page { self.rows[i].1 = Band::One((x, tile)); }
-                    else { self.rows.remove(i); }
+                    else {
+                        self.rows.remove(i);
+                        if x == self.right {
+                            self.right = self.rows.iter().map(|e| single(e).0).max().unwrap_or(0);
+                        }
+                    }
                     return;
                 }
                 Err(_) if page.is_none() => return,
                 Err(i) if self.rows.len() < SMALL || self.group_rows().is_none() => {
                     self.rows.insert(i, (y, Band::One((x, page.unwrap()))));
+                    self.right = self.right.max(x);
                     return;
                 }
                 Err(_) => {}
@@ -374,7 +409,7 @@ impl Tiles {
         if count == 0 || count > SMALL { return Some(Self::default()); }
         let mut rows = Vec::new();
         rows.try_reserve_exact(count).ok()?;
-        Some(Self(Arc::new(Directory { rows, flat: true })))
+        Some(Self(Arc::new(Directory { rows, right: 0, flat: true })))
     }
 
     #[inline]
@@ -383,12 +418,13 @@ impl Tiles {
     {
         let directory = Arc::make_mut(&mut self.0);
         if directory.flat {
-            match directory.rows.binary_search_by_key(&[y, x], flat_key) {
+            match directory.rows.binary_search_by_key(&key(x, y), flat_key) {
                 Ok(i) => return directory.rows[i].1.get_mut(&x),
                 Err(i) if directory.rows.len() < SMALL => {
                     let fresh = make()?;
                     directory.rows.try_reserve(1).ok()?;
                     directory.rows.insert(i, (y, Band::One((x, fresh))));
+                    directory.right = directory.right.max(x);
                     return directory.rows[i].1.get_mut(&x);
                 }
                 Err(_) => directory.group_rows()?,
