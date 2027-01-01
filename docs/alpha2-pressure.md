@@ -230,3 +230,20 @@
 ## 诊断与验收分开
 
 `shallow` 和 `shallow-trace` 的 `build_probe` 默认取 `normal`。显式选择其他值会在独立运行器上进行额外的映像或调试实验。不同编译选项、附加调试器、强制单独映射的结果均不并入正式通过率。[调试子进程](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53126127686)与普通子进程即使限制一致，失败也可能出现在不同阶段。[8K 顺序输入](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53125508898)中的 69,064 字节正好是合成笔尖初始 RGBA 缓冲的大小，在这次日志里没有拿到失败点调用栈。另一次[8K 逐帧投递](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53125839163)正片叠底的原始与重放均无法写入覆盖行，同作业另有一次 48 字节申请中止。[同提交未开启记录的逐帧投递](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53125982523)为 6 次全直接完成。以上均为定位中的阶段记录，不据此判定最终版本通过。
+
+## 把同一暂存段的记录放进小组
+
+`segment-groups` 在进程里使用真正的归档写入、回读和校验，逐条比对数据。[同机交替对照](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53127226883)对 3,060 张不同的单色蒙版每版取 3 次中位数。RSS 是保有归档时相对起点的增量，查找为 65,536 次，验证包括独立回读。
+
+| 处理器 | RSS 增量 KiB | 建立 ms | 查找 ms | 验证 ms |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 1036 → 916 | 100.91 → 115.77 | 3.14 → 2.56 | 132.90 → 132.91 |
+| ARM64 | 972 → 852 | 116.53 → 116.47 | 3.69 → 3.29 | 103.33 → 106.45 |
+
+每个段按需分配固定小组，记录地址稳定。最后一个关联页或索引退出后释放。控制组强制分开映射分配时，建立阶段虚拟空间增量从 12,520 降到 688 KiB，这个差值不可套到一般进程。x86-64 建立耗时上升，仍保留两项校验。[分配失败和损坏注入](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53127226895)、[工作区回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53127226705)通过。
+
+512 MiB 档的逐帧投递分别在 [4K 48 层 1024](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53127153351)、[8K 128 层 1024](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53127153237)、[4K 48 层 2048](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53127153223)进行，普通构建直接成功 5、6、2 次，完整重放后成功 1、0、4 次。[另一组整批输入](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53127226836)的 8K 仅 5/6 成功。[开启额外诊断的 8K 逐帧回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53127153220)只有 3/6 成功，暂存失败两次、重做失败一次。两种程序的地址布局与统计开销不同，不能混成一个成功率。
+
+## 首次彩色压印的保留期
+
+[首次弱引用试验](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53127846910)在 16 位、4096 像素、固定压感轨迹下把进程峰值从 90.7 降到 72.3 MiB（x86-64），从 89.7 降到 71.1 MiB（ARM64）。但单击收笔分别从 20.7 增到 168.3 ms、14.3 增到 118.6 ms。相同轨迹中，依然持有的旧印章在移动后完整读一遍，分别从 10.48 增到 155.88 ms、7.41 增到 109.97 ms。以上是初版原型的代价，不能用连续轨迹的总耗时掩盖。复现使用 `first-display`，分开读取正在使用和已失去写者引用的画面，并与未开启的结果逐像素比对。
