@@ -296,3 +296,46 @@ fn already_delivered_terminal_history_keeps_all_points_and_seals_once() {
     assert_eq!(batch.up,Some(point(48)));
     assert!(batch.end && inbox.try_recv().is_err());
 }
+
+#[test]
+#[ignore = "real compact worker vs ordinary storage on a simulated display clock"]
+fn compact_worker_delivery_ab() {
+    let doc = Document::new(640, 384, Depth::Sixteen).unwrap();
+    let reference = expected(&doc);
+    for single in [true, false] {
+        for hz in [60, 90, 120, 144, 240] {
+            // Timely moves, an ordinary hardware burst, or a held suffix.
+            for packet in [1, 8, 32] {
+                let mut arms = [false, true].map(|compact| {
+                    let mut n = Notifications::new(true);
+                    n.grouped = true;
+                    n.terminal = packet == 32;
+                    n.fixed_lift = n.terminal;
+                    let mut worker = Paint::with_wake(n.wake.clone());
+                    worker.set_workload(false, single, compact);
+                    at_refresh(&mut worker, &doc, &reference, packet, Some(&mut n), hz);
+                    worker.diagnostics.begin();
+                    (worker, n)
+                });
+                for round in 0..TRIALS {
+                    for arm in [round % 2, 1 - round % 2] {
+                        let (worker, n) = &mut arms[arm];
+                        at_refresh(worker, &doc, &reference, packet, Some(n), hz);
+                    }
+                }
+                for (worker, _) in &mut arms {
+                    let run = worker.diagnostics.session().unwrap();
+                    run.stop();
+                    let row = &run.stats.lanes[0];
+                    assert_eq!(row.point_worker.n, (MOVES * TRIALS) as u64);
+                    assert_eq!(row.point_adoption.n, row.point_worker.n);
+                    assert_eq!(row.point_progress_dropped, 0);
+                    assert_eq!(row.changes, TRIALS as u64);
+                    assert_eq!(row.batch_seal_compute.n, row.changes);
+                    println!("latency_ab hz={hz} packet={packet} single={single} compact={} host_clock=true simulated_frame=true gpu=false exact=true {}",
+                        worker.compact, serde_json::to_string(row).unwrap());
+                }
+            }
+        }
+    }
+}
