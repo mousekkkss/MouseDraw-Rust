@@ -363,6 +363,7 @@ impl Desk {
         } else {
             // End on the last measured point. No NaN, fabricated point or
             // synchronous drain of the paint queue on this input thread.
+            self.flush_ruler_pending();
             self.paint.release(&mut self.editor, received);
             self.timing.up();
         }

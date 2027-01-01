@@ -257,7 +257,6 @@ impl Desk {
         self.ai_interrupt();
         self.drafting_interrupt();
         self.cancel_ruler_drag();
-        self.input.trace=None;
         self.geometry_interrupt();
         self.repeat_interrupt();
         self.paths_interrupt();
@@ -514,10 +513,10 @@ impl Desk {
         self.cancel_swatch();
         self.abort_finger_hold();
         self.input.edge = None;
+        self.flush_ruler_pending();
         self.paint.finish_all(&mut self.editor, &mut self.timing);
         self.input.contact = None;
         self.input.last = None;
-        self.input.trace=None;
         self.input.spray=None;
     }
     pub fn undo(&mut self) {

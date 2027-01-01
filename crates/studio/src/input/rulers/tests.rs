@@ -84,3 +84,26 @@ fn native_cancel_discards_the_follow_circle_and_all_unconfirmed_points(){
     assert!(!d.paint.busy()&&!d.editor.drawing());
     assert_eq!(d.editor.doc().current_plane().pixel(25,25),[0;4]);
 }
+
+#[test]
+fn interrupted_hatch_return_does_not_emit_a_gap_lift_or_spray_sample(){
+    let mut d=desk();
+    d.paint.sharing=true;
+    d.tracing.set_guide(Guide::Line(Line{start:[15.,12.],end:[110.,12.]}));
+    d.tracing.set_hatching(Hatching{enabled:true,..Default::default()});
+    send(&mut d,Source::Pen,Phase::Down,8.5,30.5,1000);
+    send(&mut d,Source::Pen,Phase::Move,100.5,33.5,9000);
+    send(&mut d,Source::Pen,Phase::Move,8.5,62.5,17000);
+    send(&mut d,Source::Pen,Phase::Move,8.6,62.5,21000);
+    let trace=d.input.trace.as_ref().unwrap();
+    assert!(trace.paused()&&trace.mode().is_some());
+    d.event(crate::Event::Interrupted);
+    assert_eq!(d.paint.recorded.len(),1);
+    let log=&d.paint.recorded[0].2;
+    assert_eq!(log.points.len(),2);
+    assert!(log.up.is_none());
+    let img=d.editor.doc().current_plane();
+    assert!(img.pixel(44,30)[3]>0);
+    assert_eq!(img.pixel(54,46),[0;4]);
+    assert_eq!(img.pixel(8,62),[0;4]);
+}

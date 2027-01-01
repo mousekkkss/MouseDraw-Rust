@@ -129,11 +129,29 @@ impl Trace{
         let raw=if valid(raw){raw}else{self.pending.last().copied().unwrap_or(self.raw)};
         self.update(raw,true,&mut emit);
     }
+    /// A lifecycle interruption has no measured lift. Resolve only the
+    /// original direction samples. A held return in the hatching gate must
+    /// stay dry, and neither the lazy pen nor the spray gets an extra tick.
+    pub fn flush_pending(mut self,mut emit:impl FnMut(Output)){
+        if let Some(&last)=self.pending.last(){
+            self.resolve(V::from(last)-V::from(self.start),&mut emit);
+        }
+    }
+    fn resolve(&mut self,mut delta:V,emit:&mut impl FnMut(Output)){
+        let start=V::from(self.start);
+        // A short tap or a turn before the decision threshold should still
+        // choose its strongest initial displacement, not its return vector.
+        for &p in &self.pending{
+            let v=V::from(p)-start;
+            if v.len()>delta.len(){delta=v;}
+        }
+        self.path=Some(Path::choose(self.guide,self.hatch,start,delta,self.pixel));
+        for p in std::mem::take(&mut self.pending){self.report(p,false,emit);}
+    }
     fn update(&mut self,raw:InkPoint,up:bool,emit:&mut impl FnMut(Output)){
         self.pointer=[raw.x,raw.y];
         if self.path.is_none(){
-            let start=V::from(self.start);
-            let mut delta=V::from(raw)-start;
+            let delta=V::from(raw)-V::from(self.start);
             if !up&&self.pending.is_empty()&&delta.len()==0.{
                 self.last=raw;
                 self.raw=raw;
@@ -148,14 +166,7 @@ impl Trace{
                 self.pending.push(raw);
                 return;
             }
-            // A short tap or a turn before the decision threshold should still
-            // choose its strongest initial displacement, not its return vector.
-            for &p in &self.pending{
-                let v=V::from(p)-start;
-                if v.len()>delta.len(){delta=v;}
-            }
-            self.path=Some(Path::choose(self.guide,self.hatch,start,delta,self.pixel));
-            for p in std::mem::take(&mut self.pending){self.report(p,false,emit);}
+            self.resolve(delta,emit);
         }
         self.report(raw,up,emit);
     }

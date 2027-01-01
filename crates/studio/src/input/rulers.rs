@@ -19,13 +19,21 @@ impl Desk{
         };
         if self.input.trace.is_some(){self.paint.constrain_preview();}
     }
-    pub(super) fn route_ruler_point(&mut self,point:InkPoint,release:Option<Instant>){
-        let Some(mut trace)=self.input.trace.take()else{return;};
-        let send=|event|match event{
+    fn send_ruler(&mut self,event:Output,release:Option<Instant>){
+        match event{
             Output::Point(p)=>self.paint.point(&mut self.editor,p),
             Output::Gap(p)=>self.paint.resume_segment(&mut self.editor,p),
             Output::Up(p)=>self.paint.release_at(&mut self.editor,p,release.unwrap_or_else(Instant::now)),
-        };
+        }
+    }
+    pub(crate) fn flush_ruler_pending(&mut self){
+        if let Some(trace)=self.input.trace.take(){
+            trace.flush_pending(|event|self.send_ruler(event,None));
+        }
+    }
+    pub(super) fn route_ruler_point(&mut self,point:InkPoint,release:Option<Instant>){
+        let Some(mut trace)=self.input.trace.take()else{return;};
+        let send=|event|self.send_ruler(event,release);
         if release.is_some(){
             trace.finish(point,send);
         }else{

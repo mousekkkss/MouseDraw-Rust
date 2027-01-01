@@ -15,6 +15,54 @@ fn a_slow_first_segment_suppresses_spray_until_the_direction_is_known(){
 }
 
 #[test]
+fn pending_interruption_projects_each_real_move_with_its_original_sensor_data(){
+    for mut r in [line(),ellipse()]{
+        for rubber in [false,true]{
+            r.set_lazy(Lazy{enabled:rubber,rubber_band:rubber,..Default::default()});
+            let mut t=r.begin_ink(p(170.,100.,0),16.).unwrap();
+            let moves=[p(171.,104.,1),p(174.,118.,2),p(174.,118.,3)];
+            for point in moves{t.push(point,|_|panic!("decision is still pending"));}
+            assert!(t.paused()&&t.mode().is_none());
+            let mut expected=Vec::new();
+            t.clone().finish(moves[2],|op|expected.push(op));
+            assert!(matches!(expected.pop(),Some(Output::Up(_))));
+            let mut flushed=Vec::new();
+            t.flush_pending(|op|flushed.push(op));
+            assert_eq!(flushed,expected);
+            for raw in moves{
+                let saved=flushed.iter().find(|op|op.point().time_us==raw.time_us).unwrap().point();
+                assert_eq!(saved,InkPoint{x:saved.x,y:saved.y,..raw});
+            }
+        }
+    }
+}
+
+#[test]
+fn pending_hatching_uses_the_strongest_direction_and_never_fills_a_return(){
+    let mut r=line();
+    r.set_hatching(Hatching{enabled:true,..Default::default()});
+    let mut t=r.begin_ink(p(100.,100.,0),16.).unwrap();
+    for point in [p(120.,102.,1),p(101.,102.,2),p(119.,103.,3)]{
+        t.push(point,|_|panic!("initial direction must still be undecided"));
+    }
+    let mut out=Vec::new();
+    t.flush_pending(|op|out.push(op));
+    assert_eq!(out,[Output::Point(p(120.,100.,1)),Output::Gap(p(101.,102.,2)),
+        Output::Point(p(119.,102.,3))]);
+
+    // These samples have already selected the axis. A small forward
+    // movement inside the return threshold is still a dry gesture.
+    let mut t=r.begin_ink(p(100.,100.,0),16.).unwrap();
+    let mut out=Vec::new();
+    for point in [p(150.,101.,1),p(101.,122.,2),p(111.,123.,3)]{
+        t.push(point,|op|out.push(op));
+    }
+    assert!(t.paused()&&t.mode().is_some());
+    t.flush_pending(|op|out.push(op));
+    assert_eq!(out,[Output::Point(p(150.,100.,1))]);
+}
+
+#[test]
 fn lazy_leash_tracks_screen_radius_and_never_catches_up_on_lift(){
     let mut r=Rulers::default();
     assert_eq!(r.settings().lazy.radius,50.);
