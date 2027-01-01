@@ -1,6 +1,7 @@
 //! Private scratch format. Every block has fixed decoded dimensions and type.
 //! The trusted header is retained separately in the in-memory page directory.
 mod channels;
+mod pair;
 mod predict;
 use mousedraw_canvas::{PIXELS, SIDE, Tile, tiles::BYTES};
 use snap::raw::{Decoder, Encoder, decompress_len, max_compress_len};
@@ -48,6 +49,7 @@ enum Encoding {
     Tint8,
     Tint16,
     Predict,
+    Pair16,
 }
 
 #[derive(Clone, Copy)]
@@ -91,15 +93,22 @@ pub(super) struct Codec {
     restored: Vec<u8>,
 }
 
-/// Scratch OOM must unwind the current write before any archive is published.
-/// Keep the original contents available on failed growth for the caller.
-fn resize(buffer: &mut Vec<u8>, n: usize) -> Result<(), String> {
-    if n > buffer.capacity() {
-        buffer.try_reserve_exact(n - buffer.len())
-            .map_err(|_| "工作内存不足，无法暂存或恢复图块")?;
-    }
+/// An optional encoding may decline without losing a complete candidate.
+/// Mandatory reads and source captures still propagate allocation failure.
+fn try_resize(buffer: &mut Vec<u8>, n: usize) -> bool {
+    if n > buffer.capacity() && buffer.try_reserve_exact(n - buffer.len()).is_err() { return false; }
     buffer.resize(n, 0);
-    Ok(())
+    true
+}
+
+// Alternatives only replace a prefix. Keep the rest initialized so the
+// next page can reuse the compressor's workspace without clearing it.
+fn workspace(buffer: &mut Vec<u8>, n: usize) -> bool {
+    buffer.len() >= n || try_resize(buffer, n)
+}
+
+fn resize(buffer: &mut Vec<u8>, n: usize) -> Result<(), String> {
+    try_resize(buffer, n).then_some(()).ok_or_else(|| "工作内存不足，无法暂存或恢复图块".into())
 }
 
 impl Codec {
@@ -126,10 +135,14 @@ impl Codec {
     /// buffer for the decoded comparison instead of retaining three.
     pub(super) fn begin_validation(&mut self) {
         if self.source.capacity() > self.restored.capacity() {
-            self.restored = std::mem::take(&mut self.source);
-        } else {
-            self.source = Vec::new();
+            std::mem::swap(&mut self.source, &mut self.restored);
         }
+        // A predictive block may have been produced without a Snappy
+        // allocation. Keep its existing workspace for the encoded read.
+        if self.source.capacity() > self.packed.capacity() {
+            std::mem::swap(&mut self.source, &mut self.packed);
+        }
+        self.source = Vec::new();
     }
 
     pub(super) fn new() -> Self {
@@ -183,16 +196,21 @@ impl Codec {
     }
 
     pub(super) fn compress(&mut self, key: Key, compact: bool) -> Result<Header, String> {
+        self.compress_with(key, compact, max_compress_len(self.source.len()))
+    }
+
+    fn compress_with(&mut self, key: Key, compact: bool, snappy_space: usize) -> Result<Header, String> {
         let unit = key.kind.pixel();
         let first = &self.source[..unit];
         let (encoding, length) = if self.source.chunks_exact(unit).all(|b| b == first) {
             (Encoding::Solid, unit)
         } else {
-            resize(&mut self.packed, max_compress_len(self.source.len()))?;
-            let n = self
-                .encoder
-                .compress(&self.source, &mut self.packed)
-                .map_err(|_| "暂存图块压缩失败")?;
+            // Only the worst-case destination is optional. A codec error
+            // still aborts, and the raw source survives all smaller trials.
+            let n = if workspace(&mut self.packed, snappy_space) {
+                self.encoder.compress(&self.source, &mut self.packed)
+                    .map_err(|_| "暂存图块压缩失败")?
+            } else { self.source.len() };
             if key.kind == Kind::Rgba
                 && let Some(layout) = channels::pack(&self.source, &mut self.packed, n.min(BYTES))
             {
@@ -203,12 +221,17 @@ impl Codec {
                 (Encoding::Raw, self.source.len())
             }
         };
+        // Keep the original prediction threshold even if a smaller pair
+        // is ready. The predictor writes to an independent workspace.
+        let paired = key.kind == Kind::Rgba && length > pair::SIZE
+            && pair::pack(&self.source, &mut self.packed);
         let (encoding, length) = if compact && key.kind == Kind::Rgba
             && matches!(encoding, Encoding::Raw | Encoding::Snappy | Encoding::Rgb16)
-            && let Some(n) = predict::pack(&self.source, &mut self.restored, length)
+            && let Some(n) = predict::pack(&self.source, &mut self.restored, length,
+                paired.then_some(self.packed.as_slice()))
         {
             (Encoding::Predict, n)
-        } else { (encoding, length) };
+        } else if paired { (Encoding::Pair16, pair::SIZE) } else { (encoding, length) };
         let mut header = Header {
             key,
             encoding,
@@ -238,7 +261,8 @@ impl Codec {
     // Store small uniform payloads literally. Large or raw blocks are faster
     // to check with the normal decoder and get no extra hashing work.
     pub(super) fn proof(&self, header: Header) -> Option<[u8; 32]> {
-        (header.length < header.key.kind.length() / 3 || matches!(header.encoding, Encoding::Rgb8 | Encoding::Predict))
+        (header.length < header.key.kind.length() / 3
+            || matches!(header.encoding, Encoding::Rgb8 | Encoding::Predict | Encoding::Pair16))
             .then(|| Self::identity(self.payload(header)))
     }
 
@@ -268,12 +292,20 @@ impl Codec {
         if bytes != expected.wire() {
             return Err(BAD.into());
         }
+        // A raw record swaps the read buffer straight into the decoded
+        // slot. Its read-back therefore only needs one full-size buffer.
+        if expected.encoding == Encoding::Raw && self.packed.capacity() < expected.length
+            && self.restored.capacity() >= expected.length
+        {
+            std::mem::swap(&mut self.packed, &mut self.restored);
+        }
         resize(&mut self.packed, expected.length)?;
         file.read_exact(&mut self.packed)
             .map_err(|_| TRUNCATED.to_owned())
     }
 
     pub(super) fn decode(&mut self, expected: Header) -> Result<(), String> {
+        if self.packed.len() != expected.length { return Err(BAD.into()); }
         let sum = crc32fast::hash(&self.packed);
         if sum != expected.encoded {
             return Err(BAD.into());
@@ -292,6 +324,7 @@ impl Codec {
         match expected.encoding {
             Encoding::Raw => unreachable!(),
             Encoding::Predict => predict::expand(&self.packed, &mut self.restored)?,
+            Encoding::Pair16 => pair::expand(&self.packed, &mut self.restored)?,
             Encoding::Rgb8 | Encoding::Rgb16 | Encoding::Rgba8 | Encoding::Tint8 | Encoding::Tint16 => {
                 channels::expand(expected.encoding, &self.packed, &mut self.restored)?;
             }

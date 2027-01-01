@@ -6,7 +6,7 @@ use super::*;
 #[inline]
 fn exact_byte(pair: &[u8]) -> bool { pair[0] == pair[1] }
 
-pub(super) fn pack(raw: &[u8], dst: &mut [u8], limit: usize) -> Option<(Encoding,usize)> {
+pub(super) fn pack(raw: &[u8], dst: &mut Vec<u8>, limit: usize) -> Option<(Encoding,usize)> {
     use Encoding::*;
     if limit <= 7 + PIXELS || raw.len()!=BYTES { return None; }
     let src: &[[u8;8]] = bytemuck::cast_slice(raw);
@@ -21,7 +21,7 @@ pub(super) fn pack(raw: &[u8], dst: &mut [u8], limit: usize) -> Option<(Encoding
     if fixed || src.iter().all(|p|*p==clear || (p[..6]==*rgb && p[6..]!=[0,0])) {
         let alpha8 = src.iter().all(|p|p[6]==p[7]);
         let n = 7 + PIXELS * if alpha8 {1} else {2};
-        if n>=limit {return None;}
+        if n >= limit || !workspace(dst, n) { return None; }
         dst[..6].copy_from_slice(rgb);
         dst[6]=u8::from(!fixed);
         if alpha8 {
@@ -35,7 +35,7 @@ pub(super) fn pack(raw: &[u8], dst: &mut [u8], limit: usize) -> Option<(Encoding
     if src.iter().all(|p|p[6..]==first[6..]) {
         let byte=src.iter().all(|p|p[..6].chunks_exact(2).all(exact_byte));
         let n=2+PIXELS*if byte {3} else {6};
-        if n>=limit {return None;}
+        if n >= limit || !workspace(dst, n) { return None; }
         dst[..2].copy_from_slice(&first[6..]);
         if byte {
             for (to,p) in dst[2..n].chunks_exact_mut(3).zip(src) {
@@ -59,11 +59,11 @@ pub(super) fn pack(raw: &[u8], dst: &mut [u8], limit: usize) -> Option<(Encoding
         if let (Ok(pairs), Ok(words)) = (bytemuck::try_cast_slice::<u8,u64>(raw),
                                         bytemuck::try_cast_slice::<u8,u16>(raw)) {
             let mismatch=pairs.iter().fold(0u64,|v,&word|v | (word ^ (word>>8)));
-            if mismatch & 0x00ff_00ff_00ff_00ff != 0 { return None; }
+            if mismatch & 0x00ff_00ff_00ff_00ff != 0 || !workspace(dst, n) { return None; }
             for (to,&v) in dst[..n].iter_mut().zip(words){*to=v as u8;}
             return Some((Rgba8,n));
         }
-        if !raw.chunks_exact(2).all(exact_byte) {return None;}
+        if !raw.chunks_exact(2).all(exact_byte) || !workspace(dst, n) {return None;}
         for (to,p) in dst[..n].iter_mut().zip(raw.chunks_exact(2)) {*to=p[0];}
         return Some((Rgba8,n));
     }

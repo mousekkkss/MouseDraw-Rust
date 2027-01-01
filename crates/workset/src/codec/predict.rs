@@ -8,13 +8,18 @@ const N: usize = 16;
 const GROUPS: usize = SIDE / N;
 
 #[inline]
+fn zigzag(v: u16) -> u16 {
+    (v << 1) ^ ((v as i16 >> 15) as u16)
+}
+
+#[inline]
 fn deltas(start: Pixel, input: &[Pixel; N], words: &mut [[u16; N]; 4]) -> [u8; 4] {
     let mut prev = start;
     let mut used = [0u16; 4];
     for (i, &p) in input.iter().enumerate() {
         for k in 0..4 {
             let v = p[k].wrapping_sub(prev[k]);
-            let z = (v << 1) ^ ((v as i16 >> 15) as u16);
+            let z = zigzag(v);
             words[k][i] = z;
             used[k] |= z;
         }
@@ -54,7 +59,29 @@ fn split(src: &[u8], dst: &mut [u16], b: usize) {
     }
 }
 
-pub(super) fn pack(src: &[u8], dst: &mut Vec<u8>, limit: usize) -> Option<usize> {
+// The two stored lanes are exact even at clear pixels. Four intra-group
+// differences per lane give a lower bound on the actual maximum bit width.
+// Omitted lanes, edges and the first sample can only increase this cost.
+// This avoids a full residual encode of high-entropy color/alpha pairs.
+fn pair_wins(data: &[u8]) -> bool {
+    let Ok(pairs) = bytemuck::try_cast_slice::<u8, [u16; 2]>(&data[..PIXELS * 4])
+        else { return false; };
+    let mut minimum = SIDE * (8 + GROUPS * 4);
+    for block in pairs.chunks_exact(N) {
+        let mut used = [0u16; 2];
+        for i in 1..5 {
+            for k in 0..2 {
+                used[k] |= zigzag(block[i][k].wrapping_sub(block[i - 1][k]));
+            }
+        }
+        minimum += 2 * (32 - used[0].leading_zeros() - used[1].leading_zeros()) as usize;
+    }
+    minimum >= pair::SIZE
+}
+
+pub(super) fn pack(
+    src: &[u8], dst: &mut Vec<u8>, limit: usize, paired: Option<&[u8]>,
+) -> Option<usize> {
     let limit = limit.min(BYTES);
     if limit < BYTES / 3 || src.len() != BYTES || !cfg!(target_endian="little") {
         return None;
@@ -71,10 +98,13 @@ pub(super) fn pack(src: &[u8], dst: &mut Vec<u8>, limit: usize) -> Option<usize>
         sample += deltas(prior, values, &mut words).iter().map(|&v| usize::from(v)).sum::<usize>();
     }
     if sample * BYTES >= 16 * 4 * 16 * limit.saturating_sub(BYTES/20) { return None; }
+    let limit = if let Some(data) = paired {
+        if pair_wins(data) { return None; }
+        limit.min(pair::SIZE)
+    } else { limit };
     // Optional compression. A failed attempt leaves the original codec
     // result untouched and usable under the same disk quota.
-    if dst.capacity() < BYTES { dst.try_reserve_exact(BYTES - dst.len()).ok()?; }
-    dst.resize(BYTES, 0);
+    if !workspace(dst, limit) { return None; }
     let mut pos = 0;
     for row in pixels.chunks_exact(SIDE) {
         if pos + 8 >= limit { return None; }
@@ -166,7 +196,7 @@ mod tests {
         }).collect();
         let src = bytemuck::cast_slice(&data);
         let mut bytes = Vec::new();
-        let n = pack(src, &mut bytes, BYTES).unwrap();
+        let n = pack(src, &mut bytes, BYTES, None).unwrap();
         assert!(n < BYTES*3/4);
         let mut dst = vec![0; BYTES];
         expand(&bytes[..n],&mut dst).unwrap();
@@ -174,6 +204,6 @@ mod tests {
         for cut in [0,7,10,n/2,n-1,n+1] { assert!(expand(&bytes[..cut],&mut dst).is_err()); }
         bytes[8] = 17;
         assert!(expand(&bytes[..n], &mut dst).is_err());
-        assert!(pack(src, &mut bytes, n).is_none());
+        assert!(pack(src, &mut bytes, n, None).is_none());
     }
 }
