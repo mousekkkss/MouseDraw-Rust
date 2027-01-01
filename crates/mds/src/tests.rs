@@ -20,6 +20,7 @@ pub(crate) mod termination;
 mod reservation;
 pub(crate) mod save_buffers;
 pub(crate) mod raw_blocks;
+mod selection_pages;
 mod shared;
 mod stamp_cost;
 mod styled;
