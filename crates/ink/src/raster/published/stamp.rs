@@ -189,6 +189,15 @@ impl Raster {
         surface.tight_multiply(bytes as usize)
     }
 
+    // A single directory can hit its 7,168-entry growth boundary after a
+    // partially materialized band, with several MiB free in smaller holes.
+    // Split the directory only, before the first block acquires an owner.
+    pub(in crate::raster) fn prepare_opening_directory(&mut self, size: f32, w: u32, h: u32) {
+        if size >= 4096. && u64::from(w) * u64::from(h) >= 2048 * 2048 && self.pages.is_empty() {
+            self.pages.partition();
+        }
+    }
+
     /// Strictly uniform source and origin, including blocks outside
     /// this packet. Mixed, mutable and even partially promoted planes
     /// must continue to read and update their own registers.

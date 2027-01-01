@@ -1,6 +1,6 @@
 //! An ordinary contact uses one map in place. A wide constrained Multiply
-//! starts beside the previous RGB plane, sometimes while it is still being
-//! archived. Several MiB may be free but no single new 4K/8K bucket array.
+//! or RGB opening starts beside the previous plane, sometimes while it is
+//! being archived. Several MiB may be free but no single 4K/8K bucket array.
 //! Partition the *directory* before first deposit, never the ink or its order.
 use super::{HashMap, Key, Page};
 

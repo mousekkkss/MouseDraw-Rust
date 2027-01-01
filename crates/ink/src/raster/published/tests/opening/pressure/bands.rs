@@ -275,3 +275,47 @@ fn a_changed_sheet_or_break_cannot_extend_a_fully_deferred_prefix() {
         assert!(t.opening_live.is_none() && !t.memory.refused());
     }
 }
+
+#[test]
+fn a_wide_deferred_bitmap_spans_the_old_directory_boundary_in_small_allocations() {
+    let mut sample = raster();
+    mixed(0, || sample.coated_packet(&mut Sheet::new(), &material(), INK, 157, &[stamp()], false));
+    let source = sample.opening_live.clone().unwrap();
+    for (size, width, height, split) in [
+        (4095., 4096, 4096, false), (4096., 4096, 1023, false),
+        (4096., 4096, 1024, true), (4096., 4096, 4096, true),
+    ] {
+        let mut active = raster();
+        active.prepare_opening_directory(size, width, height);
+        assert_eq!(active.pages.maps_mut().len() > 1, split);
+        if !split { continue; }
+        for y in 0..58 {
+            for x in 0..128 {
+                assert!(active.defer_new((x, y), &source));
+            }
+        }
+        assert_eq!(active.pages.len(), 7424);
+        assert!(active.pages.maps_mut().iter().all(|map| map.capacity() < 256));
+        assert!(active.wholly_deferred(&source) && !active.memory.refused());
+        let mut cursor = 0;
+        for y in [0, 55, 56, 57] {
+            for x in [0, 63, 64, 127] {
+                let page = &active.pages[&(x, y)];
+                let mut thawed = page.snapshot().unwrap();
+                thawed.thaw(&active.memory).unwrap();
+                let Stored::Stamp { source, key } = page.frozen.as_ref().unwrap() else { unreachable!() };
+                let mut colors = [[0; 4]; SIDE * SIDE];
+                let mut peaks = [0; SIDE * SIDE];
+                source.registers(*key, 0, &mut colors, &mut peaks);
+                let (actual, ceilings) = thawed.channels();
+                assert!(actual == colors.as_slice() && ceilings == Some(peaks.as_slice()));
+                cursor += 1;
+            }
+        }
+        assert_eq!(cursor, 16);
+    }
+    // A smaller writer which already has real or implicit registers
+    // cannot be repartitioned in the middle of a contact.
+    sample.prepare_opening_directory(4096., 4096, 4096);
+    assert_eq!(sample.pages.maps_mut().len(), 1);
+}

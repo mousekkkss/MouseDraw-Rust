@@ -337,7 +337,10 @@ impl Raster {
                 Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap, previous)
             };
             let opening = if replay && material { capture(None) } else { None };
-            if opening.is_some() { self.opening_live = opening.clone(); }
+            if opening.is_some() {
+                self.prepare_opening_directory(b.size, width, height);
+                self.opening_live = opening.clone();
+            }
             // A fully implicit opening can produce motion packets faster
             // than a lift. Expanding it into two full-width registers on
             // the very next motion may exhaust the available memory.
