@@ -3,6 +3,8 @@ use mousedraw_canvas::Depth;
 use mousedraw_workset::{Context, Load};
 use std::sync::mpsc;
 
+mod overlap;
+
 fn prepare(root: &Path, count: usize) -> (Desk, Scheduler) {
     let mut desk = Desk::new(root.to_owned(), true, None);
     let pool = Scheduler::new(1, 24, 256 << 20).unwrap();
