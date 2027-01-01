@@ -310,6 +310,16 @@ impl App {
             rearm_native();
             self.desk.wake.begin();
         }
+        // A replay packet uses the same end_pointer_batch as a frame-
+        // delivered packet. Never refill twice for one descriptor event.
+        #[cfg(feature = "device-trial")]
+        if !(held && self.desk.android
+            && self.trial.as_ref().is_some_and(trial::Trial::streaming)
+            && !self.frame_ready() && self.held_trial_packet())
+        {
+            self.end_pointer_batch();
+        }
+        #[cfg(not(feature = "device-trial"))]
         self.end_pointer_batch();
         // The normal packet refill can leave a completed prefix queued
         // when all motion is already dispatched. During a slow Android
@@ -326,6 +336,8 @@ impl App {
         }
         let continuation = self.intake.held.take();
         let (start, acquiring, asynchronous) = if let Some((start, acquiring)) = continuation {
+            #[cfg(feature = "device-trial")]
+            if let Some(trial) = &self.trial { trial.disarm_stream(); }
             (start, acquiring, false)
         } else {
             #[cfg(feature = "device-trial")]
@@ -359,7 +371,12 @@ impl App {
             gpu::Acquisition::Pending => {
                 self.intake.held = Some((start, acquiring));
                 #[cfg(feature = "device-trial")]
-                if continuation.is_none() && let Some(trial) = &mut self.trial { trial.surface_counts[0] += 1; }
+                if let Some(trial) = &mut self.trial {
+                    if continuation.is_none() { trial.surface_counts[0] += 1; }
+                    if let Err(status) = trial.arm_stream(self.intake.wake.as_ref()) {
+                        self.stop_trial(status);
+                    }
+                }
                 return Ok(None);
             }
             gpu::Acquisition::Later(delay) => {

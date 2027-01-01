@@ -92,6 +92,16 @@ pub(super) fn scenario(root: &Path) -> Option<bool> {
     (std::str::from_utf8(&data).ok()?.trim() == "layers").then_some(true)
 }
 
+// Never stream application or imported input. An explicit zero-byte
+// marker is valid only in the generated layers workload on this engine.
+pub(super) fn owner_clock(root: &Path, layered: bool) -> Option<bool> {
+    match fs::symlink_metadata(root.join("stream")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Ok(info) if layered && !super::REFERENCE && info.is_file() && info.len() == 0 => Some(true),
+        _ => None,
+    }
+}
+
 // The main importer deliberately salvages good presets from a damaged
 // collection. A numbered trial input must instead identify just one
 // candidate, including failed siblings. Inspect only after import has

@@ -2,6 +2,7 @@ use super::*;
 
 #[cfg(target_os = "linux")]
 mod scheduling;
+mod stream;
 use std::{fs, io::Cursor, thread};
 use zip::{ZipWriter, write::SimpleFileOptions};
 

@@ -1,11 +1,117 @@
-//! Frame-driven synthetic input. Deadlines and observed instants use the
+//! Synthetic input. Deadlines and observed instants use the
 //! same monotonic clock. The period is exactly STEP microseconds, not a
 //! measurement of a physical sensor. Slow frames collect more pending points.
 //! Record every original call before entering pointer_at, even if it produces
 //! no new ink. No per-point timestamps leave this recorder.
 use super::{LAST, Outcome, Pointer};
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::{
+    sync::{Arc, Condvar, Mutex},
+    time::Instant,
+};
+
+// Only the debug device-trial module has this clock. It can signal the
+// existing non-blocking native descriptor, never access an App or GPU.
+// One absolute deadline is armed at a time. If the owner is slow it will
+// collect the entire due prefix before arming the next deadline.
+#[derive(Default)]
+struct Alarm {
+    due: Option<Instant>,
+    signals: u64,
+    stopped: bool,
+}
+
+#[derive(Default)]
+struct Slot {
+    alarm: Mutex<Alarm>,
+    changed: Condvar,
+}
+
+pub(super) type Notify = Arc<dyn Fn() + Send + Sync + 'static>;
+
+struct Timer(Arc<Slot>);
+
+impl Timer {
+    fn start(wake: Notify) -> Outcome<Self> {
+        let slot = Arc::new(Slot::default());
+        let worker = slot.clone();
+        std::thread::Builder::new().name("trial-input-clock".into()).spawn(move || {
+            let mut alarm = worker.alarm.lock().unwrap();
+            while !alarm.stopped {
+                let Some(due) = alarm.due else {
+                    alarm = worker.changed.wait(alarm).unwrap();
+                    continue;
+                };
+                let remaining = due.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    alarm.due = None;
+                    alarm.signals += 1;
+                    // The Android callback only sets a latch and writes a
+                    // nonblocking socket. Serialize this with disarm so a
+                    // cancelled timer cannot publish a subsequent signal.
+                    wake();
+                } else {
+                    alarm = worker.changed.wait_timeout(alarm, remaining).unwrap().0;
+                }
+            }
+        }).map_err(|_| "thread")?;
+        Ok(Self(slot))
+    }
+
+    fn set(&self, due: Option<Instant>) {
+        let mut alarm = self.0.alarm.lock().unwrap();
+        if alarm.due != due {
+            alarm.due = due;
+            self.0.changed.notify_one();
+        }
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        let mut alarm = self.0.alarm.lock().unwrap();
+        alarm.stopped = true;
+        self.0.changed.notify_one();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Stream {
+    timer: Option<Timer>,
+    // [owner packets, original samples] in control/import order per depth.
+    by_phase: [[u64; 2]; 4],
+}
+
+impl Stream {
+    pub(super) fn arm(&mut self, at: Instant, wake: Option<&Notify>) -> Outcome<()> {
+        if self.timer.is_none() {
+            self.timer = Some(Timer::start(wake.ok_or("wake")?.clone())?);
+        }
+        self.set(Some(at));
+        Ok(())
+    }
+
+    pub(super) fn set(&self, due: Option<Instant>) {
+        if let Some(timer) = &self.timer {
+            timer.set(due);
+        }
+    }
+
+    pub(super) fn packet(&mut self, sheet: usize, imported: bool, samples: usize) {
+        let phase = &mut self.by_phase[(sheet - 1) * 2 + usize::from(imported)];
+        phase[0] += 1;
+        phase[1] += samples as u64;
+    }
+
+    pub(super) fn report(&self, report: &mut Value) {
+        self.set(None);
+        let signals = self.timer.as_ref().map_or(0, |t| t.0.alarm.lock().unwrap().signals);
+        report["stream_signals"] = json!(signals);
+        report["stream_wakes"] = json!(self.by_phase.iter().map(|p| p[0]).sum::<u64>());
+        report["stream_samples"] = json!(self.by_phase.iter().map(|p| p[1]).sum::<u64>());
+        report["stream_by_phase"] = json!(self.by_phase);
+    }
+}
 
 // Equivalent to android::packet::ends_in_lift for this single pen stream.
 // The ordinal zero is a Down, and only the final ordinal is an Up.

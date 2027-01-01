@@ -45,7 +45,10 @@ impl App {
         if let Some(target) = &mut self.display { target.cancel_acquire(); }
         if self.intake.held.take().is_some() {
             #[cfg(feature = "device-trial")]
-            if let Some(trial) = &mut self.trial { trial.surface_counts[2] += 1; }
+            if let Some(trial) = &mut self.trial {
+                trial.disarm_stream();
+                trial.surface_counts[2] += 1;
+            }
             // The fd callback will see that a held frame no longer exists.
             // A paused or destroyed window ignores this signal.
             if let Some(notify) = &self.intake.wake { notify(); }

@@ -130,6 +130,7 @@ pub(super) struct Trial {
     prior: (u64, u64),
     counts: Counts,
     playback: playback::Playback,
+    stream: Option<playback::Stream>,
     // Requests, completed, interrupted or deferred, wake callbacks, completed wait us.
     pub(super) surface_counts: [u64; 5],
     pub(super) surface_wait: SurfaceWait,
@@ -146,6 +147,7 @@ impl Trial {
         let passes = source::passes(&root, count)?;
         let layered = source::scenario(&root)?;
         if REFERENCE && !layered { return None; }
+        let stream = source::owner_clock(&root, layered)?.then(playback::Stream::default);
         let queue = source::stream(root.clone(), count, passes, layered)?;
         Some(Self {
             root,
@@ -163,6 +165,7 @@ impl Trial {
             prior: (0, 0),
             counts: Counts::default(),
             playback: playback::Playback::new((count * passes).max(source::CONTROLS)),
+            stream,
             surface_counts: [0; 5],
             surface_wait: SurfaceWait::default(),
             reports: vec![],
@@ -179,6 +182,30 @@ impl Trial {
 
     pub(super) fn started(&self) -> bool {
         self.sheet != 0
+    }
+
+    pub(super) fn streaming(&self) -> bool {
+        self.stream.is_some() && matches!(self.step, Step::Drawing { .. })
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        match self.step {
+            Step::Drawing { origin, next } => Some(origin + Duration::from_micros(next * STEP)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn arm_stream(&mut self, wake: Option<&playback::Notify>) -> Outcome<()> {
+        if self.streaming() && let Some(at) = self.deadline() {
+            self.stream.as_mut().unwrap().arm(at, wake)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn disarm_stream(&self) {
+        if let Some(clock) = &self.stream {
+            clock.set(None);
+        }
     }
 
     fn begin_import(&mut self, d: &mut Desk, warnings: Option<source::Notices>) -> Outcome<()> {
@@ -422,8 +449,17 @@ impl Trial {
                 }
             }
         }
+        if matches!(self.step, Step::Drawing { .. }) {
+            self.deliver_due(app, Instant::now())?;
+        }
+        Ok(true)
+    }
+
+    // The only packet builder for both delivery modes. Never advance the
+    // rest of the trial state machine, poll the final seal, or present here.
+    fn deliver_due(&mut self, app: &mut App, packet: Instant) -> Outcome<usize> {
+        let mut delivered_records = 0;
         if let Step::Drawing { origin, mut next } = self.step {
-            let packet = Instant::now();
             let through = (packet.checked_duration_since(origin).ok_or("clock")?.as_micros() as u64 / STEP).min(LAST);
             if through >= next {
                 // The generated stream is exactly one pen, Down / Move* / Up.
@@ -471,6 +507,7 @@ impl Trial {
                 app.end_pointer_batch();
                 self.playback.packet(packet, Instant::now(), records, lift, accepted)?;
                 self.counts.peak_backlog = self.counts.peak_backlog.max(app.desk.paint.backlog());
+                delivered_records = records;
             }
             self.step = if next > LAST {
                 Step::Settle(origin + Duration::from_micros(LAST * STEP))
@@ -478,6 +515,23 @@ impl Trial {
                 Step::Drawing { origin, next }
             };
         }
+        Ok(delivered_records)
+    }
+
+    fn held_packet(&mut self, app: &mut App, packet: Instant) -> Outcome<bool> {
+        if !self.streaming() { return Ok(false); }
+        let d = &app.desk;
+        if !d.raw.focused || d.size.contains(&0) { return Err("focus"); }
+        if d.thermal.is_some_and(|v| v >= 3) || d.memory.is_some_and(|m| m.2) {
+            return Err("resource");
+        }
+        if self.started_at.elapsed() > Duration::from_secs(MAX_SECONDS) { return Err("timeout"); }
+        let records = self.deliver_due(app, packet)?;
+        if records == 0 { return Ok(false); }
+        let next = self.deadline();
+        let clock = self.stream.as_mut().unwrap();
+        clock.packet(self.sheet, self.imported, records);
+        clock.set(next);
         Ok(true)
     }
 
@@ -493,7 +547,7 @@ impl Trial {
         let expected = [self.passes as u16; 2];
         let all_imports_changed = self.counts.rejected == 0
             && self.coverage.iter().all(|c| c.attempts == expected && c.changed == expected);
-        let report = json!({
+        let mut report = json!({
             "surface_counts": self.surface_counts,
             "surface_wait_us": self.surface_wait.0,
             "schema": 3, "reference_engine": REFERENCE, "layered_synthetic": self.layered, "status": status, "counts": self.counts,
@@ -508,6 +562,10 @@ impl Trial {
             "playback_precision": "exact_nearest_rank_truncated_us",
             "optical_latency": false, "physical_pen": false,
         });
+        if let Some(clock) = &self.stream {
+            report["playback_clock"] = json!("synthetic_monotonic_owner_wake_us");
+            clock.report(&mut report);
+        }
         d.message = match status {
             "ok" if all_imports_changed => "离线验证完成".into(),
             "ok" => format!("离线回放完成，{} 次导入笔刷绘制未改变画面", self.counts.unchanged_imported),
@@ -590,6 +648,23 @@ fn verify(path: PathBuf, expected: Document, revision: u64) -> Outcome<(usize, u
 }
 
 impl App {
+    // Called only on the Android render owner, while a real acquisition
+    // is outstanding. The ordinary input guard still stops a run on a real
+    // down. Only our own synthetic packet temporarily borrows the trial.
+    pub(super) fn held_trial_packet(&mut self) -> bool {
+        let Some(mut trial) = self.trial.take() else { return false; };
+        match trial.held_packet(self, Instant::now()) {
+            Ok(sent) => {
+                self.trial = Some(trial);
+                sent
+            }
+            Err(status) => {
+                trial.finish(&mut self.desk, status);
+                false
+            }
+        }
+    }
+
     pub(super) fn step_trial(&mut self) {
         // Only our own synthetic calls bypass the stop-on-input guard.
         if let Some(mut trial) = self.trial.take() {
