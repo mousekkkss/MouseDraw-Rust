@@ -71,3 +71,42 @@ fn selected_document_after_recovery() {
         }
     }
 }
+
+#[test]
+fn earlier_editable_versions_fit_the_same_budget_without_rebinding_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("versions.mds");
+    let ctx = Context::standalone();
+    let limit = 12 << 20;
+    let mut doc = Document::new(16_384, 8192, Depth::Sixteen).unwrap();
+    // Distinct pages, each with independent hidden RGB, sharing no pixel blob.
+    for x in 0..128u32 {
+        let pixels = &mut doc.active_mut().pixels;
+        pixels.row_mut(128*x, 0, 16_384)[0] = [37, 1001 + x as u16, 15953, 0];
+        pixels.row_mut(128*x, 1, 16_384)[0] = [1, 133, 50_091, 47_901];
+    }
+    let base = mds::checkpoint(&path, &doc, None, 1, &ctx).unwrap();
+    doc.active_mut().pixels.row_mut(0, 0, 16_384)[0] = [19, 9, 23977, 1];
+    let latest = mds::checkpoint(&path, &doc, Some(&base), 2, &ctx).unwrap();
+    drop(doc);
+    let originals = fs::read(&path).unwrap();
+    let current = read(path.clone(), ReadMode::Library, limit, &ctx).unwrap();
+    assert_eq!(current.base.unwrap().digest(), latest.digest());
+    assert_eq!(current.doc.current_plane().pixel(0, 0), [19, 9, 23977, 1]);
+    assert!(mds::load_version_with_limit(&path, 1, limit, &ctx).is_err());
+    let mut copy = read(path.clone(), ReadMode::Version(1), limit, &ctx).unwrap();
+    assert!(copy.base.is_none());
+    for x in 0..128u32 {
+        assert_eq!(copy.doc.current_plane().pixel(128*x, 0), [37, 1001 + x as u16, 15953, 0]);
+        assert_eq!(copy.doc.current_plane().pixel(128*x, 1), [1, 133, 50_091, 47_901]);
+    }
+    copy.doc.active_mut().pixels.row_mut(0, 0, 16_384)[0] = [49, 2, 0, 17];
+    let saved = dir.path().join("copy.mds");
+    mds::checkpoint(&saved, &copy.doc, None, 3, &ctx).unwrap();
+    let reopened = read(saved, ReadMode::Library, limit, &ctx).unwrap();
+    assert_eq!(reopened.doc.current_plane().pixel(0, 0), [49, 2, 0, 17]);
+    assert!(read(path.clone(), ReadMode::Version(1), 1024, &ctx).is_err());
+    assert!(read(path.clone(), ReadMode::Version(3), limit, &ctx).is_err());
+    assert!(originals == fs::read(&path).unwrap());
+    assert_eq!(mds::stamp(&path).unwrap().digest(), latest.digest());
+}
