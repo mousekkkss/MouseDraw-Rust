@@ -6,6 +6,7 @@ mod flat;
 mod levels;
 mod navigation;
 mod presentation;
+mod spans;
 use std::sync::Arc;
 use egui::{Context, Pos2, Rect, pos2};
 use mousedraw_canvas::{Blend, Color, Depth, Document, Layer, Tiles, flatten_tile, tiles};

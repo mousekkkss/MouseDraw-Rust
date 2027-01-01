@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [gpu-spans, gpu-sparse, cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -123,6 +123,39 @@ jobs:
             cpu-masks)
               cargo test --locked --release -p mousedraw-canvas --lib -- --test-threads=2
               cargo test --locked --release -p mousedraw-canvas --lib composite::pressure:: -- --ignored --nocapture --test-threads=1
+              ;;
+            gpu-sparse|gpu-spans)
+              base=07baaf6161a0c93d2454916bdf74431de356f42c
+              git merge-base --is-ancestor "$base" HEAD
+              files=(crates/composite-gpu/src/{gpu.rs,present.wgsl,gpu/offscreen.rs})
+              bash tools/runner-packages.sh projection &
+              setup=$!
+              export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+              for side in before current; do
+                rev=$base
+                if [[ "$side" == current ]]; then rev=HEAD; fi
+                for file in "${files[@]}"; do
+                  git show "$rev:$file" > "$file"
+                done
+                cargo test --locked --release -p mousedraw-composite-gpu --lib --no-run --message-format=json-render-diagnostics |
+                  jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/executable"
+                cp "$(cat "$RUNNER_TEMP/executable")" "$RUNNER_TEMP/$side"
+              done
+              wait "$setup"
+              test_fn=sparse_navigation_frames
+              if [[ "$GROUP" == gpu-spans ]]; then test_fn=layered_motion_frames; fi
+              for side in before current current before current before; do
+                echo "gpu_navigation_test $side"
+                "$RUNNER_TEMP/$side" "$test_fn" --ignored --nocapture --test-threads=1 2>&1 |
+                  tee "$RUNNER_TEMP/view.log"
+                grep -q '1 passed' "$RUNNER_TEMP/view.log"
+                if [[ "$GROUP" == gpu-spans ]]; then
+                  sed -nE 's/^.*gpu_motion (mode=[^ ]+ line=[^ ]+ sent=[^ ]+).* (digest=[^ ]+ frame=[^ ]+).*/\1 \2/p' "$RUNNER_TEMP/view.log" > "$RUNNER_TEMP/frame-digests"
+                  test "$(wc -l < "$RUNNER_TEMP/frame-digests")" -ge 56
+                  if [[ ! -f "$RUNNER_TEMP/reference" ]]; then cp "$RUNNER_TEMP/frame-digests" "$RUNNER_TEMP/reference"; fi
+                  diff -u "$RUNNER_TEMP/reference" "$RUNNER_TEMP/frame-digests"
+                fi
+              done
               ;;
             gpu-motion)
               bash tools/runner-packages.sh projection &

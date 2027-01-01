@@ -12,8 +12,15 @@ struct Projection {
 @group(0) @binding(7) var trilinear:sampler;
 
 @vertex
-fn show_vertex(@builtin(vertex_index) index:u32)->@builtin(position) vec4f {
-    return project(corner(index));
+fn show_vertex(@builtin(vertex_index) index:u32,@builtin(instance_index) n:u32,
+               @location(0) span:u32)->@builtin(position) vec4f {
+    if n==0u {return project(corner(index));}
+    // Disjoint runs of 32x32 viewport cells. Adjacent vertices have
+    // exactly the same binary coordinates, including at fractional zoom.
+    let x=span & 255u;
+    let right=(span>>8u) & 255u;
+    let origin=vec2f(f32(x),f32(span>>16u));
+    return project((origin+corner(index)*vec2f(f32(right-x),1.0))/32.0);
 }
 
 fn atlas_color(xy:vec2u,layer:u32)->vec4f {

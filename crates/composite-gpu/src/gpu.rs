@@ -13,6 +13,8 @@ use wgpu::{
     RenderPipeline, Texture, TextureFormat, TextureUsages, TextureView,
 };
 
+mod coverage;
+
 #[cfg(test)]
 thread_local! {
     static FORCE_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -187,6 +189,11 @@ impl Programs {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &ATTRS,
         }];
+        let spans = [wgpu::VertexBufferLayout {
+            array_stride: 4,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0=>Uint32],
+        }];
         let make = |vs: &str, fs: &str, layout: &BindGroupLayout, target, draw_tiles| {
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(fs),
@@ -199,7 +206,7 @@ impl Programs {
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(vs),
-                    buffers: if draw_tiles { &quads } else { &[] },
+                    buffers: if draw_tiles { &quads } else { &spans },
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -407,6 +414,7 @@ struct Frame {
     output_cache: OutputCache,
     uniform: Buffer,
     instances: Buffer,
+    coverage: Option<coverage::Coverage>,
     quads: Vec<Quad>,
     parameters: Vec<[u32; 4]>,
     metadata: Texture,
@@ -452,6 +460,7 @@ impl Frame {
             lut:None,
             uniform,
             instances,
+            coverage: None,
             quads: Vec::new(),
             parameters: Vec::new(),
             metadata,
@@ -890,6 +899,7 @@ impl CallbackTrait for Scene {
             }
             pending = rest;
         }
+        frame.coverage = coverage::prepare(self, screen, &projection, queue, &frame.instances);
         self.index.store(index, Ordering::Relaxed);
         Vec::new()
     }
@@ -912,7 +922,7 @@ impl CallbackTrait for Scene {
 
     fn paint(
         &self,
-        _: PaintCallbackInfo,
+        info: PaintCallbackInfo,
         pass: &mut RenderPass<'static>,
         resources: &CallbackResources,
     ) {
@@ -927,7 +937,8 @@ impl CallbackTrait for Scene {
         };
         pass.set_pipeline(&state.programs.present);
         pass.set_bind_group(0, bind, &[]);
-        pass.draw(0..4, 0..1);
+        pass.set_vertex_buffer(0, frame.instances.slice(..));
+        pass.draw(0..4, coverage::range(frame.coverage.as_ref(), info));
     }
 }
 
