@@ -4,7 +4,6 @@
 //! An overlapping edit expands the *unprojected* words once. A terminal
 //! read can use one row at a time without allocating a plane.
 use super::*;
-use std::collections::hash_map::Entry;
 
 #[derive(Clone)]
 pub(in crate::raster) enum Stored {
@@ -59,18 +58,12 @@ impl Raster {
         &mut self, at: (u32, u32), source: &Arc<Opening>,
     ) -> bool {
         let (Ok(x), Ok(y)) = (u16::try_from(at.0), u16::try_from(at.1)) else { return false; };
-        if self.memory.refused() || !self.memory.room(&mut self.pages) { return true; }
-        match self.pages.entry(at) {
-            Entry::Occupied(v) => matches!(&v.get().frozen,
-                Some(Stored::Stamp { source: old, .. }) if Arc::ptr_eq(source, old)),
-            Entry::Vacant(v) => {
-                v.insert(Page {
-                    data: Box::default(),
-                    frozen: Some(Stored::Stamp { key: [x,y], source: source.clone() }),
-                    pigment: Pigment::default(), peaks: None, mono: None,
-                });
-                true
-            }
-        }
+        if self.memory.refused() { return true; }
+        let Some(page) = Page::slot(&mut self.pages, at, &self.memory, || Some(Page {
+            data: Box::default(),
+            frozen: Some(Stored::Stamp { key: [x,y], source: source.clone() }),
+            pigment: Pigment::default(), peaks: None, mono: None,
+        })) else { return true; };
+        matches!(&page.frozen, Some(Stored::Stamp { source: old, .. }) if Arc::ptr_eq(source, old))
     }
 }

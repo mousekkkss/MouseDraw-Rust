@@ -40,6 +40,11 @@ struct Page {
     peaks: Option<Peaks>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static DENY_PAGE_GROWTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 // A dry foreground-colour contact only changes coverage. Preserve its
 // exact A16 union and the (optional) separate pressure peak. The first
 // second colour expands just this 32x32 page before doing the blend.
@@ -112,20 +117,51 @@ impl Page {
         })
     }
 
+    // A full table can grow inside entry() even for a hit. Pay for a
+    // separate lookup only at that boundary. Both real and deferred ink
+    // use this gate, before allocating any new pigment or stamp handle.
+    #[inline]
+    #[cfg_attr(feature = "heap-trace", track_caller)]
+    fn slot<'a>(pages: &'a mut HashMap<Key, Page>, key: Key, mem: &crate::StrokeMemory,
+                new: impl FnOnce() -> Option<Self>) -> Option<&'a mut Self> {
+        use std::collections::hash_map::Entry;
+        if pages.len() == pages.capacity() {
+            if mem.refused() { return None; }
+            if !pages.is_empty() && pages.contains_key(&key) {
+                return pages.get_mut(&key);
+            }
+            #[cfg(test)]
+            if DENY_PAGE_GROWTH.replace(false) {
+                mem.refuse();
+                return None;
+            }
+            if !mem.room(pages) {
+                #[cfg(feature = "heap-trace")]
+                {
+                    use std::io::Write;
+                    let _ = writeln!(std::io::stderr().lock(),
+                        "lean_step page_room len={} capacity={} present={}",
+                        pages.len(), pages.capacity(), pages.contains_key(&key));
+                }
+                return None;
+            }
+            // Untracked, standalone surfaces retain the standard HashMap
+            // allocation policy. Tracked writers already reserved the slot.
+            if pages.len() == pages.capacity() { pages.reserve(1); }
+        }
+        match pages.entry(key) {
+            Entry::Occupied(slot) => Some(slot.into_mut()),
+            Entry::Vacant(slot) => Some(slot.insert(new()?)),
+        }
+    }
+
     #[inline]
     fn prepare<'a>(pages: &'a mut HashMap<Key, Page>, key: Key,
         mem: &crate::StrokeMemory, dynamic: bool, shared: bool, ink: Option<Color>) -> Option<&'a mut Self>
     {
-        use std::collections::hash_map::Entry;
-        if !mem.room(pages) { return None; }
-        match pages.entry(key) {
-            Entry::Occupied(slot) => {
-                let page = slot.into_mut();
-                if page.frozen.is_some() { page.thaw(mem)?; }
-                Some(page)
-            }
-            Entry::Vacant(slot) => Some(slot.insert(Self::allocate(dynamic, shared, ink, mem)?)),
-        }
+        let page = Self::slot(pages, key, mem, || Self::allocate(dynamic, shared, ink, mem))?;
+        if page.frozen.is_some() { page.thaw(mem)?; }
+        Some(page)
     }
 
     #[cold]

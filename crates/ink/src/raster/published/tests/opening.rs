@@ -1,5 +1,6 @@
 use super::*;
 
+mod capacity;
 mod pressure;
 use crate::{Brush, Contact, InkPoint, Paper, Stroke, Texture, Tool};
 
