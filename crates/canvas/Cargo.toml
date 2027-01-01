@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+heap-trace = []
+
 [dependencies]
 bytemuck = "1"
 memmap2 = "=0.9.12"

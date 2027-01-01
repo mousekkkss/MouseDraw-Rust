@@ -4,6 +4,20 @@
 use super::*;
 use mousedraw_ink::blend::{Blend, blend};
 
+#[cfg(feature = "heap-trace")]
+pub(super) mod trace;
+
+// Ordinary builds retain the original expressions, including their
+// short-circuit behaviour. Never keep a page alive to collect counts.
+macro_rules! observed {
+    ($stage:ident, $value:expr) => {{
+        #[cfg(feature = "heap-trace")]
+        { trace::$stage.check($value) }
+        #[cfg(not(feature = "heap-trace"))]
+        { $value }
+    }};
+}
+
 pub(super) struct Multiply {
     base: Arc<Tile>,
     rgb: [u16; 3],
@@ -133,12 +147,12 @@ impl Tiles {
     pub(crate) fn update_multiply(&mut self, baseline: &Tiles, x: u32, y: u32,
                                  rgb: [u16; 3], weights: &[u16], touched: &[bool]) -> Option<bool> {
         let key @ [cx, cy] = coord(x, y);
-        let base = baseline.tile(key)?;
+        let base = observed!(UPDATE, baseline.tile(key))?;
         #[cfg(test)]
         if compact::raw_only(base) { return None; }
         let at = offset(x, y);
         if weights.len() != touched.len() || weights.len() > SIDE - at % SIDE { return None; }
-        let current = self.tile(key)?;
+        let current = observed!(CURRENT, self.tile(key))?;
         let patch = |data: &mut [u16]| {
             let out = &mut data[at..at + weights.len()];
             if !touched.contains(&false) {
@@ -150,16 +164,22 @@ impl Tiles {
             }
         };
         if Arc::ptr_eq(base, current) {
-            if !Multiply::accepts(base) { return None; }
+            if !Multiply::accepts(base) {
+                #[cfg(feature = "heap-trace")]
+                trace::declined(base, false);
+                return None;
+            }
             let changed = weights.iter().zip(touched).enumerate().any(|(i, (&a, &mark))| {
                 if !mark || a == 0 { return false; }
                 let input = base.pixel(at + i);
                 Multiply::apply(rgb, input, a) != input
             });
             if !changed { return Some(false); }
-            let mut data = RawPage::<u16>::zeroed(true)?;
+            let mut data = observed!(INITIAL, RawPage::<u16>::zeroed(true))?;
             patch(&mut data);
             self.install_multiply(key, base.clone(), rgb, data)?;
+            #[cfg(feature = "heap-trace")]
+            trace::installed(base);
             return Some(true);
         }
         let differs = |values: &Multiply| {
@@ -193,7 +213,7 @@ impl Tiles {
             let source = page.encoded.read().unwrap_or_else(|e| e.into_inner());
             let Some(Samples::Multiply(values)) = source.as_ref() else { return None; };
             if !differs(values)? { return Some(false); }
-            let mut data = RawPage::<u16>::zeroed(true)?;
+            let mut data = observed!(DETACH, RawPage::<u16>::zeroed(true))?;
             data.copy_from_slice(&values.weights);
             data
         };
@@ -208,27 +228,34 @@ impl Tiles {
             encoded: RwLock::new(Some(Samples::Multiply(Box::new(values)))),
             full: OnceLock::new(), source: None, opaque: None,
         };
-        let next = Arc::new(Tile::new(Storage::Dense(Handle::new(page)?)));
-        *self.page_or_new(key[0], key[1], || None)? = next;
+        let next = Arc::new(Tile::new(Storage::Dense(observed!(HANDLE, Handle::new(page))?)));
+        *observed!(DIRECTORY, self.page_or_new(key[0], key[1], || None))? = next;
         Some(())
     }
 
     pub(crate) fn write_multiply(&mut self, baseline: &Tiles, x: u32, y: u32,
                                  rgb: [u16; 3], weights: &[u16]) -> bool {
         let key @ [cx, cy] = coord(x, y);
-        let Some(base) = baseline.tile(key) else { return false; };
+        let Some(base) = observed!(TAIL, baseline.tile(key)) else { return false; };
         #[cfg(test)]
         if compact::raw_only(base) { return false; }
-        let Some(current) = self.tile(key) else { return false; };
+        let Some(current) = observed!(CURRENT, self.tile(key)) else { return false; };
         let at = offset(x, y);
         assert!(weights.len() <= SIDE - at % SIDE);
         if Arc::ptr_eq(base, current) {
-            if !Multiply::accepts(base) { return false; }
+            if !Multiply::accepts(base) {
+                #[cfg(feature = "heap-trace")]
+                trace::declined(base, true);
+                return false;
+            }
             // The original and the confirmed edit often leave the worker
             // together. Drop the exact weights independently of its heap.
-            let Some(mut data) = RawPage::<u16>::zeroed(true) else { return false; };
+            let Some(mut data) = observed!(TERMINAL, RawPage::<u16>::zeroed(true)) else { return false; };
             data[at..at + weights.len()].copy_from_slice(weights);
-            return self.install_multiply(key, base.clone(), rgb, data).is_some();
+            let installed = self.install_multiply(key, base.clone(), rgb, data).is_some();
+            #[cfg(feature = "heap-trace")]
+            if installed { trace::installed(base); }
+            return installed;
         }
         // Any prefix already drawn into a different image, shared snapshot,
         // promotion or ordinary edit forces the normal RGBA writer instead.

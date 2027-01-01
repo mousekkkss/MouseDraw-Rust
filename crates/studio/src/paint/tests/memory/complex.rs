@@ -354,6 +354,8 @@ fn synthetic_layered_brush() {
         Vec::with_capacity(names.split(',').count())
     });
     for (i, name) in names.split(',').enumerate() {
+        #[cfg(feature = "heap-trace")]
+        if trace_shallow && name == "multiply" { mousedraw_canvas::Tiles::trace_multiply(); }
         let (spec, point) = contact(name, size, edge, i);
         let first_mark = paced.as_ref().map(|_| paced::prepare(&mut desk, &spec, &point));
         let start = Instant::now();
@@ -391,6 +393,8 @@ fn synthetic_layered_brush() {
         assert!(desk.paint.worker_available());
         history.push(desk.editor.history_bytes());
         if trace_shallow {
+            #[cfg(feature = "heap-trace")]
+            if name == "multiply" { mousedraw_canvas::Tiles::trace_multiply(); }
             trace_space(desk.editor.doc(), name);
             eprintln!("lean_step {i} {name} {:?} used={} park={} done={}", memory.last().unwrap(),
                 desk.editor.history_bytes(), desk.editor.parked().count(), desk.paint.committed);

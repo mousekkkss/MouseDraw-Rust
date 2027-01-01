@@ -114,11 +114,19 @@ impl Tiles {
         let start = offset(x, y);
         assert!(src.len() <= SIDE - start % SIDE);
         let exact = compatible(rgb, src);
+        #[cfg(feature = "heap-trace")]
+        let mut failed = "directory";
         let Some(tile) = self.page_or_new(cx, cy, || {
             let fresh = if exact { Dense::new_ink(rgb, None, transient) } else { None }
-                .or_else(|| Tile::blank_ink(CLEAR, transient, start))?;
-            Some(Arc::new(fresh))
-        }) else { return false; };
+                .or_else(|| Tile::blank_ink(CLEAR, transient, start));
+            #[cfg(feature = "heap-trace")]
+            if fresh.is_none() { failed = if exact { "ink_and_blank" } else { "blank" }; }
+            Some(Arc::new(fresh?))
+        }) else {
+            #[cfg(feature = "heap-trace")]
+            multiply::trace::failed(failed, self.tile([cx, cy]).map(AsRef::as_ref));
+            return false;
+        };
         if exact && Arc::get_mut(tile).is_none()
             && let Some(Storage::Dense(page)) = tile.storage()
             && let Some(next) = page.fork(rgb, transient)
@@ -143,7 +151,11 @@ impl Tiles {
         if matches!(tile.storage(), Some(Storage::Dense(_))) && mixed::write(tile, rgb, start, src, transient) {
             return true;
         }
-        let Some(target) = Tile::working_span(tile, transient, start, src.len()) else { return false; };
+        let Some(target) = Tile::working_span(tile, transient, start, src.len()) else {
+            #[cfg(feature = "heap-trace")]
+            multiply::trace::failed("working_span", Some(tile));
+            return false;
+        };
         target.copy_from_slice(src);
         true
     }
