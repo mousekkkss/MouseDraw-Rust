@@ -61,6 +61,30 @@ fn verify(p: &Tile, pixels: &[Color]) {
 }
 
 #[test]
+fn only_a_private_prefix_can_release_its_display_references() {
+    let base = Tiles::default();
+    let mut image = base.clone();
+    let first = table(&[0, 1, 5]);
+    assert!(image.publish_coat(&base, KEY, first.clone()));
+    let before = expected(&vec![CLEAR; PIXELS], &first);
+    let held = image.clone();
+    image.retire_private_coat(KEY);
+    assert!(page(&image).matches_pixels(&before));
+    assert!(Arc::ptr_eq(page(&held), page(&image)));
+    let handle = page(&image).clone();
+    drop(held);
+    image.retire_private_coat(KEY);
+    assert!(handle.matches_pixels(&before));
+    let n = handle.buffer_bytes();
+    drop(handle);
+    image.retire_private_coat(KEY);
+    assert!(page(&image).buffer_bytes() < n);
+    let next = table(&[0, 1, 5, 11]);
+    assert!(image.publish_coat(&base, KEY, next.clone()));
+    verify(page(&image), &expected(&vec![CLEAR; PIXELS], &next));
+}
+
+#[test]
 fn supersedes_previous_table_and_preserves_cold_baseline_snapshots_and_usage() {
     let pixels: Vec<Color> = (0..PIXELS).map(|i| {
         let v = (i % (3 * SIDE)) as u16;

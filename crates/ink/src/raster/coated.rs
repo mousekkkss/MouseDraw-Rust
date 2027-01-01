@@ -345,6 +345,9 @@ impl Raster {
                                 let a = if peak { mul(cap, line.peak[i]) } else { cap };
                                 over_span(before[i], p, mul(p[3], a)) != current[i]
                             });
+                            if changed[slot] {
+                                surface.retire_coat([x / EDGE, y / EDGE]);
+                            }
                         }
                         x += n as u32;
                         continue;

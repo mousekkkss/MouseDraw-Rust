@@ -105,6 +105,9 @@ pub trait Surface {
     /// current RGB stroke's original 32 by 32 pigment blocks. Only for a
     /// single writer with a recoverable transaction and a fixed baseline.
     fn share_coats(&self) -> bool { false }
+    /// The replacement is now required. The worker will not read the
+    /// old display again before republishing this entire tile.
+    fn retire_coat(&mut self, _tile: [u32; 2]) {}
     fn publish_coat(&mut self, _tile: [u32; 2], _blocks: [Option<CoatBlock>; 16]) -> bool { false }
 
     /// The final ordered pass will replace this entire span with the

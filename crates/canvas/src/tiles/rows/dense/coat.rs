@@ -106,6 +106,24 @@ impl Tile {
 }
 
 impl Tiles {
+    /// Once a replacement is certain, release only the display's
+    /// private block references. The raster still owns every register.
+    /// A retained frame, undo token or concurrent reader keeps its
+    /// original data, and the writer will copy affected blocks instead.
+    pub(crate) fn retire_private_coat(&mut self, [cx, cy]: Coord) {
+        let Some(page) = Arc::get_mut(&mut self.0)
+            .and_then(|d| d.get_mut(&cy))
+            .and_then(|r| r.unique_page(cx))
+            .and_then(Arc::get_mut) else { return; };
+        let Storage::Dense(dense) = &mut page.storage else { return; };
+        if dense.opaque.is_some() { return; }
+        let Some(Samples::Coat(coat)) =
+            dense.encoded.get_mut().unwrap_or_else(|e| e.into_inner())
+        else { return; };
+        coat.blocks.fill(None);
+        page.opaque.take();
+    }
+
     /// A complete block table supersedes the preceding preview for this
     /// key. Missing blocks always come from the pre-stroke baseline.
     pub(crate) fn publish_coat(
