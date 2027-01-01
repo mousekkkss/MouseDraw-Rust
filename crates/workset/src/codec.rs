@@ -403,6 +403,15 @@ impl Codec {
         self.restore_tile(compact, if transient { ColdRead::Tight } else { ColdRead::Heap })
     }
 
+    /// Only called after the complete header, stream and decoded bytes
+    /// have been verified. The hint does not replace a checksum.
+    pub(super) fn restore_multiply(&self, base: &std::sync::Arc<Tile>, rgb: [u16; 3]) -> Option<Tile> {
+        #[cfg(target_endian = "big")]
+        { let _ = (base, rgb); None }
+        #[cfg(target_endian = "little")]
+        Tile::from_multiply_against(base, rgb, bytemuck::try_cast_slice(&self.restored).ok()?)
+    }
+
     pub(super) fn restore_tile(&self, compact: bool, mode: ColdRead) -> Result<Tile, String> {
         #[cfg(target_endian = "big")]
         let _ = mode;

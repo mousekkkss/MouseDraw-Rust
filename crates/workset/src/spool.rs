@@ -19,6 +19,7 @@ use std::{
 };
 
 mod buffers;
+mod underlay;
 #[cfg(any(test, feature = "diagnostics"))]
 mod decode_trace;
 mod ownership;
@@ -315,6 +316,7 @@ impl Stored {
     }
 
     fn tile(&self, codec: &mut Codec, compact: bool, mode: ColdRead,
+        projection: Option<(&Arc<Tile>, [u16; 3])>,
         #[cfg(any(test, feature = "diagnostics"))] trace: &mut decode_trace::Trace,
     ) -> Result<Arc<Tile>, String> {
         // Keep the upgraded immutable page alive through verification.
@@ -340,7 +342,17 @@ impl Stored {
         reuse(live, || {
             // Only the final, locked upgrade can establish an actual miss.
             trace_decode!(trace.miss());
-            let tile = codec.restore_tile(compact, mode)?;
+            let tile = if let Some((base, tint)) = projection {
+                trace_decode!(trace.projection_tries += 1);
+                if let Some(tile) = codec.restore_multiply(base, tint) {
+                    trace_decode!(trace.projections += 1);
+                    tile
+                } else {
+                    codec.restore_tile(compact, mode)?
+                }
+            } else {
+                codec.restore_tile(compact, mode)?
+            };
             trace_decode!(trace.restored(&tile));
             Ok(tile)
         })
@@ -1058,6 +1070,7 @@ impl Spool {
     {
         context.checkpoint()?;
         doc.validate()?;
+        let hints = charge.as_ref().and_then(|_| underlay::Hints::capture(&doc));
         let mut metadata = doc.into_owned();
         // No plane data is retained here. Reuse one empty root for every
         // metadata slot rather than allocating a new Arc per layer/mask.
@@ -1120,6 +1133,7 @@ impl Spool {
         let (restore, references, tokens) = charge
             .unwrap_or_else(|| (pages.raw_bytes(), pages.raw_bytes(), Vec::new()));
         Ok(FrozenDocument(Arc::new(Frozen {
+            hints,
             tokens,
             references,
             restore,
@@ -1163,10 +1177,12 @@ impl Archive {
         if self.raw_bytes() > limit {
             return Err(NO_MEMORY.into());
         }
-        self.decode(context, context.prefer_compact_tiles(), &[])
+        self.decode(context, context.prefer_compact_tiles(), &[], None)
     }
 
-    fn decode(&self, context: &Context, compact: bool, shared: &[Option<Tiles>]) -> Result<Vec<Tiles>, String> {
+    fn decode(&self, context: &Context, compact: bool, shared: &[Option<Tiles>],
+        candidate: Option<(&underlay::Hints, &Tiles)>) -> Result<Vec<Tiles>, String>
+    {
         #[cfg(any(test, feature = "diagnostics"))]
         let mut trace = decode_trace::Trace::new(compact, self.0.repeated);
         context.checkpoint()?;
@@ -1206,7 +1222,9 @@ impl Archive {
             }
             trace_decode!(trace.stage = "directory");
             context.checkpoint()?;
-            let tiles = Tiles::try_load_pages(plane.as_slice(), |block| -> Result<Arc<Tile>, String> {
+            let under = candidate.filter(|(hints, _)| mode == ColdRead::Tight && hints.plane == i);
+            let tiles = Tiles::try_load_present(plane.as_slice(), |coord, block| -> Result<Option<Arc<Tile>>, String> {
+                let project = || under.and_then(|(hints, base)| hints.projection(coord, base));
                 trace_decode!(trace.stage = "checkpoint");
                 context.checkpoint()?;
                 trace_decode!(trace.stage = "kind");
@@ -1219,7 +1237,7 @@ impl Archive {
                 // When full, a fresh check still reuses the exact weak
                 // identity through Stored::tile, including after a COW split.
                 let tile = if !self.0.repeated {
-                    block.tile(&mut codec, compact, mode,
+                    block.tile(&mut codec, compact, mode, project(),
                         #[cfg(any(test, feature = "diagnostics"))] &mut trace,
                     )?
                 } else if let Some(tile) = decoded.get(&id) {
@@ -1227,7 +1245,7 @@ impl Archive {
                     Arc::clone(tile)
                 } else {
                     trace_decode!(trace.checked_again(&checked, id));
-                    let tile = block.tile(&mut codec, compact, mode,
+                    let tile = block.tile(&mut codec, compact, mode, project(),
                         #[cfg(any(test, feature = "diagnostics"))] &mut trace,
                     )?;
                     if decoded.len() < 8192 && decoded.try_reserve(1).is_ok() {
@@ -1236,7 +1254,7 @@ impl Archive {
                     tile
                 };
                 trace_decode!(trace.tiles += 1);
-                Ok(tile)
+                Ok(Some(tile))
             })?.ok_or(NO_MEMORY)?;
             out.push(tiles);
         }
@@ -1318,6 +1336,7 @@ fn plane_charge(plane: &Tiles) -> usize {
 type PlaneCharges = Vec<(mousedraw_canvas::tiles::TilesToken, usize)>;
 
 struct Frozen {
+    hints: Option<underlay::Hints>,
     tokens: PlaneCharges,
     references: usize,
     restore: usize,
@@ -1333,6 +1352,7 @@ pub struct FrozenDocument(Arc<Frozen>);
 /// this restore is pending. The archive itself keeps only weak identities.
 pub struct HistoryRead {
     archive: FrozenDocument,
+    underlay: Option<Tiles>,
     shared: Vec<Option<Tiles>>,
     bytes: usize,
 }
@@ -1342,7 +1362,7 @@ impl HistoryRead {
 
     pub fn thaw_with_limit(self, context: &Context, limit: usize) -> Result<Document, String> {
         if self.bytes > limit { return Err(NO_MEMORY.into()); }
-        self.archive.thaw_shared(context, &self.shared)
+        self.archive.thaw_shared(context, &self.shared, self.underlay.as_ref())
     }
 }
 
@@ -1369,7 +1389,12 @@ impl FrozenDocument {
                 } else { None });
             }
         }
-        HistoryRead { archive: self.clone(), shared, bytes: bytes.min(self.restore_bytes()) }
+        // Borrow just the active COW root for this pending read. A
+        // successful full-plane match already has a cheaper path.
+        let underlay = self.0.hints.as_ref()
+            .filter(|h| !matches!(shared.get(h.plane), Some(Some(_))))
+            .and_then(|h| h.borrow(doc));
+        HistoryRead { archive: self.clone(), shared, underlay, bytes: bytes.min(self.restore_bytes()) }
     }
 
     /// Upper bound for freshly allocated pixel buffers during thaw.
@@ -1394,16 +1419,17 @@ impl FrozenDocument {
         if self.restore_bytes() > limit {
             return Err(NO_MEMORY.into());
         }
-        self.thaw_shared(context, &[])
+        self.thaw_shared(context, &[], None)
     }
 
-    fn thaw_shared(&self, context: &Context, shared: &[Option<Tiles>]) -> Result<Document, String> {
+    fn thaw_shared(&self, context: &Context, shared: &[Option<Tiles>], underlay: Option<&Tiles>) -> Result<Document, String> {
         let compact = self.restore_bytes() < self.raw_bytes() || context.prefer_compact_tiles();
         // Allocate the layer tree before decoding the potentially much
         // larger payload. A refused tile can still return NO_MEMORY.
         context.checkpoint()?;
         let mut doc = self.0.metadata.try_history_copy().ok_or(NO_MEMORY)?;
-        let mut planes = self.0.pages.decode(context, compact, shared)?.into_iter();
+        let candidate = self.0.hints.as_ref().zip(underlay);
+        let mut planes = self.0.pages.decode(context, compact, shared, candidate)?.into_iter();
         for layer in &mut doc.layers {
             layer.pixels = planes.next().ok_or(BAD)?;
             if let Some(mask) = &mut layer.mask {

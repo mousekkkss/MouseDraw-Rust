@@ -16,6 +16,8 @@ pub(super) struct Trace {
     pub(super) tiles: usize,
     pub(super) cached: usize,
     pub(super) proven: usize,
+    pub(super) projection_tries: usize,
+    pub(super) projections: usize,
     rechecked: usize,
     misses: usize,
     fresh: usize,
@@ -85,13 +87,13 @@ impl Drop for Trace {
         let _ = writeln!(std::io::stderr().lock(),
             concat!(
                 "lean_step archive stage={} mode={:?} compact={} repeated={} shared={} shared_hits={} tiles={} cached={} rechecked={} weak={} proven={} tries={} new={} raw={} bytes={}",
-                " new_heap={} new_maps={} new_other={} new_heap_bytes={} new_maps_bytes={} new_maps_meta={} new_other_bytes={}"
+                " new_heap={} new_maps={} new_other={} new_heap_bytes={} new_maps_bytes={} new_maps_meta={} new_other_bytes={} project_tries={} projected={}"
             ),
             self.stage, self.mode, self.compact, self.repeated, self.shared, shared_hits,
             self.tiles, self.cached, self.rechecked, weak, self.proven, self.misses,
             self.fresh, self.raw, self.bytes,
             self.new_heap, self.new_maps, self.new_other, self.new_heap_bytes,
-            self.new_maps_bytes, self.new_maps_meta, self.new_other_bytes);
+            self.new_maps_bytes, self.new_maps_meta, self.new_other_bytes, self.projection_tries, self.projections);
     }
 }
 
