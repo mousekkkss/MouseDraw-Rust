@@ -13,7 +13,7 @@ pub(super) fn prefix_us(hz: f32) -> u64 {
 pub(super) struct Work {
     pub submitted: Instant,
     pub started: Instant,
-    // Only a successful suffix handoff can extend a queued packet. The
+    // Only a successful lift handoff can extend a queued packet. The
     // original through-count separates its two publication instants.
     #[cfg(feature = "diagnostics")]
     pub lift_suffix: Option<(usize, Instant)>,

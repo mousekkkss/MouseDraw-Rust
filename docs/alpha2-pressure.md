@@ -295,3 +295,9 @@
 [新诊断构建的 18 次整批](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53133104206)均直接完成。在打开时同样约 5,000 个映射分配的一次，第四笔重做前虚拟空间为 167,564 KiB，堆内空闲 17,582 KiB，第五笔切换时仍达到 194,804 / 196,608 KiB。不同进程的地址布局有随机差异。这些观察不能保证所有布局都能成功。4K 2048 px 逐帧组的彩色收笔中位数为 1125 ms，仍然存在严重等待。
 
 同一轮仍有一次[4K 48 层 1024 px 逐帧](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53133497390)等待写入历史时报告内存不足，暂存数据保留。18 次中 15 次直接、1 次重放、1 次释放索引后继续、1 次失败。另两组整批输入[4K 1024 px](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53133497437)为 17 次直接和 1 次重放，[4K 2048 px](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53133497377)为 18 次直接。六个任务合计 119 / 120。
+
+### 两个未保留的实验
+
+在 512 MiB 档、224 MiB 限制、4K 48 层 2048 px 逐帧输入时，尝试在写者尚未开始第二包时一次补至四个原始移动点。[30 次回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53133780115)全部完成，但 30 次都重放了彩色笔画。[另外 6 次诊断](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53133780001)均在只确认了落笔点后拒绝新页。第二个实验在普通堆分配已经失败时仍为一个 8 KiB 块检查最后一段可用空间，另保留 1 MiB 未触碰的窗口。[18 次回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53134357846)及[6 次诊断](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53134357789)也全部重放。两项都没有减少这个瓶颈，撤回两项改动。
+
+另行保留了在写入第一行之前，先用同样的精确混色判定是否真的会改变图块。只有确实要替换的独占预览才可以交还给写者。[128 × 128 彩色页测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53134583723)中独占页零次复制，保留旧帧的读者需要 16 个颜色块，持有的旧画面和每个新像素均与标量结果相符。也覆盖首次复制被拒绝、已饱和的画面和取消。

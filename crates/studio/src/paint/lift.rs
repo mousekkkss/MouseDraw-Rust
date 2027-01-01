@@ -1,5 +1,5 @@
-//! Until a *queued second* packet starts, the producer can publish a
-//! short suffix or a matching lift without forcing another full preview.
+//! If pen-up beats the start of a *queued second* expensive packet, the
+//! same writer can consume a short packet and the final suffix in one pass.
 //! The down packet is never eligible. There are still at most two replies.
 //! The immutable input log remains with the producer until acknowledgement.
 use super::{Batch, InkPoint, Tool, Trail, pacing::Work};
@@ -12,9 +12,9 @@ const MAX_POINTS: usize = 4;
 
 enum State {
     Queued(usize),
-    Extended {
+    Final {
         points: Vec<InkPoint>,
-        up: Option<InkPoint>,
+        up: InkPoint,
         #[cfg(feature = "diagnostics")]
         published: Instant,
     },
@@ -38,52 +38,15 @@ impl Offer {
         Some(Self(Arc::new(Mutex::new(State::Queued(t.sent)))))
     }
 
-    /// If the first move arrived alone behind a slow down, the writer may
-    /// still be busy when the other native samples arrive. Publish exactly
-    /// one normal motion packet as soon as it is available. Never wait to
-    /// collect it, or grow a packet that has already started.
-    pub(super) fn first_motion(t: &mut Trail) {
-        if t.points.len() != 1 + MAX_POINTS || !(2..=MAX_POINTS).contains(&t.sent)
-            || t.in_flight != 2 || t.ack != 0 || t.seal_sent || t.retry || !t.gaps.is_empty()
-        {
-            return;
-        }
-        let Some(offer) = &t.offer else { return; };
-        if t.spec.brush.size < 2048. || t.spec.brush.tip.as_ref().and_then(|x| x.rgb()).is_none() {
-            return;
-        }
-        let mut points = Vec::new();
-        if points.try_reserve_exact(MAX_POINTS).is_err() { return; }
-        points.extend_from_slice(&t.points[1..]);
-        let Ok(mut slot) = offer.0.try_lock() else { return; };
-        if !matches!(*slot, State::Queued(1)) { return; }
-        *slot = State::Extended {
-            points,
-            up: None,
-            #[cfg(feature = "diagnostics")]
-            published: Instant::now(),
-        };
-        t.sent = t.points.len();
-    }
-
     // Never wait on the worker. If ink has already started, memory is
     // tight, or a pen resumed after a lifted interval, use normal dispatch.
     pub(super) fn seal(t: &mut Trail, up: InkPoint, compact_serial: bool) -> bool {
         let Some(offer) = t.offer.take() else { return false; };
         if !compact_serial || t.in_flight == 0 || t.seal_sent || t.retry || !t.gaps.is_empty() { return false; }
         let start = {
-            let Ok(mut slot) = offer.0.try_lock() else { return false; };
-            match &mut *slot {
-                State::Queued(start) => *start,
-                // No motion after the extension. Attach just the real up
-                // without changing the publication instant of any point.
-                State::Extended { up: last, .. } if last.is_none() && t.points.len() == t.sent => {
-                    *last = Some(up);
-                    t.seal_sent = true;
-                    return true;
-                }
-                _ => return false,
-            }
+            let Ok(slot) = offer.0.try_lock() else { return false; };
+            let State::Queued(start) = *slot else { return false; };
+            start
         };
         let input = &t.points[start..];
         if input.len() > MAX_POINTS { return false; }
@@ -93,9 +56,9 @@ impl Offer {
         // No allocation or copying occurs under the worker's gate.
         let Ok(mut slot) = offer.0.try_lock() else { return false; };
         if !matches!(*slot, State::Queued(_)) { return false; }
-        *slot = State::Extended {
+        *slot = State::Final {
             points,
-            up: Some(up),
+            up,
             #[cfg(feature = "diagnostics")]
             published: Instant::now(),
         };
@@ -111,7 +74,7 @@ impl Offer {
             let mut slot = offer.0.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *slot, State::Started)
         });
-        if let Some(State::Extended {
+        if let Some(State::Final {
             points,
             up,
             #[cfg(feature = "diagnostics")]
@@ -124,11 +87,11 @@ impl Offer {
                 lift_suffix = Some((batch.offset + batch.points.len(), published));
             }
             batch.points = points;
-            batch.end = up.is_some();
-            batch.up = up;
+            batch.end = true;
+            batch.up = Some(up);
             #[cfg(test)]
             if std::env::var_os("MD_TEST_RECOVERY_COUNTS").is_some() {
-                eprintln!("{}", if batch.end { "contact_joined_lift" } else { "contact_joined_motion" });
+                eprintln!("contact_joined_lift");
             }
         }
         Work {
