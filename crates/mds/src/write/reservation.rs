@@ -124,14 +124,24 @@ pub fn save_reservation(doc:&Document,base:Option<&Stamp>)->usize{
     Inventory::collect(doc,false,None).capture(base,false)
 }
 
-pub(crate) fn check_save(doc:&Document,base:Option<&Stamp>,budget:usize,ctx:&Context)->Result<()>{
+// Scheduling only reads string lengths. Refine a pessimistic escape bound
+// on the worker, using the same inline/spill policy as this particular file.
+fn check_capture(doc:&Document,base:Option<&Stamp>,budget:usize,journal:bool,ctx:&Context)->Result<()>{
     ctx.checkpoint()?;
-    if save_reservation(doc,base)>budget{
-        let actual=Inventory::collect(doc,false,Some(ctx)).capture(base,false);
+    if Inventory::collect(doc,journal,None).capture(base,journal)>budget{
+        let actual=Inventory::collect(doc,journal,Some(ctx)).capture(base,journal);
         ctx.checkpoint()?;
         if actual>budget{return Err(SAVE_LIMIT.into());}
     }
     Ok(())
+}
+
+pub(crate) fn check_save(doc:&Document,base:Option<&Stamp>,budget:usize,ctx:&Context)->Result<()>{
+    check_capture(doc,base,budget,false,ctx)
+}
+
+pub(crate) fn check_log(doc:&Document,base:Option<&Stamp>,budget:usize,ctx:&Context)->Result<()>{
+    check_capture(doc,base,budget,true,ctx)
 }
 
 // Estimate shared history indexes by the size of the current document.

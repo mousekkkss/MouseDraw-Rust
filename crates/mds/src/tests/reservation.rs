@@ -1,6 +1,62 @@
 use super::*;
 
 #[test]
+fn journal_rejects_a_real_directory_overrun_before_create_or_append_and_can_retry() {
+    let ctx = Context::standalone();
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("journal.mds");
+    let fresh = dir.path().join("untouched.mds");
+    let mut doc = Document::new(48, 32, Depth::Sixteen).unwrap();
+    doc.metadata.insert("mousedraw.recovery.title".into(), "\"Test\"".into());
+    doc.active_mut().pixels.row_mut(2, 0, 48)[0] = [716, 701, 61000, 0];
+    let first = checkpoint_log_with_limit(&path, &doc, None, 18, 8 << 20, &ctx).unwrap().stamp;
+    let before = fs::read(&path).unwrap();
+    // Short fields stay inline even in a private checkpoint. Their real
+    // quoted size, names and index fit 16 MiB but cannot fit 12 MiB.
+    let text: Arc<str> = format!("\"{}\"", "x".repeat(900)).into();
+    for i in 0..2100 {
+        doc.metadata.insert(format!("small.{i}"), text.clone());
+    }
+    doc.active_mut().pixels.row_mut(2, 0, 48)[0] = [2, 1, 137, 37113];
+    assert!(log_reservation(&doc, Some(&first)) > 16 << 20);
+    for (file, base) in [(&fresh, None), (&path, Some(&first))] {
+        let err = checkpoint_log_with_limit(file, &doc, base, 19, 12 << 20, &ctx).err().unwrap();
+        assert!(save_needs_more_memory(&err));
+    }
+    let stop = Context::from_stop(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let cancel = checkpoint_log_with_limit(&path, &doc, Some(&first), 19, 16 << 20, &stop).err().unwrap();
+    assert!(!save_needs_more_memory(&cancel));
+    assert!(!fresh.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(stamp(&path).unwrap(), first);
+    let next = checkpoint_log_with_limit(&path, &doc, Some(&first), 19, 16 << 20, &ctx).unwrap();
+    let (loaded, current) = load_for_editing(&path, 16 << 20, &ctx).unwrap();
+    assert_eq!(current, next.stamp);
+    assert_eq!((current.generation, current.revision), (2, 19));
+    assert!(loaded.metadata == doc.metadata);
+    assert_eq!(loaded.current_plane().pixel(2, 0), [2, 1, 137, 37113]);
+    let old = load_version_with_limit(&path, 1, 16 << 20, &ctx).unwrap();
+    assert_eq!(old.current_plane().pixel(2, 0), [716, 701, 61000, 0]);
+}
+
+#[test]
+fn journal_limit_uses_the_private_spill_policy_even_when_a_normal_save_cannot_fit() {
+    let ctx = Context::standalone();
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("private.mds");
+    let mut doc = Document::new(32, 32, Depth::Sixteen).unwrap();
+    doc.metadata.insert("payload".into(), format!("\"{}\"", "q".repeat(600 << 10)).into());
+    let budget = 8 << 20;
+    assert_eq!(log_reservation(&doc, None), budget);
+    assert!(save_with_limit(&path, &doc, None, 1, budget, &ctx).is_err());
+    assert!(!path.exists());
+    checkpoint_log_with_limit(&path, &doc, None, 1, budget, &ctx).unwrap();
+    assert_eq!(Reader::open(&path).unwrap().body.fields.len(), 1);
+    assert_same(&doc, &load_with_limit(&path, budget, &ctx).unwrap().0);
+}
+
+#[test]
 fn embedded_output_and_scratch_have_independent_limits_and_a_cancellable_exact_pass(){
     let ctx=Context::standalone();
     let mut d=Document::new(120,99,Depth::Sixteen).unwrap();

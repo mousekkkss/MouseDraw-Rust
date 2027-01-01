@@ -459,10 +459,12 @@ impl Writes {
         let label = serde_json::to_string(&safe_name(title)).map_err(|e| e.to_string())?;
         doc.metadata
             .insert("mousedraw.recovery.title".into(), label.into());
-        let reservation=mds::log_reservation(&doc,base.as_ref());
+        // A coarse escape bound can exceed the queue limit. The worker
+        // checks the precise requirement before writing the journal.
+        let reservation=mds::log_reservation(&doc,base.as_ref()).min(pool.stats().memory_limit);
         let task = pool.submit(Priority::Save, reservation, move |ctx| {
             fs::create_dir_all(path.parent().ok_or("恢复位置无效")?).map_err(|e| e.to_string())?;
-            mds::checkpoint_log(&path, &doc, base.as_ref(), revision, ctx)
+            mds::checkpoint_log_with_limit(&path, &doc, base.as_ref(), revision, reservation, ctx)
         })?;
         self.log = Some(LogJob::Write(task));
         admission.slots -= 1;

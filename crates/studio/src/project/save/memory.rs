@@ -47,6 +47,46 @@ fn barrier(pool: &Scheduler) {
 }
 
 #[test]
+fn a_journal_below_the_minimum_preserves_the_previous_commit_then_retries() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut desk, pool) = prepare(root.path());
+    desk.projects.current.io.embedded = true;
+    let path = desk.projects.current.io.log_path.clone();
+    let initial = fs::read(&path).unwrap();
+    let old = mds::stamp(&path).unwrap();
+    desk.editor.edit("合成草稿", |doc| {
+        doc.active_mut().pixels.row_mut(0, 0, 48)[2] = [301, 27, 61713, 0];
+        Ok(())
+    }).unwrap();
+    // A bare clamp on the submission path would overwrite the last
+    // journal even though the worker lacks the minimum reservation.
+    pool.set_memory_limit(7 << 20);
+    desk.tick_writes(&pool);
+    barrier(&pool);
+    desk.tick_writes(&pool);
+    let io = &desk.projects.current.io;
+    assert!(io.log_warning.as_deref().is_some_and(|m| m.contains("内存额度")));
+    assert!(io.failed.is_none() && !io.busy());
+    assert_eq!(io.log_base.as_ref(), Some(&old));
+    let retry = io.log_retry;
+    assert_eq!(retry, desk.now + RETRY_SECONDS);
+    assert_eq!(fs::read(&path).unwrap(), initial);
+    pool.set_memory_limit(12 << 20);
+    desk.now = retry - 0.01;
+    desk.tick_writes(&pool);
+    assert!(!desk.projects.current.io.busy());
+    desk.now = retry;
+    desk.tick_writes(&pool);
+    barrier(&pool);
+    desk.tick_writes(&pool);
+    assert!(desk.projects.current.io.warning().is_none());
+    let (saved, stamp) = mds::load(&path, &Context::standalone()).unwrap();
+    assert_eq!(stamp.revision, desk.editor.revision());
+    assert_eq!(saved.current_plane().pixel(2, 0), [301, 27, 61713, 0]);
+    assert!(desk.editor.committed_unsaved());
+}
+
+#[test]
 fn refusing_both_live_captures_keeps_old_files_and_retries_the_committed_plane() {
     let root = tempfile::tempdir().unwrap();
     let (mut desk, pool) = prepare(root.path());

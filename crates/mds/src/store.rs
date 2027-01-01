@@ -353,6 +353,15 @@ pub fn checkpoint_log(
     submit(path.as_ref(),doc,base,revision,Cover::Journal,ctx)
 }
 
+/// Bound transient journal capture. Check the worker's actual reservation
+/// before opening the previous commit or creating any staging file.
+pub fn checkpoint_log_with_limit(
+    path:impl AsRef<Path>,doc:&Document,base:Option<&Stamp>,revision:u64,budget:usize,ctx:&Context,
+)->Result<Saved>{
+    write::check_log(doc,base,budget,ctx)?;
+    checkpoint_log(path,doc,base,revision,ctx)
+}
+
 fn submit(
     path: &Path,
     doc: &Document,
