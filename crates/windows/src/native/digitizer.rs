@@ -655,6 +655,79 @@ mod tests {
         row
     }
 
+    // Inert identifiers for a single-contact pen, another such digitizer,
+    // and one supporting simultaneous pens. Never pass these to Win32.
+    pub(super) const SINGLE_PEN: usize = 0x1100;
+    pub(super) const OTHER_PEN: usize = 0x1200;
+    pub(super) const MULTI_PEN: usize = 0x1300;
+
+    fn device_pen(device: usize, id: u32, time: u32, frame: u32, flags: u32, force: u32) -> POINTER_PEN_INFO {
+        let mut row = ink_contact(time, frame, flags, force);
+        row.pointerInfo.sourceDevice = device as _;
+        row.pointerInfo.pointerId = id;
+        row.pointerInfo.ptPixelLocationRaw.x = if id == 7 { time as i32 } else { 440 + time as i32 };
+        row
+    }
+
+    #[test]
+    fn single_pen_with_new_pointer_id_seals_the_old_tail_before_the_next_down() {
+        let mut input = Input::default();
+        let down = POINTER_FLAG_INCONTACT | POINTER_FLAG_DOWN | POINTER_FLAG_NEW | POINTER_FLAG_PRIMARY;
+        let pen = |id, time, frame, flags, force| device_pen(SINGLE_PEN, id, time, frame, flags, force);
+        history(&mut input, WM_POINTERDOWN, &[pen(7, 10, 1, down, 500)]);
+        history(&mut input, WM_POINTERUPDATE, &[pen(7, 20, 2, POINTER_FLAG_INCONTACT, 600)]);
+        // Re-entry after a missed UP/LEAVE/CAPTURECHANGED can use a new ID.
+        let mut fresh = pen(8, 40, 4, down, 300);
+        fresh.penFlags = PEN_FLAG_INVERTED;
+        history(&mut input, WM_POINTERDOWN, &[fresh]);
+        assert!(matches!(input.pending.get(2), Some(Record::Interrupted)));
+        assert_eq!(input.contacts.len(), 1);
+        assert!(input.contacts.contains_key(&8) && !input.pen.last_sample.contains_key(&7));
+        // Late rows from the old ID must not steal the replacement's tail.
+        history(&mut input, WM_POINTERUPDATE, &[pen(7, 25, 3, POINTER_FLAG_INCONTACT, 700)]);
+        history(&mut input, WM_POINTERUP, &[pen(7, 30, 3, POINTER_FLAG_UP, 0)]);
+        history(&mut input, WM_POINTERUPDATE, &[pen(8, 50, 5, POINTER_FLAG_INCONTACT, 860)]);
+        history(&mut input, WM_POINTERUP, &[pen(8, 60, 6, POINTER_FLAG_UP, 0)]);
+        assert_eq!(input.pending.len(), 6);
+        for (index, id, phase, source, x, force) in [
+            (0, 7, Phase::Down, Source::Pen, 10., 500.),
+            (1, 7, Phase::Move, Source::Pen, 20., 600.),
+            (3, 8, Phase::Down, Source::Eraser, 480., 300.),
+            (4, 8, Phase::Move, Source::Eraser, 490., 860.),
+            (5, 8, Phase::Up, Source::Eraser, 500., 0.),
+        ] {
+            let Record::Pointer(p, _) = &input.pending[index] else { panic!("missing pointer at {index}") };
+            assert_eq!((p.id, p.phase, p.source, p.x, p.pressure), (id, phase, source, x, force / 1024.));
+        }
+        assert!(input.contacts.is_empty() && input.pen.last_sample.is_empty());
+    }
+
+    #[test]
+    fn ambiguous_new_pointer_ids_never_interrupt_another_pen() {
+        let down = POINTER_FLAG_INCONTACT | POINTER_FLAG_DOWN | POINTER_FLAG_NEW | POINTER_FLAG_PRIMARY;
+        for (old, new, time, frame, flags) in [
+            (SINGLE_PEN, OTHER_PEN, 40, 4, down),
+            (MULTI_PEN, MULTI_PEN, 40, 4, down),
+            (0, 0, 40, 4, down),
+            (SINGLE_PEN, SINGLE_PEN, 9, 4, down),
+            (SINGLE_PEN, SINGLE_PEN, 10, 4, down),
+            (SINGLE_PEN, SINGLE_PEN, 40, 1, down),
+            (SINGLE_PEN, SINGLE_PEN, 40, 4, down & !POINTER_FLAG_NEW),
+        ] {
+            let mut input = Input::default();
+            history(&mut input, WM_POINTERDOWN, &[device_pen(old, 7, 10, 1, down, 500)]);
+            history(&mut input, WM_POINTERDOWN, &[device_pen(new, 8, time, frame, flags, 600)]);
+            assert!(input.contacts.contains_key(&7));
+            assert!(!input.pending.iter().any(|r| matches!(r, Record::Interrupted)));
+        }
+        let mut input = Input::default();
+        for (device, id) in [(SINGLE_PEN, 7), (OTHER_PEN, 9), (SINGLE_PEN, 8)] {
+            history(&mut input, WM_POINTERDOWN, &[device_pen(device, id, 10 * id, id, down, 500)]);
+        }
+        assert!(input.contacts.contains_key(&7) && input.contacts.contains_key(&9));
+        assert!(!input.pending.iter().any(|r| matches!(r, Record::Interrupted)));
+    }
+
     #[test]
     fn omitted_lift_before_a_fresh_eraser_down_cannot_join_strokes_or_lose_the_new_tail(){
         let mut input=Input::default();

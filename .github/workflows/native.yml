@@ -5,7 +5,7 @@ on:
       platform:
         description: Build platform
         type: choice
-        options: [both, windows, android, android-ui, android-trial, peer-trial]
+        options: [both, windows, windows-input, android, android-ui, android-trial, peer-trial]
         default: both
       mode:
         description: Check only, or package independent preview builds
@@ -101,7 +101,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   windows:
-    if: github.event.repository.visibility == 'public' && (inputs.platform == 'both' || inputs.platform == 'windows')
+    if: github.event.repository.visibility == 'public' && (inputs.platform == 'both' || inputs.platform == 'windows' || (inputs.mode == 'check' && inputs.platform == 'windows-input'))
     outputs:
       digest: ${{ steps.candidate.outputs.digest }}
     env:
@@ -113,7 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: ${{ fromJSON(inputs.mode != 'check' && '["tests","studio","documents","package"]' || '["tests","studio","documents"]') }}
+        task: ${{ fromJSON(inputs.platform == 'windows-input' && '["tests"]' || inputs.mode != 'check' && '["tests","studio","documents","package"]' || '["tests","studio","documents"]') }}
     runs-on: windows-2025
     timeout-minutes: 50
     steps:
