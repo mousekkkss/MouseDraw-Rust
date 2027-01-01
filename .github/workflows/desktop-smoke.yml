@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       build:
-        description: Successful preview run on main or workspace for debug-only lifecycle tracing
+        description: Successful preview run on main, workspace, optimized, or stack for hosted diagnostics
         type: string
         required: true
 permissions:
@@ -19,13 +19,14 @@ permissions:
   actions: read
 jobs:
   desktop:
-    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/codex/alpha2-performance' && inputs.build == 'workspace'))
+    if: github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/codex/alpha2-performance' && contains(fromJSON('["workspace","optimized","stack"]'), inputs.build)))
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       TEST_HISTORY_RELOAD: ${{ inputs.history_reload }}
       TEST_IMAGE_EXCHANGE: ${{ inputs.image_exchange }}
-      PREVIEW_BUILD: ${{ inputs.build }}
+      HOSTED_CONFIG: ${{ inputs.build }}
+      PREVIEW_BUILD: ${{ contains(fromJSON('["workspace","optimized","stack"]'), inputs.build) && 'workspace' || inputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -33,7 +34,7 @@ jobs:
       - name: Check hosted inputs
         run: python tools/public_tree.py
       - name: Require a completed build from the main branch of this repository
-        if: inputs.build != 'workspace'
+        if: ${{ !contains(fromJSON('["workspace","optimized","stack"]'), inputs.build) }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,14 +48,14 @@ jobs:
               "$($job.repository.id)" -cne $env:GITHUB_REPOSITORY_ID) { throw 'Not a trusted preview build' }
           "Testing main revision $($job.head_sha)"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: inputs.build != 'workspace'
+        if: ${{ !contains(fromJSON('["workspace","optimized","stack"]'), inputs.build) }}
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.build }}
           name: Windows-x64
           path: ${{ runner.temp }}/preview
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: inputs.build == 'workspace'
+        if: contains(fromJSON('["workspace","optimized","stack"]'), inputs.build)
         with:
           path: |
             ~/.cargo/registry/index
@@ -63,9 +64,16 @@ jobs:
             target/debug
           key: win-x64-1.96-check-full-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: win-x64-1.96-check-
-      - name: Build the checked-out debug executable in isolation
-        if: inputs.build == 'workspace'
-        run: cargo build --locked -p mousedraw-windows
+      - name: Build the checked-out executable in isolation
+        if: contains(fromJSON('["workspace","optimized","stack"]'), inputs.build)
+        shell: pwsh
+        run: |
+          switch ($env:HOSTED_CONFIG) {
+            'stack' { cargo rustc --locked -p mousedraw-windows --bin MouseDraw-Rust -- -C link-arg=/STACK:8388608 }
+            'optimized' { cargo build --locked --release -p mousedraw-windows }
+            'workspace' { cargo build --locked -p mousedraw-windows }
+            default { throw "Unsupported hosted configuration" }
+          }
       - name: Open a synthetic sheet, draw and restore the native window
         shell: pwsh
         run: ./tools/test-preview-window.ps1

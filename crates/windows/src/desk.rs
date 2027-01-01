@@ -428,6 +428,8 @@ impl Desk {
             let received=Instant::now();
             let (qpc,tick)=native::receipt();
             let count = self.samples.len();
+            #[cfg(debug_assertions)]
+            if count > 4 { checkpoint("batch"); }
             let terminal = (13..=48).contains(&count)
                 && self.samples.split_last().is_some_and(|(end, rest)| {
                     let native::Record::Pointer(up,_) = end else { return false; };
@@ -440,6 +442,12 @@ impl Desk {
             for record in self.samples.drain(..) {
                 match record {
                     native::Record::Pointer(p,stamp) => {
+                        #[cfg(debug_assertions)]
+                        match p.phase {
+                            Phase::Down => checkpoint("down"),
+                            Phase::Up => checkpoint("up"),
+                            _ => (),
+                        }
                         if p.source==Source::Mouse {self.mouse=p;}
                         if matches!(p.phase,Phase::Down|Phase::Move|Phase::Up)
                             && let Some((age,coarse))=stamp.age(qpc,tick)
@@ -459,6 +467,8 @@ impl Desk {
                 }
             }
             if history || !painting { self.app.end_pointer_batch(); }
+            #[cfg(debug_assertions)]
+            if count > 4 { checkpoint("batched"); }
             // WM_PAINT already has the complete input batch. Requesting a
             // second paint here would schedule a duplicate, often idle frame.
             if !painting {

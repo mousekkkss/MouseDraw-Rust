@@ -9,7 +9,15 @@ $null = New-Item -ItemType Directory -Path $root
 $program = Join-Path $root 'MouseDraw-Rust.exe'
 $trace = Join-Path $root 'shutdown.txt'
 if ($env:PREVIEW_BUILD -ceq 'workspace') {
-    Copy-Item -LiteralPath 'target/debug/MouseDraw-Rust.exe' -Destination $program
+    $variant = if ($env:HOSTED_CONFIG -ceq 'optimized') { 'release' } else { 'debug' }
+    Copy-Item -LiteralPath "target/$variant/MouseDraw-Rust.exe" -Destination $program
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($program))
+    try {
+        $reader.BaseStream.Position = 60
+        $offset = $reader.ReadInt32()
+        $reader.BaseStream.Position = $offset + 24 + 72
+        Write-Host "Synthetic window $variant stack reserve $($reader.ReadUInt64())"
+    } finally { $reader.Dispose() }
 } else {
 $packed = Join-Path $inbox 'MouseDraw-Rust-Windows-x64-portable.zip'
 $checks = Get-Content -LiteralPath (Join-Path $inbox 'Windows-SHA256SUMS.txt')
