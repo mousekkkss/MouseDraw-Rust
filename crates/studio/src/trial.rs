@@ -61,6 +61,7 @@ struct Counts {
     commits: u64,
     changed: u64,
     changed_imported: u64,
+    unchanged_imported: u64,
     peak_backlog: usize,
     pages: usize,
     undo_redo: usize,
@@ -89,6 +90,8 @@ struct Counts {
 struct Coverage {
     attempts: [u16; 2],
     changed: [u16; 2],
+    unchanged: [u16; 2],
+    rejected: [u16; 2],
     warnings: [source::Notices; 2],
 }
 
@@ -157,6 +160,29 @@ impl Trial {
         self.sheet != 0
     }
 
+    fn begin_import(&mut self, d: &mut Desk, warnings: Option<source::Notices>) -> Outcome<()> {
+        let depth = self.sheet.checked_sub(1).filter(|&i| i < 2).ok_or("sheet")?;
+        let n = self.line.checked_sub(source::CONTROLS).filter(|&n| n < self.count).ok_or("count")?;
+        if self.controls.len() < self.sheet {
+            let report = d.paint.diagnostics.end_trial().ok_or("control")?;
+            self.controls.push(self.playback.finish(report)?);
+            d.paint.diagnostics.begin_trial();
+        }
+        let ordinal = n % self.coverage.len();
+        if let Some(warnings) = warnings {
+            self.counts.imported += 1;
+            self.counts.warnings += self.counts.notices_by_depth[depth].include(warnings);
+            self.coverage[ordinal].warnings[depth] = warnings;
+        } else {
+            // Rejection consumes a numbered input but no pen samples.
+            // Preserve every subsequent track, swatch and coverage slot.
+            self.counts.rejected += 1;
+            self.coverage[ordinal].rejected[depth] += 1;
+            self.line += 1;
+        }
+        Ok(())
+    }
+
     fn tick(&mut self, app: &mut App) -> Outcome<bool> {
         let d = &mut app.desk;
         if let Some(stats) = d.resources.gpu {
@@ -204,21 +230,11 @@ impl Trial {
                     self.step = Step::Prepare(Instant::now());
                     d.open_generated(doc, format!("Offline {}", self.sheet));
                 }
-                Ok(Item::Rejected) => self.counts.rejected += 1,
+                Ok(Item::Rejected) => self.begin_import(d, None)?,
                 Ok(Item::Stroke { tool, brush, imported, warnings }) => {
-                    if imported && self.controls.len() < self.sheet {
-                        let report = d.paint.diagnostics.end_trial().ok_or("control")?;
-                        self.controls.push(self.playback.finish(report)?);
-                        d.paint.diagnostics.begin_trial();
-                    }
                     self.imported = imported;
                     if imported {
-                        self.counts.imported += 1;
-                        let depth = self.counts.notices_by_depth.get_mut(self.sheet.wrapping_sub(1))
-                            .ok_or("sheet")?;
-                        self.counts.warnings += depth.include(warnings);
-                        let ordinal = (self.line - source::CONTROLS) % self.coverage.len();
-                        self.coverage[ordinal].warnings[self.sheet-1] = warnings;
+                        self.begin_import(d, Some(warnings))?;
                     } else {
                         self.counts.controls += 1;
                     }
@@ -291,13 +307,16 @@ impl Trial {
                     }
                     self.playback.settled(*scheduled_lift, Instant::now())?;
                     self.counts.commits += 1;
+                    let changed = d.editor.revision() != self.prior.1;
                     if self.imported {
                         let ordinal = (self.line - source::CONTROLS) % self.coverage.len();
                         let c = &mut self.coverage[ordinal];
                         c.attempts[self.sheet-1] += 1;
-                        c.changed[self.sheet-1] += u16::from(d.editor.revision() != self.prior.1);
+                        c.changed[self.sheet-1] += u16::from(changed);
+                        c.unchanged[self.sheet-1] += u16::from(!changed);
+                        self.counts.unchanged_imported += u64::from(!changed);
                     }
-                    if d.editor.revision() != self.prior.1 {
+                    if changed {
                         self.counts.changed += 1;
                         self.counts.changed_imported += u64::from(self.imported);
                     }
@@ -448,10 +467,15 @@ impl Trial {
         if status != "ok" {
             d.interrupt();
         }
+        // A complete replay can legitimately include indistinguishable
+        // strokes. Report the stronger per-input requirement separately.
+        let expected = [self.passes as u16; 2];
+        let all_imports_changed = self.counts.rejected == 0
+            && self.coverage.iter().all(|c| c.attempts == expected && c.changed == expected);
         let report = json!({
             "surface_counts": self.surface_counts,
             "schema": 3, "reference_engine": REFERENCE, "layered_synthetic": self.layered, "status": status, "counts": self.counts,
-            "coverage": self.coverage,
+            "coverage": self.coverage, "all_imports_changed": all_imports_changed,
             "passes_per_depth": self.passes, "checkpoints_ms": self.checkpoints_ms,
             "interface": self.ui, "interface_layouts": ["tablet", "sketch"],
             "navigation": self.navigation, "controls": self.controls, "imports": self.reports, "elapsed_ms": self.started_at.elapsed().as_millis() as u64,
@@ -462,7 +486,12 @@ impl Trial {
             "playback_precision": "exact_nearest_rank_truncated_us",
             "optical_latency": false, "physical_pen": false,
         });
-        d.message = if status == "ok" { "离线验证完成" } else { "离线验证已停止" }.into();
+        d.message = match status {
+            "ok" if all_imports_changed => "离线验证完成".into(),
+            "ok" => format!("离线回放完成，{} 次导入笔刷绘制未改变画面", self.counts.unchanged_imported),
+            "import" => "离线验证未通过，部分输入无法完整导入".into(),
+            _ => "离线验证已停止".into(),
+        };
         if let Ok(mut temp) = tempfile::NamedTempFile::new_in(&self.root)
             && serde_json::to_writer(&mut temp, &report).is_ok()
             && temp.flush().is_ok()

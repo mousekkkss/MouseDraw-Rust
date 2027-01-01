@@ -452,6 +452,13 @@ def playback(emulator, report, failed, reference):
         fields = ("imported", "changed_imported", "rejected", "samples", "controls", "undo_redo", "gesture_pairs")
         report("Generated playback counters " + " ".join(f"{k}={int(counts[k])}" for k in fields))
         raise failed("Trial outcome mismatch")
+    coverage = data.get("coverage", [])
+    if (data.get("all_imports_changed") is not True or counts.get("unchanged_imported") != 0
+            or len(coverage) != count or not all(
+                c.get("attempts") == [1, 1] and c.get("changed") == [1, 1]
+                and c.get("rejected") == [0, 0] and c.get("unchanged") == [0, 0]
+                for c in coverage)):
+        raise failed("Individual synthetic input coverage mismatch")
     rows = measurements(data, count, reference, layered, failed)
     report("Both touch layouts passed 24 layer taps, 38 diameter and 38 foreground sampling frames")
     report(f"Checked {count} generated presets per depth and {41 * expected_commits} input samples")

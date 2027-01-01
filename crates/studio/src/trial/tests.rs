@@ -25,6 +25,48 @@ fn sample() -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+fn package(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(vec![]));
+    for &(name, content) in entries {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(content).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_numbered_input_must_be_one_complete_candidate_even_inside_a_wrapper() {
+    let (_temp, data) = setup();
+    let root = data.join("bench");
+    let single = sample();
+    let partial = package(&[("entry.prbr", &single), ("other/PROPERTIES.JSON", b"{")]);
+    let broken_child = package(&[("entry.prbr", &single), ("bad.PRBR", b"broken")]);
+    let wrapped_partial = package(&[("entry", &package(&[
+        ("one/properties.json", br#"{"head-properties":{},"stroke-properties":{},"source-properties":{},"dynamics-properties":{}}"#),
+        ("two/properties.json", b"{"),
+    ]))]);
+    for damaged in [&partial, &broken_child, &wrapped_partial] {
+        // Ordinary import intentionally salvages the usable member.
+        assert_eq!(mousedraw_brushio::import("input.prbr", damaged).unwrap().len(), 1);
+    }
+    let inputs = [
+        package(&[("entry.prbr", &single)]),
+        partial, broken_child, wrapped_partial,
+        package(&[("entry", &single), ("second.prbr", &single)]),
+        package(&[("entry", &single), ("preview.prbr", b"ignored"), ("asset", b"bitmap")]),
+    ];
+    for (index, bytes) in inputs.iter().enumerate() {
+        fs::write(root.join(format!("{index:03}.prbr")), bytes).unwrap();
+    }
+    let items = source::stream(root, inputs.len(), 1, false).unwrap();
+    let accepted: Vec<_> = items.into_iter().filter_map(|item| match item {
+        Item::Stroke { imported: true, .. } => Some(true),
+        Item::Rejected => Some(false),
+        _ => None,
+    }).collect();
+    assert_eq!(accepted, [true, false, false, false, false, true].repeat(2));
+}
+
 #[test]
 fn only_a_complete_single_pen_move_suffix_and_lift_qualifies() {
     for last in [LAST, 70] {
@@ -239,12 +281,8 @@ fn an_interruption_cancels_the_isolated_trial() {
     assert!(App::new(data, true, None).trial.is_none());
 }
 
-#[test]
-fn synthetic_import_uses_native_contacts_and_reopens_both_sheets() {
-    let (_temp, data) = setup();
+fn run_numbered_trial(data: PathBuf) -> Value {
     let root = data.join("bench");
-    fs::write(root.join("000.prbr"), sample()).unwrap();
-    fs::write(root.join("ready"), b"1\n").unwrap();
     let mut app = App::new(data, true, None);
     app.resize(1280, 800, 1.);
     app.event(crate::Event::Focus(true));
@@ -261,9 +299,50 @@ fn synthetic_import_uses_native_contacts_and_reopens_both_sheets() {
     let raw = fs::read_to_string(root.join("result.json")).unwrap();
     assert!(!raw.contains("sentinel-name") && !raw.contains("prbr"));
     assert!(!raw.contains("generated_paths") && !raw.contains("\"generated\""));
-    let report: Value = serde_json::from_str(&raw).unwrap();
+    serde_json::from_str(&raw).unwrap()
+}
+
+#[test]
+fn rejected_and_invisible_inputs_keep_distinct_coverage_slots_in_both_depths() {
+    let (_temp, data) = setup();
+    let root = data.join("bench");
+    let single = sample();
+    let damaged = package(&[("entry.prbr", &single), ("broken.prbr", b"broken")]);
+    let invisible = package(&[("properties.json", br#"{
+        "head-properties":{},"source-properties":{},"dynamics-properties":{},
+        "stroke-properties":{"paint-size":4,"paint-opacity":0}
+    }"#)]);
+    fs::write(root.join("000.prbr"), damaged).unwrap();
+    fs::write(root.join("001.prbr"), invisible).unwrap();
+    fs::write(root.join("002.prbr"), single).unwrap();
+    fs::write(root.join("ready"), b"3\n").unwrap();
+    let report = run_numbered_trial(data);
+    assert_eq!(report["status"], "import");
+    assert_eq!(report["all_imports_changed"], false);
+    assert_eq!(report["counts"]["rejected"], 2);
+    assert_eq!(report["counts"]["changed_imported"], 2);
+    assert_eq!(report["counts"]["unchanged_imported"], 2);
+    let coverage = &report["coverage"];
+    assert_eq!(coverage[0]["rejected"], json!([1, 1]));
+    assert_eq!(coverage[0]["attempts"], json!([0, 0]));
+    assert_eq!(coverage[1]["attempts"], json!([1, 1]));
+    assert_eq!(coverage[1]["unchanged"], json!([1, 1]));
+    assert_eq!(coverage[1]["changed"], json!([0, 0]));
+    assert_eq!(coverage[2]["attempts"], json!([1, 1]));
+    assert_eq!(coverage[2]["changed"], json!([1, 1]));
+}
+
+#[test]
+fn synthetic_import_uses_native_contacts_and_reopens_both_sheets() {
+    let (_temp, data) = setup();
+    let root = data.join("bench");
+    fs::write(root.join("000.prbr"), sample()).unwrap();
+    fs::write(root.join("ready"), b"1\n").unwrap();
+    let report = run_numbered_trial(data);
     let counts = &report["counts"];
     assert_eq!(report["status"], "ok", "{counts}");
+    assert_eq!(report["all_imports_changed"], true);
+    assert_eq!(counts["unchanged_imported"], 0);
     assert_eq!(report["playback_version"], 1);
     for (phase, strokes) in [("controls", 8), ("imports", 1)] {
         for sheet in report[phase].as_array().unwrap() {

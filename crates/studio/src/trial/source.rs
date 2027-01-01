@@ -5,7 +5,7 @@ use mousedraw_canvas::{Brush, Depth, Document, Layer, Tool};
 use mousedraw_ink::TipShape;
 use std::{
     fs::{self, File},
-    io::Read,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, SyncSender},
 };
@@ -92,6 +92,52 @@ pub(super) fn scenario(root: &Path) -> Option<bool> {
     (std::str::from_utf8(&data).ok()?.trim() == "layers").then_some(true)
 }
 
+// The main importer deliberately salvages good presets from a damaged
+// collection. A numbered trial input must instead identify just one
+// candidate, including failed siblings. Inspect only after import has
+// validated the directory and bounded expansion. Do not parse warnings.
+fn single_candidate(data: &[u8], outer: bool) -> Option<()> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).ok()?;
+    let mut found = false;
+    let mut child = None;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).ok()?;
+        let path = std::str::from_utf8(entry.name_raw()).ok()?;
+        let file = path.rsplit('/').next()?;
+        let base = file.split('.').next()?;
+        // Match brushio's unpack rules, including extensionless child
+        // archives, without mistaking a loose bitmap for another preset.
+        if file.is_empty() || path.starts_with("__MACOSX/")
+            || base.eq_ignore_ascii_case("preview") || base.eq_ignore_ascii_case("thumbnail")
+        {
+            continue;
+        }
+        if !file.eq_ignore_ascii_case("properties.json") {
+            if !outer { continue; }
+            if !file.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("prbr")) {
+                if file.contains('.') || entry.size() < 4 { continue; }
+                let mut signature = [0; 4];
+                entry.read_exact(&mut signature).ok()?;
+                if &signature != b"PK\x03\x04" { continue; }
+            }
+            child = Some(index);
+        }
+        if found { return None; }
+        found = true;
+    }
+    let Some(index) = child else { return found.then_some(()); };
+    // Only a sole child needs a second directory check. The importer
+    // already verified this exact entry, including its size and CRC.
+    let mut entry = archive.by_index(index).ok()?;
+    let len = usize::try_from(entry.size()).ok()?;
+    if len > 24 << 20 { return None; }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).ok()?;
+    bytes.resize(len, 0);
+    entry.read_exact(&mut bytes).ok()?;
+    single_candidate(&bytes, false)
+}
+
 fn preset(root: &Path, index: usize, layered: bool) -> Option<Item> {
     let data = if layered {
         super::layered::preset(index)?
@@ -102,6 +148,7 @@ fn preset(root: &Path, index: usize, layered: bool) -> Option<Item> {
     if presets.len() != 1 {
         return None;
     }
+    single_candidate(&data, true)?;
     let preset = presets.pop()?;
     Some(Item::Stroke {
         tool: Tool::Brush,
