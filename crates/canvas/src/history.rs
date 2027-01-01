@@ -785,7 +785,7 @@ impl Editor {
             seal_band: None,
             retry_multiply: live.compact_wide && self.doc.depth == Depth::Sixteen,
             tail: tiles::CoatTail::default(),
-            share_coats: live.compact_wide && live.stroke.live_display(),
+            share_coats: live.compact_wide && live.stroke.needs_projection(live.before.pixels.is_empty()),
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels: self.doc.active_mut().plane_mut(false),
@@ -888,7 +888,7 @@ impl Editor {
             seal_band: (live.pack_stroke && pending.is_some() && !mask && (eight || live.wide))
                 .then_some((depth, None)),
             tail: tiles::CoatTail::default(),
-            share_coats: pending.is_some() && live.compact_wide && live.stroke.live_display(),
+            share_coats: pending.is_some() && live.compact_wide && live.stroke.needs_projection(live.before.pixels.is_empty()),
             retry_multiply: (live.retry || live.compact_wide) && !eight && pending.is_some() && !mask && !lock
                 && live.before.base.selection.is_none() && live.lower.is_none() && live.restore.is_none(),
             memory: &self.memory, discarded: &mut live.discarded,
@@ -903,7 +903,7 @@ impl Editor {
             change: &mut self.change,
             dirty: &mut live.dirty,
         };
-        let resolve_coats = live.compact_wide && live.stroke.live_display();
+        let resolve_coats = live.compact_wide && live.stroke.needs_projection(live.before.pixels.is_empty());
         let label=restore::label(live.restore.as_deref());
         if let Some(restore)=&mut live.restore{
             restore.end(live.stroke,raw,&mut target);

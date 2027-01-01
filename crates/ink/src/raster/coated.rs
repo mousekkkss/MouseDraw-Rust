@@ -253,7 +253,7 @@ impl Raster {
             let mut runs = Vec::new();
             let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
             let mut visits = 0_u64;
-            let minimum = if publish || recover || (last && b.size >= 256.) { 1 } else { 2 };
+            let minimum = if publish || recover || self.shared_material || (last && b.size >= 256.) { 1 } else { 2 };
             let can_group = group.len() >= minimum && super::packet::scratch(&mut heads, group.len());
             let eligible = can_group && group.iter().all(|dab| {
                 if dab.color != ink || dab.texture != group[0].texture || dab.depth != 0. {

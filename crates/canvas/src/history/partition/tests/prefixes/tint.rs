@@ -132,6 +132,11 @@ fn pressure_prefixes_match_ordered_points_through_gaps_and_lift() {
                 }
                 for &p in run { ordinary.push(p); }
                 packet(&mut ed, run, &mut dabs);
+                if base == "empty" {
+                    // A projected frame would retain the marker and
+                    // pressure channels instead of just one A16 plane.
+                    assert!(!ed.live.as_ref().unwrap().stroke.needs_projection(true));
+                }
                 assert!(ed.drawing() && !ed.stroke_refused());
                 held.push(ed.doc().current_plane().clone());
                 expected.push(ordinary.doc().current_plane().clone());
