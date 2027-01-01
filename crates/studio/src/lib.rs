@@ -358,7 +358,7 @@ impl App {
             .prepared(work, self.desk.refresh, self.desk.paint.busy());
         frame.present();
         #[cfg(feature = "open-probe")]
-        open_probe::presented(&self.desk);
+        open_probe::presented(&self.desk, rendered, submitted);
         #[cfg(feature="diagnostics")]
         if self.desk.paint.diagnostics.active(){
             let active=self.desk.paint.busy()||self.desk.timing.interacting();

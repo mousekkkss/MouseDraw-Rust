@@ -244,6 +244,9 @@ class Emulator:
             pids.add(checks[0][1])
             self.app_errors(checks[0][1])
             keys = ["activate", "admit", "read", "decoded", "adopt", "installed", "presented"]
+            stamps = [times["trace_" + k] for k in ("installed", "widgets", "submitted", "presented")]
+            if stamps != sorted(stamps) or times["good_reads"] < 1:
+                raise Failed("Invalid single-frame timestamps")
             stages = [times["trace_" + k] for k in keys]
             keys = (["original", "painted", "undone", "redone", "saved", "verified_save"]
                     if phase == "open_tap" else ["verified_reopen"])

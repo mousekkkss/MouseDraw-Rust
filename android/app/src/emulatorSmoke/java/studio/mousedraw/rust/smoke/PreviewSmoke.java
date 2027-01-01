@@ -256,19 +256,32 @@ public final class PreviewSmoke extends Instrumentation {
         boolean wouldRetry = false;
         boolean tracked = false;
         long firstChanged = -1;
+        long stale = 0, oldAt = 0, observedAt = 0;
+        long ui = 0, copy = 0, inspect = 0, attempts = 0;
         // No second activation. Separately test the old visual predicate.
         while (SystemClock.uptimeMillis() - begin < 65_000) {
             SystemClock.sleep(80);
+            long before = SystemClock.uptimeMillis();
             Frame frame = read(true);
-            long elapsed = SystemClock.uptimeMillis() - begin;
+            long returned = SystemClock.uptimeMillis();
+            long elapsed = returned - begin;
+            if (frame != null) {
+                attempts++;
+                ui += frame.requested - before;
+                copy += frame.available - frame.requested;
+                inspect += returned - frame.available;
+                if (frame.openX != 0) stale = elapsed;
+            }
             if (frame == null) continue;
             boolean changed = frame.differsFrom(card);
             if (changed && firstChanged < 0) firstChanged = elapsed;
             if (!tracked && elapsed >= 2500) {
                 wouldRetry = frame.projectCard() && !changed;
+                oldAt = elapsed;
                 tracked = true;
             }
             if (trace().contains("presented ") && changed && frame.openX == 0) {
+                observedAt = frame.requested - begin;
                 progress("observed_ms", (int)elapsed);
                 progress("old_loaded", !frame.projectCard() && frame.paper > 75
                         && frame.middle >= 150 && frame.lower >= 150 && frame.bands >= 6 ? 1 : 0);
@@ -279,6 +292,13 @@ public final class PreviewSmoke extends Instrumentation {
         }
         if (firstChanged >= 0) progress("changed_ms", (int)firstChanged);
         progress("would_retry", wouldRetry ? 1 : 0);
+        progress("checked_at_ms", (int)oldAt);
+        progress("last_card_ms", (int)stale);
+        progress("fresh_request_ms", (int)observedAt);
+        progress("good_reads", (int)attempts);
+        progress("ui_ms", (int)ui);
+        progress("copy_ms", (int)copy);
+        progress("inspect_ms", (int)inspect);
         progress("pss_after_kib", (int) android.os.Debug.getPss());
         check(shown && opened != null);
         if ("open_tap".equals(phase)) paintLayers(opened);
@@ -845,11 +865,15 @@ public final class PreviewSmoke extends Instrumentation {
             board.getLocationOnScreen(xy);
             Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             try {
+                long requested = SystemClock.uptimeMillis();
                 PixelCopy.request(board, bitmap, status -> {
+                    long available = SystemClock.uptimeMillis();
                     surfaceStatus = 10 + status;
                     if (status == PixelCopy.SUCCESS && owner == activity && owner.hasWindowFocus()
                             && board.isShown() && board.getWidth() == w && board.getHeight() == h) {
                         answer[0] = new Frame(bitmap, xy[0], xy[1]);
+                        answer[0].requested = requested;
+                        answer[0].available = available;
                     } else {
                         bitmap.recycle();
                     }
@@ -867,6 +891,7 @@ public final class PreviewSmoke extends Instrumentation {
     }
 
     private static final class Frame {
+        long requested, available;
         final Bitmap bitmap;
         final int left, top, width, height;
         final int[] grid = new int[20 * 12];

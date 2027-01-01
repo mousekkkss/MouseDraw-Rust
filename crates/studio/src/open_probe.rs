@@ -58,7 +58,7 @@ pub fn admission(stats: mousedraw_workset::Stats) {
     }
 }
 
-pub fn presented(desk: &crate::desk::Desk) {
+pub fn presented(desk: &crate::desk::Desk, rendered: Instant, submitted: Instant) {
     let Some(t) = TRACE.get() else { return };
     if desk.gallery.open {
         if desk.gallery.probe_ready() && !t.ready.swap(true, Ordering::Relaxed) {
@@ -68,7 +68,12 @@ pub fn presented(desk: &crate::desk::Desk) {
     }
     if !t.installed.load(Ordering::Acquire) { return; }
     if !t.shown.swap(true, Ordering::Relaxed) {
-        event("presented");
+        let flipped = Instant::now();
+        if let Ok(mut out) = t.sink.lock() {
+            for (label, at) in [("widgets", rendered), ("submitted", submitted), ("presented", flipped)] {
+                let _ = writeln!(out, "{label} {}", at.duration_since(t.start).as_micros());
+            }
+        }
         verify(desk, false);
     }
     if desk.paint.busy() || desk.editor.drawing() { return; }
