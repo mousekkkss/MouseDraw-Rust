@@ -243,6 +243,39 @@ impl Queue {
         }
     }
 
+    fn needs_release(&self, bytes: usize) -> bool {
+        let parallel = self.parallel_limit();
+        self.running_bytes > parallel
+            || bytes > parallel - self.running_bytes && self.active.iter().any(|&n| n != 0)
+    }
+
+    fn checkpoint_delay(&self, priority: Priority) -> u64 {
+        if priority == Priority::Interactive {
+            return 0;
+        }
+        // Yield to input and runnable foreground work. When a foreground
+        // read cannot even start until we return our budget or worker,
+        // sleeping for each small item only delays *both* jobs. Keep the
+        // normal pressure/thermal policy in that case.
+        let can_run = self.jobs[0].front().is_some_and(|next| {
+            self.active[0] != 0 || (!self.needs_release(next.bytes)
+                && self.active.iter().sum::<usize>() < self.workers)
+        });
+        if self.drawing || can_run {
+            return match priority {
+                Priority::Save => 1,
+                Priority::Background => 4,
+                Priority::Idle => 8,
+                Priority::Interactive => 0,
+            };
+        }
+        match self.load.strain() {
+            2 => 3,
+            1 => 1,
+            _ => 0,
+        }
+    }
+
     fn next(&mut self, lanes: Lanes) -> Option<Job> {
         let ordinary: usize = self.active[1..].iter().sum();
         for priority in [
@@ -268,9 +301,7 @@ impl Queue {
             // older job waiting for another task to release working memory.
             // The device target controls overlap only. Let an admitted
             // operation larger than that target start when the pool empties.
-            let parallel = self.parallel_limit();
-            if self.running_bytes > parallel
-                || job.bytes > parallel - self.running_bytes && self.active.iter().any(|&n| n != 0) {
+            if self.needs_release(job.bytes) {
                 return None;
             }
             self.running_bytes += job.bytes;
@@ -448,23 +479,7 @@ impl Context {
         if state.closed {
             return Err(SHUTDOWN.into());
         }
-        if self.priority == Priority::Interactive {
-            return Ok(());
-        }
-        let delay = if state.drawing || !state.jobs[0].is_empty() {
-            match self.priority {
-                Priority::Save => 1,
-                Priority::Background => 4,
-                Priority::Idle => 8,
-                Priority::Interactive => 0,
-            }
-        } else {
-            match state.load.strain() {
-                2 => 3,
-                1 => 1,
-                _ => 0,
-            }
-        };
+        let delay = state.checkpoint_delay(self.priority);
         if delay != 0 {
             let (state, _) = shared
                 .wake

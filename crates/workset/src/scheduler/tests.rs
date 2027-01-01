@@ -4,6 +4,44 @@ use std::sync::mpsc::channel;
 const LIMIT: Duration = Duration::from_secs(5);
 
 #[test]
+fn queued_read_only_requests_yields_when_it_can_use_them() {
+    let mut q = Queue::new(2, 8, 100);
+    q.jobs[0].push_back(Job {
+        flag: Arc::new(Flag::default()),
+        priority: Priority::Interactive,
+        bytes: 80,
+        run: Box::new(|_| Box::new(|| {})),
+    });
+    q.running_bytes = 21;
+    q.active[2] = 1;
+    assert!(q.needs_release(80));
+    assert_eq!(q.checkpoint_delay(Priority::Background), 0);
+    q.load.thermal = 3;
+    assert_eq!(q.checkpoint_delay(Priority::Background), 3);
+    q.drawing = true;
+    assert_eq!(q.checkpoint_delay(Priority::Background), 4);
+    assert_eq!(q.checkpoint_delay(Priority::Interactive), 0);
+    q.drawing = false;
+    q.load.thermal = 0;
+    q.running_bytes = 20;
+    assert!(!q.needs_release(80));
+    assert_eq!(q.checkpoint_delay(Priority::Idle), 8);
+    q.device = Some((16, 1));
+    assert!(q.needs_release(80));
+    assert_eq!(q.checkpoint_delay(Priority::Idle), 0);
+    q.device = None;
+    q.workers = 1;
+    assert_eq!(q.checkpoint_delay(Priority::Save), 0);
+    q.workers = 2;
+    q.active[0] = 1;
+    assert_eq!(q.checkpoint_delay(Priority::Save), 1);
+    q.active = [0; 4];
+    q.running_bytes = 0;
+    q.device = Some((16, 1));
+    assert!(!q.needs_release(80));
+}
+
+#[test]
 fn queued_history_can_follow_a_save_during_continuous_input() {
     let pool = Scheduler::new(3, 5, 120).unwrap();
     pool.set_drawing(true);
