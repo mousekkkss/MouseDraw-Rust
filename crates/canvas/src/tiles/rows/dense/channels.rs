@@ -2,6 +2,8 @@
 //! share a byte only when they agree at every sample. This is internal
 //! immutable storage for constant coverage, never a project encoding.
 use super::*;
+#[cfg(all(target_endian = "little", any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod shuffle;
 
 // The factor for an input byte has a 1 at the start of each destination
 // byte. These byte lanes are disjoint. Multiplying by 0..255 duplicates
@@ -108,7 +110,21 @@ impl Channels {
     pub(super) fn fill(&self, at: usize, out: &mut [Color]) {
         #[inline]
         fn write<const N: usize>(fixed: u64, spread: &[u64; 4], src: &[[u8; N]], out: &mut [Color]) {
-            for (p, &sample) in out.iter_mut().zip(src) {
+            #[allow(unused_mut)]
+            let mut skip = 0;
+            if src.len() >= 16 {
+                #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+                if std::is_x86_feature_detected!("ssse3") {
+                    // SAFETY: checked the target feature here.
+                    skip = unsafe { shuffle::expand(fixed, spread, src, out) };
+                }
+                #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+                if std::arch::is_aarch64_feature_detected!("neon") {
+                    // SAFETY: checked the target feature here.
+                    skip = unsafe { shuffle::expand(fixed, spread, src, out) };
+                }
+            }
+            for (p, &sample) in out[skip..].iter_mut().zip(&src[skip..]) {
                 *p = decode(fixed, spread, sample);
             }
         }
@@ -125,6 +141,19 @@ impl Channels {
 mod tests {
     use super::*;
 
+    fn check_subspans(packed: &Channels, src: &[Color]) {
+        let guard = [0x1234; 4];
+        for n in 0..=2 * SIDE {
+            let mut output = [guard; 2 * SIDE + 2];
+            for start in [3, PIXELS - n] {
+                packed.fill(start, &mut output[1..1+n]);
+                assert_eq!(output[1..1+n], src[start..start+n]);
+                assert_eq!(output[0], guard);
+                assert!(output[1+n..].iter().all(|&p| p == guard));
+            }
+        }
+    }
+
     #[test]
     fn repeated_bytes_cover_grayscale_permutations_and_hidden_colors() {
         for alpha in [0, 444, u16::MAX] {
@@ -137,6 +166,7 @@ mod tests {
             let mut out = vec![CLEAR; PIXELS];
             packed.fill(0, &mut out);
             assert!(src == out);
+            check_subspans(&packed, &src);
             for width in [3, 4] {
                 for rotate in 0..6 {
                     let mut pages: Vec<_> = (0..PIXELS).map(|i| {
@@ -151,6 +181,7 @@ mod tests {
                     packed.fill(3, &mut out[3..]);
                     assert!(pages[3..] == out[3..]);
                     assert_eq!(packed.pixel(PIXELS-1), pages[PIXELS-1]);
+                    check_subspans(&packed, &pages);
                     // Neither an unsampled layout violation nor an alpha
                     // discrepancy may survive the full verification pass.
                     let j = PIXELS - 5;
