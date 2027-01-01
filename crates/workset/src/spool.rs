@@ -16,6 +16,9 @@ use std::{
     },
 };
 
+mod recall;
+use recall::{Prior, Recent};
+
 const SEGMENT_BYTES: u64 = 16 << 20;
 const MAX_PAGES: usize = 1_048_576;
 const BAD: &str = "暂存图块目录无效";
@@ -36,6 +39,8 @@ struct Account {
 struct Disk {
     root: PathBuf,
     account: Mutex<Account>,
+    // The cache is owned by Spool, never by the segments it references.
+    recent: Weak<Recent>,
     // Only weak handles live in the deduplication index. The cache can
     // never retain a tile's pixels or keep unwanted disk data alive.
     blocks: Mutex<HashMap<Key, Location>>,
@@ -108,7 +113,14 @@ impl Charge {
     fn reserve(&self, bytes: u64) -> Result<u64, String> {
         let mut account = lock(&self.disk.account);
         if bytes > account.limit.saturating_sub(account.used) {
-            return Err(FULL.into());
+            drop(account);
+            if let Some(recent) = self.disk.recent.upgrade() {
+                recent.release();
+            }
+            account = lock(&self.disk.account);
+            if bytes > account.limit.saturating_sub(account.used) {
+                return Err(FULL.into());
+            }
         }
         account.used += bytes;
         Ok(self.size.fetch_add(bytes, Ordering::Relaxed))
@@ -516,6 +528,7 @@ impl<'a> Writer<'a> {
 #[derive(Clone)]
 pub struct Spool {
     disk: Arc<Disk>,
+    recent: Arc<Recent>,
 }
 
 impl Spool {
@@ -529,9 +542,11 @@ impl Spool {
         if !root.is_dir() {
             return Err("暂存位置必须是目录".into());
         }
+        let recent = Arc::new(Recent::default());
         Ok(Self {
             disk: Arc::new(Disk {
                 root,
+                recent: Arc::downgrade(&recent),
                 account: Mutex::new(Account {
                     used: 0,
                     limit: limit_bytes,
@@ -539,6 +554,7 @@ impl Spool {
                 blocks: Mutex::default(),
                 stale: AtomicUsize::new(0),
             }),
+            recent,
         })
     }
 
@@ -558,6 +574,7 @@ impl Spool {
     /// Reclaim dead directory entries. File space is released automatically
     /// with the last archive or reader, even if this method is never called.
     pub fn collect(&self) {
+        self.recent.release();
         let mut blocks = lock(&self.disk.blocks);
         self.disk.stale.store(0, Ordering::Relaxed);
         blocks.retain(|_, entry| entry.segment.strong_count() > 0);
@@ -618,7 +635,13 @@ impl Spool {
     pub fn freeze_history(&self, doc: &Document, prior: Option<&FrozenDocument>,
         limit: usize, context: &Context) -> Result<FrozenDocument, String>
     {
-        self.freeze_one(doc, prior, limit, false, context)
+        if let Some(recent) = self.recent.find(doc) {
+            let result = self.freeze_one(doc, Some(Prior::Restored(&recent)), limit, false, context);
+            // An old, damaged segment may itself consume the remaining
+            // quota. Retry once after dropping it and rebuilding from RAM.
+            if !matches!(&result, Err(reason) if reason == FULL) { return result; }
+        }
+        self.freeze_one(doc, prior.map(Prior::Frozen), limit, false, context)
     }
 
     /// Park up to four immutable neighbours as one operation. A sibling
@@ -631,14 +654,14 @@ impl Spool {
         let mut ready = Vec::with_capacity(docs.len());
         for doc in docs {
             let prev = ready.last();
-            let saved = self.freeze_one(doc, prev.or(prior), limit, prev.is_some(), context)?;
+            let saved = self.freeze_one(doc, prev.or(prior).map(Prior::Frozen), limit, prev.is_some(), context)?;
             ready.push(saved);
         }
         context.checkpoint()?;
         Ok(ready)
     }
 
-    fn freeze_one(&self, doc: &Document, prior: Option<&FrozenDocument>,
+    fn freeze_one(&self, doc: &Document, prior: Option<Prior<'_>>,
         limit: usize, sibling: bool, context: &Context) -> Result<FrozenDocument, String>
     {
         context.checkpoint()?;
@@ -655,7 +678,7 @@ impl Spool {
         self.freeze_inner(doc, prior, Some((restore, charge, tokens)), sibling, context)
     }
 
-    fn freeze_inner(&self, doc: &Document, prior: Option<&FrozenDocument>,
+    fn freeze_inner(&self, doc: &Document, prior: Option<Prior<'_>>,
         charge: Option<(usize, usize, PlaneCharges)>, sibling: bool, context: &Context) -> Result<FrozenDocument, String>
     {
         context.checkpoint()?;
@@ -685,12 +708,12 @@ impl Spool {
             // another plane with the same live page. Under a shared budget
             // visit every entry through Writer::aliases to unify them.
             if !aliases && let Some(prev) = prior
-                && prev.0.tokens.get(i).is_some_and(|(token, _)| token.matches(plane))
-                && writer.unchanged(&prev.0.pages.0.planes[i])?
+                && prev.matches(i, plane)
+                && writer.unchanged(&prev.pages().0.planes[i])?
             {
                 continue;
             }
-            let old = prior.and_then(|prev| prev.0.pages.0.planes.get(i)).map(Arc::as_ref);
+            let old = prior.as_ref().and_then(|prev| prev.pages().0.planes.get(i)).map(Arc::as_ref);
             writer.plane(plane, old)?;
         }
         if let Some(alpha) = &selection {

@@ -449,6 +449,7 @@ fn damaged_or_foreign_unchanged_planes_are_rebuilt_before_parking() {
 mod measurement;
 mod adjacent;
 mod hibernate;
+mod recall;
 mod fast_verify;
 
 #[test]

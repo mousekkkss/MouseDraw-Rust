@@ -340,11 +340,17 @@ impl Desk {
             {
                 return Err("系统可用内存过低，暂时无法恢复较早的历史记录".into());
             }
+            let spool = self.resources.spool.as_ref()
+                .filter(|_| self.resources.limits.scratch != 0 && !self.low_memory())
+                .map(|(_, disk)| disk.clone());
             let task =
                 self.resources
                     .queue()?
                     .submit(Priority::Interactive, bytes, move |ctx| {
-                        archive.thaw_with_limit(ctx, cap)
+                        match spool {
+                            Some(disk) => disk.restore_history(archive, ctx, cap),
+                            None => archive.thaw_with_limit(ctx, cap),
+                        }
                     })?;
             Ok(Retrieve {
                 id,
@@ -459,6 +465,17 @@ impl Desk {
                 }
             }
         }
+        if let Some((_, disk)) = &r.spool {
+            let expired = disk.expire_history(low || r.limits.scratch == 0 || drawing);
+            if !expired.is_empty()
+                && let Ok(ticket) = pool.submit(Priority::Background, 1, move |_| {
+                    drop(expired);
+                    Ok(())
+                })
+            {
+                ticket.detach();
+            }
+        }
         if !interactive {
             r.cold.prune(&self.editor, &pool);
         }
@@ -488,6 +505,11 @@ impl Desk {
     }
     pub fn resource_wake(&self, ctx: &egui::Context) {
         self.resources.standby.wake(ctx, self.now);
+        if let Some((_, disk)) = &self.resources.spool
+            && let Some(delay) = disk.history_expiry()
+        {
+            ctx.request_repaint_after(delay.max(Duration::from_millis(50)));
+        }
         if self.resources.cold.busy() {
             // The scheduler publishes the ticket, then wakes the host.
             // Poll quickly on a host without callbacks. Otherwise keep
