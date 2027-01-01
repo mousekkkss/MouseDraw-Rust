@@ -334,7 +334,7 @@ jobs:
           if [[ "$SUITE" == disk-spare ]]; then opts+=(--compare --spare); fi
           python3 -u tools/disk-pressure.py "${opts[@]}"
       - name: Compare adjacent history verification and cold reconstruction
-        if: startsWith(inputs.suite, 'adjacent-')
+        if: inputs.suite == 'adjacent-base' || inputs.suite == 'adjacent-pair'
         env:
           SUITE: ${{ inputs.suite }}
         run: |
