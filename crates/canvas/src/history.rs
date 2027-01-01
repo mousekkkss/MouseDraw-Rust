@@ -159,7 +159,7 @@ impl Suspended {
     }
 }
 struct Target<'a> {
-    seal_eight: bool,
+    seal_band: Option<Depth>,
     retry_multiply: bool,
     transient: bool,
     memory: &'a mousedraw_ink::StrokeMemory,
@@ -188,8 +188,12 @@ impl Surface for Target<'_> {
     }
 
     fn finish_scanline(&mut self, y: u32) {
-        if self.seal_eight && (y + 1) % tiles::EDGE == 0 && !self.memory.refused() {
-            self.pixels.seal_byte_band(y / tiles::EDGE, self.size, self.dirty);
+        let Some(depth) = self.seal_band else { return; };
+        if (y + 1) % tiles::EDGE != 0 || self.memory.refused() { return; }
+        let band = y / tiles::EDGE;
+        match depth {
+            Depth::Eight => self.pixels.seal_byte_band(band, self.size, self.dirty),
+            Depth::Sixteen => self.pixels.seal_sparse_band(band, self.size, self.dirty),
         }
     }
 
@@ -644,7 +648,7 @@ impl Editor {
         let size = self.doc.dimensions();
         let mut target = Target {
             transient: live.pack_stroke && live.wide,
-            seal_eight: false,
+            seal_band: None,
             retry_multiply: false,
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
@@ -673,7 +677,7 @@ impl Editor {
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
             transient: live.pack_stroke && live.wide,
-            seal_eight: false,
+            seal_band: None,
             retry_multiply: false,
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
@@ -726,7 +730,8 @@ impl Editor {
             return (false,true);
         };
         let size = self.doc.dimensions();
-        let eight = self.doc.depth == Depth::Eight;
+        let depth = self.doc.depth;
+        let eight = depth == Depth::Eight;
         let mask = self.doc.edit_mask;
         let layer = self.doc.active_mut();
         let lock = !mask && layer.alpha_lock;
@@ -736,7 +741,8 @@ impl Editor {
             // pigment buffers on the heap. Reuse that space as the final
             // pass releases them, instead of growing a second arena.
             transient: live.pack_stroke && live.wide && (live.retry || live.dirty.is_empty()),
-            seal_eight: eight && live.pack_stroke && pending.is_some() && !mask,
+            seal_band: (live.pack_stroke && pending.is_some() && !mask && (eight || live.wide))
+                .then_some(depth),
             retry_multiply: live.retry && !eight && pending.is_some() && !mask && !lock
                 && live.before.base.selection.is_none() && live.lower.is_none() && live.restore.is_none(),
             memory: &self.memory, discarded: &mut live.discarded,

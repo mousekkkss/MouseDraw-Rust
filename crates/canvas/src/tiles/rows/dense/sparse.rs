@@ -5,7 +5,43 @@ use super::*;
 use std::mem::size_of_val;
 
 const WIDTH: usize = 8;
+const PROBES: usize = SIDE / 8;
 const _: () = assert!(SIDE == 16*WIDTH && PIXELS <= u16::MAX as usize);
+
+// Sampling can only reject an optional encoding. The encoder verifies
+// all eight bytes of every pixel, including RGB below zero alpha.
+fn clear_probes(src: &[Color]) -> impl Iterator<Item = usize> + '_ {
+    (0..PROBES).filter(move |&i| src[(i*8+3)*SIDE + (i*43+9)%SIDE] == CLEAR)
+}
+
+impl Tiles {
+    /// A wide terminal packet will not revisit this band. Reclaim private
+    /// edge tiles one at a time without detaching a published prefix.
+    pub(crate) fn seal_sparse_band(
+        &mut self, cy: u32, [width, height]: Coord, dirty: &BTreeSet<Coord>,
+    ) {
+        if dirty.len() < 48 || cy >= height / EDGE { return; }
+        let Some(band) = Arc::get_mut(&mut self.0)
+            .and_then(|rows| rows.get_mut(&cy))
+            .and_then(Arc::get_mut)
+        else { return; };
+        for (&cx, page) in band.range_mut(..width / EDGE) {
+            if !dirty.contains(&[cx, cy]) { continue; }
+            let Some(tile) = Arc::get_mut(page) else { continue; };
+            let Storage::Raw(raw) = &tile.storage else { continue; };
+            if clear_probes(raw).nth(PROBES / 2 - 1).is_none() || tile.is_empty() { continue; }
+            // Use the restore encoder, including its repeated-row priority.
+            // The final pack_stroke pass skips already packed pages. Bound
+            // the result to one A16 plane so a future multiply that needs
+            // a raw destination cannot cost more than raw + A16 weights.
+            if let Some(packed) = Tile::compact_samples(raw, true)
+                && packed.buffer_bytes() <= BYTES / 4
+            {
+                *tile = packed;
+            }
+        }
+    }
+}
 
 #[derive(Default,Clone,Copy)]
 struct Line {
@@ -51,9 +87,7 @@ impl Sparse {
     // One cheap rejection sample per region. A negative can only skip
     // optional compression. The full pass below proves every omitted word.
     pub(super) fn pack(src: &[Color], limit: usize, bytes: bool) -> Option<Box<Self>> {
-        if (0..16).all(|i| src[(i*8+3)*SIDE + (i*43+9)%SIDE] != CLEAR) {
-            return None;
-        }
+        if clear_probes(src).next().is_none() { return None; }
         let stride = if bytes {4} else {8};
         let max = (limit*3/4 - size_of::<Self>()) / stride;
         let mut rows = [Line::default(); SIDE];
@@ -137,6 +171,74 @@ impl Sparse {
             }),
         }
     }
+}
+
+#[test]
+fn sealed_edges_keep_hidden_words_and_the_cold_restore_footprint() {
+    let mut edge = vec![CLEAR; PIXELS];
+    for (y, row) in edge.chunks_exact_mut(SIDE).enumerate() {
+        row[3] = [y as u16 + 1, 1873, 65431, if y % 5 == 0 { 0 } else { 221 }];
+    }
+    let mut repeated = edge.clone();
+    for (y, row) in repeated.chunks_exact_mut(SIDE).enumerate() {
+        row[3] = edge[(y / 8) * SIDE + 3];
+    }
+    let old = Rows::pack_runs(&repeated).unwrap();
+    let old_bytes = size_of::<Rows>() + size_of_val(&*old.data);
+    let mut tiles = Tiles::default();
+    for (x, data) in [(0, edge.clone()), (1, repeated.clone())] {
+        tiles.set([x, 0], Some(Arc::new(Tile::from_pixels(data).unwrap())));
+    }
+    let dirty = (0..48).map(|x| [x, 0]).collect::<BTreeSet<_>>();
+    tiles.seal_sparse_band(0, [48*EDGE, EDGE], &dirty);
+    tiles.pack_stroke(&dirty);
+    for (x, data) in [(0, &edge), (1, &repeated)] {
+        let page = tiles.tile([x, 0]).unwrap();
+        let restored = Tile::compact_samples(data, true).unwrap();
+        assert!(page.matches_pixels(data) && page.same_pixels(&restored));
+        assert_eq!(page.buffer_bytes(), restored.buffer_bytes());
+        assert!(page.buffer_bytes() <= BYTES / 4);
+    }
+    assert!(tiles.tile([1, 0]).unwrap().buffer_bytes() <= old_bytes);
+    let saved = tiles.clone();
+    tiles.row_mut(3, 0, 48*EDGE)[0] = CLEAR;
+    assert_eq!(saved.pixel(3, 0), [1, 1873, 65431, 0]);
+    assert_eq!(tiles.pixel(3, 0), CLEAR);
+}
+
+#[test]
+fn sparse_band_leaves_shared_incomplete_empty_and_unmarked_pages_alone() {
+    let size = [8 * EDGE - 1, 7 * EDGE - 1];
+    let mut dirty = (0..48).map(|i| [i % 8, i / 8]).collect::<BTreeSet<_>>();
+    dirty.remove(&[4, 0]);
+    let mut tiles = Tiles::default();
+    for [x, y] in [[0, 0], [1, 0], [4, 0], [7, 0], [0, 1], [0, 6]] {
+        tiles.row_mut(x * EDGE, y * EDGE, size[0])[0] = [5, 0, 997, 0];
+    }
+    tiles.set([2, 0], Some(Arc::new(Tile::default())));
+    tiles.set([3, 0], Some(Arc::new(Tile::from_pixels(vec![[17; 4]; PIXELS]).unwrap())));
+    let raw = |t: &Tiles, key| matches!(t.tile(key).unwrap().storage, Storage::Raw(_));
+    tiles.seal_sparse_band(0, size, &dirty);
+    assert!(raw(&tiles, [0, 0]));
+    dirty.insert([0, 6]);
+    let snapshot = tiles.clone();
+    tiles.seal_sparse_band(0, size, &dirty);
+    assert!(tiles.same(&snapshot));
+    tiles.row_mut(0, EDGE, size[0])[0] = [7; 4];
+    tiles.seal_sparse_band(0, size, &dirty);
+    assert!(raw(&tiles, [0, 0]) && raw(&snapshot, [0, 0]));
+    drop(snapshot);
+    let held = tiles.tile([1, 0]).unwrap().clone();
+    tiles.seal_sparse_band(0, size, &dirty);
+    tiles.seal_sparse_band(6, size, &dirty);
+    assert!(!raw(&tiles, [0, 0]));
+    assert!(Arc::ptr_eq(&held, tiles.tile([1, 0]).unwrap()));
+    for key in [[1, 0], [2, 0], [3, 0], [4, 0], [7, 0], [0, 1], [0, 6]] {
+        assert!(raw(&tiles, key), "{key:?}");
+    }
+    tiles.prune(&dirty);
+    assert!(tiles.tile([2, 0]).is_none());
+    assert_eq!(tiles.pixel(0, 0), [5, 0, 997, 0]);
 }
 
 #[test]
