@@ -11,13 +11,6 @@ $trace = Join-Path $root 'shutdown.txt'
 if ($env:PREVIEW_BUILD -ceq 'workspace') {
     $variant = if ($env:HOSTED_CONFIG -ceq 'optimized') { 'release' } else { 'debug' }
     Copy-Item -LiteralPath "target/$variant/MouseDraw-Rust.exe" -Destination $program
-    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($program))
-    try {
-        $reader.BaseStream.Position = 60
-        $offset = $reader.ReadInt32()
-        $reader.BaseStream.Position = $offset + 24 + 72
-        Write-Host "Synthetic window $variant stack reserve $($reader.ReadUInt64())"
-    } finally { $reader.Dispose() }
 } else {
 $packed = Join-Path $inbox 'MouseDraw-Rust-Windows-x64-portable.zip'
 $checks = Get-Content -LiteralPath (Join-Path $inbox 'Windows-SHA256SUMS.txt')
@@ -139,10 +132,6 @@ try {
 $before = (Get-FileHash -LiteralPath $source).Hash
 $info = [Diagnostics.ProcessStartInfo]::new($program)
 $info.WorkingDirectory = $root
-if ($env:PREVIEW_BUILD -ceq 'workspace') {
-    $kit = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/Debuggers/x64'
-    Write-Host "Hosted debugging tools $([IO.File]::Exists((Join-Path $kit 'cdb.exe')))"
-}
 $info.UseShellExecute = $false
 $info.ArgumentList.Add($source)
 $info.Environment['LOCALAPPDATA'] = $root
@@ -152,20 +141,7 @@ $info.Environment.Remove('GITHUB_TOKEN') | Out-Null
 
 function Get-DrawingHandle {
     $client.Refresh()
-    if ($client.HasExited) {
-        Start-Sleep -Seconds 3
-        try {
-            $events = Get-WinEvent -FilterHashtable @{ LogName='Application'; Id=1000; StartTime=(Get-Date).AddMinutes(-2) } -ErrorAction Stop
-            foreach ($evt in $events) {
-                $props = $evt.Properties
-                if ($props.Count -ge 7 -and $props[0].Value -ceq 'MouseDraw-Rust.exe' -and
-                    $props[3].Value -match '^[A-Za-z0-9._-]+$' -and $props[6].Value -match '^[0-9a-f]{8}$') {
-                    Write-Host "Hosted test fault in $($props[3].Value) exception $($props[6].Value)"
-                }
-            }
-        } catch { Write-Host "No hosted application fault record available ($($_.Exception.GetType().Name))" }
-        throw "Application exited with $($client.ExitCode)"
-    }
+    if ($client.HasExited) { throw "Application exited with $($client.ExitCode)" }
     $window = $client.MainWindowHandle
     if (!$window) { return [IntPtr]::Zero }
     $ownerId = [uint32]0
@@ -251,10 +227,6 @@ function Send-PreviewTurns($Layout) {
     }
     [NativeCanvasProbe]::Send($handle,0x0202,0,$l.Right,$l.Top)
     foreach ($x in $l.Columns) {
-        if ($env:HOSTED_CONFIG -eq 'gapped') {
-            Start-Sleep -Milliseconds 230
-            if ((Get-DrawingHandle) -ne $handle) { throw 'Preview window changed' }
-        }
         [NativeCanvasProbe]::Send($handle,0x0200,0,$x,$l.First)
         [NativeCanvasProbe]::Send($handle,0x0201,1,$x,$l.First)
         for ($i=1; $i -le 4; $i++) {
@@ -473,26 +445,17 @@ function Test-ImagePaste {
 
 $script:verifyTurns = $false
 $script:noticed = $false
-$traceNative = $env:HOSTED_CONFIG -in @('trace','verify')
-if ($traceNative) {
-    . (Join-Path $PSScriptRoot 'inspect-preview-fault.ps1')
-    Get-ChildItem -LiteralPath 'target/debug' -File -Filter 'MouseDraw*.pdb' | Copy-Item -Destination $root
-}
-$client = $null
+$client = [Diagnostics.Process]::Start($info)
 try {
-    if ($traceNative) { Enable-PreviewPageHeap }
-    $client = [Diagnostics.Process]::Start($info)
     $blank = Wait-Sheet 'Imported synthetic PNG' $false
     $handle = Get-DrawingHandle
     $left = [int]$blank.Start
     $right = [int]$blank.End
     $mid = [int]$blank.Mid
     if ($env:PREVIEW_BUILD -ceq 'workspace' -and $env:TEST_HISTORY_RELOAD -eq 'true') {
-        if ($traceNative) { Start-PreviewTrace }
         $script:verifyTurns = $true
         $timer = [Diagnostics.Stopwatch]::StartNew()
         Send-PreviewTurns (Get-TurnLayout $left $right $mid)
-        if ($env:HOSTED_CONFIG -eq 'still') { Start-Sleep -Seconds 4 }
         $blank = Wait-Sheet 'Two turns, seven lifts, distinct release positions' $false
         Write-Host "Synthetic burst observed after $($timer.ElapsedMilliseconds) ms including the readback poll"
     }
@@ -562,7 +525,6 @@ try {
         Write-Host ('Shutdown checkpoints ' + ((Get-Content -LiteralPath $trace) -join ' '))
     }
     # This process owns the synthetic sheet and is the only one this job started.
-    if ($client -and !$client.HasExited) { $client.Kill(); $client.WaitForExit(5000) | Out-Null }
-    if ($traceNative) { Stop-PreviewTrace }
-    if ($client) { $client.Dispose() }
+    if (!$client.HasExited) { $client.Kill(); $client.WaitForExit(5000) | Out-Null }
+    $client.Dispose()
 }

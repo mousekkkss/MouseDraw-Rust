@@ -109,7 +109,7 @@ fn attach(app: &mut App, window: &Window) -> Result<(), String> {
 // Only the hosted debug window probe records these static checkpoints.
 // Do not log file names, documents, native input or user-visible messages.
 #[cfg(debug_assertions)]
-fn checkpoint(stage: &str) {
+fn checkpoint(stage: &'static str) {
     use std::io::Write;
     if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
         || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
@@ -129,21 +129,6 @@ fn checkpoint(stage: &str) {
 fn checkpoint(_: &'static str) {}
 
 pub fn run() -> Result<(), String> {
-    #[cfg(debug_assertions)]
-    if env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
-        && env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
-        && env::var("PREVIEW_BUILD").as_deref() == Ok("workspace")
-    {
-        let default = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            // Keep only a Rust source basename and line. Never log payloads.
-            if let Some(at) = info.location() {
-                let file = at.file().rsplit(['/', '\\']).next().unwrap_or("?");
-                checkpoint(&format!("panic {file} at {}:{}", at.line(), at.column()));
-            }
-            default(info);
-        }));
-    }
     let event_loop = EventLoop::<WorkReady>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
@@ -428,8 +413,6 @@ impl Desk {
             let received=Instant::now();
             let (qpc,tick)=native::receipt();
             let count = self.samples.len();
-            #[cfg(debug_assertions)]
-            if count > 4 { checkpoint("batch"); }
             let terminal = (13..=48).contains(&count)
                 && self.samples.split_last().is_some_and(|(end, rest)| {
                     let native::Record::Pointer(up,_) = end else { return false; };
@@ -442,12 +425,6 @@ impl Desk {
             for record in self.samples.drain(..) {
                 match record {
                     native::Record::Pointer(p,stamp) => {
-                        #[cfg(debug_assertions)]
-                        match p.phase {
-                            Phase::Down => checkpoint("down"),
-                            Phase::Up => checkpoint("up"),
-                            _ => (),
-                        }
                         if p.source==Source::Mouse {self.mouse=p;}
                         if matches!(p.phase,Phase::Down|Phase::Move|Phase::Up)
                             && let Some((age,coarse))=stamp.age(qpc,tick)
@@ -467,8 +444,6 @@ impl Desk {
                 }
             }
             if history || !painting { self.app.end_pointer_batch(); }
-            #[cfg(debug_assertions)]
-            if count > 4 { checkpoint("batched"); }
             // WM_PAINT already has the complete input batch. Requesting a
             // second paint here would schedule a duplicate, often idle frame.
             if !painting {
