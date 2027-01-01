@@ -4,10 +4,74 @@ use super::*;
 use super::super::lift::Offer;
 use mousedraw_ink::Texture;
 
+fn paper_tip(rgb: bool) -> StrokeSpec {
+    StrokeSpec {
+        tool: Tool::Brush, seed: 73, color: [1700, 32000, 20100, 65535],
+        brush: Brush {
+            size: 1024., spacing: 0.085, opacity: 0.76, flow: 0.52, stabilization: 0.,
+            paper: Some(mousedraw_ink::Paper { depth: 0.71, stretch: 1.25 }),
+            texture: Texture::new(2, 2, vec![12000, 45000, 29000, 38000]),
+            texture_strength: 0.81,
+            tip: if rgb {
+                Texture::colored(2, 2, vec![
+                    [4000, 5015, 8500, 35000], [7000, 224, 181, 23000],
+                    [892, 2005, 1842, 6500], [301, 3210, 6877, 47500],
+                ])
+            } else { Texture::new(2, 2, vec![35000, 23000, 6500, 47500]) },
+            ..Brush::studio_default(Tool::Brush)
+        },
+    }
+}
+
 #[test]
-#[ignore = "paired late-lift experiment, old short window must miss the queued case"]
+fn a_late_paper_offer_stays_short_without_the_required_writer_and_material() {
+    let mut ui = Editor::new(Document::new(128, 16, Depth::Sixteen).unwrap());
+    let mut paint = Paint::with_lane(None);
+    let point = InkPoint::new(19., 3., 0.6, 1000);
+    assert!(paint.start(&mut ui, paper_tip(false), point));
+    let t = &mut paint.trails[0];
+    t.initial_compact_serial = true;
+    t.in_flight = 1;
+    t.sent = 15;
+    t.points.resize(25, point);
+    let eligible = |t: &Trail| Offer::queued(t, true, false, true).is_some();
+    assert!(eligible(t));
+    assert!(Offer::queued(t, true, false, false).is_none());
+    assert!(Offer::queued(t, false, false, true).is_none());
+    assert!(Offer::queued(t, true, true, true).is_none());
+    let original = t.spec.brush.clone();
+    for case in 0..5 {
+        t.spec.brush = original.clone();
+        match case {
+            0 => t.spec.brush.size = 2048., // larger monochrome is outside this change
+            1 => t.spec.brush.paper = None,
+            2 => t.spec.brush.follow_direction = true,
+            3 => t.spec.brush.sample_lower = true,
+            _ => t.spec.brush.paint_mode = mousedraw_ink::PaintMode::Color(mousedraw_ink::blend::Blend::Multiply),
+        }
+        assert!(!eligible(t), "case {case}");
+        t.points.truncate(19);
+        assert!(eligible(t), "ordinary four-move offer {case}");
+        t.points.resize(25, point);
+    }
+    t.spec.brush = original;
+    t.retry = true;
+    assert!(!eligible(t));
+    t.retry = false;
+    t.gaps.push(18);
+    assert!(!eligible(t));
+}
+
+#[test]
 fn constrained_mono_lift_only_joins_the_unstarted_15_to_25_packet() {
-    for started in [true, false] {
+    // The 17-move suffix is the observed 15..25 packet plus 25..32.
+    // A stationary prefix must still get its first moving frame, even
+    // when the producer already published the longer terminal offer.
+    for (started, moved, rgb, suffix) in [
+        (true, true, false, 17), (false, true, false, 17),
+        (false, false, false, 17), (false, true, true, 17),
+        (false, true, false, 32), (false, true, false, 33),
+    ] {
         let mut ui = Editor::new(Document::new(128, 16, Depth::Sixteen).unwrap());
         let (tx, inbox) = sync_channel(2);
         let (_reply, rx) = sync_channel(2);
@@ -16,22 +80,13 @@ fn constrained_mono_lift_only_joins_the_unstarted_15_to_25_packet() {
         paint.opening_budget(Some((192, 512, false)));
         paint.sharing = true;
         let mut timing = Timing::default();
-        let spec = StrokeSpec {
-            tool: Tool::Brush, seed: 73, color: [1700, 32000, 20100, 65535],
-            brush: Brush {
-                size: 1024., spacing: 0.085, opacity: 0.76, flow: 0.52, stabilization: 0.,
-                paper: Some(mousedraw_ink::Paper { depth: 0.71, stretch: 1.25 }),
-                texture: Texture::new(2, 2, vec![12000, 45000, 29000, 38000]),
-                texture_strength: 0.81,
-                tip: Texture::new(2, 2, vec![35000, 23000, 6500, 47500]),
-                ..Brush::studio_default(Tool::Brush)
-            },
-        };
-        let log: Vec<_> = (0..32).map(|i| InkPoint::new(
-            if i % 2 == 0 { 5. } else { 121. }, 8., 0.6 + (i % 7) as f32 * 0.063,
-            1000 + i * 4167,
-        )).collect();
-        let up = InkPoint::new(45., 8., 0., 1000 + 32 * 4167);
+        let spec = paper_tip(rgb);
+        let log: Vec<_> = (0..15 + suffix).map(|i| {
+            let j = if !moved && i < 15 { 0 } else { i };
+            InkPoint::new(if j % 2 == 0 { 5. } else { 121. }, 8.,
+                0.6 + (j % 7) as f32 * 0.063, 1000 + i * 4167)
+        }).collect();
+        let up = InkPoint::new(45., 8., 0., 1000 + log.len() as u64 * 4167);
         assert!(paint.start(&mut ui, spec, log[0]));
         let mut prior = inbox.try_recv().unwrap();
         let (doc, stroke, _) = prior.init.as_deref().unwrap();
@@ -55,21 +110,35 @@ fn constrained_mono_lift_only_joins_the_unstarted_15_to_25_packet() {
             assert_eq!(next.offset, offset);
             assert_eq!(next.points, log[offset..through]);
         }
-        let previous = render(&mut worker, &mut prior, true);
-        assert!(matches!(&previous.change, Change::Tiles(keys) if !keys.is_empty()));
-        let taken = started.then(|| render(&mut worker, &mut next, true));
+        let previous = render(&mut worker, &mut prior, moved);
+        assert_eq!(matches!(&previous.change, Change::Tiles(keys) if !keys.is_empty()), moved);
+        let taken = started.then(|| render(&mut worker, &mut next, moved));
         for &p in &log[25..] { paint.point(&mut ui, p); }
+        #[cfg(feature = "diagnostics")]
+        let before = Instant::now();
         paint.release_at(&mut ui, up, Instant::now());
+        #[cfg(feature = "diagnostics")]
+        let after = Instant::now();
+        assert_eq!(paint.trails[0].seal_sent, !started && suffix <= 32);
         paint.acknowledge(&mut ui, &mut timing, previous);
         paint.dispatch(&ui);
-        let result = taken.unwrap_or_else(|| render(&mut worker, &mut next, true));
+        let result = taken.unwrap_or_else(|| render(&mut worker, &mut next, moved));
         let joined = next.end;
-        let through = if joined { 32 } else { 25 };
+        let through = if joined { log.len() } else { 25 };
+        #[cfg(feature = "diagnostics")]
+        if let Some((original, published)) = result.work.unwrap().lift_suffix {
+            assert!(joined && original == 25 && before <= published && published <= after);
+        } else {
+            assert!(!joined);
+        }
         assert_eq!(next.points, log[15..through]);
         assert_eq!(next.up, joined.then_some(up));
         paint.acknowledge(&mut ui, &mut timing, result);
         if !joined {
+            // A declined offer reopens dispatch at the original receipt.
+            paint.dispatch(&ui);
             let mut seal = inbox.try_recv().unwrap();
+            assert_eq!(seal.offset, 25);
             assert_eq!(seal.points, log[25..]);
             assert_eq!(seal.up, Some(up));
             paint.acknowledge(&mut ui, &mut timing, render(&mut worker, &mut seal, true));
@@ -85,7 +154,8 @@ fn constrained_mono_lift_only_joins_the_unstarted_15_to_25_packet() {
                 scalar.doc().current_plane().row(0, y, 128));
         }
         assert!(ui.undo() && ui.doc().current_plane().is_empty());
-        assert_eq!(joined, !started, "real lift must join exactly the unstarted batch, started={started}");
+        assert_eq!(joined, !started && moved && suffix <= 32,
+            "started={started} moved={moved} rgb={rgb} suffix={suffix}");
     }
 }
 

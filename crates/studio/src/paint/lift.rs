@@ -14,9 +14,9 @@ const MAX_POINTS: usize = 4;
 // Only a still-queued opening behind a slow down can grow past four,
 // and only as far as the first independently sampled moving impression.
 const FIRST_STAMP_LIMIT: usize = 8;
-// A later prefix may follow one *already rendered* motion packet. On
-// very large RGB contacts only, bound that queued work plus its real
-// release at 32 moves. Never hold up a worker to wait for more points.
+// A later prefix may follow one *already rendered* motion packet. Bound
+// the queued work plus its real release at 32 moves on eligible material
+// and large RGB contacts. Never wait for more points.
 const MAX_AFTER_MOTION: usize = 32;
 
 enum State {
@@ -83,7 +83,7 @@ fn first_stamp(t: &Trail, size: [u32; 2]) -> bool {
 }
 
 impl Offer {
-    pub(super) fn queued(t: &Trail, compact_serial: bool, end: bool, constrained_rgb16: bool) -> Option<Self> {
+    pub(super) fn queued(t: &Trail, compact_serial: bool, end: bool, constrained_16: bool) -> Option<Self> {
         // Only a lagging single writer working on a large textured contact
         // benefits from avoiding another full-resolution pigment prefix.
         if !t.initial_compact_serial || !compact_serial || end || t.retry || t.in_flight != 1 || t.sent == 0
@@ -92,17 +92,24 @@ impl Offer {
         {
             return None;
         }
-        let rgb = constrained_rgb16 && t.spec.brush.size >= 2048.
-            && t.spec.brush.tip.as_ref()?.rgb().is_some();
-        let window = if rgb && t.sent > MAX_POINTS {
+        let b = &t.spec.brush;
+        let rgb = constrained_16 && b.size >= 2048. && b.tip.as_ref()?.rgb().is_some();
+        // A paper bitmap can project the terminal batch directly instead
+        // of publishing another complete set of coverage and peak planes.
+        // Keep its first movement on the ordinary short window. The worker
+        // still has to confirm an earlier *visible* motion in take().
+        let window = if t.sent > MAX_POINTS && (rgb || constrained_16 && b.size < 2048.
+            && b.paint_mode == Default::default() && b.paper_enabled()
+            && b.supports_coated_packets(t.spec.color))
+        {
             Window::AfterMotion
-        } else if rgb && t.sent == 1 && t.spec.brush.size >= 4096. {
+        } else if rgb && t.sent == 1 && b.size >= 4096. {
             Window::FirstStamp
         } else {
             Window::Short
         };
         #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
-        trace::queued(t, constrained_rgb16, window);
+        trace::queued(t, constrained_16, window);
         if t.points.len() - t.sent > window.lift_limit() { return None; }
         Some(Self(Arc::new(Mutex::new(State::Queued(t.sent))), window))
     }
