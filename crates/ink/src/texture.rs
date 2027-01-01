@@ -8,6 +8,8 @@ pub(crate) mod cells;
 pub(crate) use repeat::Repeat;
 #[cfg(test)]
 mod row_projection;
+#[cfg(test)]
+mod plane_bench;
 mod reduction;
 
 const EDGE_LIMIT: u32 = 4096;
