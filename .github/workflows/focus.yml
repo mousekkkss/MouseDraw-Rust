@@ -57,7 +57,15 @@ jobs:
               grep -Fq 'test result: ok. 1 passed' "$RUNNER_TEMP/picker.log" ;;
             park-replay)
               cargo test --locked -p mousedraw-studio --lib paint::recovery::tests -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/retire.log"
-              grep -Fq 'test result: ok. 4 passed' "$RUNNER_TEMP/retire.log" ;;
+              # Pin each protection by name. Additional passing cases do not invalidate the suite.
+              for case in absolute_deadline_cancellation_and_explicit_flush_never_depend_on_disk \
+                          expired_receipt_cannot_follow_a_replacement_or_consume_a_second_retry \
+                          only_large_constrained_serial_replays_match_the_pending_plane \
+                          page_recovery_belongs_to_a_real_release_and_shares_the_replay_deadline \
+                          verified_previous_plane_releases_before_one_replay_and_queued_down \
+                          verified_receipt_must_be_adopted_before_the_worker_sees_room; do
+                grep -Fxq "test paint::recovery::tests::$case ... ok" "$RUNNER_TEMP/retire.log"
+              done ;;
             late-lift)
               cargo test --locked -p mousedraw-studio --lib constrained_mono_lift_only_joins_the_unstarted_15_to_25_packet -- --include-ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/pen.log"
               grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/pen.log" ;;
