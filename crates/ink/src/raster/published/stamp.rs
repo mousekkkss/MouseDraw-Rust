@@ -189,6 +189,26 @@ impl Raster {
         surface.tight_multiply(bytes as usize)
     }
 
+    /// The descriptor describes the *whole* 32x32 block. Once this exact
+    /// impression has covered every intersecting block, later rows would
+    /// only recompute registers that defer_stamp immediately discards.
+    /// Never accept a merely equal brush, the first mark alone on a second
+    /// pass, an old coordinate, a hole or a real pigment buffer.
+    #[inline]
+    pub(in crate::raster) fn recorded_span(
+        &self, x: u32, y: u32, n: usize, current: &Arc<Opening>, both: Option<&Arc<Opening>>,
+    ) -> bool {
+        let col = x / SIDE as u32;
+        let row = y / SIDE as u32;
+        let end = (x + n as u32 - 1) / SIDE as u32;
+        (col..=end).all(|i| {
+            let Some(Stored::Stamp { source, key: [u, v] }) = self.pages.get(&(i, row))
+                .and_then(|p| p.frozen.as_ref()) else { return false; };
+            u32::from(*u) == i && u32::from(*v) == row
+                && (Arc::ptr_eq(source, current) || both.is_some_and(|old| Arc::ptr_eq(source, old)))
+        })
+    }
+
     /// Once recorded, all later lines of this same stamp are already
     /// implicit, including holes, clipping and sub-word opacity peaks.
     #[cfg(test)]

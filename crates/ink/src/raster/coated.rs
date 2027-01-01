@@ -11,6 +11,7 @@ mod opening;
 mod quad;
 #[cfg(test)]
 thread_local! {
+    pub(in crate::raster) static RECORDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(in crate::raster) static SEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub(super) use opening::Opening;
@@ -388,6 +389,18 @@ impl Raster {
                         before.len().min(current.len())
                     }).min((end - x) as usize);
                     assert!(n > 0, "empty coated span");
+                    // A confirmed publication will use these complete
+                    // immutable blocks. Dirty detection and the final
+                    // layer projection always visit their original rows.
+                    if share && let Some(source) = deferred
+                        && changed[(x / EDGE - left / EDGE) as usize]
+                        && self.recorded_span(x, y, n, source, pair.as_ref())
+                    {
+                        #[cfg(test)]
+                        super::coated::RECORDED.with(|v| v.set(v.get() + n));
+                        x += n as u32;
+                        continue;
+                    }
                     // A deferred impression can consume these exact
                     // factors too, before the newer marks are applied.
                     if let Some(paper) = sheet {

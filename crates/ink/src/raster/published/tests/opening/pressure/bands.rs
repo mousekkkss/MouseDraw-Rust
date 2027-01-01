@@ -114,21 +114,28 @@ fn wide_opening_mixed_bands_preserve_pressure_through_overlaps_and_multi_dab_pac
         Dab { x: 1146.25, flow: 0.72, mirror: [false, true], ..first },
     ];
     for terminal in [false, true] {
+        use crate::raster::coated::RECORDED;
+        RECORDED.set(0);
         let mut reference = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
         let mut writer = raster();
         let mut gold = Bands::new();
         let mut screen = Bands::new();
         reference.coated_packet(&mut gold, &b, INK, 157, &[first], false);
+        assert_eq!(RECORDED.get(), 0);
         // A shortage partway down a band must only change the next band.
         mixed(EDGE + 1, || writer.coated_packet(&mut screen, &b, INK, 157, &[first], false));
         check_split(&screen, 2);
         screen.check(&gold);
+        let reused = RECORDED.replace(0);
+        assert!(reused > 0 && reused <= (EDGE * EDGE) as usize);
         let old = screen.frame();
         let original = gold.0.each_ref().map(|s| s.pixels.clone());
         reference.coated_packet(&mut gold, &b, INK, 157, &[overlap], false);
         mixed(u32::MAX, || writer.coated_packet(&mut screen, &b, INK, 157, &[overlap], false));
         check_split(&screen, 2);
         screen.check(&gold);
+        let reused = RECORDED.replace(0);
+        assert!(reused > 0 && reused <= (EDGE * EDGE) as usize);
         let second = screen.frame();
         let prior = gold.0.each_ref().map(|s| s.pixels.clone());
         assert!(original != prior);
@@ -140,6 +147,7 @@ fn wide_opening_mixed_bands_preserve_pressure_through_overlaps_and_multi_dab_pac
         }
         reference.coated_packet(&mut gold, &b, INK, 157, &marks, terminal);
         writer.coated_packet(&mut screen, &b, INK, 157, &marks, terminal);
+        assert_eq!(RECORDED.get(), 0);
         assert!(!writer.memory.refused() && !reference.memory.refused());
         screen.check(&gold);
         assert!(gold.0.iter().zip(&prior).all(|(s, p)| s.pixels != *p));
