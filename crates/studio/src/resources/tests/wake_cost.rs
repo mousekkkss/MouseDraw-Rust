@@ -38,7 +38,7 @@ fn wait_for_io(d: &mut Desk, signals: &mpsc::Receiver<()>, hz: u32,
 fn history_wake_cost() {
     for hz in [60, 90, 120, 144, 240] {
         for enabled in [false, true] {
-            for rep in 0..3 {
+            for rep in 0..if enabled { 4 } else { 3 } {
                 let dir = tempfile::tempdir().unwrap();
                 let mut d = Desk::new(dir.path().to_owned(), true, None);
                 d.event(crate::Event::MemoryBudget {
@@ -51,6 +51,10 @@ fn history_wake_cost() {
                     let enqueue = send.clone();
                     d.wake.bind(Arc::new(move || { let _ = enqueue.send(()); }));
                     receive.recv_timeout(Duration::from_secs(1)).unwrap();
+                    if rep == 3 {
+                        // Simulate a window that no longer relays the native callback.
+                        d.wake.bind(Arc::new(|| {}));
+                    }
                 }
                 let mut doc = Document::new(4096,4096,Depth::Sixteen).unwrap();
                 let original = [9123,4132,34975,0];
@@ -91,7 +95,13 @@ fn history_wake_cost() {
                 assert!(d.editor.redo());
                 assert_eq!(d.editor.doc().current_plane().pixel(5,3), edit);
                 assert!(!d.resources.cold.busy());
-                println!("idle_history {hz} {enabled} {rep} {write:?} {read:?}");
+                if rep == 3 {
+                    assert_eq!(write[1] + read[1], 0);
+                    assert!(write[0] > 0 && read[0] > 0);
+                    println!("lost_history_wake {hz} {write:?} {read:?}");
+                } else {
+                    println!("idle_history {hz} {enabled} {rep} {write:?} {read:?}");
+                }
                 drop(send);
             }
         }

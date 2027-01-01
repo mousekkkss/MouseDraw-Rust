@@ -489,13 +489,16 @@ impl Desk {
     pub fn resource_wake(&self, ctx: &egui::Context) {
         self.resources.standby.wake(ctx, self.now);
         if self.resources.cold.busy() {
-            ctx.request_repaint_after(Duration::from_millis(
-                if self.resources.cold.reading.is_some() {
-                    8
-                } else {
-                    65
-                },
-            ));
+            // The scheduler publishes the ticket, then wakes the host.
+            // Poll quickly on a host without callbacks. Otherwise keep
+            // a watchdog for suspended views and dropped notifications.
+            let delay = match (self.wake.active(), self.resources.cold.reading.is_some()) {
+                (true, true) => 96,
+                (true, false) => 320,
+                (false, true) => 8,
+                (false, false) => 65,
+            };
+            ctx.request_repaint_after(Duration::from_millis(delay));
         }
     }
 }

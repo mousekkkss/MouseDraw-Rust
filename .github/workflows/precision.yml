@@ -199,6 +199,7 @@ jobs:
               cargo test --locked --lib -p mousedraw-studio history_wake_cost -- --ignored --nocapture --test-threads=1 2>&1 | tee timers.log
               grep -q 'test result: ok. 1 passed' timers.log
               test "$(grep -c 'idle_history ' timers.log)" = 30
+              test "$(grep -c 'lost_history_wake ' timers.log)" = 5
               exit 0 ;;
             dual-lanes) package=studio; test=measured_dual_workers ;;
             lanes) package=studio; test=paired_material_worker_delivery ;;
