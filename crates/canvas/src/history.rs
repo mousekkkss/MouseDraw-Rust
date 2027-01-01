@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 mod timeline;
 mod resident;
+mod retention;
 pub mod standby;
 use resident::{Plane, Resident};
 mod partition;
@@ -139,6 +140,7 @@ pub struct Editor {
     saved: Option<u64>,
     change: Change,
     budget: usize,
+    spillable: bool,
     steps: usize,
     used: usize,
     first_label: String,
@@ -315,6 +317,7 @@ impl Editor {
             state: 0,
             saved: Some(0),
             budget: 384 * 1024 * 1024,
+            spillable: false,
             steps: 128,
             used: 0,
             first_label: "打开时的状态".into(),
@@ -382,6 +385,7 @@ impl Editor {
         fresh.state = fresh.sequence;
         fresh.saved = self.saved;
         fresh.budget = self.budget;
+        fresh.spillable = self.spillable;
         fresh.steps = self.steps;
         fresh.nonlinear = self.nonlinear;
         fresh.first_label = "同步后的状态".into();
@@ -400,14 +404,21 @@ impl Editor {
         self.used
     }
     pub fn set_history_limit(&mut self, bytes: usize, steps: usize) {
+        self.spillable = false;
         self.budget = bytes;
         self.steps = steps.max(1);
         self.trim();
     }
     fn trim(&mut self) {
+        let mut recheck = true;
         while self.undo.len() + self.redo.len() > 1
             && (self.used > self.budget || self.undo.len() + self.redo.len() > self.steps)
         {
+            if recheck && self.spillable && self.undo.len() + self.redo.len() <= self.steps
+                && self.fits_compact_history()
+            {
+                break;
+            }
             // Evict from the far end, never leave a hole in a traversable chain.
             let oldest = if self.undo.len() >= self.redo.len() {
                 let removed=self.undo.pop_front();
@@ -416,6 +427,8 @@ impl Editor {
             } else {
                 self.redo.pop_front()
             };
+            recheck = oldest.as_ref().is_some_and(|e| e.doc.is_some())
+                || self.undo.len() + self.redo.len() == self.steps;
             if let Some(entry) = oldest
                 && entry.doc.is_some()
             {

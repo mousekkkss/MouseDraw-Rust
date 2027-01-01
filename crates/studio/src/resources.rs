@@ -258,8 +258,9 @@ impl Resources {
         let restore_limit = self.limits.bytes();
         self.cold.older.try_reserve(1).map_err(|_| "工作内存不足，已保留历史原件")?;
         let prior = self.cold.older.values().next().cloned();
-        let ready = (keep <= 1).then(park::Ready::default);
-        let pending = ready.as_ref().map(|slot| park::Pending::new(id, slot.clone()));
+        // An idle save can become urgent during the very next contact.
+        let ready = park::Ready::default();
+        let pending = park::Pending::new(id, ready.clone());
         let task = self.queue()?.submit(priority, 2 * MIB, move |ctx| {
             ColdHistory::check_restore(&snapshot, restore_limit)?;
             let disk = match spool {
@@ -267,10 +268,10 @@ impl Resources {
                 None => Spool::new(path, limit)?,
             };
             let frozen = disk.freeze_history(&snapshot, prior.as_ref(), restore_limit.saturating_sub(MIB), ctx)?;
-            if let Some(slot) = ready { let _ = slot.set(frozen.clone()); }
+            let _ = ready.set(frozen.clone());
             Ok((disk, frozen))
         })?;
-        self.cold.pending = pending;
+        self.cold.pending = Some(pending);
         self.cold.saving = Some(Spill { id, root, task, expedited: false });
         Ok(())
     }
@@ -454,7 +455,11 @@ impl Desk {
         // planes; shared current pixels and other process allocations are separate.
         let hot = r.hot_history(self.history_tools.hot_limit(self.android), low);
         let hard = if r.limits.scratch == 0 { hot } else { limit };
-        self.editor.set_history_limit(hard, r.limits.steps as usize);
+        if r.limits.scratch == 0 {
+            self.editor.set_history_limit(hard, r.limits.steps as usize);
+        } else {
+            self.editor.set_spillable_history_limit(hard, r.limits.steps as usize);
+        }
         if let Some(req) = &mut r.cold.saving
             && let Some(result) = req.task.try_take()
         {

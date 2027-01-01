@@ -1108,6 +1108,11 @@ impl Paint {
                 t.ack = t.sent;
                 t.display.trim(t.ack);
                 if let Some(up) = t.released {
+                    if let Some(notice) = &mut self.pending_park
+                        && !notice.poll(editor)
+                    {
+                        self.pending_park = None;
+                    }
                     let changed = commit(editor, t.up);
                     if editor.stroke_refused() {
                         self.allocation_refused(editor);

@@ -558,3 +558,31 @@ fn trim_can_spill_a_single_large_idle_edit_and_redo_without_losing_either() {
     assert!(d.editor.waiting_for(false).is_some());
     assert!(d.resources.warning.is_empty());
 }
+
+#[test]
+fn idle_history_can_be_adopted_by_the_very_next_contact() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Desk::new(temp.path().to_owned(), true, None);
+    for _ in 0..5 { d.editor.add_layer().unwrap(); }
+    let id = d.editor.cold_candidate(4).unwrap().0;
+    d.resources.begin_spill(&d.editor, &d.data, 4).unwrap();
+    let mut notice = d.resources.cold.notice().expect("one receipt for the original task");
+    let until = Instant::now() + Duration::from_secs(8);
+    while notice.poll(&mut d.editor) {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(d.resources.cold.archive(id).is_some());
+    d.resources.cold.pause();
+    assert!(d.resources.cold.archive(id).is_some());
+    for _ in 0..5 {
+        d.step_history(false);
+        drain(&mut d);
+    }
+    assert_eq!(d.editor.doc().layers.len(), 1);
+    for _ in 0..5 {
+        d.step_history(true);
+        drain(&mut d);
+    }
+    assert_eq!(d.editor.doc().layers.len(), 6);
+}
