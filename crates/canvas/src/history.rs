@@ -732,7 +732,10 @@ impl Editor {
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
-            transient: live.pack_stroke && live.wide,
+            // A live colour prefix has already allocated its 32-row
+            // pigment buffers on the heap. Reuse that space as the final
+            // pass releases them, instead of growing a second arena.
+            transient: live.pack_stroke && live.wide && (live.retry || live.dirty.is_empty()),
             seal_eight: eight && live.pack_stroke && pending.is_some() && !mask,
             retry_multiply: live.retry && !eight && pending.is_some() && !mask && !lock
                 && live.before.base.selection.is_none() && live.lower.is_none() && live.restore.is_none(),

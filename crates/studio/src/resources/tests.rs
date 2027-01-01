@@ -560,6 +560,48 @@ fn trim_can_spill_a_single_large_idle_edit_and_redo_without_losing_either() {
 }
 
 #[test]
+fn repeated_cold_reads_can_outlast_the_trim_clock() {
+    use mousedraw_canvas::{Depth, Tile, Tiles, tiles::{EDGE, PIXELS}};
+    use std::{collections::BTreeSet, sync::Arc};
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Desk::new(temp.path().to_owned(), true, None);
+    let budget = |available_mib| crate::Event::MemoryBudget {
+        total_mib: 512, available_mib, low: false,
+    };
+    d.event(budget(224));
+    d.editor = Editor::new(Document::new(16 * EDGE, 10 * EDGE, Depth::Sixteen).unwrap());
+    for i in 1..=3 {
+        let keys: BTreeSet<_> = (0..160).map(|p| [p % 16, p / 16]).collect();
+        let tile = Tile::from_pixels(vec![[i, 23, 65000, 991]; PIXELS]).unwrap();
+        let page = Arc::new(tile.compact_rows().unwrap());
+        let mut pixels = Tiles::default();
+        for &key in &keys { pixels.set(key, Some(page.clone())); }
+        d.editor.edit_plane("paint", pixels, keys).unwrap();
+    }
+    d.event(crate::Event::MemoryPressure);
+    d.poll_resources();
+    drain(&mut d);
+    assert_eq!(d.editor.parked().count(), 3);
+    d.now += 20.;
+    d.poll_resources();
+    assert!(!d.low_memory() && d.resources.adaptive.limited());
+    for (redo, word) in [(false, 2), (false, 1), (true, 2), (true, 3)] {
+        d.step_history(redo);
+        drain(&mut d);
+        assert_eq!(d.editor.doc().current_plane().pixel(5, 2)[0], word);
+        assert_eq!(d.editor.parked().count(), 3);
+        assert_eq!(d.editor.history_bytes(), 0);
+    }
+    d.event(budget(400));
+    d.poll_resources();
+    d.step_history(false);
+    drain(&mut d);
+    assert_eq!(d.editor.doc().current_plane().pixel(5, 2)[0], 2);
+    assert_eq!(d.editor.history_bytes(), 20 * MIB);
+    assert!(d.resources.warning.is_empty());
+}
+
+#[test]
 fn idle_history_can_be_adopted_by_the_very_next_contact() {
     let temp = tempfile::tempdir().unwrap();
     let mut d = Desk::new(temp.path().to_owned(), true, None);

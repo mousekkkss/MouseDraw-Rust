@@ -517,7 +517,12 @@ impl Desk {
         // resident copy stays authoritative until the normal read-back.
         // A still-active OS low flag can gate reads, so do not park the
         // latest step on this extra path while that gate is closed.
-        let between = !drawing && low && r.compact() && resident > hot
+        // A series of undo/redo reads can outlast the 15 s trim window.
+        // While memory is still tight, avoid holding the previous full
+        // plane across the next read. Advisory data alone never starts
+        // this policy for the first, still resident edit.
+        let between = !drawing && r.compact() && resident > hot
+            && (low || r.adaptive.limited() && self.editor.parked().next().is_some())
             && self.memory.is_some_and(|(free, total, os_low)| {
                 !os_low && free != 0 && free <= 384 && free < total / 2
                     && resident >= free as usize * (MIB / 12)
