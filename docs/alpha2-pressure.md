@@ -191,3 +191,42 @@
 - [完整历史快照的交接对照](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53122147263)中，128 层使用的每个图层结构为 128 字节，未含名称的堆空间。满 512 层时 x86-64 前台入队 77413 → 52 ns，后台取出 41 → 77459 ns。ARM64 前台 73270 → 52 ns，后台 104 → 73242 ns。前台不再复制整个目录，总复制量接近。与尚在写入的快照交错撤销时仍保留其原有文档。测试额外断言超过格式上限的 1024 层工程被拒绝。
 - [历史图层目录与名称逐项拒绝分配](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53122284168)覆盖 128 个图层，包含非 ASCII 名称、扩展、资源、蒙版、选区及独立通道。撤销读回或写出时无法为目录和名称预留空间会返回错误，原件仍可用。标准容器中的部分小型元数据、共享引用头和扩展映射仍有不可恢复的分配点。
 - [Windows 回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53121194336)和[休眠图库打开](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53121649904)检查打开完成与其他后台任务的唤醒次序。开始消费一帧前以获取语义清理合并标志。测试强制插入一个无关唤醒，只有收到回调才读取一次结果，打开线程自身的通知必须在该帧被处理。没有定时轮询或延长等待上限。
+
+## 连续彩色笔迹和旧帧
+
+[单个前缀和一次收笔](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53125305116)的 288 个独立进程没有显示明显的峰值改善。终批可以直接投影，常常不需要另存一版浓度。在[三次发布、回描和真实抬笔](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53125927925)里，基准采用 `7325c36` 的平面持有方式，双方使用相同混色代码。连续保留三次前缀和最终帧，各帧产生时和全部输入结束后分别通过逐行接口读取整幅图。逐帧、撤销、重做均检查摘要。8 位和 16 位各测 1024、2048、4096 px，4 种输入与两种架构合计 288 个进程。以下是 16 位的每版本 3 次中位数。时间只计计算与收笔，内存为进程最大常驻集。
+
+|输入|x86-64 峰值 MiB|ARM64 峰值 MiB|x86-64 绘制 ms|ARM64 绘制 ms|
+|---|---:|---:|---:|---:|
+|2048 px 纸纹、恒定压力|75.1 → 69.8|73.7 → 68.6|693.2 → 692.0|571.2 → 572.9|
+|4096 px 纸纹、恒定压力|99.9 → 90.7|98.8 → 89.5|670.5 → 668.2|532.3 → 530.8|
+|4096 px 纸纹、递减压力|101.0 → 91.6|99.6 → 90.2|669.4 → 662.7|532.5 → 529.8|
+|4096 px 无纸纹对照|85.8 → 85.7|84.3 → 84.4|547.7 → 545.6|464.6 → 463.8|
+
+- 颜色和最大浓度使用独立所有权。颜色重写时逐字比较旧浓度，只在实际不同且仍有读者时复制对应的 2 KiB 平面。内存预算仍向每个快照全额计费。重复引用的账面开销与系统实际驻留量不同。
+- [16 位通道舍入复测](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53126978112)覆盖全部有效浓度与每个中点两侧。约 419 万次半透明混色耗时中位数，在 x86-64 为 29.75 → 28.79 ms，在 ARM64 为 23.06 → 19.17 ms。大量零覆盖输入反而分别为 13.34 → 14.19 和 9.45 → 10.28 ms。[实际彩色抬笔](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53125604867)中 16 位 4096 px 留两点加抬笔的尾批为 228.31 → 229.93 和 159.21 → 157.99 ms。另有[五种整笔对照](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53125706216)。不能用混色单项的改善推算整笔延迟。
+- 复现可选 `peak-sharing`、`peak-motion`、`source-cost`、`exact-rgb` 或 `exact-ink`。没有屏幕显示时延数据。彩色位图叠加纸纹与独立双头测试在夹具中分别构造。
+
+## 正片叠底的读写取舍
+
+[紧凑底图上记录权重](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53123763430)仅允许没有指向更早底图的自包含页面。保留完整 16 位权重和原始像素，有空洞的覆盖区逐个检查触点。取色、展开、仅读取透明度都要能还原相同的调色结果。[对照回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53123763543)单独核对隐藏色和全部权重。表内是同一二进制切换策略、4096×24 区域、跨 32 个页面，额外像素数据从 4 MiB 到 1 MiB。底图本身不计入增量。写入与后续读整页计时分开。
+
+|平台与原页|写入 ms|读整页 ms|离散取样 ms|
+|---|---:|---:|---:|
+|x86-64 纯色|4.17 → 0.34|0.10 → 0.30|0.05 → 0.23|
+|x86-64 渐变|4.94 → 0.33|0.10 → 1.85|0.05 → 0.30|
+|ARM64 纯色|3.38 → 0.27|0.11 → 0.24|0.07 → 0.39|
+|ARM64 渐变|4.71 → 0.26|0.12 → 2.41|0.07 → 0.41|
+
+相同权重的行只在底图一致时复用。空行跳过合成。反复读取需重新合成的区域仍较慢。可通过 `multiply-base` 重跑。
+
+## 目录和固定大小的缓冲
+
+- [一次受限撤销的调用栈](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53122580984)定位到解码完成后还要申请 24 字节存放行段描述。现改为直接放入页内，[记录大小检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53124757323)中每条密集记录仍为 88 字节。[页描述预留失败测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53124756716)覆盖未发布的像素和旧帧。
+- [整行冲突对照](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53126357718)在相同位置有透明边缘的行上，使用 128 个单字节行号和完整逐字比较，省去临时散列表的分配。每页定位、物化与释放的耗时中位数，蒙版在 x86-64 为 13.55 → 5.85 μs，ARM64 为 17.81 → 7.78 μs。噪声页分别为 0.34 → 0.35 和 0.24 → 0.24 μs。达到可表示的行数上限仍按原规则退出。
+- [有序目录对照](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53126802484)按实际行与列数提前申请，随后按原序读取。160 个图块的笔迹，向量首次申请和扩容从 43 次降到 11 次。包含目录结构的计费从 3392 到 3248 字节，构建时间 x86-64 为 5.72 → 2.66 μs，ARM64 为 5.55 → 2.54 μs。4096 项规则方阵从 389 次降到 65 次，字节数不变。20 项目录沿用旧路径，x86-64 耗时 0.52 → 0.54 μs。该项不含解码。[故障注入和写时复制](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53126802540)还检查乱序、重复条目及中途读错。
+- [两种文件读取入口](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53126479715)统一缓冲以下的可定位流接口。1537×1025 的 JPEG、透明 WebP 及 16 位 PNG 各连续打开 21 次，双方各 3 轮。画廊读 JPEG 的三轮 P50 中位数在 x86-64 为 17.42 → 16.98 ms，ARM64 为 21.70 → 21.54 ms。交换入口读取 16 位 PNG 在 ARM64 为 35.90 → 36.62 ms。每项都要确认预算拒绝、方向、透明处颜色、低位和原文件。[工作区回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53126357691)覆盖取消和读取上限。复现入口为 `row-collision`、`ordered-load`、`stream-pair`。
+
+## 诊断与验收分开
+
+`shallow` 和 `shallow-trace` 的 `build_probe` 默认取 `normal`。显式选择其他值会在独立运行器上进行额外的映像或调试实验。不同编译选项、附加调试器、强制单独映射的结果均不并入正式通过率。[调试子进程](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53126127686)与普通子进程即使限制一致，失败也可能出现在不同阶段。[8K 顺序输入](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53125508898)中的 69,064 字节正好是合成笔尖初始 RGBA 缓冲的大小，在这次日志里没有拿到失败点调用栈。另一次[8K 逐帧投递](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53125839163)正片叠底的原始与重放均无法写入覆盖行，同作业另有一次 48 字节申请中止。[同提交未开启记录的逐帧投递](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53125982523)为 6 次全直接完成。以上均为定位中的阶段记录，不据此判定最终版本通过。
