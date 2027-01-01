@@ -263,22 +263,35 @@ impl Tiles {
         // including unsuccessful attempts. Never revisit the plane.
         let bounds = full_depth.filter(|_| dirty.len() >= sparse::MIN_DIRTY)
             .map(|[w, h]| [w / EDGE, h / EDGE]);
+        let tint = full_depth.and(ink);
         let mut remaining = (4 << 20) / BYTES;
         for &key in dirty {
             let Some(holder) = self.tile(key) else { continue; };
-            if !holder.has_coat() { continue; }
             let complete = bounds.is_some_and(|[w, h]| key[0] < w && key[1] < h);
-            if full_depth.is_some() && ink.is_some_and(|rgb| holder.seal_ink_coat(rgb)) {
-                continue;
+            if complete || tint.is_some() {
+                if !holder.has_coat() { continue; }
+                #[cfg(test)]
+                tests::after_lift_probe(holder);
+                if tint.is_some_and(|rgb| holder.seal_ink_coat(rgb)) { continue; }
+                if complete && holder.seal_visible_coat() { continue; }
             }
-            if complete && holder.seal_visible_coat() { continue; }
+            // A failed opportunistic inspection can also mean a concurrent
+            // promotion or seal. Recheck the variant before detaching any
+            // directory. This replaces prepare_raw's generic strips check:
+            // only a still-live coat needs a new destination here.
+            if !holder.has_coat() { continue; }
             let Some(page) = self.page_or_new(key[0], key[1], || None) else { return false; };
-            if Tile::prepare_raw(page, true) {
+            let raw = RawPage::copy(page, true);
+            // A reader may have published the very same words while we
+            // copied. Keep its identity and release any redundant buffer.
+            if page.contiguous_pixels().is_some() { continue; }
+            if let Some(data) = raw {
+                *page = Arc::new(Tile::new(Storage::Raw(data)));
                 if remaining != 0 && complete && sparse::seal_private_edge(page)
                 {
                     remaining -= 1;
                 }
-            } else if Tile::prepare_strips(page, |_| Some(())).is_none() {
+            } else if Tile::prepare_strips(page, |_| Some(())).is_none() && page.has_coat() {
                 return false;
             }
         }

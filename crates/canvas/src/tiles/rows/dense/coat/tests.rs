@@ -7,6 +7,18 @@ type Table = [Option<CoatBlock>; COUNT];
 const KEY: Coord = [0, 0];
 fn page(image: &Tiles) -> &Arc<Tile> { image.tile(KEY).unwrap() }
 
+thread_local! {
+    static AFTER_LIFT_PROBE: std::cell::Cell<Option<fn(&Tile)>> = const { std::cell::Cell::new(None) };
+}
+
+// Force a held reader to win immediately after the resolver observed a
+// live coat. No sleeps, shared test state or production synchronization.
+pub(super) fn after_lift_probe(tile: &Tile) {
+    if let Some(action) = AFTER_LIFT_PROBE.replace(None) {
+        std::thread::scope(|s| { s.spawn(move || action(tile)); });
+    }
+}
+
 fn table(ids: &[usize]) -> Table {
     std::array::from_fn(|n| {
         if !ids.contains(&n) { return None; }
@@ -305,4 +317,46 @@ fn refused_interior_promotion_leaves_the_exact_preview_available() {
     image.row_mut(0, 0, EDGE)[0] = [45223, 1, 621, 0];
     assert_ne!(image.pixel(0, 0), frame.pixel(0, 0));
     verify(page(&frame), &pixels);
+}
+
+#[test]
+fn lift_rechecks_a_winning_promotion_or_seal_before_detaching() {
+    const RGB: [u16; 3] = [129, 3799, 60013];
+    fn promote(tile: &Tile) { assert_eq!(tile.pixels().len(), PIXELS); }
+    fn seal(tile: &Tile) { assert!(tile.seal_ink_coat(RGB)); }
+    let colors = (0..BLOCK * BLOCK).map(|i| {
+        [RGB[0], RGB[1], RGB[2], (i as u16).wrapping_mul(1703)]
+    }).collect::<Vec<_>>();
+    let block = CoatBlock::new(colors.into_boxed_slice(), None, 51773).unwrap();
+    let blocks = std::array::from_fn(|_| Some(block.clone()));
+    let words = expected(&vec![CLEAR; PIXELS], &blocks);
+    let base = Tiles::default();
+    for (full, tint, area) in [
+        (true, None, 48), (true, Some(RGB), 1), (false, Some(RGB), 48),
+    ] {
+        let dirty = (0..area).map(|x| [x, 0]).collect();
+        let size = [area * EDGE, EDGE];
+        let mut image = Tiles::default();
+        assert!(image.publish_coat(&base, KEY, blocks.clone()));
+        let frame = image.clone();
+        let token = Arc::downgrade(page(&frame));
+        AFTER_LIFT_PROBE.set(Some(if full { promote } else { seal }));
+        // Neither a second full page nor even a strip directory is
+        // available on this thread. The held reader has already resolved it.
+        Tile::with_fragmented_ink(0, || {
+            assert!(image.resolve_display(&dirty, Some(size), tint));
+            assert!(Tile::reserve_test_slot().is_none());
+        });
+        assert!(AFTER_LIFT_PROBE.get().is_none());
+        assert!(image.same(&frame));
+        let p = page(&image);
+        assert!(Arc::ptr_eq(p, page(&frame)));
+        assert!(p.matches_storage(&token));
+        assert!(!p.has_coat());
+        assert_eq!(p.contiguous_pixels().is_some(), full);
+        verify(p, &words);
+        image.row_mut(0, 0, EDGE)[0] = [217; 4];
+        assert_ne!(image.pixel(0, 0), frame.pixel(0, 0));
+        verify(page(&frame), &words);
+    }
 }
