@@ -139,6 +139,10 @@ try {
 $before = (Get-FileHash -LiteralPath $source).Hash
 $info = [Diagnostics.ProcessStartInfo]::new($program)
 $info.WorkingDirectory = $root
+if ($env:PREVIEW_BUILD -ceq 'workspace') {
+    $kit = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/Debuggers/x64'
+    Write-Host "Hosted debugging tools $([IO.File]::Exists((Join-Path $kit 'cdb.exe')))"
+}
 $info.UseShellExecute = $false
 $info.ArgumentList.Add($source)
 $info.Environment['LOCALAPPDATA'] = $root
@@ -149,8 +153,9 @@ $info.Environment.Remove('GITHUB_TOKEN') | Out-Null
 function Get-DrawingHandle {
     $client.Refresh()
     if ($client.HasExited) {
+        Start-Sleep -Seconds 3
         try {
-            $events = Get-WinEvent -FilterHashtable @{ LogName='Application'; Id=1000; StartTime=$client.StartTime } -ErrorAction Stop
+            $events = Get-WinEvent -FilterHashtable @{ LogName='Application'; Id=1000; StartTime=(Get-Date).AddMinutes(-2) } -ErrorAction Stop
             foreach ($evt in $events) {
                 $props = $evt.Properties
                 if ($props.Count -ge 7 -and $props[0].Value -ceq 'MouseDraw-Rust.exe' -and
@@ -158,7 +163,7 @@ function Get-DrawingHandle {
                     Write-Host "Hosted test fault in $($props[3].Value) exception $($props[6].Value)"
                 }
             }
-        } catch { Write-Host 'No hosted application fault record available' }
+        } catch { Write-Host "No hosted application fault record available ($($_.Exception.GetType().Name))" }
         throw "Application exited with $($client.ExitCode)"
     }
     $window = $client.MainWindowHandle
@@ -246,6 +251,10 @@ function Send-PreviewTurns($Layout) {
     }
     [NativeCanvasProbe]::Send($handle,0x0202,0,$l.Right,$l.Top)
     foreach ($x in $l.Columns) {
+        if ($env:HOSTED_CONFIG -eq 'gapped') {
+            Start-Sleep -Milliseconds 230
+            if ((Get-DrawingHandle) -ne $handle) { throw 'Preview window changed' }
+        }
         [NativeCanvasProbe]::Send($handle,0x0200,0,$x,$l.First)
         [NativeCanvasProbe]::Send($handle,0x0201,1,$x,$l.First)
         for ($i=1; $i -le 4; $i++) {
@@ -472,6 +481,7 @@ try {
         $script:verifyTurns = $true
         $timer = [Diagnostics.Stopwatch]::StartNew()
         Send-PreviewTurns (Get-TurnLayout $left $right $mid)
+        if ($env:HOSTED_CONFIG -eq 'still') { Start-Sleep -Seconds 4 }
         $blank = Wait-Sheet 'Two turns, seven lifts, distinct release positions' $false
         Write-Host "Synthetic burst observed after $($timer.ElapsedMilliseconds) ms including the readback poll"
     }
