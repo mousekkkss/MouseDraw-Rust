@@ -116,7 +116,7 @@ def prepare(root, binary, package="studio", example=None, features=None, integra
     # Remove local crates only. Never compare a copied or stale candidate executable.
     packages = json.loads(cargo("metadata", "--format-version=1", "--locked", "--no-deps",
                                 stdout=subprocess.PIPE).stdout)["packages"]
-    cargo("clean", "--release", *[f'-p{p["name"]}' for p in packages])
+    cargo("clean", "--locked", "--release", *[f'-p{p["name"]}' for p in packages])
     action = ("build", "--example", example) if example else ("test", "--lib", "--no-run")
     if integration:
         assert example is None

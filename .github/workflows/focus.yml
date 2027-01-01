@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [lock-graph, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -44,6 +44,12 @@ jobs:
         run: |
           set -euo pipefail
           case "$GROUP" in
+            lock-graph)
+              # Expose the dependency-only change Cargo would make, without
+              # compiling a project or ever accepting an unlocked build.
+              cargo tree --workspace --depth 0 >/dev/null
+              git diff --exit-code -- Cargo.lock
+              ;;
             mask-conflict)
               base=502e7e5256af36a40b35494a4d765d350442ed0e
               probe=31eacb32c0539d531994f00c227f2d21104999af
