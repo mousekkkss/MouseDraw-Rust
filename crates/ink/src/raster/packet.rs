@@ -277,8 +277,9 @@ impl Raster {
     fn seal_row(&mut self, surface: &mut impl Surface, ink: Color, cap: u16,
         mut x: u32, y: u32, mut line: &[u16], prior: bool)
     {
+        let mut current_scan = crate::EMPTY_SCAN;
         while !line.is_empty() {
-            let pixels = surface.row(x, y);
+            let pixels = surface.scan(x, y, &mut current_scan);
             let mask = surface.mask(x, y);
             let mut n = pixels.len().min(line.len());
             if let Some(m) = mask { n = n.min(m.len()); }
@@ -326,8 +327,9 @@ impl Raster {
     }
 
     fn present(&mut self, surface: &mut impl Surface, ink: Color, cap: u16, mut x: u32, y: u32, mut line: &[u16]) {
+        let mut current_scan = crate::EMPTY_SCAN;
         while !line.is_empty() {
-            let pixels = surface.row(x, y);
+            let pixels = surface.scan(x, y, &mut current_scan);
             let mask = surface.mask(x, y);
             let mut n = pixels.len().min(line.len());
             if let Some(m) = mask { n = n.min(m.len()); }

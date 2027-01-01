@@ -555,6 +555,8 @@ impl Raster {
         {
             self.settled
         } else { None };
+        let mut current_scan = crate::EMPTY_SCAN;
+        let mut prior_scan = crate::EMPTY_SCAN;
         for y in top..bottom {
             let arc = circle.as_ref().map(|c| c.row(y));
             let (mut x, mut stop) = if let Some(row) = &arc {
@@ -596,7 +598,7 @@ impl Raster {
                         continue;
                     }
                 }
-                let pixels = surface.row(x, y);
+                let pixels = surface.scan(x, y, &mut current_scan);
                 // A selection clips the transfer, not the underlying
                 // pigment. Otherwise its border would produce a dark rim.
                 let mask = if wet { None } else { surface.mask(x, y) };
@@ -604,17 +606,15 @@ impl Raster {
                 if let Some(values) = mask {
                     n = n.min(values.len());
                 }
-                let original = if reuse {
-                    let before = surface.baseline_row(x, y).expect("immutable pickup requires a baseline");
-                    n = n.min(before.len());
-                    Some(before)
-                } else { None };
-                let base = if compact || dry {
-                    let row = surface.baseline_row(x, y).expect("immutable pickup requires a baseline");
+                let saved = if reuse || compact || dry {
+                    let row = surface.scan_baseline(x, y, &mut prior_scan)
+                        .expect("immutable pickup requires a baseline");
                     n = n.min(row.len());
                     assert!(n > 0, "empty brush baseline");
                     Some(row)
                 } else { None };
+                let original = if reuse { saved } else { None };
+                let base = if compact || dry { saved } else { None };
                 // Keep all unmasked edges in one store for the entire stroke,
                 // even at small radii where there is no interior to fill.
                 if opaque && mask.is_none() && (compact || fill.is_some()) {
@@ -1191,7 +1191,7 @@ fn read_span(
 ) {
     let w = surface.size()[0];
     let edge = |x: u32| {
-        let active = surface.row(x, y)[0];
+        let active = surface.pixel(x, y);
         if lower
             && active[3] != u16::MAX
             && let Some(below) = surface.lower_row(x, y)
@@ -1205,13 +1205,14 @@ fn read_span(
     if left < 0 {
         out.resize(len.min((-left) as usize), edge(0));
     }
+    let mut current_scan = crate::EMPTY_SCAN;
     while out.len() < len {
         let x = left + out.len() as i64;
         if x >= w as i64 {
             out.resize(len, edge(w - 1));
             break;
         }
-        let row = surface.row(x as u32, y);
+        let row = surface.scan(x as u32, y, &mut current_scan);
         let n = row.len().min(len - out.len());
         assert!(n > 0, "empty smudge source span");
         if lower

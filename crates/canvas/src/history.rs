@@ -174,6 +174,28 @@ impl Surface for Target<'_> {
         }
         self.pixels.row(x, y, self.size[0])
     }
+    fn scan<'a>(&'a self, x: u32, y: u32, scratch: &'a mut mousedraw_ink::Scanline) -> &'a [Color] {
+        if let Some(row) = self.mask_row
+            && self.pixels.tile(tiles::coord(x, y)).is_none()
+        {
+            return &row[..tiles::span(x, self.size[0])];
+        }
+        self.pixels.scan_row(x, y, self.size[0], scratch)
+    }
+    fn scan_baseline<'a>(&'a self, x: u32, y: u32, scratch: &'a mut mousedraw_ink::Scanline) -> Option<&'a [Color]> {
+        if let Some(row) = self.mask_row
+            && self.baseline.tile(tiles::coord(x, y)).is_none()
+        {
+            return Some(&row[..tiles::span(x, self.size[0])]);
+        }
+        Some(self.baseline.scan_row(x, y, self.size[0], scratch))
+    }
+    fn pixel(&self, x: u32, y: u32) -> Color {
+        self.pixels.pixel_or(x, y, self.mask_row.map_or(tiles::CLEAR, |r| r[0]))
+    }
+    fn baseline_pixel(&self, x: u32, y: u32) -> Option<Color> {
+        Some(self.baseline.pixel_or(x, y, self.mask_row.map_or(tiles::CLEAR, |r| r[0])))
+    }
     fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
         let key = tiles::coord(x, y);
         self.change.mark(key);

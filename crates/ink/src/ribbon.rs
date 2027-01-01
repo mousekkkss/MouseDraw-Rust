@@ -585,8 +585,9 @@ impl Sheet {
         let cap = if pen.tool == Tool::Eraser { unit(b.opacity) } else { mul(unit(b.opacity), pen.color[3]) };
         if cap == 0 { return; }
         let mut output = [[0;4]; TILE];
+        let mut current_scan = crate::EMPTY_SCAN;
         while x < end {
-            let old = dst.row(x, y);
+            let old = dst.scan(x, y, &mut current_scan);
             let selection = if wet { None } else { dst.mask(x, y) };
             let col = x as usize % TILE;
             let n = (end - x) as usize;

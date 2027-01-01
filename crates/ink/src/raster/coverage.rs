@@ -286,11 +286,13 @@ impl Raster {
         mut line: &[u16],
         terminal: bool,
     ) {
+        let mut current_scan = crate::EMPTY_SCAN;
+        let mut prior_scan = crate::EMPTY_SCAN;
         while !line.is_empty() {
-            let pixels = surface.row(x, y);
+            let pixels = surface.scan(x, y, &mut current_scan);
             let mask = surface.mask(x, y);
             let base = surface
-                .baseline_row(x, y)
+                .scan_baseline(x, y, &mut prior_scan)
                 .expect("immutable pickup requires a baseline");
             let mut n = pixels.len().min(base.len()).min(line.len());
             if let Some(m) = mask {

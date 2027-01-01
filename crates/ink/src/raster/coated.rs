@@ -222,6 +222,8 @@ impl Raster {
             let sheet = heads[0].0.texture();
             let material = sheet.is_some_and(|p| p.material());
             let mut runs = Vec::with_capacity(heads.len());
+            let mut current_scan = crate::EMPTY_SCAN;
+            let mut prior_scan = crate::EMPTY_SCAN;
             for y in top..bottom {
                 runs.clear();
                 let (mut x, mut stop) = (right, left);
@@ -247,8 +249,8 @@ impl Raster {
                         end = end.min((cell + 1).saturating_mul(edge));
                         if (((cell ^ (y / edge)) & 1) != 0) != odd { x = end; continue; }
                     }
-                    let before = surface.baseline_row(x, y).expect("immutable deposit");
-                    let current = surface.row(x, y);
+                    let before = surface.scan_baseline(x, y, &mut prior_scan).expect("immutable deposit");
+                    let current = surface.scan(x, y, &mut current_scan);
                     let n = before.len().min(current.len()).min((end - x) as usize);
                     assert!(n > 0, "empty coated span");
                     line.touched[..n].fill(false);

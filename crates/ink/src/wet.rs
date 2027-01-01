@@ -253,12 +253,13 @@ impl Pass<'_> {
             [d, stride * d, q * (stride + 1), q * (stride - 1)]
         });
         let mut colors = [[0; 4]; SIDE];
+        let mut current_scan = crate::EMPTY_SCAN;
         for y in b.top..b.end {
             let mut x = b.left;
             let mut index = (r + (y - b.top)) as usize * stride + r as usize;
             let lows = minima(halo, index, (b.right-b.left) as usize, &offsets);
             while x < b.right {
-                let old = surface.row(x, y);
+                let old = surface.scan(x, y, &mut current_scan);
                 let selection = surface.mask(x, y);
                 let mut n = ((b.right - x) as usize).min(old.len());
                 if let Some(s) = selection { n = n.min(s.len()); }

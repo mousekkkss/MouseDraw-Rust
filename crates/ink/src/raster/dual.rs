@@ -58,9 +58,10 @@ impl Plane {
         let dab = mark.dab;
         let row = y as usize % SIDE;
         let py = y as f32 + 0.5;
+        let mut current_scan = crate::EMPTY_SCAN;
         while x < stop {
             let column = x as usize % SIDE;
-            let src = if single_pull { &[][..] } else { surface.row(x, y) };
+            let src = if single_pull { &[][..] } else { surface.scan(x, y, &mut current_scan) };
             let selection = if wet { None } else { surface.mask(x, y) };
             let mut n = (stop - x) as usize;
             n = n.min(SIDE - column);
@@ -270,9 +271,10 @@ impl Raster {
         let bits = masks.rows[row];
         let mut col = bits.trailing_zeros() as usize;
         let end = SIDE - bits.leading_zeros() as usize;
+        let mut current_scan = crate::EMPTY_SCAN;
         while col < end {
             let x = start + col as u32;
-            let src = surface.row(x, y);
+            let src = surface.scan(x, y, &mut current_scan);
             let selection = surface.mask(x, y);
             let mut n = (end - col).min(src.len());
             if let Some(s) = selection { n = n.min(s.len()); }

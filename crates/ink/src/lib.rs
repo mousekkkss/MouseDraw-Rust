@@ -69,6 +69,10 @@ pub use texture::Texture;
 /// Unassociated sRGB channels. Display projections must never be written back.
 pub type Color = [u16; 4];
 
+/// Caller-owned space for a decoded tile row. Borrowed surfaces need not use it.
+pub type Scanline = [Color; 128];
+pub(crate) const EMPTY_SCAN: Scanline = [[0; 4]; 128];
+
 /// Rows may end at the next tile boundary. Every returned slice starts at
 /// (x, y), contains at least one pixel, and ends no later than the right edge.
 /// Coordinates supplied by the renderer are within size(). Missing tiles can
@@ -77,6 +81,21 @@ pub trait Surface {
     fn size(&self) -> [u32; 2];
     fn row(&self, x: u32, y: u32) -> &[Color];
     fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color];
+
+    /// Read a span without requiring a permanent expansion of compressed
+    /// pixels. The default surface still lends its original row, of any length.
+    fn scan<'a>(&'a self, x: u32, y: u32, _scratch: &'a mut Scanline) -> &'a [Color] {
+        self.row(x, y)
+    }
+    fn scan_baseline<'a>(&'a self, x: u32, y: u32, _scratch: &'a mut Scanline) -> Option<&'a [Color]> {
+        self.baseline_row(x, y)
+    }
+    fn pixel(&self, x: u32, y: u32) -> Color {
+        self.row(x, y)[0]
+    }
+    fn baseline_pixel(&self, x: u32, y: u32) -> Option<Color> {
+        self.baseline_row(x, y).map(|s| s[0])
+    }
 
     /// A selection may have different tile boundaries from the color plane.
     fn mask(&self, _x: u32, _y: u32) -> Option<&[u16]> {

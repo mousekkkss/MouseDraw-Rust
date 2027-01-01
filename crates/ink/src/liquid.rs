@@ -21,8 +21,9 @@ impl Originals {
             self.0.entry((x, y)).or_insert_with(|| {
                 let mut buffer = Vec::with_capacity((stop - x) as usize);
                 let mut cursor = x;
+                let mut scratch = crate::EMPTY_SCAN;
                 while cursor < stop {
-                    let row = surface.row(cursor, y);
+                    let row = surface.scan(cursor, y, &mut scratch);
                     let n = row.len().min((stop - cursor) as usize);
                     assert_ne!(n, 0, "empty journal source");
                     buffer.extend_from_slice(&row[..n]);
@@ -35,12 +36,12 @@ impl Originals {
     }
 
     pub fn read(&self, surface: &impl Surface, x: u32, y: u32) -> Color {
-        if let Some(row) = surface.baseline_row(x, y) {
-            row[0]
+        if let Some(color) = surface.baseline_pixel(x, y) {
+            color
         } else if let Some(saved) = self.0.get(&(x - x % EDGE, y)) {
             saved[(x % EDGE) as usize]
         } else {
-            surface.row(x, y)[0]
+            surface.pixel(x, y)
         }
     }
 

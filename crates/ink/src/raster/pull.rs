@@ -46,13 +46,14 @@ fn uniform_footprint(
     let (left, right) = axis(l, r, dx, w);
     let (top, bottom) = axis(t, b, dy, h);
     let mid = top + (bottom-top) / 2;
-    let first = surface.row(left, mid)[0];
+    let first = surface.pixel(left, mid);
+    let mut current_scan = crate::EMPTY_SCAN;
     // Start in the middle to reject a detailed area surrounded by a
     // transparent fringe without walking the fringe first.
     for y in (mid..bottom).chain(top..mid) {
         let mut x = left;
         while x < right {
-            let pixels = surface.row(x,y);
+            let pixels = surface.scan(x, y, &mut current_scan);
             let n = pixels.len().min((right-x) as usize);
             assert!(n > 0, "empty smudge probe");
             let equal = if first[3] == 0 {
@@ -236,6 +237,7 @@ impl Raster {
         #[cfg(test)]
         { self.drag.previous = self.previous_pull; }
         self.pull.weights.resize((right - left) as usize, 0);
+        let mut current_scan = crate::EMPTY_SCAN;
         for row in 0..bottom - top {
             let y = if delta[1] < 0. { bottom - row - 1 } else { top + row };
             self.pull.weights.fill(0);
@@ -254,7 +256,7 @@ impl Raster {
             let mut i = begin;
             while i < end {
                 let x = left + i as u32;
-                let pixels = surface.row(x, y);
+                let pixels = surface.scan(x, y, &mut current_scan);
                 let selection = surface.mask(x, y);
                 let mut n = pixels.len().min(end - i);
                 if let Some(values) = selection {

@@ -284,3 +284,84 @@ fn wet_packet_reads_empty_baseline_tiles_cancels_and_restores_one_transaction() 
         check(serial.doc(), batch.doc());
     }
 }
+
+/// Reading the old plane during the first stroke must not retain an expanded
+/// copy for every page in undo history. Compare to an independent raw plane.
+#[test]
+fn compressed_source_stays_cold_across_paint_pickup_lift_and_undo() {
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut raw = Document::new(259, 131, depth).unwrap();
+        let mut cold = raw.clone();
+        let mut watched = Vec::new();
+        for y in 0..131 {
+            for x in [0, 128, 256] {
+                let line = raw.active_mut().pixels.row_mut(x, y, 259);
+                for (i, color) in line.iter_mut().enumerate() {
+                    let v = (x + i as u32) * 37 + y * 131;
+                    let word = (v as u8 as u16) * 257;
+                    *color = if depth == Depth::Eight {
+                        [word, 65535 - word, word / 257 % 5 * 257, if v % 7 == 0 { 0 } else { 56540 }]
+                    } else {
+                        [2134, 40317, 65534, if v % 7 == 0 { 0 } else { v as u16 }]
+                    };
+                }
+            }
+        }
+        for (key, page) in raw.current_plane().iter() {
+            let packed = std::sync::Arc::new(page.compact_for_memory().unwrap());
+            watched.push((packed.clone(), packed.buffer_bytes()));
+            cold.active_mut().pixels.set(key, Some(packed));
+        }
+        let check = |a: &Document, b: &Document| {
+            let mut sa = [[0; 4]; tiles::SIDE];
+            let mut sb = sa;
+            for y in 0..131 {
+                for x in [0, 128, 256] {
+                    let left = a.current_plane().scan_row(x, y, 259, &mut sa);
+                    let right = b.current_plane().scan_row(x, y, 259, &mut sb);
+                    assert!(left == right, "changed pixels at {x},{y}");
+                }
+            }
+            for (page, size) in &watched {
+                assert_eq!(page.buffer_bytes(), *size, "read expanded an undo page");
+            }
+        };
+        check(&cold, &raw);
+        for case in 0..5 {
+            let mut spec = textured(case % 3);
+            match case {
+                0 => spec.brush.dual = Some(mousedraw_ink::DualTip::default()),
+                1 => {}
+                2 => {
+                    spec.brush.color_pickup = 0.7;
+                    spec.brush.wetness = 0.6;
+                    spec.brush.dilution = 0.23;
+                    spec.brush.controls.wet_edges = Some(WetEdges { strength: 0.5, width: 0.2 });
+                }
+                3 => {
+                    spec.tool = Tool::Smudge;
+                    spec.brush = Brush::studio_default(Tool::Smudge);
+                    spec.brush.size = 77.;
+                }
+                _ => spec = wide(),
+            }
+            let mut a = Editor::new(cold.clone());
+            let mut b = Editor::new(raw.clone());
+            assert!(a.begin(spec.clone()) && b.begin(spec));
+            for (i, [x, y]) in [[23., 27.], [127.5, 95.], [209., 65.], [258., 120.]]
+                .into_iter().enumerate()
+            {
+                let point = InkPoint::new(x, y, 0.45 + i as f32 * 0.13, i as u64 * 4167);
+                assert_eq!(a.push(point), b.push(point));
+                check(a.doc(), b.doc());
+            }
+            let up = InkPoint::new(109., 122., 0., 16668);
+            assert!(a.end_at(up) && b.end_at(up));
+            check(a.doc(), b.doc());
+            assert!(a.undo());
+            check(a.doc(), &raw);
+            assert!(a.redo());
+            check(a.doc(), b.doc());
+        }
+    }
+}

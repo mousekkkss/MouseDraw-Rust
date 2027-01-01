@@ -272,6 +272,8 @@ impl Closed {
             unit(factor)
         };
         let mut output = [[0;4];128];
+        let mut current_scan = crate::EMPTY_SCAN;
+        let mut prior_scan = crate::EMPTY_SCAN;
         for y in self.touched.drain(..) {
             let row = self.rows.get_mut(&y).unwrap();
             for (lo,hi) in row.dirty.drain(..) {
@@ -295,13 +297,13 @@ impl Closed {
                     }
                 }
                 let mut x = lo as u32;
-                if dst.baseline_row(x,y).is_none() {
+                if dst.baseline_pixel(x,y).is_none() {
                     self.originals.save(dst,x,hi as u32,y);
                 }
                 let mut sum = 0_i64;
                 while x < hi as u32 {
-                    let before = dst.row(x,y);
-                    let base = dst.baseline_row(x,y);
+                    let before = dst.scan(x, y, &mut current_scan);
+                    let base = dst.scan_baseline(x, y, &mut prior_scan);
                     let selected = dst.mask(x,y);
                     let n = (hi as usize-x as usize).min(output.len()).min(before.len());
                     let n = n.min(base.map_or(n, |b| b.len())).min(selected.map_or(n, |m|m.len()));
