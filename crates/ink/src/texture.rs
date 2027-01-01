@@ -3,6 +3,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 mod profiles;
+#[cfg(test)]
+mod row_projection;
 mod reduction;
 
 const EDGE_LIMIT: u32 = 4096;
