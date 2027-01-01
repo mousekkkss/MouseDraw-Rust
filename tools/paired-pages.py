@@ -1,4 +1,5 @@
 """Paired synthetic fresh-process comparisons. Never read user projects."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -66,10 +67,17 @@ def compare(suite, root):
     old = root / "original"
     subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
     subprocess.run(["git", "worktree", "add", "--detach", old, base], check=True)
-    os.environ["CARGO_TARGET_DIR"] = str(root / "build")
+    # Worktrees have the same package names and paths. A common target
+    # directory can let Cargo mark the older checkout's test as fresh.
+    builds = set()
     for side, folder in (("before", old), ("current", Path.cwd())):
+        os.environ["CARGO_TARGET_DIR"] = str(root / ("build-" + side))
         binary(folder, root / side, side, crate)
-    assert (root / "current").stat().st_size and (root / "before").stat().st_size
+        assert (root / side).stat().st_size
+        digest = sha256((root / side).read_bytes()).hexdigest()
+        print("page_build", side, digest, flush=True)
+        builds.add(digest)
+    assert len(builds) == 2, "the two sides must use different executables"
     truth = {}
     for seq, side in enumerate(("before", "current", "current", "before", "current", "before")):
         for key, env in tasks(suite):
@@ -85,6 +93,7 @@ def compare(suite, root):
                 assert (row["kind"], row["base"]) == key
                 assert row["digest"] == reference["digest"] and len(row["digest"]) == 4
                 assert row["depth"] == 16 and row["size"] == 1024
+                assert row["batched_down"] == (side == "current")
             elif suite == "ledger":
                 assert row["pages"] == reference["pages"]
                 if side == "current":
