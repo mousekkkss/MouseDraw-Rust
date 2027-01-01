@@ -166,6 +166,31 @@ impl Adaptive {
 }
 
 impl super::Desk {
+    pub(super) fn resource_load(&mut self, low: bool, backlog: usize) -> Load {
+        let transfer = std::mem::take(&mut self.resources.transfer);
+        let mut load = self.resources.adaptive.observe(self.now, Load {
+            thermal: self.thermal.unwrap_or_default(),
+            available_mib: self.memory.map_or(0, |m| m.0),
+            low_memory: low,
+            frame_ms: self.resources.frame_ms,
+            target_ms: 1000. / self.refresh,
+            gpu_busy: transfer,
+        }, self.memory.map_or(0, |m| m.1), backlog);
+        // A recent trim already selects critical queue limits and keeps
+        // the UI busy. Counting the same signal as a GPU transfer would
+        // prevent even a lone large undo write from returning memory.
+        // Protect actual uploads, input backlog and thermal recovery, and
+        // keep normal delays below the spill floor or during an OS alarm.
+        if low && !transfer && self.resources.limits.scratch != 0
+            && self.memory.is_some_and(|(free, total, alarm)| {
+                !alarm && total <= 1024 && (192..=total).contains(&free)
+            })
+        {
+            load.gpu_busy = self.resources.adaptive.under_load();
+        }
+        load
+    }
+
     // A down can dispatch the initial raster packet before acquire or
     // layout. Recheck just the thermal window on the owner's clock. Never
     // resample a completed frame, poll jobs or schedule a cooldown frame.
@@ -192,6 +217,91 @@ impl super::Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recent_trim_can_yield_less_on_large_spills_without_relaxing_queue_limits() {
+        use crate::{Event, desk::Desk};
+        for android in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut d = Desk::new(dir.path().to_owned(), android, None);
+            let pool = d.resources.queue().unwrap();
+            let limits = d.resources.limits.clone();
+            d.event(Event::MemoryPressure);
+            for (total_mib, available_mib, low, eligible) in [
+                (0, 0, false, false), (512, 0, false, false), (512, 191, false, false),
+                (512, 192, false, true), (512, 352, false, true), (512, 384, false, true),
+                (512, 513, false, false), (1024, 460, false, true), (1025, 460, false, false),
+                (512, 384, true, false), (512, 384, false, true),
+            ] {
+                d.event(Event::MemoryBudget { available_mib, total_mib, low });
+                let load = d.resource_load(d.low_memory(), 0);
+                assert!(load.low_memory && load.critical_memory() && d.limit_previews());
+                assert!(d.resources.adaptive.busy() && d.resources.adaptive.limited());
+                assert!(d.resources.adaptive.single_worker(load) && !d.resources.adaptive.urgent());
+                assert_eq!(!load.gpu_busy, eligible, "{total_mib} {available_mib} {low}");
+                let quotas = |report| {
+                    pool.adapt(report);
+                    let s = pool.stats();
+                    (s.memory_limit, s.parallel_limit, s.background_limit)
+                };
+                assert_eq!(quotas(load), quotas(Load { gpu_busy: true, ..load }));
+                assert_eq!(d.resources.limits, limits);
+            }
+            d.resources.limits.scratch = 0;
+            assert!(d.resource_load(d.low_memory(), 0).gpu_busy);
+            d.resources.limits.scratch = limits.scratch;
+            d.now += 16.;
+            let normal = d.resource_load(d.low_memory(), 0);
+            assert!(!normal.critical_memory() && !normal.gpu_busy && !d.resources.adaptive.busy());
+        }
+    }
+
+    #[test]
+    fn trim_spill_keeps_upload_input_frame_and_temperature_delays() {
+        use crate::{Event, desk::Desk};
+        use mousedraw_composite_gpu::Stats;
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = Desk::new(dir.path().to_owned(), true, None);
+        d.event(Event::MemoryBudget { available_mib: 384, total_mib: 512, low: false });
+        d.event(Event::MemoryPressure);
+        d.refresh = 120.;
+        let busy = |d: &mut Desk, backlog| {
+            d.now += 1. / 120.;
+            let load = d.resource_load(d.low_memory(), backlog);
+            assert!(load.critical_memory() && d.resources.adaptive.busy());
+            load.gpu_busy
+        };
+        assert!(!busy(&mut d, 0));
+        d.resources.frame_ms = 7.;
+        for _ in 0..2 {
+            d.resources.observe_projection(Some(Stats {
+                atlas_bytes: 32 << 20, upload_bytes: 4 << 20, ..Stats::default()
+            }));
+            assert!(busy(&mut d, 0));
+        }
+        assert!(busy(&mut d, 0));
+        d.now += 0.3;
+        assert!(!busy(&mut d, 0));
+        assert!(busy(&mut d, 32) && busy(&mut d, 0));
+        d.now += 0.5;
+        assert!(!busy(&mut d, 0));
+        d.resources.frame_ms = 10.;
+        let _ = busy(&mut d, 0);
+        assert!(busy(&mut d, 0));
+        d.resources.frame_ms = 1.;
+        assert!(busy(&mut d, 0));
+        d.now += 0.7;
+        assert!(!busy(&mut d, 0));
+        d.event(Event::PowerSaver(true));
+        assert!(busy(&mut d, 0));
+        d.event(Event::PowerSaver(false));
+        for level in [2, 3, 0] {
+            d.event(Event::ThermalLevel(level));
+            assert!(busy(&mut d, 0));
+        }
+        d.now += 2.1;
+        assert!(!busy(&mut d, 0));
+    }
 
     #[test]
     fn performance_window_shows_the_active_limit_separately_from_user_edits() {

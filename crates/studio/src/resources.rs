@@ -539,14 +539,7 @@ impl Desk {
         let low = self.low_memory();
         let drawing = self.input.contact.is_some() || self.paint.busy() || self.editor.drawing();
         let limited = self.resources.adaptive.limited();
-        let load = self.resources.adaptive.observe(self.now, Load {
-            thermal: self.thermal.unwrap_or_default(),
-            available_mib: self.memory.map_or(0, |m| m.0),
-            low_memory: low,
-            frame_ms: self.resources.frame_ms,
-            target_ms: 1000. / self.refresh,
-            gpu_busy: std::mem::take(&mut self.resources.transfer),
-        }, self.memory.map_or(0, |m| m.1), self.paint.backlog());
+        let load = self.resource_load(low, self.paint.backlog());
         if !low && !limited && self.resources.adaptive.limited() {
             mousedraw_canvas::trim_layer_caches();
             self.resources.trim_gpu |= self.resources.limits.vram > 48
