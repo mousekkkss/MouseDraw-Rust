@@ -1132,14 +1132,20 @@ impl FrozenDocument {
         // from the per-reference total. A shared tile might also occur in
         // an edited plane so never subtract them from the unique total.
         let mut bytes = self.0.references;
-        let shared = self.0.tokens.iter().zip(planes(doc)).map(|((token, charge), live)| {
-            if token.matches(live) {
-                bytes -= charge;
-                Some(live.clone())
-            } else {
-                None
+        let mut shared = Vec::new();
+        // Sharing is optional. Reserve its index in one operation or
+        // retain the original complete restore charge and verify on disk.
+        let count = self.0.tokens.len();
+        #[cfg(test)]
+        let count = recall::reservation(0, count);
+        if shared.try_reserve_exact(count).is_ok() {
+            for ((token, charge), live) in self.0.tokens.iter().zip(planes(doc)) {
+                shared.push(if token.matches(live) {
+                    bytes -= charge;
+                    Some(live.clone())
+                } else { None });
             }
-        }).collect();
+        }
         HistoryRead { archive: self.clone(), shared, bytes: bytes.min(self.restore_bytes()) }
     }
 

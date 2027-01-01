@@ -10,6 +10,17 @@ use std::time::{Duration, Instant};
 const LIFETIME: Duration = Duration::from_secs(4);
 const SLOTS: usize = 3;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static REFUSE: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+#[cfg(test)]
+pub(super) fn reservation(stage: u8, size: usize) -> usize {
+    if REFUSE.get() != Some(stage) { return size; }
+    REFUSE.set(None);
+    usize::MAX
+}
+
 pub(super) struct Restored {
     current: TilesToken,
     layout: Vec<TilesToken>,
@@ -83,12 +94,23 @@ impl Spool {
         {
             return Ok(doc);
         }
+        // This optional reuse index must never put an already verified
+        // undo result at risk. Its size is known from the exact archive.
+        let mut layout = Vec::new();
+        let count = pages.plane_count();
+        #[cfg(test)]
+        let count = reservation(1, count);
+        if layout.try_reserve_exact(count).is_err() { return Ok(doc); }
+        for plane in planes(&doc) { layout.push(plane.token()); }
         let item = Restored {
             current: doc.current_plane().token(),
-            layout: planes(&doc).map(Tiles::token).collect(),
-            pages, at: Instant::now(),
+            layout, pages, at: Instant::now(),
         };
         let mut slots = lock(&self.recent.0);
+        let extra = 1;
+        #[cfg(test)]
+        let extra = reservation(2, extra);
+        if slots.len() < SLOTS && slots.try_reserve(extra).is_err() { return Ok(doc); }
         let old = (slots.len() == SLOTS).then(|| slots.remove(0));
         slots.push(item);
         drop(slots);

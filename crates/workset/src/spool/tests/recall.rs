@@ -21,6 +21,33 @@ fn round_trip(spool: &Spool, value: u16) -> (Document, FrozenDocument) {
 }
 
 #[test]
+fn optional_directories_may_decline_without_losing_an_undo_or_bypassing_its_budget() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 16 << 20).unwrap();
+    let ctx = Context::standalone();
+    let doc = version(72);
+    let saved = spool.freeze_history(&doc, None, 16 << 20, &ctx).unwrap();
+    let shared = saved.history_read(&doc);
+    assert!(shared.restore_bytes() < saved.restore_bytes());
+    super::super::recall::REFUSE.set(Some(0));
+    let plain = saved.history_read(&doc);
+    assert_eq!(plain.restore_bytes(), saved.restore_bytes());
+    assert!(plain.shared.is_empty());
+    assert!(plain.thaw_with_limit(&ctx, saved.restore_bytes() - 1).is_err());
+    for stage in [0, 1, 2] {
+        let _ = spool.expire_history(true);
+        super::super::recall::REFUSE.set(Some(stage));
+        let read = saved.history_read(&doc);
+        let limit = read.restore_bytes();
+        let restored = spool.restore_history(read, &ctx, limit).unwrap();
+        assert_eq!(super::super::recall::REFUSE.get(), None);
+        assert_eq!(spool.history_expiry().is_some(), stage == 0);
+        assert_eq!(restored.current_plane().pixel(8000, 0)[0], 72);
+        assert_eq!(restored.active_layer().mask.as_ref().unwrap().pixel(0, 0)[0], 73);
+    }
+}
+
+#[test]
 fn recalled_directory_does_not_reuse_metadata_or_modified_masks() {
     let dir = tempdir().unwrap();
     let spool = Spool::new(dir.path(), 16 << 20).unwrap();
