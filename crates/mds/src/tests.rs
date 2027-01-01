@@ -18,6 +18,7 @@ mod incomplete;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) mod termination;
 mod reservation;
+pub(crate) mod repack_map;
 pub(crate) mod save_buffers;
 pub(crate) mod raw_blocks;
 pub(crate) mod selection_cache;
