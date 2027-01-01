@@ -470,14 +470,22 @@ function Test-ImagePaste {
 
 $script:verifyTurns = $false
 $script:noticed = $false
-$client = [Diagnostics.Process]::Start($info)
+$traceNative = $env:HOSTED_CONFIG -in @('trace','verify')
+if ($traceNative) {
+    . (Join-Path $PSScriptRoot 'inspect-preview-fault.ps1')
+    Get-ChildItem -LiteralPath 'target/debug' -File -Filter 'MouseDraw*.pdb' | Copy-Item -Destination $root
+}
+$client = $null
 try {
+    if ($traceNative) { Enable-PreviewPageHeap }
+    $client = [Diagnostics.Process]::Start($info)
     $blank = Wait-Sheet 'Imported synthetic PNG' $false
     $handle = Get-DrawingHandle
     $left = [int]$blank.Start
     $right = [int]$blank.End
     $mid = [int]$blank.Mid
     if ($env:PREVIEW_BUILD -ceq 'workspace' -and $env:TEST_HISTORY_RELOAD -eq 'true') {
+        if ($traceNative) { Start-PreviewTrace }
         $script:verifyTurns = $true
         $timer = [Diagnostics.Stopwatch]::StartNew()
         Send-PreviewTurns (Get-TurnLayout $left $right $mid)
@@ -551,6 +559,7 @@ try {
         Write-Host ('Shutdown checkpoints ' + ((Get-Content -LiteralPath $trace) -join ' '))
     }
     # This process owns the synthetic sheet and is the only one this job started.
-    if (!$client.HasExited) { $client.Kill(); $client.WaitForExit(5000) | Out-Null }
-    $client.Dispose()
+    if ($client -and !$client.HasExited) { $client.Kill(); $client.WaitForExit(5000) | Out-Null }
+    if ($traceNative) { Stop-PreviewTrace }
+    if ($client) { $client.Dispose() }
 }
