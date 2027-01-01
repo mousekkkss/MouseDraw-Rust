@@ -78,3 +78,39 @@ fn late_hidden_colour_empty_page_or_third_channel_declines_without_mutation() {
         }
     }
 }
+
+#[test]
+fn refused_full_page_and_first_fragment_can_patch_an_exact_live_plane() {
+    for (lane, rgb) in [FIRST, [31896, FIRST[1], FIRST[2]], [FIRST[0], 19, FIRST[2]],
+                         [FIRST[0], FIRST[1], 257]].into_iter().enumerate() {
+        let basis = base();
+        let mut image = basis.clone();
+        let block = CoatBlock::new(vec![solid(rgb, 53911); 1024].into_boxed_slice(),
+            Some(vec![41513; 1024].into_boxed_slice()), 59813).unwrap();
+        let blocks = std::array::from_fn(|i| (i == 0 || i == 6).then(|| block.clone()));
+        assert!(image.publish_coat(&basis, KEY, blocks));
+        let held = image.clone();
+        let mut prior = vec![CLEAR; PIXELS];
+        held.tile(KEY).unwrap().copy_pixels(&mut prior);
+        // The current projection also contains the old pigment.
+        let mut dst = prior[7 * SIDE + 13..7 * SIDE + 24].to_vec();
+        dst[2] = solid(rgb, 29413);
+        dst[5] = CLEAR;
+        let mut expected = prior.clone();
+        expected[7 * SIDE + 13..7 * SIDE + 24].copy_from_slice(&dst);
+        Tile::with_fragmented_ink(0, || {
+            assert!(image.deposit_pigment(13, 7, rgb, &dst, true), "lane {lane}");
+        });
+        check(&image, &expected, lane != 0);
+        assert!(held.tile(KEY).unwrap().matches_pixels(&prior));
+        // Neither an incompatible colour nor hidden RGB may be clamped
+        // into a two-channel slot when the full fallback was declined.
+        for p in [[8, 7, 6, 1], [8, 7, 6, 0], CLEAR] {
+            let mut invalid = held.clone();
+            Tile::with_fragmented_ink(0, || {
+                assert!(!invalid.deposit_pigment(1, 7, rgb, &[p], true));
+            });
+            assert!(invalid.tile(KEY).unwrap().matches_pixels(&prior));
+        }
+    }
+}
