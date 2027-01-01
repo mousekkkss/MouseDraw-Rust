@@ -289,6 +289,10 @@ impl<W: Write> Writer<'_, W> {
     }
 
     fn put(&mut self, kind: u8, bytes: &[u8]) -> Result<Block> {
+        self.put_at(kind, bytes, None)
+    }
+
+    fn put_at(&mut self, kind: u8, bytes: &[u8], previous: Option<&Block>) -> Result<Block> {
         let raw = u32::try_from(bytes.len()).map_err(|_| crate::INVALID)?;
         let key = digest(kind, bytes);
         if let Some(&DigestBlock(block)) = self.pending.get(&key) {
@@ -301,6 +305,19 @@ impl<W: Write> Writer<'_, W> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
+        {
+            self.stats.reused_blocks += 1;
+            return Ok(block);
+        }
+        // The bounded history ledger may have been cleared. An expired
+        // weak identity still has a location in this file's checked stamp.
+        // Only the same axis/coordinate (or its complete index) supplies
+        // this hint, and only a full digest of the new bytes can accept it.
+        if self.prior.is_some()
+            && let Some(&block) = previous
+            && block.digest == key
+            && block.raw == raw
+            && block.check(kind, self.next).is_ok()
         {
             self.stats.reused_blocks += 1;
             return Ok(block);
@@ -434,11 +451,15 @@ impl<W: Write> Writer<'_, W> {
     }
 
     fn index(&mut self, data: &[u8]) -> Result<Plane> {
+        self.index_at(data, None)
+    }
+
+    fn index_at(&mut self, data: &[u8], previous: Option<&Block>) -> Result<Plane> {
         Ok(Plane {
             index: if data.is_empty() {
                 None
             } else {
-                Some(self.put(INDEX, data)?)
+                Some(self.put_at(INDEX, data, previous)?)
             },
         })
     }
@@ -501,7 +522,7 @@ impl<W: Write> Writer<'_, W> {
                     .flatten()
                     .flat_map(|v| v.to_le_bytes())
                     .collect::<Vec<_>>();
-                let block=self.put(RGBA,bytes)?;
+                let block = self.put_at(RGBA, bytes, old.map(|(_, block)| block))?;
                 shared.pages.try_reserve(1).map_err(|_| LOW_MEMORY)?;
                 shared.pages.insert(address,block);
                 block
@@ -509,7 +530,7 @@ impl<W: Write> Writer<'_, W> {
             record(&mut index, coord, block);
             pages.append(coord, (Arc::downgrade(tile), block));
         }
-        let plane = self.index(&index)?;
+        let plane = self.index_at(&index, prior.as_ref().and_then(|p| p.plane.index.as_ref()))?;
         let state=Arc::new(PlaneState{token:tiles.token(),plane,pages});
         if let Some(first)=first {shared.first.insert(first,state.clone());}
         self.cache.planes.insert(key,state);

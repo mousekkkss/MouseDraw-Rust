@@ -79,6 +79,25 @@ impl PageIndex {
         Some(&v[v.binary_search_by_key(&key, |p| p.0).ok()?].1)
     }
 
+    /// Only after proof of the original root. Check the complete sequence
+    /// before touching even one weak page. Keep every block at its old offset.
+    pub(super) fn refresh(&mut self, tiles: &mousedraw_canvas::Tiles) -> bool {
+        if self.len() != tiles.len() { return false; }
+        let parts = match self {
+            Self::Flat(v) => std::slice::from_mut(v),
+            Self::Paged { blocks, .. } => blocks.as_mut_slice(),
+        };
+        if !parts.iter().flatten().map(|entry| entry.0)
+            .eq(tiles.iter().map(|([x, y], _)| [y, x]))
+        {
+            return false;
+        }
+        for ((_, (weak, _)), (_, page)) in parts.iter_mut().flatten().zip(tiles.iter()) {
+            *weak = std::sync::Arc::downgrade(page);
+        }
+        true
+    }
+
     /// Checkpoint iterates the new plane in the same order. A match on
     /// the next coordinate needs no binary search. For large deletions
     /// use bounded lookups instead of walking an entire discarded plane.

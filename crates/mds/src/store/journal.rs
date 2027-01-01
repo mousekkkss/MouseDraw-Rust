@@ -59,6 +59,15 @@ impl Drop for Idle{
 }
 
 impl JournalCache{
+    /// Only retarget this parked journal's own descriptors. A busy, expired
+    /// or different cache is a miss. Resume still checks the locked file.
+    pub fn try_rebind(&self, path: &Path, thaw: &mousedraw_workset::VerifiedThaw) -> usize {
+        let Ok(mut slot) = self.0.try_lock() else { return 0 };
+        let Some(entry) = slot.as_mut() else { return 0 };
+        if entry.live != path || entry.since.elapsed() >= WINDOW { return 0; }
+        entry.stamp.rebind(thaw)
+    }
+
     /// Retire a log only after the matching project revision is durable,
     /// or after explicit discard. An unsupported filesystem or low free
     /// space uses the original remove-and-rebuild strategy.
@@ -189,6 +198,62 @@ mod tests{
         }
         d
     }
+
+    #[test]
+    fn wake_rebinds_only_the_matching_idle_log_and_keeps_its_own_offsets() {
+        use mousedraw_canvas::Tiles;
+        use mousedraw_workset::Spool;
+        let ctx = Context::standalone();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc0-ef-7.mds");
+        let project = dir.path().join("project.mds");
+        // Put another generation before the project's mask. There must be
+        // no way to read this mask from the log at the project's offset.
+        let seed = save(&project, &document(), None, 1, &ctx).unwrap().stamp;
+        let mut doc = document();
+        let mut mask = Tiles::default();
+        mask.row_mut(0, 0, 256)[0] = [33, 77, 257, 0];
+        doc.active_mut().mask = Some(mask);
+        let mut main = save(&project, &doc, Some(&seed), 2, &ctx).unwrap().stamp;
+        let log = checkpoint_log(&path, &doc, None, 2, &ctx).unwrap().stamp;
+        let axis = crate::Axis::Mask(doc.active);
+        let location = |s: &Stamp| {
+            s.cache.as_ref().unwrap().planes[&axis].pages.get(&[0, 0]).unwrap().1
+        };
+        let old_block = location(&log);
+        assert_ne!(old_block.at, location(&main).at);
+        let cache = JournalCache::default();
+        assert!(cache.retire(&path, &log, true, &ctx).unwrap());
+        let disk = Spool::new(dir.path(), 8 << 20).unwrap();
+        let frozen = disk.freeze_owned_history(doc, None, 8 << 20, &ctx).unwrap();
+        let thaw = frozen.thaw_verified(&ctx, 8 << 20).unwrap();
+        assert_eq!(cache.try_rebind(&path, &thaw), 0); // log still shared
+        drop(log);
+        let held = cache.0.lock().unwrap();
+        assert_eq!(cache.try_rebind(&path, &thaw), 0);
+        drop(held);
+        assert_eq!(cache.try_rebind(&dir.path().join("abc0-ef-8.mds"), &thaw), 0);
+        let bound = cache.try_rebind(&path, &thaw);
+        assert!(bound >= 1);
+        assert_eq!(cache.try_rebind(&path, &thaw), 0);
+        assert_eq!(main.rebind(&thaw), bound);
+        let ready = cache.resume(&path, &ctx).unwrap().unwrap();
+        assert_eq!(location(&ready), old_block);
+        assert_eq!(cache.try_rebind(&path, &thaw), 0);
+        let mut d = thaw.into_document();
+        d.active_mut().pixels.row_mut(0, 0, 256)[0] = [9, 23, 61, 0];
+        ready.cache.as_ref().unwrap().ledger.lock().unwrap().clear();
+        let next = checkpoint_log(&path, &d, Some(&ready), 3, &ctx).unwrap();
+        assert_eq!(next.stats.encoded_tiles, 1);
+        assert_eq!(next.stats.shared_planes, 1);
+        assert_eq!(location(&next.stamp), old_block);
+        assert_eq!(stamp(&project).unwrap(), main);
+        fs::remove_file(&project).unwrap();
+        let (restored, _) = load(&path, &ctx).unwrap();
+        assert_eq!(restored.active_layer().mask.as_ref().unwrap().pixel(0, 0), [33, 77, 257, 0]);
+        assert_eq!(restored.current_plane().pixel(0, 0), [9, 23, 61, 0]);
+    }
+
     #[test]
     fn private_reactivation_is_incremental_and_independent_of_the_project(){
         let ctx=Context::standalone();

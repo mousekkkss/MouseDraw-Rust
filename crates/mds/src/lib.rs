@@ -13,6 +13,7 @@ mod block;
 mod directory;
 mod fields;
 mod read;
+mod rebind;
 mod store;
 mod thumbnail;
 mod write;

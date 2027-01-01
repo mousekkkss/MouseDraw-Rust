@@ -14,6 +14,7 @@ mod layered;
 pub(crate) mod load_profile;
 mod io_pressure;
 mod protection;
+mod rebind;
 mod incomplete;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) mod termination;
