@@ -61,6 +61,10 @@ if LIVE:
     assert LOW_PEAK
     BASE = "ddd95f5827b4baa99a954bd63724a95789b9efb2"
 
+if "--direct-weight" in sys.argv:
+    assert LIVE
+    BASE = "cd36914650d0f5b524004790f7379dedfe990172"
+
 
 def run(binary, rev, seq, params, reference):
     with tempfile.TemporaryFile() as fp:

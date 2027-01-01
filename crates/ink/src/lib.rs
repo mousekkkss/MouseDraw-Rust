@@ -102,8 +102,14 @@ pub trait Surface {
     #[inline]
     fn write_multiply(&mut self, _x: u32, _y: u32, _rgb: [u16; 3], _weights: &[u16]) -> bool { false }
 
+    /// Length common to the immutable and visible rows. A tiled writer
+    /// can answer from geometry alone, before expanding any encoded color.
+    #[inline]
+    fn coated_span(&self, _x: u32, _y: u32) -> Option<usize> { None }
+
     /// Optional live update. The coverage at each touched pixel replaces
     /// the prior union from this same contact. Never fill across a hole.
+    /// Return true for either an exact update or a proven no-op.
     #[inline]
     fn update_multiply(&mut self, _x: u32, _y: u32, _rgb: [u16; 3],
                        _weights: &[u16], _touched: &[bool]) -> bool { false }

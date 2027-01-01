@@ -267,9 +267,11 @@ impl Raster {
                         end = end.min((cell + 1).saturating_mul(edge));
                         if (((cell ^ (y / edge)) & 1) != 0) != odd { x = end; continue; }
                     }
-                    let before = surface.scan_baseline(x, y, &mut prior_scan).expect("immutable deposit");
-                    let current = surface.scan(x, y, &mut current_scan);
-                    let n = before.len().min(current.len()).min((end - x) as usize);
+                    let n = surface.coated_span(x, y).unwrap_or_else(|| {
+                        let before = surface.scan_baseline(x, y, &mut prior_scan).expect("immutable deposit");
+                        let current = surface.scan(x, y, &mut current_scan);
+                        before.len().min(current.len())
+                    }).min((end - x) as usize);
                     assert!(n > 0, "empty coated span");
                     line.touched[..n].fill(false);
                     line.paint[..n].fill([0; 4]);
@@ -318,6 +320,25 @@ impl Raster {
                             }
                         });
                     }
+                    // The entire coverage row is already available. A compatible
+                    // writer can patch it after finding one real pixel change,
+                    // without composing two full RGBA rows just to discard them.
+                    if recover {
+                        let mut weights = [0; WIDTH];
+                        let solid = (0..n).all(|i| {
+                            if !line.touched[i] { return true; }
+                            let ceiling = if peak { mul(cap, line.peak[i]) } else { cap };
+                            weights[i] = mul(line.paint[i][3], ceiling);
+                            weights[i] == 0 || line.paint[i][..3] == ink[..3]
+                        });
+                        let rgb = [ink[0], ink[1], ink[2]];
+                        if solid && surface.update_multiply(x, y, rgb, &weights[..n], &line.touched[..n]) {
+                            x += n as u32;
+                            continue;
+                        }
+                    }
+                    let before = surface.scan_baseline(x, y, &mut prior_scan).expect("immutable deposit");
+                    let current = surface.scan(x, y, &mut current_scan);
                     self.changes.clear();
                     self.changes.extend_from_slice(&current[..n]);
                     let mut first = n;
@@ -338,7 +359,7 @@ impl Raster {
                             limit = i + 1;
                         }
                     }
-                    if recover && first < limit {
+                    if recover && last && first < limit {
                         let mut weights = [0; WIDTH];
                         let solid = (first..limit).all(|i| {
                             if !line.touched[i] { return true; }
@@ -347,9 +368,7 @@ impl Raster {
                             weights[i] == 0 || line.paint[i][..3] == ink[..3]
                         });
                         let rgb = [ink[0], ink[1], ink[2]];
-                        if solid && (surface.update_multiply(x + first as u32, y, rgb,
-                            &weights[first..limit], &line.touched[first..limit])
-                            || last && surface.write_multiply(x + first as u32, y, rgb, &weights[first..limit]))
+                        if solid && surface.write_multiply(x + first as u32, y, rgb, &weights[first..limit])
                         {
                             x += n as u32;
                             continue;

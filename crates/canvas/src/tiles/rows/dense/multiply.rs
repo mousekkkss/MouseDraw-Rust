@@ -47,27 +47,50 @@ impl Multiply {
 
 impl Tiles {
     /// A complete coverage packet can replace weights at touched pixels
-    /// of its own immutable baseline. Gaps must retain the previous result,
-    /// including gaps at a zero-alpha texel. Never treat a new stroke as a
-    /// continuation of a prior weighted image.
+    /// of its own immutable baseline. Stop comparing once any actual
+    /// change is proven on this tile. Rounding can make differing
+    /// weights indistinguishable, so comparing only weights is unsound.
+    /// None declines without side effects. Some(false) is a true no-op.
     pub(crate) fn update_multiply(&mut self, baseline: &Tiles, x: u32, y: u32,
-                                 rgb: [u16; 3], weights: &[u16], touched: &[bool]) -> bool {
+                                 rgb: [u16; 3], weights: &[u16], touched: &[bool]) -> Option<bool> {
         let key @ [cx, cy] = coord(x, y);
-        let Some(base) = baseline.tile(key) else { return false; };
-        if !matches!(base.storage, Storage::Raw(_)) { return false; }
+        let base = baseline.tile(key)?;
+        let Storage::Raw(raw) = &base.storage else { return None; };
         let at = offset(x, y);
-        if weights.len() != touched.len() || weights.len() > SIDE - at % SIDE { return false; }
-        let Some(current) = self.tile(key) else { return false; };
-        if Arc::ptr_eq(base, current) {
-            if weights.iter().zip(touched).any(|(&a, &mark)| !mark && a != 0) { return false; }
-            return self.write_multiply(baseline, x, y, rgb, weights);
-        }
+        if weights.len() != touched.len() || weights.len() > SIDE - at % SIDE { return None; }
+        let current = self.tile(key)?;
         let patch = |data: &mut [u16]| {
-            for ((weight, &a), &mark) in data[at..].iter_mut().zip(weights).zip(touched) {
-                if mark { *weight = a; }
+            let out = &mut data[at..at + weights.len()];
+            if !touched.contains(&false) {
+                out.copy_from_slice(weights);
+            } else {
+                for ((weight, &a), &mark) in out.iter_mut().zip(weights).zip(touched) {
+                    if mark { *weight = a; }
+                }
             }
         };
-        let matches = |values: &Multiply| values.rgb == rgb && Arc::ptr_eq(&values.base, base);
+        if Arc::ptr_eq(base, current) {
+            let changed = weights.iter().zip(touched).enumerate().any(|(i, (&a, &mark))| {
+                if !mark || a == 0 { return false; }
+                let input = raw[at+i];
+                Multiply::apply(rgb, input, a) != input
+            });
+            if !changed { return Some(false); }
+            let mut data = RawPage::<u16>::zeroed(true)?;
+            patch(&mut data);
+            self.install_multiply(key, base.clone(), rgb, data);
+            return Some(true);
+        }
+        let differs = |values: &Multiply| {
+            if values.rgb != rgb || !Arc::ptr_eq(&values.base, base) { return None; }
+            Some(weights.iter().zip(touched).enumerate().any(|(i, (&a, &mark))| {
+                if !mark { return false; }
+                let old = values.weights[at+i];
+                if old == a { return false; }
+                let input = raw[at+i];
+                Multiply::apply(rgb, input, old) != Multiply::apply(rgb, input, a)
+            }))
+        };
         // First try the uniquely owned page. A retained frame, another
         // plane owner or a weak directory token must force a COW detach.
         if let Some(tile) = Arc::get_mut(&mut self.0)
@@ -76,28 +99,28 @@ impl Tiles {
             .and_then(|band| band.get_mut(&cx))
             .and_then(Arc::get_mut)
         {
-            let Storage::Dense(page) = &mut tile.storage else { return false; };
+            let Storage::Dense(page) = &mut tile.storage else { return None; };
             let Some(Samples::Multiply(values)) =
                 page.encoded.get_mut().unwrap_or_else(|e| e.into_inner())
-            else { return false; };
-            if !matches(values) { return false; }
+            else { return None; };
+            if !differs(values)? { return Some(false); }
             patch(&mut values.weights);
             tile.opaque.take();
-            return true;
+            return Some(true);
         }
         let mut data = {
-            let Some(current) = self.tile(key) else { return false; };
-            let Storage::Dense(page) = &current.storage else { return false; };
+            let current = self.tile(key)?;
+            let Storage::Dense(page) = &current.storage else { return None; };
             let source = page.encoded.read().unwrap_or_else(|e| e.into_inner());
-            let Some(Samples::Multiply(values)) = source.as_ref() else { return false; };
-            if !matches(values) { return false; }
-            let Some(mut data) = RawPage::<u16>::zeroed(true) else { return false; };
+            let Some(Samples::Multiply(values)) = source.as_ref() else { return None; };
+            if !differs(values)? { return Some(false); }
+            let mut data = RawPage::<u16>::zeroed(true)?;
             data.copy_from_slice(&values.weights);
             data
         };
         patch(&mut data);
         self.install_multiply(key, base.clone(), rgb, data);
-        true
+        Some(true)
     }
 
     fn install_multiply(&mut self, key: [u32; 2], base: Arc<Tile>, rgb: [u16; 3], weights: RawPage<u16>) {
@@ -191,22 +214,41 @@ mod tests {
             }
         };
         let first = [32, 9999, 57000, 65535, 120];
-        assert!(paint.update_multiply(&bg, 0, 3, rgb, &first, &[true; 5]));
+        assert_eq!(paint.update_multiply(&bg, 0, 3, rgb, &first, &[true; 5]), Some(true));
         let held = paint.clone();
         for a in [317, 5041] {
-            assert!(paint.update_multiply(&bg, 1, 3, rgb, &[0, 0, a], &[true, false, true]));
+            assert_eq!(paint.update_multiply(&bg, 1, 3, rgb, &[0, 0, a], &[true, false, true]), Some(true));
             verify(&paint, &[32, 0, 57000, a, 120]);
             verify(&held, &first);
         }
-        assert!(!paint.update_multiply(&bg, 1, 3, [0; 3], &[4], &[true]));
-        assert!(!paint.update_multiply(&bg, 1, 3, rgb, &[4], &[]));
-        assert!(!paint.update_multiply(&held, 1, 3, rgb, &[4], &[true]));
+        assert_eq!(paint.update_multiply(&bg, 1, 3, [0; 3], &[4], &[true]), None);
+        assert_eq!(paint.update_multiply(&bg, 1, 3, rgb, &[4], &[]), None);
+        assert_eq!(paint.update_multiply(&held, 1, 3, rgb, &[4], &[true]), None);
         let mut other = bg.clone();
         other.row_mut(0, 3, 128)[0] = [0; 4];
-        assert!(!paint.update_multiply(&other, 1, 3, rgb, &[4], &[true]));
+        assert_eq!(paint.update_multiply(&other, 1, 3, rgb, &[4], &[true]), None);
         verify(&paint, &[32, 0, 57000, 5041, 120]);
         verify(&held, &first);
         verify(&bg, &[0; 5]);
+    }
+
+    #[test]
+    fn unchanged_or_untouched_multiply_does_not_detach_even_with_a_held_frame() {
+        let mut bg = Tiles::default();
+        let input = [65535, 46789, 0, 65535];
+        bg.set([0, 0], Some(Arc::new(Tile::from_pixels(vec![input; PIXELS]).unwrap())));
+        let mut paint = bg.clone();
+        let white = [65535; 3];
+        let rgb = [8811, 2, 11800];
+        assert_eq!(paint.update_multiply(&bg, 55, 6, white, &[61799], &[true]), Some(false));
+        assert_eq!(paint.update_multiply(&bg, 55, 6, rgb, &[9999], &[false]), Some(false));
+        assert!(Arc::ptr_eq(paint.tile([0,0]).unwrap(), bg.tile([0,0]).unwrap()));
+        assert_eq!(paint.update_multiply(&bg, 55, 6, rgb, &[0, 65535], &[true, true]), Some(true));
+        let held = paint.clone();
+        assert_eq!(paint.update_multiply(&bg, 55, 6, rgb, &[1234, 65535], &[false, true]), Some(false));
+        assert!(Arc::ptr_eq(paint.tile([0,0]).unwrap(), held.tile([0,0]).unwrap()));
+        assert_eq!(paint.pixel(55, 6), input);
+        assert_eq!(paint.pixel(56, 6), Multiply::apply(rgb, input, 65535));
     }
 
     #[test]

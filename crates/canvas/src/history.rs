@@ -192,6 +192,10 @@ struct Target<'a> {
 impl Surface for Target<'_> {
     fn recover_multiply(&self) -> bool { self.retry_multiply }
 
+    fn coated_span(&self, x: u32, _: u32) -> Option<usize> {
+        Some(tiles::span(x, self.size[0]))
+    }
+
     fn write_multiply(&mut self, x: u32, y: u32, rgb: [u16; 3], weights: &[u16]) -> bool {
         if !self.retry_multiply || self.memory.refused() { return false; }
         if !self.pixels.write_multiply(self.baseline, x, y, rgb, weights) { return false; }
@@ -203,15 +207,17 @@ impl Surface for Target<'_> {
 
     fn update_multiply(&mut self, x: u32, y: u32, rgb: [u16; 3],
                        weights: &[u16], touched: &[bool]) -> bool {
-        if !self.retry_multiply || self.memory.refused()
-            || !self.pixels.update_multiply(self.baseline, x, y, rgb, weights, touched)
-        {
-            return false;
+        if !self.retry_multiply || self.memory.refused() { return false; }
+        match self.pixels.update_multiply(self.baseline, x, y, rgb, weights, touched) {
+            None => false,
+            Some(false) => true,
+            Some(true) => {
+                let key = tiles::coord(x, y);
+                self.change.mark(key);
+                self.dirty.insert(key);
+                true
+            }
         }
-        let key = tiles::coord(x, y);
-        self.change.mark(key);
-        self.dirty.insert(key);
-        true
     }
 
     fn finish_scanline(&mut self, y: u32) {
