@@ -2,7 +2,7 @@ use crate::{BUDGET, Card, Kind, Result, io, studies};
 mod png_rows;
 use image::{DynamicImage, ImageDecoder, ImageReader, metadata::Orientation};
 use mousedraw_canvas::{Depth, Document, EDGE, Layer, rgba8};
-use mousedraw_workset::Context;
+use mousedraw_workset::{Context, buffered_input};
 use std::{
     fs::File,
     io::{BufRead, BufReader, Cursor, Read, Seek},
@@ -108,8 +108,8 @@ pub(crate) fn layer<F: Fn(usize) -> [u16; 4]>(
 /// Decode by signature, including Android picker files without an extension.
 /// Never flatten against paper or discard low bits in 16-bit images.
 pub fn image_document(path: &Path, budget: usize, ctx: &Context) -> Result<Document> {
-    let file = File::open(path).map_err(io)?;
-    let decoded = image(BufReader::new(&file), budget, true, ctx)?;
+    let mut file = File::open(path).map_err(io)?;
+    let decoded = image(buffered_input(&mut file), budget, true, ctx)?;
     drop(file);
     let image = orient(decoded, ctx)?;
     let size = [image.width(), image.height()];
@@ -322,7 +322,7 @@ pub fn thumbnail(
             picture
         } else {
             file.rewind().map_err(io)?;
-            let img = orient(image(BufReader::new(&file), available, false, ctx)?, ctx)?;
+            let img = orient(image(buffered_input(&mut file), available, false, ctx)?, ctx)?;
             picture(
                 img,
                 edge,

@@ -10,6 +10,18 @@ fn png(n:u8)->Bytes{
     image.write_to(&mut cursor,ImageFormat::Png).unwrap();
     cursor.into_inner().into()
 }
+
+#[test]
+fn decoded_image_budget_and_expected_dimensions_are_checked() {
+    let ctx = Context::standalone();
+    let bytes = png(27);
+    let info = ImageInfo { size: [10, 6], mime: "image/png" };
+    let room = 2 * 10 * 6 * 4 + (256 << 10);
+    media::check(&bytes, info, room, &ctx).unwrap();
+    assert_eq!(media::check(&bytes, info, room - 1, &ctx).unwrap_err(), BUDGET);
+    let swapped = ImageInfo { size: [6, 10], ..info };
+    assert_eq!(media::check(&bytes, swapped, room, &ctx).unwrap_err(), DIMENSIONS);
+}
 fn url(n:u8)->String{format!("data:image/png;base64,{}",STANDARD.encode(png(n)))}
 fn parse(raw:&Value)->Result<(Board,Vec<String>)>{
     let data=serde_json::to_vec(raw).unwrap();

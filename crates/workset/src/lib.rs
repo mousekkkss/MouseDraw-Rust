@@ -17,3 +17,14 @@ mod spool;
 pub use locks::{try_lock_exclusive, try_lock_shared};
 pub use scheduler::{Context, Load, Priority, Scheduler, Stats, Ticket};
 pub use spool::{Archive, FrozenDocument, HistoryRead, Spool};
+
+/// A seekable source borrowed only for the duration of a decode.
+pub trait ReadSeek: std::io::Read + std::io::Seek {}
+impl<T: std::io::Read + std::io::Seek> ReadSeek for T {}
+
+/// Keep one concrete buffered reader type across image decoder entry points.
+/// The original source still enforces its own read limits and seek semantics.
+/// Dynamic dispatch sits below the buffer, away from per-byte parsing.
+pub fn buffered_input(source: &mut dyn ReadSeek) -> std::io::BufReader<&mut dyn ReadSeek> {
+    std::io::BufReader::new(source)
+}

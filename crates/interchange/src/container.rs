@@ -2,6 +2,7 @@
 //! single-IFD view lets the normal decoder read each page without copying the
 //! input, mutating it or interpreting any embedded file name.
 use super::*;
+use mousedraw_workset::{ReadSeek,buffered_input};
 use std::{collections::BTreeSet,io};
 mod frames;
 mod precision;
@@ -13,12 +14,6 @@ mod tests;
 const TIFF:&str="TIFF 页目录损坏、重复或超出范围，未导入不完整的图像";
 const PAGES:usize=128;
 const PROFILE:usize=mousedraw_filters::icc::MAX_BYTES;
-
-// Share the downstream decoder implementations between files and memory.
-// The trait object sits below the existing buffers, so a scanline/IFD
-// consumer still works with a concrete, buffered reader.
-pub(super) trait ReadSeek: Read + Seek {}
-impl<T: Read + Seek> ReadSeek for T {}
 
 #[derive(Default,Clone,Copy)]
 struct Page{
@@ -278,7 +273,7 @@ pub(super) fn open(
     for (i,&page) in list.iter().take(n).enumerate(){
         ctx.checkpoint()?;
         input.rewind().map_err(err)?;
-        let view=View{source:&mut input,position:0,page};
+        let mut view=View{source:&mut input,position:0,page};
         let id=i as u64+1;
         let mut layer=Layer::empty(id,"原图");
         let info=if page.inks.active(){
@@ -286,7 +281,9 @@ pub(super) fn open(
         }else if page.first.is_some()&&page.inks.raster(){
             precision::decode(BufReader::new(view),&mut layer,page,&mut scope,&mut free,ctx,&mut warnings)?
         }else{
-            bitmap::decode(BufReader::new(view),&mut layer,[0,0],None,&mut free,ctx,page.skip_icc)?
+            // Keep the IFD remapping view below the same buffer used by
+            // file previews and cancellable embedded-image validation.
+            bitmap::decode(buffered_input(&mut view),&mut layer,[0,0],None,&mut free,ctx,page.skip_icc)?
         };
         layer.visible=i==0;
         let [w,h]=info.size;

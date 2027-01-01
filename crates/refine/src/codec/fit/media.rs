@@ -1,7 +1,8 @@
 use super::*;
 use base64::{Engine,engine::general_purpose::{STANDARD,STANDARD_NO_PAD}};
 use image::{ImageDecoder,ImageReader,metadata::Orientation};
-use std::io::{self,BufReader,Cursor,Read,Seek,SeekFrom,Write};
+use mousedraw_workset::buffered_input;
+use std::io::{self,Cursor,Read,Seek,SeekFrom,Write};
 
 const ENCODING:&str="精修工程中的图片 Base64 数据错误";
 const MIME:&str="工程声明的图片类型与实际内容不一致";
@@ -31,8 +32,8 @@ pub(super) fn check(data:&Bytes,info:ImageInfo,room:usize,ctx:&Context)->Result<
         "image/gif"=>image::ImageFormat::Gif,
         _=>return Err(MIME.into()),
     };
-    let input=Input{raw:Cursor::new(data.as_ref()),ctx};
-    let mut reader=ImageReader::with_format(BufReader::new(input),format);
+    let mut input=Input{raw:Cursor::new(data.as_ref()),ctx};
+    let mut reader=ImageReader::with_format(buffered_input(&mut input),format);
     let mut limits=image::Limits::default();
     limits.max_image_width=Some(16384);limits.max_image_height=Some(16384);
     limits.max_alloc=Some(room as u64);
@@ -209,4 +210,27 @@ pub(super) fn encode(doc:&Document,root:&Value,w:&mut Work<'_>)->Result<Vec<u8>>
     writer.emit(root,&mut out,&mut scratch)?;
     w.ctx.checkpoint()?;
     Ok(out.raw)
+}
+
+#[test]
+fn buffered_validation_still_splits_large_reads_and_checks_stop_after_seek() {
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    let stop = Arc::new(AtomicBool::new(false));
+    let ctx = Context::from_stop(stop.clone());
+    let data: Vec<u8> = (0..300_000).map(|n| (n % 251) as u8).collect();
+    let mut src = Input { raw: Cursor::new(data.as_slice()), ctx: &ctx };
+    let mut input = buffered_input(&mut src);
+    let mut out = vec![0; 256 << 10];
+    let n = input.read(&mut out).unwrap();
+    assert_eq!(n, 128 << 10);
+    assert_eq!(&out[..n], &data[..n]);
+    input.seek(SeekFrom::Start(23)).unwrap();
+    input.read_exact(&mut out[..3]).unwrap();
+    assert_eq!(&out[..3], &data[23..26]);
+    assert_eq!(input.seek(SeekFrom::Current(-2)).unwrap(), 24);
+    input.read_exact(&mut out[..13]).unwrap();
+    assert_eq!(&out[..13], &data[24..37]);
+    stop.store(true, Ordering::Release);
+    input.rewind().unwrap();
+    assert!(input.read_exact(&mut out[..1]).is_err());
 }
