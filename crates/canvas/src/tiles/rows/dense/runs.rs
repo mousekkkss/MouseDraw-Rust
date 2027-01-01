@@ -9,24 +9,29 @@ struct Run {
     bias: Color,
     slope: Color,
     end: u8,
+    // A byte-expanded channel can wrap every 256 values, rather than
+    // every 65536. Only use this after exact validation of every word.
+    bytes: bool,
 }
 
 impl Run {
     #[inline]
     fn pixel(self, x: usize) -> Color {
-        std::array::from_fn(|i| self.bias[i].wrapping_add(self.slope[i].wrapping_mul(x as u16)))
+        let word: Color = std::array::from_fn(|i| self.bias[i].wrapping_add(self.slope[i].wrapping_mul(x as u16)));
+        if self.bytes { word.map(|v| (v & 255) * 257) } else { word }
     }
 
     #[inline]
     fn alpha(self, x: usize) -> u16 {
-        self.bias[3].wrapping_add(self.slope[3].wrapping_mul(x as u16))
+        let a = self.bias[3].wrapping_add(self.slope[3].wrapping_mul(x as u16));
+        if self.bytes { (a & 255) * 257 } else { a }
     }
 }
 
 struct Line([Run; 4]);
 
 impl Line {
-    fn encode(row: &[Color]) -> Option<Self> {
+    fn encode(row: &[Color], bytes: bool) -> Option<Self> {
         let mut runs = [Run::default(); 4];
         let mut at = 0;
         for run in &mut runs {
@@ -34,6 +39,10 @@ impl Line {
             let second = row.get(at + 1).copied().unwrap_or(first);
             run.slope = std::array::from_fn(|i| second[i].wrapping_sub(first[i]));
             run.bias = std::array::from_fn(|i| first[i].wrapping_sub(run.slope[i].wrapping_mul(at as u16)));
+            run.bytes = bytes;
+            if bytes && (run.pixel(at) != first || (at + 1 < SIDE && run.pixel(at+1) != second)) {
+                return None;
+            }
             at = (at + 2).min(SIDE);
             while at < SIDE && run.pixel(at) == row[at] { at += 1; }
             run.end = at as u8;
@@ -77,7 +86,9 @@ impl Ramps {
         if rows.data.len() < 8 * SIDE { return None; }
         let mut lines = Vec::new();
         lines.try_reserve_exact(rows.data.len() / SIDE).ok()?;
-        for row in rows.data.chunks_exact(SIDE) { lines.push(Line::encode(row)?); }
+        for row in rows.data.chunks_exact(SIDE) {
+            lines.push(Line::encode(row, false).or_else(|| Line::encode(row, true))?);
+        }
         Some(Box::new(Self {
             index: std::array::from_fn(|i| rows.row_id(i) as u8),
             rows: lines.into_boxed_slice(),
@@ -94,6 +105,22 @@ impl Ramps {
     }
 
     pub(super) fn fill(&self, start: usize, dst: &mut [Color]) {
+        // Serializers and tile uploads usually ask for complete lines.
+        // Keep the previous line available as a fixed-size slice, without
+        // handling a partial head or searching a ramp again for duplicates.
+        if start % SIDE == 0 && dst.len() % SIDE == 0 {
+            let mut prior: Option<(u8, &[Color; SIDE])> = None;
+            for (i, row) in dst.as_chunks_mut::<SIDE>().0.iter_mut().enumerate() {
+                let id = self.index[start / SIDE + i];
+                if let Some((previous, src)) = prior && previous == id {
+                    *row = *src;
+                } else {
+                    self.rows[id as usize].span(0, row, Run::pixel);
+                }
+                prior = Some((id, row));
+            }
+            return;
+        }
         let mut offset = 0;
         while offset < dst.len() {
             let at = start + offset;
@@ -160,4 +187,23 @@ fn cold_ramps_keep_edge_words_and_cross_row_spans_with_no_promotion() {
     let alternate = Tile::compact_samples(&raw, true).unwrap();
     assert!(alternate.matches_pixels(&raw));
     assert!(alternate.buffer_bytes() > bytes);
+}
+
+#[test]
+fn byte_ramps_validate_both_bytes_including_the_last_pixel() {
+    let raw: Vec<Color> = (0..PIXELS).map(|i| {
+        let x = i % SIDE;
+        let y = i / SIDE / 3;
+        [x*107+y*23, x*9, x*14, x*121+y].map(|v| (v as u16 & 255)*257)
+    }).collect();
+    let page = Tile::compact_samples(&raw, true).unwrap();
+    assert!(page.buffer_bytes() < 4096);
+    let mut dst = vec![CLEAR; PIXELS];
+    page.copy_pixels(&mut dst);
+    assert_eq!(dst, raw);
+    for i in [0,1,25,SIDE-1] {
+        let mut line = raw[..SIDE].to_vec();
+        line[i][0] ^= 256;
+        assert!(Line::encode(&line, true).is_none());
+    }
 }
