@@ -1,6 +1,7 @@
 //! Synthetic indexed PNG fixtures shared by the old and bounded writers.
 //! File publication and flush are timed. PNG readback is outside the timer.
 use super::*;
+mod exact;
 mod limits;
 mod workspace;
 use mousedraw_canvas::{EDGE, Layer, PIXELS, Tile, rgba16};
