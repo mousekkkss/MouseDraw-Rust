@@ -141,6 +141,10 @@ def run(binary, label, case, seq, seed, single):
                 _, status, usage = os.wait4(process.pid, 0)
                 process.returncode = os.waitstatus_to_exitcode(status)
         result = log.read_text()
+        if os.environ.get("MD_TEST_CENSUS"):
+            for line in result.splitlines():
+                if "trace_channels " in line:
+                    print(line[line.index("trace_channels "):], flush=True)
         if os.environ.get("MD_TEST_SCRATCH_TRACE"):
             for line in result.splitlines():
                 if "trace_pages" in line or "trace_final " in line:
@@ -175,6 +179,7 @@ def main():
     cli.add_argument("--parked", action="store_true")
     cli.add_argument("--prefixes", action="store_true")
     cli.add_argument("--repark", action="store_true")
+    cli.add_argument("--census", action="store_true")
     cli.add_argument("--coefficients", action="store_true")
     cli.add_argument("--texture-base", action="store_true")
     cli.add_argument("--locality", action="store_true")
@@ -267,6 +272,8 @@ def main():
         if args.hour:
             assert args.case.startswith("cycle") and not args.compare
             os.environ.update(MD_TEST_HOUR="1", MD_TEST_CYCLES="16384")
+        if args.census:
+            os.environ["MD_TEST_CENSUS"] = "1"
         if args.repark:
             os.environ["MD_TEST_HISTORY_TRACE"] = "1"
         if args.case in ("idle8", "idle16"):

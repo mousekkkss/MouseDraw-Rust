@@ -51,3 +51,51 @@ pub(super) fn layers(desk: &crate::desk::Desk, step: usize) {
     eprintln!("trace_pages {step} {used} {} {} {totals:?} {hist:?}",
         desk.editor.parked().count(), plane.len());
 }
+
+/// Size census only. Do not pack, replace, or retain any pixel. Measure
+/// constant lanes, byte-wide ranges and four-bit steps by block size.
+pub(super) fn channels(desk: &crate::desk::Desk, step: usize) {
+    let mut totals = [0usize; 15];
+    let mut current = 0;
+    let mut same = [0usize; 5];
+    let plane = desk.editor.doc().current_plane();
+    for (_, page) in plane.iter() {
+        let data = page.read_pixels();
+        let actual = page.buffer_bytes();
+        current += actual;
+        for (group, n) in [16, 64, 128, 512, SIDE * SIDE].into_iter().enumerate() {
+            // Table offset and lane selectors. Each lane has a base
+            // word, except a full 16-bit literal channel.
+            let mut sizes = [0usize; 3];
+            for part in data.chunks_exact(n) {
+                let mut lo = [65535u16; 4];
+                let mut hi = [0u16; 4];
+                for p in part {
+                    for k in 0..4 {
+                        lo[k] = lo[k].min(p[k]);
+                        hi[k] = hi[k].max(p[k]);
+                    }
+                }
+                if n == SIDE * SIDE {
+                    same[(0..4).filter(|&k| lo[k] == hi[k]).count()] += 1;
+                }
+                for k in 0..4 {
+                    let span = hi[k] - lo[k];
+                    let bits = usize::from(16 - span.leading_zeros() as u16);
+                    sizes[0] += if bits == 0 { 2 } else { 2 * n };
+                    sizes[1] += match bits {
+                        0 => 2,
+                        1..=8 => 2 + n,
+                        _ => 2 * n,
+                    };
+                    sizes[2] += (2 + bits.div_ceil(4) * n / 2).min(2 * n);
+                }
+                for v in &mut sizes { *v += 4; }
+            }
+            for (i, value) in sizes.into_iter().enumerate() {
+                totals[group * 3 + i] += actual.min(value + 128);
+            }
+        }
+    }
+    eprintln!("trace_channels {step} {current} {same:?} {totals:?}");
+}

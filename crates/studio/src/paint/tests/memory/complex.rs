@@ -135,6 +135,7 @@ fn synthetic_layered_brush() {
         low: false,
     });
     let trace = arg("MD_TEST_SCRATCH_TRACE", 0) == 1;
+    let channels = arg("MD_TEST_CENSUS", 0) == 1;
     // The isolated diagnostic measures how many bytes would be needed
     // beyond the production cap. The acceptance run never changes this.
     if trace { desk.resources.limits.scratch = 2048; }
@@ -329,6 +330,7 @@ fn synthetic_layered_brush() {
             assert_eq!(before[2..], after[2..]);
             storage.push([before, after]);
         }
+        if channels { profile::channels(&desk, i + 1); }
         if trace {
             idle_us += settle_history(&mut desk);
             profile::layers(&desk, i + 1);
