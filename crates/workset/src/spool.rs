@@ -82,6 +82,8 @@ struct Disk {
     // The index holds a weak segment handle and a stable slot number.
     blocks: Mutex<HashMap<Key, Location>>,
     stale: AtomicUsize,
+    // Per spool, not per segment or layer. Count verified archives only.
+    index_fallbacks: AtomicUsize,
 }
 
 // During undo a restored version can leave the archive directory before
@@ -795,6 +797,7 @@ impl<'a> Writer<'a> {
     }
 
     fn finish(mut self) -> Result<Archive, String> {
+        let scanned = self.index.is_none();
         self.index = None;
         for file in std::mem::take(&mut self.files) {
             self.step()?;
@@ -807,6 +810,7 @@ impl<'a> Writer<'a> {
         }
         self.context.checkpoint()?;
         self.disk.publish(&self.created);
+        if scanned { self.disk.index_fallbacks.fetch_add(1, Ordering::Relaxed); }
         Ok(Archive(Arc::new(self.directory)))
     }
 }
@@ -855,9 +859,17 @@ impl Spool {
                 recent: Arc::downgrade(&recent),
                 blocks: Mutex::default(),
                 stale: AtomicUsize::new(0),
+                index_fallbacks: AtomicUsize::new(0),
             }),
             recent,
         })
+    }
+
+    /// Number of complete, verified writes that had to discard their
+    /// temporary lookup tables. A refusal or cancellation is not a success.
+    #[doc(hidden)]
+    pub fn index_fallbacks(&self) -> usize {
+        self.disk.index_fallbacks.load(Ordering::Relaxed)
     }
 
     pub fn used_bytes(&self) -> u64 {

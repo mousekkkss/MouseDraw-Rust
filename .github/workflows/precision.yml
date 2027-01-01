@@ -25,6 +25,11 @@ on:
         description: Optional shallow diagnostic only, excluded from normal qualification
         options: [normal, measure, watch, one, full, balanced, fold, readers, cold, formats, hybrid, front]
         default: normal
+      tight_trials:
+        type: choice
+        description: Number of fresh processes with repeat_tight for a single shallow case
+        options: ['6', '18', '30']
+        default: '6'
       repeat_tight:
         type: boolean
         default: false
@@ -68,6 +73,7 @@ jobs:
           SCENARIO: ${{ inputs.scenario }}
           MEMORY_TIER: ${{ inputs.tier }}
           MD_FOOTPRINT_VARIANT: ${{ inputs.build_probe || 'normal' }}
+          MD_TIGHT_TRIALS: ${{ inputs.tight_trials || '6' }}
         run: |
           set -euo pipefail
           opts=()

@@ -122,11 +122,13 @@ fn retry_only_the_unpublished_slot_once_and_never_recharge_the_file() {
         assert_eq!(input.pixel(0, 0), [0, 53, 65534, 0]);
         assert_eq!(old.restore(&ctx).unwrap()[0].pixel(0, 0), [8191, 53, 65534, 0]);
 
+        assert_eq!(spool.index_fallbacks(), 0);
         REFUSE.set(Some((after, 1)));
         let archive = spool.store(std::slice::from_ref(&input), &ctx).unwrap();
         assert!(REFUSE.get().is_none());
         assert_eq!(spool.used_bytes(), cap);
         assert_eq!(archive.disk_bytes(), cap - bytes);
+        assert_eq!(spool.clone().index_fallbacks(), 1);
         assert_eq!(archive.page_count(), count + 1);
         let restored = archive.restore(&ctx).unwrap();
         for (coord, page) in input.iter() {

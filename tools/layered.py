@@ -223,6 +223,9 @@ def run(binary, label, case, seq, seed, single):
             assert len(info["samples"]) * 2 == len(info["switch_us"])
             info.update(history_verified=True, history_verify_us=int(verify_us))
             print("serial_exact", case, seq, len(info["samples"]), len(info["switch_us"]), flush=True)
+            scans = int(result.split("writer_scans ", 1)[1].splitlines()[0])
+            info.update(writer_scans=scans)
+            print("scratch_scans", label, case, seq, scans, flush=True)
         if env.get("MD_TEST_PACED_PAINT"):
             timed = json.loads("{" + result.split("paced_paint {", 1)[1].splitlines()[0])
             assert (timed["input_hz"], timed["frame_hz"]) == (240, 120)
@@ -342,6 +345,9 @@ def main():
                     # Old revisions only run the identical unpaced path below.
                     assert not args.paced and not os.environ.get("MD_TEST_PACED_PAINT")
                     text = text.replace("mod paced;", "")
+                    # Additional counters are collected only by proof runs.
+                    text = "".join(line for line in text.splitlines(keepends=True)
+                                   if "writer_scans " not in line)
                     for start, end, block in [
                         ("    let mut paced = ", "    for (i, name) in names.split", ""),
                         ("        let first_mark = paced.", "        let start = Instant::now();", ""),
@@ -406,7 +412,10 @@ def main():
             os.environ["MD_TEST_RELEASE_IDLE"] = "1"
         if args.proof:
             assert args.case.startswith(("repeat", "shallow")) and not args.compare and not args.mapping
-            order = ["current"] * 6
+            trials = int(os.environ.get("MD_TIGHT_TRIALS", "6"))
+            assert trials in (6, 18, 30)
+            assert trials == 6 or (args.scenario and args.case.startswith("shallow"))
+            order = ["current"] * trials
             # Compute independent expected image and order on the fixture
             # side only. Timed processes retain the original AS limit.
             os.environ["MD_TEST_SERIAL_TRUTH"] = "1"

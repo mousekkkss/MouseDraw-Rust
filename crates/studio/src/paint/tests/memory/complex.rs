@@ -533,6 +533,9 @@ fn synthetic_layered_brush() {
     if verify { eprintln!("history_check {:x} {verify_us}", switched.finalize()); }
     let scratch = desk.resources.spool.as_ref().map_or(0, |(_, disk)| disk.used_bytes());
     if trace { eprintln!("trace_final {scratch}"); }
+    if verify {
+        eprintln!("writer_scans {}", desk.resources.spool.as_ref().map_or(0, |(_, disk)| disk.index_fallbacks()));
+    }
     let mut after_idle = None;
     if arg("MD_TEST_RELEASE_IDLE", 0) != 0 {
         let count = desk.editor.parked().count();
