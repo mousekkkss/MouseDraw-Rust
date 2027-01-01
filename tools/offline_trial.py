@@ -231,8 +231,22 @@ def playback(emulator, report, failed, reference):
                 intervals = max(frames["interactive"], key=lambda x: x["interval"]["n"])
                 n = intervals["interval"]["n"]
                 hz = n * 1e6 / max(1, intervals["interval_sum_us"])
-                metrics = {k: agg["lanes"][0][k]["p95_us"] for k in (
-                    "down", "motion", "point_worker", "lift_worker", "lift_projection")}
+                # Only aggregate timings from the generated AVD session.
+                # These intervals overlap and must not be summed to
+                # estimate a frame or touch-to-screen latency.
+                lanes = agg["lanes"][0]
+                metrics = {k: lanes[k]["p95_us"] for k in (
+                    "down", "motion", "point_worker", "lift_worker", "lift_projection",
+                    "point_dispatch", "point_start", "point_adoption", "batch_queue",
+                    "batch_compute", "batch_delivery", "batch_seal_compute", "lift_adoption")}
+                for k in ("early_ink", "acquire", "layout", "encode_and_submit", "present"):
+                    metrics[k] = frames[k]["p95_us"]
+                for k in ("point_worker", "point_adoption", "lift_projection"):
+                    metrics[k + "_p99"] = lanes[k]["p99_us"]
+                metrics["frame_p50"] = frames["all"]["p50_us"]
+                metrics["frame_p99"] = frames["all"]["p99_us"]
+                metrics["interval_p99"] = intervals["interval"]["p99_us"]
+                metrics["layer_show"] = agg["operations"]["layer_projection"]["p95_us"]
                 report("layer_trial " + json.dumps(dict(phase=phase, depth=[8, 16][i],
                        intervals=n, submitted_hz=round(hz, 2), interval_us=intervals["interval"]["p95_us"],
                        frame_us=frames["all"]["p95_us"], **metrics)))
