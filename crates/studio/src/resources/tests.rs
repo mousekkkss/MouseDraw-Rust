@@ -519,3 +519,42 @@ fn large_next_step_does_not_need_os_pressure_to_protect_the_history_budget() {
     drain(&mut d);
     assert_eq!(d.editor.doc().current_plane().len(), 1024);
 }
+
+#[test]
+fn trim_can_spill_a_single_large_idle_edit_and_redo_without_losing_either() {
+    use mousedraw_canvas::{Depth, Tile, Tiles, tiles::{EDGE, PIXELS}};
+    use std::{collections::BTreeSet, sync::Arc};
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Desk::new(temp.path().to_owned(), true, None);
+    let budget = |low| crate::Event::MemoryBudget { total_mib: 512, available_mib: 192, low };
+    d.event(budget(false));
+    d.editor = Editor::new(Document::new(16 * EDGE, 10 * EDGE, Depth::Sixteen).unwrap());
+    let keys: BTreeSet<_> = (0..160).map(|i| [i % 16, i / 16]).collect();
+    let color = [385, 11, 65001, 72];
+    let tile = Tile::from_pixels(vec![color; PIXELS]).unwrap();
+    let page = Arc::new(tile.compact_rows().unwrap());
+    let mut plane = Tiles::default();
+    for &key in &keys { plane.set(key, Some(page.clone())); }
+    d.editor.edit_plane("blocks", plane, keys).unwrap();
+    d.poll_resources();
+    drain(&mut d);
+    assert_eq!(d.editor.parked().count(), 0);
+    d.event(budget(true));
+    d.poll_resources();
+    drain(&mut d);
+    assert_eq!(d.editor.parked().count(), 0);
+    d.event(budget(false));
+    d.poll_resources();
+    drain(&mut d);
+    assert_eq!(d.editor.parked().count(), 1);
+    d.step_history(false);
+    drain(&mut d);
+    assert!(d.editor.doc().current_plane().is_empty());
+    assert!(d.editor.waiting_for(true).is_some());
+    d.step_history(true);
+    drain(&mut d);
+    assert_eq!(d.editor.doc().current_plane().len(), 160);
+    assert_eq!(d.editor.doc().current_plane().pixel(21, 9), color);
+    assert!(d.editor.waiting_for(false).is_some());
+    assert!(d.resources.warning.is_empty());
+}

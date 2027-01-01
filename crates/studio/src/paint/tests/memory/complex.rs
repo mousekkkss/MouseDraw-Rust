@@ -375,11 +375,16 @@ fn synthetic_layered_brush() {
         idle_us += settle_history(&mut desk);
         parked = parked.max(desk.editor.parked().count());
     }
+    if trace_shallow { trace_space(desk.editor.doc(), "ready"); }
     let restore = Instant::now();
     let mut steps = Vec::new();
     let mut jump = |desk: &mut crate::desk::Desk, redo: bool, i: usize| {
         let start = Instant::now();
         let parked = desk.editor.waiting_for(redo).is_some();
+        if trace_shallow {
+            eprintln!("lean_step history redo={redo} to={i} parked={parked} used={} resident={:?}",
+                      desk.editor.history_bytes(), rss());
+        }
         desk.step_history(redo);
         // Measure the visible editor switch separately from any consecutive
         // write-back. Do not send the next command before the prior read.
@@ -394,7 +399,7 @@ fn synthetic_layered_brush() {
             }
         }
         let switched_us = start.elapsed().as_micros();
-        assert_eq!(desk.editor.history_cursor(), i);
+        assert_eq!(desk.editor.history_cursor(), i, "{}", desk.message);
         sample(desk);
         let drained_us = if cold { settle_history(desk) } else { 0 };
         sample(desk);

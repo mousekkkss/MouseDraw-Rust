@@ -506,7 +506,18 @@ impl Desk {
                 resident >= limit / 4 || (!os_low && free != 0 && free < total / 2
                     && resident >= free as usize * (MIB / 16))
             });
-        let urgent = advance || resident > limit / 2
+        // When a trim overlaps a large edit, waiting for the next pen
+        // means the first spill competes with that pen's allocations.
+        // Use the intervening gap, including after an undo or redo. The
+        // resident copy stays authoritative until the normal read-back.
+        // A still-active OS low flag can gate reads, so do not park the
+        // latest step on this extra path while that gate is closed.
+        let between = !drawing && low && r.compact() && resident > hot
+            && self.memory.is_some_and(|(free, total, os_low)| {
+                !os_low && free != 0 && free < total / 2
+                    && resident >= free as usize * (MIB / 12)
+            });
+        let urgent = advance || between || resident > limit / 2
             || (low || r.compact()) && resident > hot.saturating_mul(2);
         if (!interactive || urgent)
             && resident > hot
@@ -514,7 +525,7 @@ impl Desk {
             && !r.cold.busy()
             && self.now >= r.cold.retry_at
             && let Err(e) = r.begin_spill(&self.editor, &self.data,
-                if advance { 0 } else if low || urgent { 1 } else { 4 })
+                if advance || between { 0 } else if low || urgent { 1 } else { 4 })
         {
             r.cold.retry_at = self.now + if Scheduler::queue_full(&e) { 0.25 } else { 20. };
             r.warning = e;
