@@ -35,6 +35,11 @@ impl Editor {
             && let Some(live) = &mut self.live
             && live.compact_wide && !live.retry
         {
+            // From 128 existing pages the next history read may have
+            // to reconstruct at least a 16 MiB raw plane. Make final
+            // pages independently releasable by the last reader, even
+            // if the allocator of the raster thread has gone idle.
+            live.constrained_return = live.before.pixels.len() >= 128;
             live.stroke.enable_opening_replay();
         }
     }
@@ -110,6 +115,34 @@ mod tests {
     mod prefixes;
     #[cfg(target_os = "linux")]
     mod pressure;
+
+    #[test]
+    fn independent_release_requires_a_large_prior_plane_and_a_tight_sixteen_bit_writer() {
+        for (depth, count, size, compact, constrained, expected) in [
+            (Depth::Sixteen, 128, 1024., true, true, true),
+            (Depth::Sixteen, 127, 1024., true, true, false),
+            (Depth::Sixteen, 128, 512., true, true, false),
+            (Depth::Eight, 128, 1024., true, true, false),
+            (Depth::Sixteen, 128, 1024., false, true, false),
+            (Depth::Sixteen, 128, 1024., true, false, false),
+        ] {
+            let mut doc = Document::new(2048, 1024, depth).unwrap();
+            let page = Arc::new(crate::Tile::default());
+            for n in 0..count {
+                doc.active_mut().pixels.set([n % 16, n / 16], Some(page.clone()));
+            }
+            let mut editor = Editor::new(doc);
+            let mut spec = wide();
+            spec.brush.size = size;
+            assert!(editor.begin(spec));
+            if compact { editor.pack_large_on_release(); }
+            if constrained { editor.enable_opening_replay(); }
+            assert_eq!(editor.live.as_ref().unwrap().constrained_return, expected);
+            editor.cancel();
+            assert!(!editor.can_undo());
+            assert_eq!(editor.doc().current_plane().len(), count as usize);
+        }
+    }
 
     #[test]
     fn pigment_prefix_survives_cancel_recolor_and_complete_undo() {

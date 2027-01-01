@@ -104,6 +104,7 @@ struct Live {
     raster_only: bool,
     retry: bool,
     compact_wide: bool,
+    constrained_return: bool,
     wide: bool,
     pigment: Option<[u16; 3]>,
     mask_row: Option<Box<[Color; tiles::SIDE]>>,
@@ -714,6 +715,7 @@ impl Editor {
             raster_only: false,
             retry: false,
             compact_wide: false,
+            constrained_return: false,
             wide,
             pigment: None,
             mask_row: mask.then(|| Box::new([[0, 0, 0, mask_default]; tiles::SIDE])),
@@ -870,9 +872,12 @@ impl Editor {
             // On a large existing plane the new material can instead be
             // handed off to several readers and pin many allocator pages.
             // Use raw capacity as a cheap upper bound, never decode a page
-            // just to choose an allocator. No cutoff applies to a replay.
+            // just to choose an allocator. Under severe pressure use the
+            // same threshold as a large cold read. The writer and recall
+            // worker can have separate heaps even on a single-core device.
             transient: live.pack_stroke && live.wide && (live.retry || live.dirty.is_empty()
-                || live.compact_wide && live.before.pixels.len() >= (64 << 20) / tiles::BYTES),
+                || live.compact_wide && (live.constrained_return
+                    || live.before.pixels.len() >= (64 << 20) / tiles::BYTES)),
             seal_band: (live.pack_stroke && pending.is_some() && !mask && (eight || live.wide))
                 .then_some((depth, None)),
             tail: tiles::CoatTail::default(),
