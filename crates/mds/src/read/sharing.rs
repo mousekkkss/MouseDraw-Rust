@@ -108,6 +108,10 @@ impl<R:Read+Seek> Loader<'_,R>{
 /// Only inspect page identities on a worker when the simple estimate would
 /// use the entire allowance. A charge above budget leaves no spare room.
 pub fn tile_charge(doc:&Document,budget:usize,ctx:&Context)->Result<usize>{
+    pages(doc,budget,ctx,false)
+}
+
+fn pages(doc:&Document,budget:usize,ctx:&Context,editable:bool)->Result<usize>{
     ctx.checkpoint()?;
     let references=doc.stored_tiles();
     let selection=doc.selection.as_ref().map_or(0,|s|{
@@ -116,19 +120,30 @@ pub fn tile_charge(doc:&Document,budget:usize,ctx:&Context)->Result<usize>{
     });
     let planes=doc.layers.iter().flat_map(|l|std::iter::once(&l.pixels).chain(&l.mask))
         .chain(doc.planes.values());
-    charge(planes,references,selection,budget,ctx)
+    charge(planes,references,selection,budget,ctx,editable)
 }
 
 /// Additional retained memory for a single plane, e.g. a history-brush
 /// source. Identity is local to the lifetime of the borrowed tiles.
 pub fn plane_charge(tiles:&Tiles,budget:usize,ctx:&Context)->Result<usize>{
     ctx.checkpoint()?;
-    charge(std::iter::once(tiles),tiles.len(),0,budget,ctx)
+    charge(std::iter::once(tiles),tiles.len(),0,budget,ctx,false)
 }
 
 /// Conservative live-document estimate for workers that keep the full
 /// result, including names, JSON, attachments and selection. No pixel reads.
 pub fn document_charge(d:&Document,budget:usize,ctx:&Context)->Result<usize>{
+    charge_document(d,budget,ctx,false)
+}
+
+/// For metadata validation immediately after a verified local editable
+/// load, before exposing the document or materializing any pixel views.
+/// Never use this to admit a decoder, repair, external import or transport.
+pub fn editable_postload_charge(d:&Document,budget:usize,ctx:&Context)->Result<usize>{
+    charge_document(d,budget,ctx,true)
+}
+
+fn charge_document(d:&Document,budget:usize,ctx:&Context,editable:bool)->Result<usize>{
     ctx.checkpoint()?;
     let mut fixed=std::mem::size_of::<Document>();
     let mut originals=HashSet::new();
@@ -150,15 +165,22 @@ pub fn document_charge(d:&Document,budget:usize,ctx:&Context)->Result<usize>{
             fixed=fixed.saturating_add(key.len()+192).saturating_add(value.len());
         }
     }
-    let pages=tile_charge(d,budget.saturating_sub(fixed),ctx)?;
+    let pages=pages(d,budget.saturating_sub(fixed),ctx,editable)?;
     Ok(fixed.saturating_add(pages))
 }
 
-fn charge<'a>(planes:impl Iterator<Item=&'a Tiles>,references:usize,selection:usize,budget:usize,ctx:&Context)->Result<usize>{
+fn charge<'a>(planes:impl Iterator<Item=&'a Tiles>,references:usize,selection:usize,budget:usize,ctx:&Context,editable:bool)->Result<usize>{
     let estimate=selection.saturating_add(references.saturating_mul(BYTES+512));
     if estimate<budget || references>MAX_REFERENCES {return Ok(estimate);}
     let mut cost=selection.saturating_add(references.saturating_mul(PER_REFERENCE));
     if cost>=budget {return Ok(estimate);}
+    // In the existing bounded identity pass, also account for the actual
+    // local backing. Retain the reader's full working margin; keep the old
+    // result whenever sharing alone already fits. The fresh document owns
+    // all live batch members, so the rounded shares include unused slots.
+    let mut retained=if editable {
+        cost.saturating_add(2*THUMB_LIMIT+2*BYTES)
+    }else{usize::MAX};
     let mut seen=HashSet::new();
     let mut visited=0usize;
     for tiles in planes {
@@ -167,10 +189,13 @@ fn charge<'a>(planes:impl Iterator<Item=&'a Tiles>,references:usize,selection:us
             tick(ctx,visited)?;
             if first(&mut seen, Arc::as_ptr(tile))? {
                 cost=cost.saturating_add(BYTES);
-                if cost>=budget {return Ok(estimate);}
+                if retained<budget {
+                    retained=retained.saturating_add(tile.buffer_bytes());
+                }
+                if cost>=budget && retained>=budget {return Ok(estimate);}
             }
         }
     }
     ctx.checkpoint()?;
-    Ok(cost)
+    Ok(if cost<budget {cost}else{retained})
 }

@@ -56,10 +56,20 @@ fn signature<R:Read+Seek>(input:&mut R)->Result<[u8;8]>{
 /// Treat refinement data as passive image data on every entry path, including
 /// embedded documents and tab recovery. Keep credentials out of undo snapshots.
 pub fn guard_native(doc:&mut Document,budget:usize,ctx:&Context)->Result<Vec<String>>{
-    let mut rest=budget.saturating_sub(mousedraw_mds::document_charge(doc,budget,ctx)?);
+    guard_with(doc,budget,ctx,mousedraw_mds::document_charge)
+}
+/// Only for a fresh editor-owned MDS read from the local library,
+/// recovery journal or version chain. External inputs use guard_native.
+pub fn guard_local_editable(doc:&mut Document,budget:usize,ctx:&Context)->Result<Vec<String>>{
+    guard_with(doc,budget,ctx,mousedraw_mds::editable_postload_charge)
+}
+fn guard_with(doc:&mut Document,budget:usize,ctx:&Context,
+    charge:fn(&Document,usize,&Context)->Result<usize>)->Result<Vec<String>>{
+    let mut rest=budget.saturating_sub(charge(doc,budget,ctx)?);
     let mut notes=mousedraw_refine::sanitize_with_limit(doc,rest,ctx)?;
     if !notes.is_empty(){
-        rest=budget.saturating_sub(mousedraw_mds::document_charge(doc,budget,ctx)?);
+        // Sanitization may have replaced manifest text or media.
+        rest=budget.saturating_sub(charge(doc,budget,ctx)?);
     }
     notes.extend(mousedraw_legacy::complete_masks(doc,false,rest,ctx)?);
     Ok(notes)

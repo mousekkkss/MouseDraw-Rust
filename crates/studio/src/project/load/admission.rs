@@ -206,3 +206,34 @@ fn boxed_guard_reserves_the_resident_document_before_parsing() {
     assert_eq!(mds::stamp(&path).unwrap(), latest);
     assert!(original == fs::read(&path).unwrap());
 }
+
+#[test]
+fn boxed_postload_accounting_does_not_relax_external_or_expanded_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("local-only.mds");
+    let ctx = Context::standalone();
+    let latest = boxed_versions(&path, &ctx, false);
+    let mut doc = mds::load_for_editing(&path, BOX_LIMIT, &ctx).unwrap().0;
+    let bytes = || doc.current_plane().iter().map(|(_, tile)| tile.buffer_bytes()).sum::<usize>();
+    let before = bytes();
+    let local = mds::editable_postload_charge(&doc, BOX_LIMIT, &ctx).unwrap();
+    assert!(local >= before && local < BOX_LIMIT);
+    assert!(mds::document_charge(&doc, BOX_LIMIT, &ctx).unwrap() >= BOX_LIMIT);
+    assert_eq!(bytes(), before);
+    let strict = mousedraw_interchange::guard_native(&mut doc, BOX_LIMIT, &ctx).unwrap_err();
+    assert_eq!(read(path.clone(), ReadMode::Import, BOX_LIMIT, &ctx).err(), Some(strict));
+    assert!(mds::recover_with_limit(&path, BOX_LIMIT, &ctx).is_err());
+    // A real expanded read must not receive the same discount.
+    drop(doc);
+    let (mut raw, _) = mds::load_with_limit(&path, 64 << 20, &ctx).unwrap();
+    let width = raw.width;
+    for x in 0..128u32 {
+        // Writable pages have raw backing even if this worker preferred
+        // compact storage on load. Preserve every existing sample.
+        let pixel = raw.current_plane().pixel(128*x, 0);
+        raw.active_mut().pixels.row_mut(128*x, 0, width)[0] = pixel;
+    }
+    assert!(mds::editable_postload_charge(&raw, BOX_LIMIT, &ctx).unwrap() >= BOX_LIMIT);
+    assert!(mousedraw_interchange::guard_local_editable(&mut raw, BOX_LIMIT, &ctx).is_err());
+    assert_eq!(mds::stamp(&path).unwrap(), latest);
+}

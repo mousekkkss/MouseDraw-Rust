@@ -19,7 +19,7 @@ mod write;
 
 pub use block::MAGIC;
 pub use read::{AttachmentProbe,ATTACHMENT_PREFIX,probe_attachment};
-pub use read::{Reader, Summary, decode, decode_with_limit,tile_charge,plane_charge,document_charge};
+pub use read::{Reader, Summary, decode, decode_with_limit,tile_charge,plane_charge,document_charge,editable_postload_charge};
 pub use store::journal::JournalCache;
 pub use thumbnail::sample_flat_preview;
 pub use store::{

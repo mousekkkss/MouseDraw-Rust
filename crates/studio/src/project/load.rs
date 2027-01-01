@@ -171,6 +171,8 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
             warnings.extend(mousedraw_refine::repair_with_limit(&mut doc,rest,ctx)?);
             let remaining=limit.saturating_sub(mds::document_charge(&doc,limit,ctx)?);
             warnings.extend(mousedraw_legacy::complete_masks(&mut doc,true,remaining,ctx)?);
+        }else if matches!(mode,ReadMode::Library|ReadMode::Resume|ReadMode::Version(_)){
+            warnings.extend(mousedraw_interchange::guard_local_editable(&mut doc,limit,ctx)?);
         }else{
             warnings.extend(mousedraw_interchange::guard_native(&mut doc,limit,ctx)?);
         }

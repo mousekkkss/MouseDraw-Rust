@@ -14,7 +14,7 @@ use std::{
 };
 mod styled;
 mod sharing;
-pub use sharing::{tile_charge,plane_charge,document_charge};
+pub use sharing::{tile_charge,plane_charge,document_charge,editable_postload_charge};
 #[derive(Clone,Copy,PartialEq)]
 enum Channel{Paint,Mask,Vector}
 type Part=(u32,usize,Channel,Block);
