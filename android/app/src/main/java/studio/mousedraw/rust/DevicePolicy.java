@@ -10,15 +10,20 @@ final class DevicePolicy {
         void surfaceRate(float hz);
     }
 
+    enum Boost { START, INPUT, REFRESH }
+    private static final float MODE_TOLERANCE = 0.5f;
+    private static final long RETRY_MS = 1000;
     private float reported;
     private float compatibleHz, requestedSurfaceHz;
     private boolean viewHigh;
+    private long activeUntil, viewRetryAt, surfaceRetryAt;
     private int thermal = -1;
     private boolean saving;
 
     void reset() {
         reported = 0;
         compatibleHz = 0;
+        activeUntil = viewRetryAt = surfaceRetryAt = 0;
         thermal = -1;
         saving = false;
     }
@@ -42,7 +47,7 @@ final class DevicePolicy {
         float next = seamless(current, alternatives);
         // A display may report a fractional 119.88 Hz for the advertised
         // 120 Hz mode. Do not bounce between request and release.
-        boolean incompatible = next + 0.5f < requestedSurfaceHz;
+        boolean incompatible = next + MODE_TOLERANCE < requestedSurfaceHz;
         compatibleHz = next;
         return incompatible;
     }
@@ -52,24 +57,50 @@ final class DevicePolicy {
     // The compositor can present a native buffer without invalidating the
     // parent View. Keep the API 35 category vote, and independently vote on
     // that producer only when the display advertises a fast seamless mode.
-    // Neither preference changes the measured refresh rate.
-    void boost(int api, RateTarget target) {
-        if (api < 31 || constrained() || elevated()) return;
-        if (api >= 35) {
+    // Only start and input events can extend the deadline. A display or
+    // focus notification can upgrade a live request but never start a new
+    // one. Return a delay only when the first successful vote needs a timer.
+    long boost(int api, RateTarget target, long now, Boost reason, boolean focused) {
+        if (api < 31 || constrained()) return 0;
+        // The first drawable Surface may precede the focus notification.
+        if (reason == Boost.START) activeUntil = Math.max(activeUntil, now + 900);
+        if (!focused) return 0;
+        if (reason == Boost.INPUT) activeUntil = Math.max(activeUntil, now + 350);
+        if (now >= activeUntil) return 0;
+        boolean already = elevated();
+        if (api >= 35 && !viewHigh && now >= viewRetryAt) {
             try {
                 target.viewBoost(true);
                 viewHigh = true;
-            } catch (RuntimeException unsupported) { /* Surface may still work. */ }
+            } catch (RuntimeException unsupported) { viewRetryAt = now + RETRY_MS; }
         }
-        if (compatibleHz > (api >= 35 ? 60 : 0)) {
+        // A previously successful View request must not block a new
+        // seamless mode or a retry of a refused Surface request. Preserve
+        // the previous Surface vote if a higher rate was rejected.
+        if (compatibleHz > (api >= 35 ? 60 : 0)
+                && compatibleHz > requestedSurfaceHz + MODE_TOLERANCE && now >= surfaceRetryAt) {
             try {
                 target.surfaceRate(compatibleHz);
                 requestedSurfaceHz = compatibleHz;
-            } catch (RuntimeException unavailable) { /* Keep any successful View vote. */ }
+            } catch (RuntimeException unavailable) { surfaceRetryAt = now + RETRY_MS; }
         }
+        return !already && elevated() ? activeUntil - now : 0;
+    }
+
+    long cool(RateTarget target, long now) {
+        if (now < activeUntil && !constrained()) return activeUntil - now;
+        // Do not lose a failed channel's backoff across short pen gestures.
+        releaseVotes(target);
+        return 0;
     }
 
     void release(RateTarget target) {
+        viewRetryAt = surfaceRetryAt = 0;
+        releaseVotes(target);
+    }
+
+    private void releaseVotes(RateTarget target) {
+        activeUntil = 0;
         if (requestedSurfaceHz > 0) {
             requestedSurfaceHz = 0;
             try { target.surfaceRate(0); }

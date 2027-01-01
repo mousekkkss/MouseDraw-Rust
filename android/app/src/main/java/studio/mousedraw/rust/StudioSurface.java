@@ -34,14 +34,12 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
     private boolean sensitive;
     private Composition connection;
     private final EditorBack editBack = new EditorBack();
-    private long activeUntil, boostRetryAt;
     private final ViewportChange viewport = new ViewportChange();
     private final Runnable initialSize = this::adoptInitialSize;
     private final Runnable cool = new Runnable() {
         @Override public void run() {
-            long left = activeUntil - SystemClock.uptimeMillis();
-            if (left > 0) postDelayed(this, left);
-            else policy.release(StudioSurface.this);
+            long left = policy.cool(StudioSurface.this, SystemClock.uptimeMillis());
+            if (left > 0 && !postDelayed(this, left)) policy.release(StudioSurface.this);
         }
     };
 
@@ -84,7 +82,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         renderer.controls(RenderLoop.RESUME);
         adoptInitialSize();
         refresh();
-        boost(900);
+        boost(DevicePolicy.Boost.START);
     }
 
     void pause() {
@@ -116,9 +114,13 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
 
     void stopBoost() {
         removeCallbacks(cool);
-        activeUntil = 0;
-        boostRetryAt = 0;
         policy.release(this);
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) boost(DevicePolicy.Boost.REFRESH);
+        else stopBoost();
     }
 
     // One sticky snapshot on resume or a power transition, never a timer,
@@ -191,21 +193,17 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
             try {
                 Display.Mode mode = display.getMode();
                 if (policy.mode(mode.getRefreshRate(), mode.getAlternativeRefreshRates())) stopBoost();
+                else boost(DevicePolicy.Boost.REFRESH);
             } catch (RuntimeException unavailable) {
                 if (policy.mode(0, null)) stopBoost();
             }
         }
     }
 
-    private void boost(int duration) {
+    private void boost(DevicePolicy.Boost reason) {
         if (!active || !valid || !viewport.drawable() || Build.VERSION.SDK_INT < 31 || policy.constrained()) return;
-        long now = SystemClock.uptimeMillis();
-        if (!policy.elevated() && now < boostRetryAt) return;
-        activeUntil = Math.max(activeUntil, now + duration);
-        if (policy.elevated()) return;
-        policy.boost(Build.VERSION.SDK_INT, this);
-        if (policy.elevated()) postDelayed(cool, duration);
-        else boostRetryAt = now + 1000;
+        long delay = policy.boost(Build.VERSION.SDK_INT, this, SystemClock.uptimeMillis(), reason, hasWindowFocus());
+        if (delay > 0 && !postDelayed(cool, delay)) policy.release(this);
     }
 
     @Override public void viewBoost(boolean enabled) {
@@ -247,7 +245,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         removeCallbacks(initialSize);
         boolean first = !viewport.drawable();
         configure(w, h);
-        if (first && viewport.drawable()) boost(900);
+        if (first && viewport.drawable()) boost(DevicePolicy.Boost.START);
     }
     @Override public void surfaceRedrawNeededAsync(SurfaceHolder holder, Runnable drawingFinished) {
         adoptInitialSize();
@@ -333,19 +331,19 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
             releaseInterception();
             memory.afterContact(e.getEventTime());
         }
-        if (handled && input.contact()) boost(350);
+        if (handled && input.contact()) boost(DevicePolicy.Boost.INPUT);
         return handled;
     }
 
     @Override public boolean onHoverEvent(MotionEvent e) {
         if (!viewport.acceptsInput(active, valid)) return false;
-        if (e.getActionMasked() != MotionEvent.ACTION_HOVER_EXIT) boost(350);
+        if (e.getActionMasked() != MotionEvent.ACTION_HOVER_EXIT) boost(DevicePolicy.Boost.INPUT);
         return input.accept(e) || super.onHoverEvent(e);
     }
 
     @Override public boolean onGenericMotionEvent(MotionEvent e) {
         if (!viewport.acceptsInput(active, valid)) return false;
-        if (e.getActionMasked() == MotionEvent.ACTION_SCROLL) boost(350);
+        if (e.getActionMasked() == MotionEvent.ACTION_SCROLL) boost(DevicePolicy.Boost.INPUT);
         return input.accept(e) || super.onGenericMotionEvent(e);
     }
 
