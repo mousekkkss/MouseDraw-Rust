@@ -2,7 +2,7 @@
 
 本页记录开发分支的实测数据。比较对象为 `987dde0`，其绘制代码与 `v1.0.0-alpha.1` 相同。只用程序生成的测试图层、笔尖、纸纹与输入轨迹。未使用个人画稿或笔刷。
 
-近期复测另见[工程打开、休眠与历史](alpha2-open-history.md)、[绘画分配失败、帧调度与 GPU 局部合成](alpha2-interaction.md)、[极限内存、连续撤销与保存恢复](alpha2-pressure.md)、[大笔尖、低内存与跨版本校验](alpha2-limits.md)和[工程、输出和连续大笔触](alpha2-export-and-ink.md)。
+近期复测另见[工程打开、休眠与历史](alpha2-open-history.md)、[绘画分配失败、帧调度与 GPU 局部合成](alpha2-interaction.md)、[极限内存、连续撤销与保存恢复](alpha2-pressure.md)、[大笔尖、低内存与跨版本校验](alpha2-limits.md)、[工程、输出和连续大笔触](alpha2-export-and-ink.md)和[低内存交接、历史副本与导航](alpha2-memory-boundaries.md)。
 
 ## 测试边界
 
