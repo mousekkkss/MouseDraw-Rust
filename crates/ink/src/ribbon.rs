@@ -9,7 +9,7 @@ use crate::liquid::{Liquid, Originals};
 use crate::raster::Deposit;
 use crate::sequence::Picker;
 use crate::symmetry::{Arm, Plan, Projection};
-use crate::texture::{Address, View};
+use crate::texture::View;
 use crate::{Brush, Color, Dab, DualStroke, InkPoint, Surface, Tool, finite};
 use serde::{Deserialize, Serialize, de};
 use std::collections::HashMap;
@@ -565,12 +565,13 @@ impl Sheet {
                 if fringe == 0. || q.flow <= 0. { return None; }
                 let u = (0.5 + q.cross / q.width).clamp(0., 1.) as f32;
                 let v = q.phase.clamp(0., 1.) as f32;
-                let density = f64::from(image.sample(u, v, Address::Clamp)) * fringe * q.flow;
+                // A coloured strip needs the very same four texels for the
+                // alpha and its premultiplied pigment. Preserve the f32 alpha
+                // interpolation, then the ordered f64 colour weights.
+                let stamp = image.stamp(u, v);
+                let density = f64::from(stamp.coverage()) * fringe * q.flow;
                 if density <= 0. { return None; }
-                let color = if pen.tool == Tool::Brush && image.colored() {
-                    let [r, g, b] = image.color(u, v)?;
-                    [r, g, b, tint[3]]
-                } else { tint };
+                let color = if pen.tool == Tool::Brush { stamp.ink(tint) } else { tint };
                 Some(Sample { density, color, peak: (65535. * q.limit).round() as u16 })
             });
         }
