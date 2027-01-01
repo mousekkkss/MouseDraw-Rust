@@ -10,6 +10,9 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 const SERVER: &str = "lan::tests::process::direct::source_peer";
 
 fn control(socket: TcpStream) -> BufReader<TcpStream> {
+    // Windows may inherit FIONBIO from the polling listener. Both ends
+    // use bounded blocking reads after accept, including the first invite.
+    socket.set_nonblocking(false).unwrap();
     socket.set_read_timeout(Some(Duration::from_secs(45))).unwrap();
     socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
     BufReader::new(socket)
