@@ -168,7 +168,10 @@ impl Strip {
     }
 
     pub(crate) fn lift(&mut self) {
-        if self.cursor.last.is_some() && !self.log.is_empty() { self.log.push(None); }
+        if self.cursor.last.is_some() && !self.log.is_empty() {
+            if !self.sheet.memory.space(&mut self.log, 1) { return; }
+            self.log.push(None);
+        }
         self.cursor.lift();
     }
 
@@ -191,7 +194,10 @@ impl Strip {
             self.prepared = true;
         }
         self.sheet.journal = !dst.has_baseline() && (brush.needs_length() || brush.uses_liquid());
-        if brush.needs_length() { self.log.push(Some(p)); }
+        if brush.needs_length() {
+            if !self.sheet.memory.space(&mut self.log, 1) { return; }
+            self.log.push(Some(p));
+        }
         self.cursor.step(&self.pen, brush, &mut self.sheet, dst, p, out);
         self.sheet.resolve_wet(brush, &self.pen, dst);
     }
@@ -327,6 +333,11 @@ impl Cursor {
         let step = (0.14 * f64::from(b.size)).clamp(2., 18.);
         let sections = (length * (hi-lo) / step).ceil().clamp(1., 2048.) as u32;
         let first = if old.is_some() && self.edge.is_none() { 0 } else { 1 };
+        // A wide strip may run out of its pixel budget before the next
+        // station. Do not grow a second, infallible send buffer afterwards.
+        if sheet.memory.refused() || !sheet.memory.space(out, (sections + 1 - first) as usize) {
+            return;
+        }
         for i in first..=sections {
             let t = lerp(lo, hi, f64::from(i) / f64::from(sections));
             let point = a.between(p, t);
@@ -348,6 +359,7 @@ impl Cursor {
             let mut z = Edge { dab, width, normal: [0., 0.] };
             if let Some(previous) = self.edge {
                 self.join(pen, b, sheet, dst, previous, &mut z, point);
+                if sheet.memory.refused() { return; }
             }
             z.dab.tip_index = self.image.unwrap_or(0);
             self.edge = Some(z);
@@ -356,6 +368,7 @@ impl Cursor {
         if b.independent_dual() {
             self.next_mask = self.next_mask.max(base + length * lo);
             while self.next_mask <= base + length * hi {
+                if sheet.memory.refused() { return; }
                 let t = if length > 0. { ((self.next_mask-base) / length).clamp(0., 1.) } else { 1. };
                 let mut s = self.signals(a.between(p, t), self.next_mask);
                 s.continuous = false;
