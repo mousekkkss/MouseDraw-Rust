@@ -17,14 +17,16 @@ impl Tiles {
     /// Return whether an invalidated page was withdrawn before final conversion.
     /// Unlike checking for empty pages after pruning, this distinguishes a
     /// rewind from a newly painted value equal to the mask's default.
+    #[cfg(test)]
     pub(crate) fn quantize_eight(&mut self, size: Coord, dirty: &BTreeSet<Coord>) -> bool {
-        self.quantize_visible::<false>(size, dirty)
+        self.quantize_visible::<false>(size, dirty).unwrap()
     }
+    #[cfg(test)]
     pub(crate) fn quantize_compact(&mut self, size: Coord, dirty: &BTreeSet<Coord>) -> bool {
-        self.quantize_visible::<true>(size, dirty)
+        self.quantize_visible::<true>(size, dirty).unwrap()
     }
-    fn quantize_visible<const COMPACT: bool>(&mut self, [width, height]: Coord, dirty: &BTreeSet<Coord>) -> bool {
-        if dirty.is_empty() {return false;}
+    pub(crate) fn quantize_visible<const COMPACT: bool>(&mut self, [width, height]: Coord, dirty: &BTreeSet<Coord>) -> Option<bool> {
+        if dirty.is_empty() {return Some(false);}
         let mut withdrawn=false;
         let bands=Arc::make_mut(&mut self.0);
         for &[cx,cy] in dirty {
@@ -48,7 +50,7 @@ impl Tiles {
                 *tile = Arc::new(converted);
                 continue;
             }
-            let page=Arc::make_mut(tile).writable();
+            let page=Tile::ink_mut(tile)?;
             let visible=&mut page[..h*SIDE];
             if w==SIDE {
                 quantize(visible);
@@ -56,7 +58,7 @@ impl Tiles {
                 for row in visible.chunks_exact_mut(SIDE) {quantize(&mut row[..w]);}
             }
         }
-        withdrawn
+        Some(withdrawn)
     }
 }
 

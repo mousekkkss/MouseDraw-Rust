@@ -73,6 +73,7 @@ struct Entry {
 }
 struct Live {
     before: Plane,
+    discarded: Box<[Color; tiles::SIDE]>,
     pack_stroke: bool,
     pigment: Option<[u16; 3]>,
     mask_row: Option<Box<[Color; tiles::SIDE]>>,
@@ -129,6 +130,7 @@ impl Underlay {
 pub struct Editor {
     doc: Document,
     live: Option<Live>,
+    memory: mousedraw_ink::StrokeMemory,
     plane_base: std::sync::Weak<Document>,
     undo: VecDeque<Entry>,
     redo: VecDeque<Entry>,
@@ -153,6 +155,8 @@ impl Suspended {
     }
 }
 struct Target<'a> {
+    memory: &'a mousedraw_ink::StrokeMemory,
+    discarded: &'a mut [Color; tiles::SIDE],
     pixels: &'a mut Tiles,
     pigment: Option<[u16; 3]>,
     mask_row: Option<&'a [Color; tiles::SIDE]>,
@@ -199,23 +203,31 @@ impl Surface for Target<'_> {
         Some(self.baseline.pixel_or(x, y, self.mask_row.map_or(tiles::CLEAR, |r| r[0])))
     }
     fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
-        let key = tiles::coord(x, y);
-        self.change.mark(key);
-        self.dirty.insert(key);
-        self.pixels.row_mut_with(
-            x,
-            y,
-            self.size[0],
-            self.mask_row.map_or(tiles::CLEAR, |r| r[0]),
-        )
+        if !self.memory.refused() {
+            let blank = self.mask_row.map_or(tiles::CLEAR, |r| r[0]);
+            if let Some(span) = self.pixels.ink_row(x, y, self.size[0], blank) {
+                let key = tiles::coord(x, y);
+                self.change.mark(key);
+                self.dirty.insert(key);
+                return span;
+            }
+            self.memory.refuse();
+        }
+        // The Surface contract still needs a full writable span while
+        // unwinding the current algorithm. Never publish this scratch row.
+        &mut self.discarded[..tiles::span(x, self.size[0])]
     }
     fn write_span(&mut self, x: u32, y: u32, src: &[Color]) -> usize {
         if let Some(rgb) = self.pigment {
             let n = tiles::span(x, self.size[0]).min(src.len());
+            if self.memory.refused() { return n; }
+            if !self.pixels.write_pigment(x, y, rgb, &src[..n]) {
+                self.memory.refuse();
+                return n;
+            }
             let key = tiles::coord(x, y);
             self.change.mark(key);
             self.dirty.insert(key);
-            self.pixels.write_pigment(x, y, rgb, &src[..n]);
             n
         } else {
             let dst = self.row_mut(x, y);
@@ -230,6 +242,7 @@ impl Surface for Target<'_> {
         let key = tiles::coord(x, y);
         if self.baseline.tile(key).is_some() { return 0; }
         let n = tiles::span(x, self.size[0]).min(coverage.len());
+        if self.memory.refused() { return n; }
         let mut line = [0; tiles::SIDE];
         for (v, &a) in line.iter_mut().zip(&coverage[..n]) {
             *v = crate::mul(a, cap);
@@ -286,6 +299,7 @@ impl Editor {
         Self {
             doc,
             live: None,
+            memory: Default::default(),
             plane_base: Default::default(),
             undo: VecDeque::new(),
             redo: VecDeque::new(),
@@ -512,6 +526,10 @@ impl Editor {
         }
         self.doc.edit_mask = mask;
     }
+    /// Sticky until a new contact begins. Refusal is different from an
+    /// unchanged stroke and invalidates both halves of a parallel render.
+    pub fn stroke_refused(&self) -> bool { self.memory.refused() }
+
     pub fn begin(&mut self, spec: StrokeSpec) -> bool {
         let layer = self.doc.active_layer();
         let mask = self.doc.edit_mask;
@@ -525,19 +543,20 @@ impl Editor {
             return false;
         }
         let mask_default = layer.mask_default;
+        let mut stroke = Stroke::new(
+            spec.brush.at_contact(spec.tool, self.doc.depth == Depth::Sixteen),
+            spec.tool, spec.color, spec.seed,
+        );
+        self.memory = stroke.track_memory();
         self.live = Some(Live {
+            discarded: Box::new([tiles::CLEAR; tiles::SIDE]),
             before: self.capture_plane(),
             pack_stroke: false,
             pigment: None,
             mask_row: mask.then(|| Box::new([[0, 0, 0, mask_default]; tiles::SIDE])),
             lower: (!mask && spec.brush.sample_lower && self.doc.active_index() != Some(0))
                 .then(|| Underlay::new(&self.doc)),
-            stroke: Stroke::new(
-                spec.brush.at_contact(spec.tool, self.doc.depth == Depth::Sixteen),
-                spec.tool,
-                spec.color,
-                spec.seed,
-            ),
+            stroke,
             dirty: BTreeSet::new(),
             restore:None,
         });
@@ -577,6 +596,7 @@ impl Editor {
         let Some(live) = self.live.as_mut() else { return false; };
         let size = self.doc.dimensions();
         let mut target = Target {
+            memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels: self.doc.active_mut().plane_mut(false),
             baseline: &live.before.pixels,
@@ -585,6 +605,7 @@ impl Editor {
             dirty: &mut live.dirty,
         };
         live.stroke.push_batch_into(points, &mut target, dabs);
+        if self.memory.refused() { self.cancel(); }
         true
     }
 
@@ -601,6 +622,7 @@ impl Editor {
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
+            memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels,
             baseline: &live.before.pixels,
@@ -617,6 +639,7 @@ impl Editor {
         }else{
             live.stroke.push_into(point, &mut target, dabs);
         }
+        if self.memory.refused() { self.cancel(); }
     }
     pub fn predict(&self, horizon_us: u64) -> Option<InkPoint> {
         self.live.as_ref()?.stroke.predict(horizon_us)
@@ -650,6 +673,7 @@ impl Editor {
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
+            memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels,
             baseline: &live.before.pixels,
@@ -673,10 +697,20 @@ impl Editor {
         } else {
             live.stroke.finish(&mut target);
         }
-        let withdrawn = eight && if live.pack_stroke && !mask {
-            pixels.quantize_compact(size, &live.dirty)
+        let withdrawn = if self.memory.refused() {
+            None
+        } else if !eight {
+            Some(false)
+        } else if live.pack_stroke && !mask {
+            pixels.quantize_visible::<true>(size, &live.dirty)
         } else {
-            pixels.quantize_eight(size, &live.dirty)
+            pixels.quantize_visible::<false>(size, &live.dirty)
+        };
+        let Some(withdrawn) = withdrawn else {
+            self.memory.refuse();
+            live.before.revert(&mut self.doc);
+            self.change = Change::All;
+            return (false, false);
         };
         let compatible = !withdrawn || live.mask_row.as_deref().is_none_or(|r|r[0][3]==0);
         if let Some(blank) = live.mask_row.as_deref() {

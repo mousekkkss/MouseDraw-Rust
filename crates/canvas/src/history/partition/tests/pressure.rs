@@ -63,6 +63,8 @@ fn bounded_stroke() {
     let stage = if mode.starts_with("seal") { "seal" } else { "start" };
     let done = line(&mut ed, spec.clone(), stage);
     assert!(!ed.drawing());
+    assert_eq!(ed.stroke_refused(), !done);
+    let first_image = done.then(|| ed.doc().current_plane().clone());
     if done {
         assert!(ed.undo());
     } else {
@@ -78,6 +80,8 @@ fn bounded_stroke() {
     let mut expected = Editor::new(Document::new(2048, 2048, depth).unwrap());
     expected.doc.active_mut().pixels = previous;
     assert!(line(&mut expected, spec, ""));
+    assert!(!ed.stroke_refused());
     equal(ed.doc().current_plane(), expected.doc().current_plane());
+    if let Some(first) = first_image { equal(&first, ed.doc().current_plane()); }
     println!("pressure_stroke {mode} {done}");
 }

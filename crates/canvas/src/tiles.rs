@@ -31,6 +31,31 @@ impl Tile {
         Self { storage, opaque: Default::default() }
     }
 
+    fn blank_ink(value: Color) -> Option<Self> {
+        let mut data = Vec::new();
+        data.try_reserve_exact(PIXELS).ok()?;
+        data.resize(PIXELS, value);
+        Some(Self::new(Storage::Raw(data.into_boxed_slice())))
+    }
+
+    /// Keep the old page (and any visible prefix) intact until the
+    /// replacement is complete. Arc::make_mut alone clones infallibly.
+    #[inline]
+    fn ink_mut(tile: &mut Arc<Self>) -> Option<&mut [Color]> {
+        if Arc::strong_count(tile) > 1 || !matches!(tile.storage, Storage::Raw(_)) {
+            let mut data = Vec::new();
+            data.try_reserve_exact(PIXELS).ok()?;
+            if let Storage::Raw(src) = &tile.storage {
+                data.extend_from_slice(src);
+            } else {
+                data.resize(PIXELS, CLEAR);
+                tile.copy_pixels(&mut data);
+            }
+            *tile = Arc::new(Self::new(Storage::Raw(data.into_boxed_slice())));
+        }
+        Some(Arc::make_mut(tile).writable())
+    }
+
     pub fn from_pixels(pixels: Vec<Color>) -> Option<Self> {
         (pixels.len() == PIXELS).then(|| Self::new(Storage::Raw(pixels.into_boxed_slice())))
     }
@@ -143,6 +168,18 @@ impl Tiles {
     pub fn row_mut(&mut self, x: u32, y: u32, width: u32) -> &mut [Color] {
         self.row_mut_with(x, y, width, CLEAR)
     }
+    pub(crate) fn ink_row(&mut self, x: u32, y: u32, width: u32, blank: Color) -> Option<&mut [Color]> {
+        use std::collections::btree_map::Entry;
+        let [cx, cy] = coord(x, y);
+        let band = Arc::make_mut(&mut self.0).entry(cy).or_default();
+        let tile = match Arc::make_mut(band).entry(cx) {
+            Entry::Occupied(p) => p.into_mut(),
+            Entry::Vacant(p) => p.insert(Arc::new(Tile::blank_ink(blank)?)),
+        };
+        let i = offset(x, y);
+        Some(&mut Tile::ink_mut(tile)?[i..i + span(x, width)])
+    }
+
     pub fn row_mut_with(&mut self, x: u32, y: u32, width: u32, blank: Color) -> &mut [Color] {
         let n = span(x, width);
         let i = offset(x, y);

@@ -103,16 +103,22 @@ impl Tiles {
     }
 
     /// The history writer splits spans at tile boundaries before calling.
-    pub(crate) fn write_pigment(&mut self, x: u32, y: u32, rgb: [u16; 3], src: &[Color]) {
+    pub(crate) fn write_pigment(&mut self, x: u32, y: u32, rgb: [u16; 3], src: &[Color]) -> bool {
+        use std::collections::btree_map::Entry;
         let [cx, cy] = coord(x, y);
         let start = offset(x, y);
         assert!(src.len() <= SIDE - start % SIDE);
         let band = Arc::make_mut(&mut self.0).entry(cy).or_default();
         let pages = Arc::make_mut(band);
         let exact = compatible(rgb, src);
-        let tile = pages.entry(cx).or_insert_with(|| {
-            Arc::new(if exact { Dense::new_ink(rgb, None).unwrap_or_default() } else { Tile::default() })
-        });
+        let tile = match pages.entry(cx) {
+            Entry::Occupied(p) => p.into_mut(),
+            Entry::Vacant(p) => {
+                let Some(fresh) = (if exact { Dense::new_ink(rgb, None) }
+                    else { Tile::blank_ink(CLEAR) }) else { return false; };
+                p.insert(Arc::new(fresh))
+            }
+        };
         if exact && Arc::strong_count(tile) > 1
             && let Storage::Dense(page) = &tile.storage
             && let Some(next) = page.fork(rgb)
@@ -121,9 +127,10 @@ impl Tiles {
         }
         // Also detach existing Weak identities for durable caches. Never
         // update storage that can still be read by another owner.
-        let current = Arc::make_mut(tile);
         let range = start..start + src.len();
-        if exact && let Storage::Dense(page) = &mut current.storage
+        if exact && Arc::strong_count(tile) == 1
+            && let current = Arc::make_mut(tile)
+            && let Storage::Dense(page) = &mut current.storage
             && page.opaque.is_none()
             && let Some(Samples::Alpha(t, data)) = page.encoded.get_mut().unwrap_or_else(|e|e.into_inner())
             && t.rgb == rgb
@@ -132,9 +139,11 @@ impl Tiles {
             current.opaque.take();
             page.source = None;
             for (a, p) in data[range].iter_mut().zip(src) { *a = p[3]; }
-            return;
+            return true;
         }
-        current.writable()[range].copy_from_slice(src);
+        let Some(target) = Tile::ink_mut(tile) else { return false; };
+        target[range].copy_from_slice(src);
+        true
     }
 }
 
