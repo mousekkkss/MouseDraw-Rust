@@ -154,15 +154,73 @@ fn prediction_bound_never_discards_a_smaller_stream_or_changes_its_bytes() {
             let n = predict::pack(&codec.source, &mut original, BYTES, None);
             let m = predict::pack(&codec.source, &mut bounded, BYTES, Some(&pairs));
             assert_eq!(m, n.filter(|&len| len < SIZE));
+            let mut packed = Vec::new();
+            let mut decoded = Vec::new();
+            let selected = predict::choose(&codec.source, &mut packed, &mut decoded, BYTES, true);
             if let Some(len) = m {
                 assert!(bounded[..len] == original[..len]);
+                assert_eq!(selected, Some((Encoding::Predict, len)));
+                assert!(decoded[..len] == original[..len]);
                 smaller += 1;
-            } else if n.is_some() && bounded.is_empty() {
-                skipped += 1;
+            } else {
+                assert_eq!(selected, Some((Encoding::Pair16, SIZE)));
+                assert!(packed[..SIZE] == pairs[..SIZE]);
+                if n.is_some() && bounded.is_empty() { skipped += 1; }
             }
         }
     }
     assert!(smaller > 0 && skipped > 0);
+}
+
+#[cfg(target_endian = "little")]
+#[test]
+fn optimistic_sample_retains_larger_predictions_when_a_pair_is_impossible() {
+    // Smooth only at the original sample positions. The remaining groups
+    // are noisy, and an additional lane changes at the very last pixel.
+    let mut data = samples(2, 3, false);
+    for i in 0..16 {
+        let at = (i * 8 + 3) * SIDE + (i * 5 % (SIDE / 16)) * 16;
+        for (j, p) in data[at - 1..at + 16].iter_mut().enumerate() {
+            p[2] = j as u16;
+            p[3] = j as u16 + 1;
+        }
+    }
+    let (mut candidate, key) = capture(data.clone());
+    let h = candidate.compress_with(key, true, usize::MAX).unwrap();
+    assert_eq!(h.encoding, Encoding::Pair16);
+    assert_eq!(candidate.restored.capacity(), 0);
+    checked_read(&mut candidate, h);
+    data[PIXELS - 1][0] ^= 1;
+    let (codec, _) = capture(data);
+    let mut original = Vec::new();
+    let len = predict::pack(&codec.source, &mut original, BYTES, None).unwrap();
+    assert!(len > SIZE && len < BYTES);
+    for mut dst in [Vec::new(), vec![0; BYTES]] {
+        let mut packed = vec![0xab; BYTES];
+        let selected = predict::choose(&codec.source, &mut packed, &mut dst, BYTES, true);
+        assert_eq!(selected, Some((Encoding::Predict, len)));
+        assert!(dst[..len] == original[..len]);
+        assert!(packed.iter().all(|&v| v == 0xab));
+    }
+}
+
+#[test]
+fn hidden_colors_block_glaze_at_either_edge_or_inside_but_allow_ordinary_pairs() {
+    for at in [0, 63, 64, PIXELS / 2, PIXELS - 65, PIXELS - 1] {
+        let mut data = samples(0, 3, true);
+        data[at] = [719, 4309, 9781, 0];
+        let (codec, _) = capture(data.clone());
+        let mut packed = Vec::new();
+        assert!(!pack(&codec.source, &mut packed));
+        assert!(packed.is_empty());
+        for p in &mut data { p[1] = 0; p[2] = 0; }
+        let (codec, _) = capture(data);
+        assert!(pack(&codec.source, &mut packed));
+        assert_eq!(packed[BODY + 4], RA);
+        let mut out = vec![0; BYTES];
+        expand(&packed, &mut out).unwrap();
+        assert!(out == codec.source);
+    }
 }
 
 #[test]
@@ -197,6 +255,7 @@ fn refused_snappy_workspace_keeps_exact_alternatives_or_the_original_bytes() {
     let h = codec.compress_with(key, true, usize::MAX).unwrap();
     if cfg!(target_endian = "little") {
         assert_eq!(h.encoding, Predict);
+        assert!(codec.packed.is_empty(), "a shorter prediction needs no pair workspace");
         let capacity = codec.reserved();
         checked_read(&mut codec, h);
         assert!(codec.reserved() <= capacity);

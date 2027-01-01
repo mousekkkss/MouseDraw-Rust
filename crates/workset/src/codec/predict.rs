@@ -79,9 +79,7 @@ fn pair_wins(data: &[u8]) -> bool {
     minimum >= pair::SIZE
 }
 
-pub(super) fn pack(
-    src: &[u8], dst: &mut Vec<u8>, limit: usize, paired: Option<&[u8]>,
-) -> Option<usize> {
+fn probe(src: &[u8], limit: usize) -> Option<(&[Pixel], bool)> {
     let limit = limit.min(BYTES);
     if limit < BYTES / 3 || src.len() != BYTES || !cfg!(target_endian="little") {
         return None;
@@ -97,14 +95,70 @@ pub(super) fn pack(
         let prior = pixels[at - usize::from(at % SIDE != 0)];
         sample += deltas(prior, values, &mut words).iter().map(|&v| usize::from(v)).sum::<usize>();
     }
-    if sample * BYTES >= 16 * 4 * 16 * limit.saturating_sub(BYTES/20) { return None; }
+    let worthwhile = |size: usize| sample * BYTES < 16 * 4 * 16 * size.saturating_sub(BYTES/20);
+    // The original threshold decides eligibility. The second comparison
+    // only orders the trials and must never discard a candidate.
+    worthwhile(limit).then(|| (pixels, worthwhile(pair::SIZE)))
+}
+
+pub(super) fn choose(
+    src: &[u8], packed: &mut Vec<u8>, dst: &mut Vec<u8>, limit: usize, compact: bool,
+) -> Option<(Encoding, usize)> {
+    let prediction = |n| (Encoding::Predict, n);
+    let pair_candidate = (Encoding::Pair16, pair::SIZE);
+    let plan = if compact { probe(src, limit) } else { None };
+    let Some((pixels, smooth)) = plan else {
+        return (limit > pair::SIZE && pair::pack(src, packed)).then_some(pair_candidate);
+    };
+    if limit <= pair::SIZE { return encode(pixels, dst, limit).map(prediction); }
+    if smooth {
+        // A completed shorter prediction wins without ever scanning,
+        // extracting or hashing an intermediate pair. Start with the same
+        // small allocation as a pair-first trial unless more is available.
+        let cap = if dst.capacity() >= limit { limit } else { pair::SIZE };
+        let predicted = encode(pixels, dst, cap);
+        if let Some(n) = predicted && n < pair::SIZE { return Some(prediction(n)); }
+        // Snappy may have been unable to reserve anything. An unsuccessful
+        // pair probe never mutates its destination, so a larger prediction
+        // can safely lend its buffer without losing the fallback.
+        if packed.capacity() < pair::SIZE && dst.capacity() >= pair::SIZE {
+            if pair::pack(src, dst) {
+                std::mem::swap(packed, dst);
+                return Some(pair_candidate);
+            }
+        } else if pair::pack(src, packed) { return Some(pair_candidate); }
+        // The sample was optimistic and no pair exists. Preserve predictions
+        // larger than a pair that still beat the original candidate.
+        if cap == limit { return predicted.map(prediction); }
+        return encode(pixels, dst, limit).map(prediction);
+    }
+    if pair::pack(src, packed) {
+        if !pair_wins(packed) && let Some(n) = encode(pixels, dst, pair::SIZE) {
+            return Some(prediction(n));
+        }
+        return Some(pair_candidate);
+    }
+    encode(pixels, dst, limit).map(prediction)
+}
+
+// Reference ordering for byte-for-byte comparisons with pair-first trials.
+#[cfg(test)]
+pub(super) fn pack(
+    src: &[u8], dst: &mut Vec<u8>, limit: usize, paired: Option<&[u8]>,
+) -> Option<usize> {
+    let (pixels, _) = probe(src, limit)?;
     let limit = if let Some(data) = paired {
         if pair_wins(data) { return None; }
         limit.min(pair::SIZE)
     } else { limit };
+    encode(pixels, dst, limit)
+}
+
+fn encode(pixels: &[Pixel], dst: &mut Vec<u8>, limit: usize) -> Option<usize> {
     // Optional compression. A failed attempt leaves the original codec
     // result untouched and usable under the same disk quota.
     if !workspace(dst, limit) { return None; }
+    let mut words = [[0;N];4];
     let mut pos = 0;
     for row in pixels.chunks_exact(SIDE) {
         if pos + 8 >= limit { return None; }

@@ -221,17 +221,14 @@ impl Codec {
                 (Encoding::Raw, self.source.len())
             }
         };
-        // Keep the original prediction threshold even if a smaller pair
-        // is ready. The predictor writes to an independent workspace.
-        let paired = key.kind == Kind::Rgba && length > pair::SIZE
-            && pair::pack(&self.source, &mut self.packed);
-        let (encoding, length) = if compact && key.kind == Kind::Rgba
+        // Every other layout is already smaller than a pair and retains
+        // its original priority. Only compact writes try the predictor.
+        let (encoding, length) = if key.kind == Kind::Rgba
             && matches!(encoding, Encoding::Raw | Encoding::Snappy | Encoding::Rgb16)
-            && let Some(n) = predict::pack(&self.source, &mut self.restored, length,
-                paired.then_some(self.packed.as_slice()))
         {
-            (Encoding::Predict, n)
-        } else if paired { (Encoding::Pair16, pair::SIZE) } else { (encoding, length) };
+            predict::choose(&self.source, &mut self.packed, &mut self.restored, length, compact)
+                .unwrap_or((encoding, length))
+        } else { (encoding, length) };
         let mut header = Header {
             key,
             encoding,

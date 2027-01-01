@@ -41,16 +41,25 @@ fn layout(src: &[Pixel]) -> Option<(u8, Pixel)> {
     let mut changed = 0;
     let mut clear = false;
     let mut hidden = false;
-    // Quickly reject unrelated RGB or full-color noise. Only an exhaustive
-    // comparison is allowed to accept a page, including the very last word.
-    for chunk in src.chunks(64) {
-        for &pixel in chunk {
-            let v = u64::from_le_bytes(bytemuck::cast(pixel));
-            clear |= v == 0;
-            hidden |= (v != 0) & (v >> 48 == 0);
-            changed |= if v == 0 { 0 } else { first ^ v };
+    // Check both edges early. A single hidden color can rule out a glaze
+    // while ordinary storage is still possible, so test both conditions.
+    // Acceptance still requires visiting every pixel exactly once here.
+    let mut chunks = src.chunks(64);
+    while let Some(front) = chunks.next() {
+        for chunk in [front, chunks.next_back().unwrap_or_default()] {
+            for &pixel in chunk {
+                let v = u64::from_le_bytes(bytemuck::cast(pixel));
+                clear |= v == 0;
+                hidden |= (v != 0) & (v >> 48 == 0);
+                changed |= if v == 0 { 0 } else { first ^ v };
+            }
         }
-        if lanes(changed).count_ones() > 2 { return None; }
+        let varied = lanes(changed);
+        if varied.count_ones() > 2 || (clear && (hidden || (varied & 7).count_ones() > 1)
+            && lanes(changed | first).count_ones() > 2)
+        {
+            return None;
+        }
     }
     // Prefer ordinary storage even for invisible colors. A clear pixel
     // changes every nonzero lane of the reference pixel in that mode.
