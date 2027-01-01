@@ -371,6 +371,21 @@ impl Surface for Target<'_> {
         }
     }
 }
+// A partially edited mask may still use a compact representation.
+// Only alpha controls withdrawal. Asking for persistent rows here could
+// allocate 128 KiB to decide that a page can be dropped.
+fn mask_is_default(page: &crate::Tile, default: u16) -> bool {
+    if let Some(words) = page.contiguous_pixels() {
+        return words.iter().all(|p| p[3] == default);
+    }
+    let mut alpha = [0; tiles::SIDE];
+    for y in 0..tiles::SIDE {
+        page.copy_alpha_span(y * tiles::SIDE, &mut alpha);
+        if alpha.iter().any(|&a| a != default) { return false; }
+    }
+    true
+}
+
 impl Editor {
     pub fn new(doc: Document) -> Self {
         Self {
@@ -848,7 +863,7 @@ impl Editor {
             for &key in &live.dirty {
                 if pixels
                     .tile(key)
-                    .is_some_and(|page| page.rows().flatten().all(|p| p[3] == blank[0][3]))
+                    .is_some_and(|page| mask_is_default(page, blank[0][3]))
                 {
                     pixels.set(key, None);
                 }
@@ -1089,6 +1104,27 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_withdrawal_needs_no_persistent_view_and_checks_the_last_alpha() {
+        for value in [0, 39281, 65535] {
+            let mut data = vec![[7117, 129, 65013, value]; tiles::PIXELS];
+            let compressed = crate::Tile::compact_samples(&data, true).unwrap();
+            let bytes = compressed.buffer_bytes();
+            assert!(mask_is_default(&compressed, value));
+            assert!(!mask_is_default(&compressed, !value));
+            assert_eq!(compressed.buffer_bytes(), bytes);
+            assert!(compressed.contiguous_pixels().is_none());
+            let last = data.last_mut().unwrap();
+            last[3] = value ^ 1;
+            let other = crate::Tile::compact_samples(&data, true).unwrap();
+            let bytes = other.buffer_bytes();
+            assert!(!mask_is_default(&other, value));
+            assert_eq!(other.buffer_bytes(), bytes);
+            let plain = crate::Tile::from_pixels(data).unwrap();
+            assert!(!mask_is_default(&plain, value));
+        }
+    }
 
     #[test]
     fn remote_paint_is_a_new_revision_and_preserves_local_target() {
