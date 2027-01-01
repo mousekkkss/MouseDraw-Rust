@@ -9,6 +9,8 @@ use crate::{
 
 mod opening;
 mod quad;
+#[cfg(feature = "heap-trace")]
+mod timing;
 #[cfg(test)]
 thread_local! {
     pub(in crate::raster) static JOINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -250,6 +252,8 @@ impl Raster {
         let publish = (color || self.shared_material) && !custom && b.size >= 1024.
             && self.partition.is_none()
             && surface.share_coats() && surface.immutable_pickup() && surface.unmasked_layer();
+        #[cfg(feature = "heap-trace")]
+        let mut cost = timing::Timing::new(b.size >= 1024. && color && !dabs.is_empty(), terminal, publish);
         let replay = std::mem::take(&mut self.opening_replay) && publish && !terminal
             && dabs.len() == 1 && self.pages.is_empty() && b.size >= 2048. && peak && fine;
         // Just one new motion dab after a recoverable down. If the
@@ -427,6 +431,8 @@ impl Raster {
                         x += n as u32;
                         continue;
                     }
+                    #[cfg(feature = "heap-trace")]
+                    cost.span(n);
                     // A deferred impression can consume these exact
                     // factors too, before the newer marks are applied.
                     if let Some(paper) = sheet {
@@ -435,6 +441,8 @@ impl Raster {
                     line.touched[..n].fill(false);
                     line.paint[..n].fill([0; 4]);
                     if peak { line.peak[..n].fill(0); }
+                    #[cfg(feature = "heap-trace")]
+                    cost.mark(1);
                     // The full terminal pigment is still reconstructed in path
                     // order. A run of adjacent blocks with a single immutable
                     // origin can bind the head and clip the row just once.
@@ -478,7 +486,11 @@ impl Raster {
                     }
                     #[cfg(test)]
                     crate::tests::measurement::COATED.with(|v| v.set(v.get() + n));
+                    #[cfg(feature = "heap-trace")]
+                    cost.mark(2);
                     line.apply(&runs, x, n, material, sheet.is_some() && !material, fine, peak, color);
+                    #[cfg(feature = "heap-trace")]
+                    cost.mark(3);
                     if share {
                         let slot = (x / EDGE - left / EDGE) as usize;
                         debug_assert!(x % EDGE + n as u32 <= EDGE);
@@ -531,6 +543,8 @@ impl Raster {
                         });
                     }
                     if share {
+                        #[cfg(feature = "heap-trace")]
+                        cost.mark(6);
                         if self.memory.refused() { return; }
                         x += n as u32;
                         continue;
@@ -545,11 +559,15 @@ impl Raster {
                         // immutable preview for holes. Overwrite this span
                         // once from the unprojected prefix plus final marks.
                         if let Some(target) = surface.project_coat(x, y, n) {
+                            #[cfg(feature = "heap-trace")]
+                            cost.target(n);
                             for (i, dst) in target.iter_mut().enumerate() {
                                 let p = line.paint[i];
                                 let a = if peak { mul(cap, line.peak[i]) } else { cap };
                                 *dst = over_span(*dst, p, mul(p[3], a));
                             }
+                            #[cfg(feature = "heap-trace")]
+                            cost.mark(5);
                             x += n as u32;
                             continue;
                         }
