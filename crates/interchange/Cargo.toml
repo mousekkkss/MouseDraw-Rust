@@ -16,7 +16,7 @@ tiff = { version = "=0.11.3", default-features = false }
 mousedraw-style = { path = "../style" }
 mousedraw-paths = { path = "../paths" }
 mousedraw-typography = { path = "../typography" }
-sha2 = "0.11"
+sha2 = "0.10"
 mousedraw-workset = { path = "../workset" }
 mousedraw-mds = { path = "../mds" }
 mousedraw-legacy = { path = "../legacy" }

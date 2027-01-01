@@ -9,7 +9,7 @@ heap-trace = []
 
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
-sha2 = "0.11"
+sha2 = "0.10"
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 bytemuck = "1"

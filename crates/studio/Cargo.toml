@@ -69,7 +69,7 @@ raw-window-handle = "0.6"
 bytemuck = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-sha2 = "0.11"
+sha2 = "0.10"
 tempfile = "3"
 
 mousedraw-psd = { path = "../psd" }
