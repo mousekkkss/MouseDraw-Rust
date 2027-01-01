@@ -143,3 +143,52 @@ fn automatic_capture_backs_off_then_retries_without_a_new_stroke() {
     assert_eq!(observe(usize::MAX, || d.tick_interchange()), 3);
     saved(&mut d, keys[2]);
 }
+
+#[test]
+fn repeated_denial_stops_automatic_work_but_manual_save_can_recover() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, keys, before) = changed(dir.path());
+    d.now += 5.;
+    assert_eq!(observe(1, || d.tick_interchange()), 1);
+    assert!(d.interchange.problem.is_none());
+    d.now += 6.;
+    assert_eq!(observe(3, || d.tick_interchange()), 3);
+    assert!(d.interchange.problem.as_deref().is_some_and(|s| s.contains("内存")));
+    assert!(d.interchange_back());
+    for _ in 0..3 {
+        d.now += 60.;
+        assert_eq!(observe(usize::MAX, || d.tick_interchange()), 0);
+        assert!(d.interchange.problem.is_none());
+    }
+    protected(&mut d, keys, &before);
+    assert!(d.smart_save());
+    saved(&mut d, keys[2]);
+}
+
+#[test]
+fn changed_ancestor_during_backoff_is_a_conflict_and_never_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, keys, before) = changed(dir.path());
+    d.now += 5.;
+    assert_eq!(observe(2, || d.tick_interchange()), 2);
+    let parent = d.project_editor(keys[2]).unwrap();
+    parent.edit("修改父工程", |doc| {
+        doc.active_mut().name = "新图层名".into();
+        Ok(())
+    }).unwrap();
+    let revision = parent.revision();
+    d.now += 6.;
+    assert_eq!(observe(usize::MAX, || d.tick_interchange()), 2);
+    assert!(d.interchange.problem.as_deref().is_some_and(|s| s.contains("已变化")));
+    assert!(d.interchange_back());
+    d.now += 60.;
+    assert_eq!(observe(usize::MAX, || d.tick_interchange()), 0);
+    assert!(d.editor.unsaved() && d.editor.can_undo());
+    assert_eq!(red(d.editor.doc()), 61203);
+    assert_eq!(fs::read(&d.projects.current.io.log_path).unwrap(), before);
+    assert_eq!(d.project_editor(keys[1]).unwrap().revision(), 0);
+    let parent = d.project_editor(keys[2]).unwrap();
+    assert_eq!(parent.revision(), revision);
+    assert_eq!(parent.doc().active_layer().name, "新图层名");
+    assert_eq!(red(parent.doc()), 901);
+}
