@@ -7,6 +7,7 @@ use crate::paint::{Lane as WorkerLane, Packet};
 use crate::wake::Wake;
 use mousedraw_canvas::Change;
 use std::sync::{Arc, mpsc::{Receiver, sync_channel}};
+mod queued_lift;
 
 pub(super) struct Notifications {
     pub(super) wake: Wake,
