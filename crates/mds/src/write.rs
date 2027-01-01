@@ -34,6 +34,16 @@ fn buffer<T>(n: usize) -> Result<Vec<T>> {
     Ok(out)
 }
 
+/// Callers with a bounded alternative can try a smaller workspace.
+/// The successful buffer is still empty, with capacity for `n` bytes.
+pub(crate) fn scratch(n: usize) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    let n = crate::tests::save_buffers::request(n);
+    let mut out = Vec::new();
+    out.try_reserve_exact(n).ok()?;
+    Some(out)
+}
+
 pub(crate) struct Staged {
     pub head: Head,
     pub cache: Cache,
@@ -91,6 +101,34 @@ pub(crate) enum Cover {
     Generate,
     Skip,
     Journal,
+}
+
+impl Cover {
+    fn release_packed(&self, packed: &mut Vec<u8>) {
+        // The cover has its own encoder. Even a single tile can otherwise
+        // keep about 150 KiB of Snappy scratch live through the PNG peak.
+        // Without a cover, retain modest buffers for the directory.
+        if matches!(self, Self::Generate) || packed.capacity() > 256 << 10 {
+            *packed = Vec::new();
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cover_releases_even_tile_sized_scratch_while_checkpoints_reuse_it() {
+    let tile = snap::raw::max_compress_len(mousedraw_canvas::tiles::BYTES);
+    for size in [tile, 256 << 10, (256 << 10) + 1] {
+        let mut packed = Vec::with_capacity(size);
+        Cover::Generate.release_packed(&mut packed);
+        assert_eq!(packed.capacity(), 0);
+        for mode in [Cover::Skip, Cover::Journal] {
+            let mut packed = Vec::with_capacity(size);
+            let capacity = packed.capacity();
+            mode.release_packed(&mut packed);
+            assert_eq!(packed.capacity(), if capacity > 256 << 10 { 0 } else { capacity });
+        }
+    }
 }
 
 const LOG_INLINE:usize=512<<10;
@@ -489,9 +527,7 @@ pub(crate) fn stage(
         }
     }
     drop(originals);
-    // Finished attachment blocks can hold more than a MiB. The cover is
-    // already compressed and needs no space in the Snappy staging buffer.
-    if w.packed.capacity() > 256 << 10 { w.packed = Vec::new(); }
+    cover.release_packed(&mut w.packed);
     let journal=matches!(cover,Cover::Journal);
     let png = match cover {
         Cover::Generate => thumbnail::render(doc, ctx)?,

@@ -414,6 +414,20 @@ fn submit(
     after(path, staged.head, staged.cache, staged.stats)
 }
 
+// The transfer window is independent of the attachment block size. Reserve
+// it before invalidating a truncated slot or changing any file contents.
+fn transfer_buffer(delta: u64) -> Result<Vec<u8>> {
+    let first = delta.min(PART as u64) as usize;
+    let smaller = [256 << 10, 64 << 10, 16 << 10].into_iter().filter(|&n| n < first);
+    for size in std::iter::once(first).chain(smaller) {
+        if let Some(mut bytes) = write::scratch(size) {
+            bytes.resize(size, 0);
+            return Ok(bytes);
+        }
+    }
+    Err(write::LOW_MEMORY.into())
+}
+
 fn append(
     path: &Path,
     base: &Stamp,
@@ -434,11 +448,7 @@ fn append(
     temp.rewind().map_err(io)?;
     file.seek(SeekFrom::Start(base.file.len)).map_err(io)?;
     let mut header_started = false;
-    // Reserve the copy buffer before changing a header or appending a
-    // byte. A small revision should not allocate a full attachment part.
-    let transfer = delta.min(PART as u64) as usize;
-    let mut buf = Vec::new();
-    crate::prepare_buffer(&mut buf, transfer, 0).map_err(|_| write::LOW_MEMORY)?;
+    let mut buf = transfer_buffer(delta)?;
     let mut appended = 0u64;
     let result = (|| -> Result<()> {
         ctx.checkpoint()?;
@@ -456,7 +466,7 @@ fn append(
         let mut n = 0;
         while left > 0 {
             tick(ctx, n)?;
-            let length = left.min(PART as u64) as usize;
+            let length = left.min(buf.len() as u64) as usize;
             temp.read_exact(&mut buf[..length]).map_err(io)?;
             let mut part = &buf[..length];
             while !part.is_empty() {
@@ -609,7 +619,75 @@ pub fn compact_with_limit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::save_buffers::limited;
     use mousedraw_canvas::Depth;
+
+    #[test]
+    fn transfer_windows_respect_the_exact_delta_and_never_retry_the_same_size() {
+        let small = 16 << 10;
+        let medium = 64 << 10;
+        let large = 256 << 10;
+        for (delta, room, expected) in [
+            (0, 0, vec![0]),
+            (13, 13, vec![13]),
+            (small + 1, small, vec![small + 1, small]),
+            (medium, medium - 1, vec![medium, small]),
+            (large, medium, vec![large, medium]),
+            (PART - 1, large, vec![PART - 1, large]),
+            (PART, PART, vec![PART]),
+            (PART + 1, medium, vec![PART, large, medium]),
+        ] {
+            let (buffer, attempts) = limited(room, || transfer_buffer(delta as u64));
+            assert_eq!(attempts, expected);
+            assert_eq!(buffer.unwrap(), vec![0u8; *expected.last().unwrap()]);
+        }
+        for n in [1, small - 1, small] {
+            let (buffer, attempts) = limited(n - 1, || transfer_buffer(n as u64));
+            assert_eq!(buffer.unwrap_err(), write::LOW_MEMORY);
+            assert_eq!(attempts, [n]);
+        }
+        let (buffer, attempts) = limited(small, || transfer_buffer(u64::MAX));
+        assert_eq!(attempts, [PART, large, medium, small]);
+        assert_eq!(buffer.unwrap().len(), small);
+    }
+
+    #[test]
+    fn later_chunk_damage_rolls_back_the_whole_small_window_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("readback.mds");
+        let ctx = Context::standalone();
+        let mut doc = Document::new(384, 384, Depth::Sixteen).unwrap();
+        let base = checkpoint(&path, &doc, None, 7, &ctx).unwrap().stamp;
+        let original = fs::read(&path).unwrap();
+        doc.active_mut().pixels.row_mut(1, 0, 384)[0] = [579, 2, 54, 0];
+        let mut delta = tempfile::tempfile_in(dir.path()).unwrap();
+        let (result, _) = limited(384 * 384 * 4 + 6 * 384 + 63, || write::stage(
+            &mut delta, &doc, Capture {
+                version: write::version(2, 8), previous: Some(base.head),
+                prior: base.cache.as_deref(), at: base.len(),
+                cover: Cover::Generate, disk: None,
+            }, &ctx,
+        ));
+        let mut staged = result.unwrap();
+        let cover = staged.head.preview.unwrap();
+        // Damage a byte in a later window without changing the file length.
+        let offset = cover.at - base.len() + u64::from(cover.stored) - 1;
+        assert!(offset > 16 << 10);
+        delta.seek(SeekFrom::Start(offset)).unwrap();
+        let mut byte = [0u8];
+        delta.read_exact(&mut byte).unwrap();
+        delta.seek(SeekFrom::Start(offset)).unwrap();
+        delta.write_all(&[byte[0] ^ 1]).unwrap();
+        let (status, attempts) = limited(16 << 10, || append(&path, &base, &mut delta, &mut staged, &ctx));
+        assert_eq!(attempts.last(), Some(&(16 << 10)));
+        assert_eq!(status.unwrap_err(), crate::DAMAGED);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let (loaded, stamp) = load(&path, &ctx).unwrap();
+        assert_eq!(stamp.generation, 1);
+        assert_eq!(stamp.head, base.head);
+        assert_eq!(loaded.active_layer().pixels.pixel(1, 0), [0; 4]);
+        assert_eq!(history(&path, &ctx).unwrap(), [base.head.version]);
+    }
 
     #[test]
     fn simulated_short_space_and_bad_staged_delta_preserve_the_original() {

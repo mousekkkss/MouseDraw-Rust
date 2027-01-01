@@ -17,6 +17,7 @@ mod incomplete;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) mod termination;
 mod reservation;
+pub(crate) mod save_buffers;
 mod shared;
 mod styled;
 
