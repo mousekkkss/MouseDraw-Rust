@@ -3,6 +3,8 @@
 mod channels;
 mod pair;
 mod predict;
+#[cfg(test)]
+mod reuse;
 use crate::scheduler::ColdRead;
 use mousedraw_canvas::{PIXELS, SIDE, Tile, tiles::BYTES};
 use snap::raw::{Decoder, Encoder, decompress_len, max_compress_len};
@@ -117,17 +119,28 @@ impl Codec {
         self.source.capacity() + self.packed.capacity() + self.restored.capacity()
     }
 
+    // Both old outputs must be disposable. Keep source separate until
+    // a collision comparison or a fresh encoding is complete.
+    fn prefer_larger_output(&mut self) {
+        if self.packed.capacity() < self.restored.capacity() {
+            std::mem::swap(&mut self.packed, &mut self.restored);
+        }
+    }
+
     /// No logical payload or validity marker survives a checkout. The
     /// output side may need Snappy's slightly larger worst-case buffer.
     pub(super) fn reset_buffers(&mut self) -> usize {
         self.source.clear();
         self.packed.clear();
         self.restored.clear();
-        if self.packed.capacity() < self.restored.capacity() {
-            std::mem::swap(&mut self.packed, &mut self.restored);
-        }
+        self.prefer_larger_output();
         if self.packed.capacity() < self.source.capacity() {
             std::mem::swap(&mut self.packed, &mut self.source);
+        }
+        // A cold read cannot borrow source: a collision comparison may
+        // still need it. Leave the two largest allocations on the read side.
+        if self.restored.capacity() < self.source.capacity() {
+            std::mem::swap(&mut self.restored, &mut self.source);
         }
         self.reserved()
     }
@@ -156,11 +169,27 @@ impl Codec {
         }
     }
 
-    pub(super) fn pixels(&mut self, tile: &Tile) -> Result<Key, String> {
-        if self.source.capacity() < BYTES && self.restored.capacity() >= BYTES {
-            std::mem::swap(&mut self.source, &mut self.restored);
+    /// Only a new capture retires the previous input. A raw or solid
+    /// checkout can have its only full-sized allocation in the packed slot.
+    fn capture_space(&mut self, n: usize) -> Result<(), String> {
+        if self.source.capacity() < n {
+            if self.restored.capacity() >= n {
+                if self.packed.capacity() >= n { self.prefer_larger_output(); }
+                std::mem::swap(&mut self.source, &mut self.restored);
+            } else if self.packed.capacity() >= n {
+                // Avoid replacing a larger compressor workspace with a
+                // second allocation of the same size if a plain page fits.
+                if self.packed.capacity() > n && try_resize(&mut self.source, n) {
+                    return Ok(());
+                }
+                std::mem::swap(&mut self.source, &mut self.packed);
+            }
         }
-        resize(&mut self.source, BYTES)?;
+        resize(&mut self.source, n)
+    }
+
+    pub(super) fn pixels(&mut self, tile: &Tile) -> Result<Key, String> {
+        self.capture_space(BYTES)?;
         // On little-endian targets the scratch layout is RGBA16 native.
         // Refuse unaligned casts and retain the portable fallback.
         #[cfg(target_endian = "little")]
@@ -186,7 +215,7 @@ impl Codec {
         if values.len() != PIXELS {
             return Err("选区暂存页尺寸错误".into());
         }
-        resize(&mut self.source, PIXELS * 2)?;
+        self.capture_space(PIXELS * 2)?;
         for (bytes, value) in self.source.chunks_exact_mut(2).zip(values) {
             bytes.copy_from_slice(&value.to_le_bytes());
         }
@@ -206,6 +235,8 @@ impl Codec {
         let (encoding, length) = if self.source.chunks_exact(unit).all(|b| b == first) {
             (Encoding::Solid, unit)
         } else {
+            // A prior raw decode may have exchanged the Snappy workspace.
+            if self.packed.capacity() < snappy_space { self.prefer_larger_output(); }
             // Only the worst-case destination is optional. A codec error
             // still aborts, and the raw source survives all smaller trials.
             let n = if workspace(&mut self.packed, snappy_space) {
@@ -290,10 +321,12 @@ impl Codec {
         if bytes != expected.wire() {
             return Err(BAD.into());
         }
-        // A raw record swaps the read buffer straight into the decoded
-        // slot. Its read-back therefore only needs one full-size buffer.
-        if expected.encoding == Encoding::Raw && self.packed.capacity() < expected.length
-            && self.restored.capacity() >= expected.length
+        // Use the smaller adequate slot when the other is the only one
+        // large enough for decoding. A proof-only hit needs no decode.
+        let decoded = expected.key.kind.length();
+        if self.restored.capacity() >= expected.length
+            && (self.packed.capacity() < expected.length
+                || self.packed.capacity() >= decoded && self.restored.capacity() < decoded)
         {
             std::mem::swap(&mut self.packed, &mut self.restored);
         }
@@ -317,6 +350,15 @@ impl Codec {
             }
             std::mem::swap(&mut self.packed, &mut self.restored);
             return Ok(());
+        }
+        // If only one full page was available at read time, move the
+        // checked payload into a smaller slot before decoding. Keep packed
+        // exact for proof checks and source untouched for byte equality.
+        if self.restored.capacity() < n && self.packed.capacity() >= n && self.packed.len() < n
+            && try_resize(&mut self.restored, self.packed.len())
+        {
+            self.restored.copy_from_slice(&self.packed);
+            std::mem::swap(&mut self.packed, &mut self.restored);
         }
         resize(&mut self.restored, n)?;
         match expected.encoding {
