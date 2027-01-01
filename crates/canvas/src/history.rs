@@ -543,6 +543,7 @@ impl Editor {
             return false;
         }
         let mask_default = layer.mask_default;
+        let sample_lower = spec.brush.sample_lower;
         let mut stroke = Stroke::new(
             spec.brush.at_contact(spec.tool, self.doc.depth == Depth::Sixteen),
             spec.tool, spec.color, spec.seed,
@@ -554,7 +555,7 @@ impl Editor {
             pack_stroke: false,
             pigment: None,
             mask_row: mask.then(|| Box::new([[0, 0, 0, mask_default]; tiles::SIDE])),
-            lower: (!mask && spec.brush.sample_lower && self.doc.active_index() != Some(0))
+            lower: (!mask && sample_lower && self.doc.active_index() != Some(0))
                 .then(|| Underlay::new(&self.doc)),
             stroke,
             dirty: BTreeSet::new(),
