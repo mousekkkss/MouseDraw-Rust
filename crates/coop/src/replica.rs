@@ -21,9 +21,9 @@ pub struct Replica {
     waiting: bool,
     budget: usize,
     head: Checkpoint,
-    base: Option<Document>,
-    visible: Option<Document>,
-    visible_hash: Digest,
+    base: Option<Arc<Document>>,
+    visible: Option<Arc<Document>>,
+    visible_hash: Option<Digest>,
     last: u64,
     acknowledged: u64,
     inflight: u64,
@@ -31,7 +31,7 @@ pub struct Replica {
     retire_sent: bool,
     queue: VecDeque<Queued>,
     bytes: usize,
-    deferred: Option<Document>,
+    deferred: Option<Arc<Document>>,
     conflict: Option<String>,
     request: Option<Body>,
     ack: bool,
@@ -62,7 +62,7 @@ impl Replica {
             },
             base: None,
             visible: None,
-            visible_hash: [0; 32],
+            visible_hash: None,
             last: 0,
             acknowledged: 0,
             inflight: 0,
@@ -78,10 +78,13 @@ impl Replica {
         })
     }
     pub fn doc(&self) -> Option<&Document> {
-        self.visible.as_ref()
+        self.visible.as_deref()
+    }
+    pub fn shared_doc(&self) -> Option<Arc<Document>> {
+        self.visible.clone()
     }
     pub fn confirmed(&self) -> Option<&Document> {
-        self.base.as_ref()
+        self.base.as_deref()
     }
     pub fn revision(&self) -> Revision {
         self.head.revision
@@ -141,16 +144,16 @@ impl Replica {
         self.inflight = 0;
         self.hello()
     }
-    fn display(&mut self, next: Document, hash: Digest) {
+    fn display(&mut self, next: Arc<Document>, hash: Digest) {
         if self
             .visible
             .as_ref()
-            .is_none_or(|v| self.visible_hash != hash || Focus::of(v) != Focus::of(&next))
+            .is_none_or(|v| self.visible_hash != Some(hash) || Focus::of(v) != Focus::of(&next))
         {
             self.counters.generation += 1;
         }
         self.visible = Some(next);
-        self.visible_hash = hash;
+        self.visible_hash = Some(hash);
     }
     fn blocked(&mut self, why: String) {
         if self.conflict.is_none() {
@@ -160,7 +163,7 @@ impl Replica {
     }
     pub fn mark_local(&mut self, after: Document, stroke: Option<Replay>) -> Result<()> {
         let before = self.visible.clone().ok_or("请先接收工程基准")?;
-        self.mark_from(&before, after, stroke)
+        self.mark_shared(&before, Arc::new(after), stroke)
     }
     /// A before snapshot is recommended whenever display and collaboration
     /// run on different threads. Never diff an older UI result as though it
@@ -169,6 +172,23 @@ impl Replica {
         &mut self,
         before: &Document,
         after: Document,
+        stroke: Option<Replay>,
+    ) -> Result<()> {
+        self.mark(before, || Arc::new(before.clone()), Arc::new(after), stroke)
+    }
+    pub fn mark_shared(
+        &mut self,
+        before: &Arc<Document>,
+        after: Arc<Document>,
+        stroke: Option<Replay>,
+    ) -> Result<()> {
+        self.mark(before, || before.clone(), after, stroke)
+    }
+    fn mark(
+        &mut self,
+        before: &Document,
+        anchor: impl FnOnce() -> Arc<Document>,
+        after: Arc<Document>,
         stroke: Option<Replay>,
     ) -> Result<()> {
         if !self.ready() {
@@ -180,9 +200,13 @@ impl Replica {
         if let Err(why) = &result {
             // Queue saturation retains two COW endpoints, not a pile of
             // images. The deferred suffix can be sent as one checked delta.
-            self.deferred.get_or_insert_with(|| before.clone());
-            let hash = delta::digest(&canonical(&after))?;
-            self.display(after, hash);
+            self.deferred.get_or_insert_with(anchor);
+            // A failed proposal may itself have run out of directory
+            // memory. Retain the new endpoint without another allocation
+            // or hash. Only a successful rebuild can establish its digest.
+            self.visible = Some(after);
+            self.visible_hash = None;
+            self.counters.generation += 1;
             if self.queue.is_empty() || why != LARGE {
                 self.blocked(why.clone());
             }
@@ -192,34 +216,32 @@ impl Replica {
     fn at_limit(&self) -> bool {
         self.queue.len() >= MAX_PENDING || self.bytes >= payload_budget(self.budget)
     }
-    fn local(&mut self, before: &Document, after: &Document, stroke: Option<Replay>) -> Result<()> {
+    fn local(&mut self, before: &Document, after: &Arc<Document>, stroke: Option<Replay>) -> Result<()> {
         if self.deferred.is_some() || self.at_limit() {
             return Err(LARGE.into());
         }
-        mousedraw_legacy::transfer::check(self.visible.as_ref(),after,self.budget,&self.context)?;
+        mousedraw_legacy::transfer::check(self.visible.as_deref(),after,self.budget,&self.context)?;
         let seq = self.last.checked_add(1).ok_or(INVALID)?;
         let focus = Focus::of(after);
         let Some(mut op) = Proposal::prepare(self.device, seq, before, after, stroke, self.budget)?
         else {
             let visible = self.visible.as_mut().ok_or(INVALID)?;
-            let prior = Focus::of(visible);
-            focus.apply(visible);
-            if prior != Focus::of(visible) {
+            if focus.apply_shared(visible)? {
                 self.counters.generation += 1;
             }
             return Ok(());
         };
-        let mut next = if op.base == self.visible_hash {
-            canonical(after)
+        let next = if Some(op.base) == self.visible_hash {
+            after.clone()
         } else {
             let current = self.visible.as_ref().ok_or(INVALID)?;
-            let updated = op.apply(current, false, self.budget)?;
+            let mut updated = op.apply(current, false, self.budget)?;
             op = op.rebased(current, &updated, self.budget)?;
-            updated
+            focus.apply(&mut updated);
+            Arc::new(updated)
         };
         let hash = op.target;
         self.enqueue(op)?;
-        focus.apply(&mut next);
         self.display(next, hash);
         Ok(())
     }
@@ -231,6 +253,7 @@ impl Replica {
         {
             return Err(LARGE.into());
         }
+        self.queue.try_reserve(1).map_err(|_| MEMORY)?;
         self.last = op.seq;
         self.bytes += bytes;
         self.queue.push_back(Queued {
@@ -260,7 +283,7 @@ impl Replica {
         let mut current = self.base.clone().ok_or(INVALID)?;
         let focus = self
             .visible
-            .as_ref()
+            .as_deref()
             .map(Focus::of)
             .unwrap_or_else(|| Focus::of(&current));
         let mut hash = self.head.hash;
@@ -274,12 +297,12 @@ impl Replica {
                 cursor = q.op.target;
                 ok
             });
-            if chain && self.visible.is_some() && self.visible_hash == cursor {
+            if chain && self.visible.is_some() && self.visible_hash == Some(cursor) {
                 return Ok(());
             }
         }
         for queued in &self.queue {
-            current = queued.op.apply(&current, false, self.budget)?;
+            current = Arc::new(queued.op.apply(&current, false, self.budget)?);
             hash = delta::digest(&current)?;
         }
         if let Some(anchor) = &self.deferred {
@@ -294,11 +317,11 @@ impl Replica {
                 let op = op.rebased(&current, &next, self.budget)?;
                 hash = op.target;
                 self.enqueue(op)?;
-                current = next;
+                current = Arc::new(next);
             }
-            self.deferred = None;
         }
-        focus.apply(&mut current);
+        focus.apply_shared(&mut current)?;
+        self.deferred = None;
         self.display(current, hash);
         Ok(())
     }
@@ -318,9 +341,9 @@ impl Replica {
     /// branch, suitable for a separate project tab, before adopting the
     /// authority. Retire the abandoned IDs so delayed offers stay harmless.
     pub fn accept_authority(&mut self) -> Result<Document> {
-        let old = self.visible.clone().ok_or(INVALID)?;
         let mut current = self.base.clone().ok_or(INVALID)?;
-        Focus::of(&old).apply(&mut current);
+        let old = self.doc().ok_or(INVALID)?.try_history_copy().ok_or(MEMORY)?;
+        Focus::of(&old).apply_shared(&mut current)?;
         if self.last > self.acknowledged {
             self.retire = Some(self.last);
             self.retire_sent = false;
@@ -334,23 +357,25 @@ impl Replica {
         self.display(current, self.head.hash);
         Ok(old)
     }
-    fn install(&mut self, at: Checkpoint, next: Document, through: u64) -> Result<()> {
+    fn install(&mut self, at: Checkpoint, mut next: Arc<Document>, through: u64) -> Result<()> {
         if self.ready() && at.revision < self.head.revision {
             return Ok(());
         }
-        mousedraw_legacy::transfer::check(self.base.as_ref(),&next,self.budget,&self.context)?;
+        mousedraw_legacy::transfer::check(self.base.as_deref(),&next,self.budget,&self.context)?;
         let first = !self.ready();
+        let initial = first.then(|| next.clone());
+        Focus(next.layers.first().ok_or(INVALID)?.id, false).apply_shared(&mut next)?;
         if first {
             self.last = through;
         }
         self.confirm(through)?;
         self.head = at;
-        self.base = Some(canonical(&next));
+        self.base = Some(next);
         self.ack = true;
         self.retire_sent = false;
-        if first {
+        if let Some(initial) = initial {
             self.conflict = None;
-            self.display(next, at.hash);
+            self.display(initial, at.hash);
             return Ok(());
         }
         if self.queue.is_empty() && self.deferred.is_none() {
@@ -402,7 +427,7 @@ impl Replica {
                 self.request_summary();
                 return Ok(());
             };
-            current = next;
+            current = Arc::new(next);
             at = Checkpoint {
                 revision: change.revision,
                 hash: op.target,
@@ -428,11 +453,11 @@ impl Replica {
             self.request = Some(Body::Full);
             return Ok(());
         };
-        if delta::digest(&canonical(&next))? != at.hash {
+        if delta::digest(canonical_view(&next)?.as_ref())? != at.hash {
             return Err(INVALID.into());
         }
         self.counters.repairs += 1;
-        self.install(at, next, through)
+        self.install(at, Arc::new(next), through)
     }
     pub fn receive(&mut self, msg: Message) -> Result<()> {
         msg.validate()?;
@@ -460,10 +485,10 @@ impl Replica {
                 }
                 let next =
                     mousedraw_mds::decode_with_limit(&bytes, self.budget, &self.context)?;
-                if delta::digest(&canonical(&next))? != at.hash {
+                if delta::digest(canonical_view(&next)?.as_ref())? != at.hash {
                     return Err("初始工程摘要校验失败".into());
                 }
-                self.install(at, next, through)?;
+                self.install(at, Arc::new(next), through)?;
                 self.project = msg.project;
                 self.host = msg.device;
             }

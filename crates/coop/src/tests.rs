@@ -560,6 +560,45 @@ fn picture_resources_and_inexact_replays_only_send_result_tiles() {
 }
 
 #[test]
+fn shared_exact_endpoints_survive_confirmation_focus_changes_and_local_conflicts() {
+    let mut initial = blank();
+    initial.layers.push(mousedraw_canvas::Layer::empty(2, "focus"));
+    let initial = Arc::new(initial);
+    assert!(matches!(canonical_view(&initial).unwrap(), std::borrow::Cow::Borrowed(_)));
+    let mut h = Authority::with_shared_context(
+        814, 1, initial.clone(), DEFAULT_BUDGET, mousedraw_workset::Context::standalone(),
+    ).unwrap();
+    assert!(Arc::ptr_eq(&initial, &h.shared_doc()));
+    let mine = Arc::new(stamp((*initial).clone(), 13, 99));
+    h.mark_shared(&initial, mine.clone(), None).unwrap();
+    assert!(Arc::ptr_eq(&mine, &h.shared_doc()));
+    let mut c = attach(&mut h, 8);
+    let before = c.shared_doc().unwrap();
+    assert!(std::ptr::eq(&*before, c.confirmed().unwrap()));
+    let next = Arc::new(stamp((*before).clone(), 14, 123));
+    c.mark_shared(&before, next.clone(), None).unwrap();
+    assert!(Arc::ptr_eq(&next, &c.shared_doc().unwrap()));
+    settle(&mut h, &mut c);
+    equal(&h, &c);
+    assert!(Arc::ptr_eq(&next, &c.shared_doc().unwrap()));
+    let mut focus = (*next).clone();
+    focus.active = 2;
+    let focus = Arc::new(focus);
+    c.mark_shared(&next, focus.clone(), None).unwrap();
+    assert_eq!(c.doc().unwrap().active, 2);
+    assert_eq!(next.active, 1);
+    assert_eq!(c.pending(), 0);
+    assert_eq!(canonical_view(&focus).unwrap().active, 1);
+    let conflicting = Arc::new(stamp((*mine).clone(), 14, 32767));
+    assert!(h.mark_shared(&mine, conflicting.clone(), None).is_err());
+    assert_eq!(h.doc().current_plane().pixel(14, 10)[0], 123);
+    let mut copy = h.try_take_conflict().unwrap().unwrap();
+    assert_eq!(fingerprint(&copy), fingerprint(&conflicting));
+    copy.active_mut().pixels.row_mut(14, 10, 15)[0] = [0; 4];
+    assert_eq!(conflicting.current_plane().pixel(14, 10)[0], 32767);
+}
+
+#[test]
 fn queue_backpressure_retains_a_diffable_suffix_and_control_only_does_not_start_upload() {
     let mut h = host(blank());
     let mut c = attach(&mut h, 8);
@@ -567,7 +606,10 @@ fn queue_backpressure_retains_a_diffable_suffix_and_control_only_does_not_start_
         let mut next = c.doc().unwrap().clone();
         next.metadata
             .insert("test:note".into(), Arc::from(n.to_string()));
-        let r = c.mark_local(next, None);
+        let next = Arc::new(next);
+        let before = c.shared_doc().unwrap();
+        let r = c.mark_shared(&before, next.clone(), None);
+        assert!(Arc::ptr_eq(&next, &c.shared_doc().unwrap()));
         if n < MAX_PENDING {
             r.unwrap();
         } else {

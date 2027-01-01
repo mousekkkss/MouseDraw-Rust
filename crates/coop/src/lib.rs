@@ -15,6 +15,7 @@ pub use operation::Replay;
 pub use protocol::{Decoder, MAX_FRAME, Message};
 pub use replica::Replica;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 pub type Device = u64;
@@ -26,6 +27,7 @@ const MAX_PENDING: usize = 256;
 const INVALID: &str = "协作消息不完整或版本不符";
 const LARGE: &str = "同步内容超出当前预算，已保留本机内容";
 const CONTEXT: &str = "图层、选区、蒙版或工程设置已变化，请核对本机内容";
+const MEMORY: &str = "协作工作内存不足，已保留本机内容";
 type Result<T> = std::result::Result<T, String>;
 
 /// Scheduling belongs to the application. Every mode uses the same
@@ -71,18 +73,45 @@ impl Focus {
             doc.edit_mask = mask;
         }
     }
+
+    fn apply_shared(self, doc: &mut Arc<Document>) -> Result<bool> {
+        let old = Self::of(doc);
+        if self == old || doc.layer(self.0).is_none() {
+            return Ok(false);
+        }
+        if let Some(owned) = Arc::get_mut(doc) {
+            self.apply(owned);
+        } else {
+            let mut copy = doc.try_history_copy().ok_or(MEMORY)?;
+            self.apply(&mut copy);
+            *doc = Arc::new(copy);
+        }
+        Ok(old != Self::of(doc))
+    }
 }
 
 // Layer navigation is private to a viewport. The protocol's canonical
 // document chooses a deterministic active ID; only a Replay selects a
 // drawing target. A local focus survives incoming changes while valid.
-fn canonical(doc: &Document) -> Document {
-    let mut out = doc.clone();
-    if let Some(layer) = out.layers.first() {
-        out.active = layer.id;
-    }
+fn canonicalize(out: &mut Document) {
+    if let Some(layer) = out.layers.first() { out.active = layer.id; }
     out.edit_mask = false;
-    out
+}
+
+/// Ignore device-local navigation when computing guarded edits or history.
+/// Most single-layer documents already have the exact canonical focus.
+pub fn canonical_view(doc: &Document) -> Result<Cow<'_, Document>> {
+    if !doc.edit_mask && doc.layers.first().is_none_or(|l| l.id == doc.active) {
+        return Ok(Cow::Borrowed(doc));
+    }
+    let mut copy = doc.try_history_copy().ok_or(MEMORY)?;
+    canonicalize(&mut copy);
+    Ok(Cow::Owned(copy))
+}
+
+#[cfg(test)]
+fn canonical(doc: &Document) -> Document {
+    canonical_view(doc).unwrap().into_owned()
 }
 
 fn check_budget(budget: usize) -> Result<usize> {

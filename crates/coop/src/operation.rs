@@ -186,7 +186,7 @@ impl Replay {
             return Err(CONTEXT.into());
         }
         let focus = Focus::of(doc);
-        let mut input = doc.clone();
+        let mut input = doc.try_history_copy().ok_or(MEMORY)?;
         input.active = self.layer;
         input.edit_mask = self.mask;
         let mut editor = Editor::new(input);
@@ -200,7 +200,7 @@ impl Replay {
             editor.push_into(*p, &mut dabs);
         }
         let (_,safe)=editor.end_replay(self.up);
-        let mut out = editor.doc().clone();
+        let mut out = editor.doc().try_history_copy().ok_or(MEMORY)?;
         focus.apply(&mut out);
         Ok((out,safe))
     }
@@ -248,8 +248,8 @@ impl Proposal {
     ) -> Result<Option<Self>> {
         from.validate()?;
         to.validate()?;
-        let before = canonical(from);
-        let after = canonical(to);
+        let before = canonical_view(from)?;
+        let after = canonical_view(to)?;
         let base = delta::digest(&before)?;
         let target = delta::digest(&after)?;
         if base == target {
@@ -300,7 +300,7 @@ impl Proposal {
         if !self.valid() {
             return Err(INVALID.into());
         }
-        let active = canonical(current);
+        let active = canonical_view(current)?;
         let hash = delta::digest(&active)?;
         let exact = hash == self.base;
         if strict && !exact {
@@ -328,14 +328,15 @@ impl Proposal {
                 merged
             }
         };
-        let result = canonical(&result);
+        let mut result = result;
+        canonicalize(&mut result);
         if exact && delta::digest(&result)? != self.target {
             return Err("重放结果校验失败".into());
         }
         Ok(result)
     }
     pub fn rebased(&self, current: &Document, result: &Document, budget: usize) -> Result<Self> {
-        let current = canonical(current);
+        let current = canonical_view(current)?;
         let base = delta::digest(&current)?;
         let target = delta::digest(result)?;
         if self.base == base && self.target == target {

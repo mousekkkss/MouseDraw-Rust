@@ -38,14 +38,14 @@ pub struct Authority {
     project: u64,
     host: Device,
     budget: usize,
-    doc: Document,
+    doc: Arc<Document>,
     head: Checkpoint,
     host_seq: u64,
     peers: BTreeMap<Device, Peer>,
     journal: VecDeque<Journal>,
     journal_bytes: usize,
     snapshot: Option<Arc<[u8]>>,
-    conflict: Option<(Document, String)>,
+    conflict: Option<(Arc<Document>, String)>,
     counters: Stats,
 }
 
@@ -54,6 +54,9 @@ impl Authority {
         Self::with_context(project,host,doc,budget,Context::standalone())
     }
     pub fn with_context(project:u64,host:Device,doc:Document,budget:usize,context:Context)->Result<Self>{
+        Self::with_shared_context(project, host, Arc::new(doc), budget, context)
+    }
+    pub fn with_shared_context(project:u64,host:Device,doc:Arc<Document>,budget:usize,context:Context)->Result<Self>{
         context.checkpoint()?;
         if project == 0 || host == 0 {
             return Err("工程会话和主机设备编号必须非零".into());
@@ -63,7 +66,7 @@ impl Authority {
         mousedraw_legacy::transfer::check(None,&doc,budget,&context)?;
         let head = Checkpoint {
             revision: 0,
-            hash: delta::digest(&canonical(&doc))?,
+            hash: delta::digest(canonical_view(&doc)?.as_ref())?,
         };
         context.checkpoint()?;
         Ok(Self {
@@ -84,6 +87,9 @@ impl Authority {
     }
     pub fn doc(&self) -> &Document {
         &self.doc
+    }
+    pub fn shared_doc(&self) -> Arc<Document> {
+        self.doc.clone()
     }
     pub fn revision(&self) -> Revision {
         self.head.revision
@@ -138,7 +144,21 @@ impl Authority {
     /// Local stale edits are retained apart from the authoritative state.
     /// A rejected *remote* document remains at that replica.
     pub fn take_conflict(&mut self) -> Option<Document> {
-        self.conflict.take().map(|(doc, _)| doc)
+        self.try_take_conflict().ok().flatten()
+    }
+    /// Do not retire the conflict until an independent editable copy exists.
+    pub fn try_take_conflict(&mut self) -> Result<Option<Document>> {
+        let Some((doc, why)) = self.conflict.take() else { return Ok(None); };
+        match Arc::try_unwrap(doc) {
+            Ok(doc) => Ok(Some(doc)),
+            Err(shared) => match shared.try_history_copy() {
+                Some(copy) => Ok(Some(copy)),
+                None => {
+                    self.conflict = Some((shared, why));
+                    Err(MEMORY.into())
+                }
+            },
+        }
     }
     pub fn disconnect(&mut self, device: Device) {
         if let Some(peer) = self.peers.get_mut(&device) {
@@ -172,6 +192,14 @@ impl Authority {
         after: Document,
         stroke: Option<Replay>,
     ) -> Result<()> {
+        self.mark_shared(before, Arc::new(after), stroke)
+    }
+    pub fn mark_shared(
+        &mut self,
+        before: &Document,
+        after: Arc<Document>,
+        stroke: Option<Replay>,
+    ) -> Result<()> {
         let result = self.local(before, &after, stroke);
         if let Err(why) = &result {
             self.counters.conflicts += 1;
@@ -179,7 +207,7 @@ impl Authority {
         }
         result
     }
-    fn local(&mut self, before: &Document, after: &Document, stroke: Option<Replay>) -> Result<()> {
+    fn local(&mut self, before: &Document, after: &Arc<Document>, stroke: Option<Replay>) -> Result<()> {
         self.context.checkpoint()?;
         if self.conflict.is_some() {
             return Err("请先取出未合并的本机修改".into());
@@ -188,25 +216,30 @@ impl Authority {
         let focus = Focus::of(after);
         let Some(op) = Proposal::prepare(self.host, seq, before, after, stroke, self.budget)?
         else {
-            let old = Focus::of(&self.doc);
-            focus.apply(&mut self.doc);
-            if old != Focus::of(&self.doc) {
+            if focus.apply_shared(&mut self.doc)? {
                 self.counters.generation += 1;
             }
             return Ok(());
         };
-        let next = if op.base == self.head.hash {
-            canonical(after)
+        if op.base == self.head.hash {
+            // prepare() just proved both endpoints. Preserve the local
+            // focus and the directory that the editor already published.
+            mousedraw_legacy::transfer::check(Some(&self.doc),after,self.budget,&self.context)?;
+            self.commit_checked(op, after.clone())?;
         } else {
-            op.apply(&self.doc, false, self.budget)?
-        };
-        self.commit(&op, next, focus)?;
+            let next = op.apply(&self.doc, false, self.budget)?;
+            self.commit(&op, next, focus)?;
+        }
         self.host_seq = seq;
         Ok(())
     }
     fn commit(&mut self, op: &Proposal, mut next: Document, focus: Focus) -> Result<()> {
         mousedraw_legacy::transfer::check(Some(&self.doc),&next,self.budget,&self.context)?;
         let updated = op.rebased(&self.doc, &next, self.budget)?;
+        focus.apply(&mut next);
+        self.commit_checked(updated, Arc::new(next))
+    }
+    fn commit_checked(&mut self, updated: Proposal, next: Arc<Document>) -> Result<()> {
         let revision = self.head.revision.checked_add(1).ok_or(INVALID)?;
         let head = Checkpoint {
             revision,
@@ -220,8 +253,8 @@ impl Authority {
         if len > payload_budget(self.budget) {
             return Err(LARGE.into());
         }
-        focus.apply(&mut next);
         self.context.checkpoint()?;
+        self.journal.try_reserve(1).map_err(|_| MEMORY)?;
         if head.hash != self.head.hash || Focus::of(&next) != Focus::of(&self.doc) {
             self.counters.generation += 1;
         }
@@ -392,7 +425,7 @@ impl Authority {
             && summary.digest == seen.hash
         {
             self.counters.repairs += 1;
-            return match delta::repair(&canonical(&self.doc), &summary, payload_budget(self.budget))
+            return match delta::repair(canonical_view(&self.doc)?.as_ref(), &summary, payload_budget(self.budget))
             {
                 Ok(patch) if size(&patch)? <= payload_budget(self.budget) => {
                     Ok(Body::Repair(self.head, p.through, Arc::new(patch)))
