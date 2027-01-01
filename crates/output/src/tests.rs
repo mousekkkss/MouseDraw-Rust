@@ -1,5 +1,7 @@
 use super::*;
 use std::io::{Cursor,Read};
+#[cfg(target_os = "linux")]
+mod reserve;
 const CAP:usize=48<<20;
 fn example()->Document{
     let mut d=Document::new(135,37,Depth::Sixteen).unwrap();

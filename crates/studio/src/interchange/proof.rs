@@ -1,6 +1,8 @@
 use super::*;
 use egui::{Align2,FontId,Sense,TextureHandle,TextureOptions};
 use std::io::{self,Cursor,Seek,SeekFrom};
+#[cfg(all(test, target_os = "linux"))]
+mod reserve;
 
 #[derive(Clone,PartialEq)]
 struct Key{recipe:Batch,index:usize,pair:bool,full:bool,edge:u32}
