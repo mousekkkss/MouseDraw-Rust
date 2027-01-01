@@ -834,7 +834,15 @@ jobs:
           rustc -Vv
           cargo test --locked --release -p mousedraw-ink --lib blend::pressure:: -- --include-ignored --nocapture --test-threads=1 2>&1 | tee blend.log
           test "$(grep -c 'layer_math ' blend.log)" -eq 8
-          grep -q 'test result: ok. 2 passed' blend.log
+          for mode in Normal Multiply Screen Overlay; do
+            for opaque in false true; do
+              test "$(grep -c "layer_math $mode $opaque 262144 " blend.log)" -eq 1
+            done
+          done
+          for case in deep_layers_keep_exact_words_at_opacity_boundaries paired_deep_layer_words equal_alpha_adjustments_match_premultiplied_interpolation; do
+            grep -q "test blend::pressure::$case " blend.log
+          done
+          grep -q 'test result: ok. 3 passed' blend.log
       - name: Native span comparison and packed instruction inspection
         if: inputs.suite == 'spans'
         run: |

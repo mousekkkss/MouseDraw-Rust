@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [termination, peer, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -52,6 +52,9 @@ jobs:
                 cargo test --locked -p mousedraw-studio --lib "lan::tests::process::$test" -- --ignored --exact --nocapture 2>&1 | tee peer.log
                 grep -q 'test result: ok. 1 passed' peer.log
               done
+              ;;
+            diagnostics)
+              cargo test --locked -p mousedraw-studio -p mousedraw-preview -p mousedraw-coop --features diagnostics --lib diagnostics
               ;;
             rust-workspace)
               bash tools/runner-packages.sh frames
