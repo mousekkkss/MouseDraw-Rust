@@ -235,7 +235,10 @@ jobs:
               cargo test --locked --release -p mousedraw-composite-gpu --lib "$test_fn" -- --ignored --nocapture --test-threads=1 2>&1 |
                 tee "$RUNNER_TEMP/motion.log"
               if [[ "$GROUP" == gpu-trim ]]; then
-                grep -q 'resized_outputs_keep_proofs_and_canvases_independent .*ok' "$RUNNER_TEMP/motion.log"
+                # The adapter can print its name between the test name and "ok".
+                grep -q 'resized_outputs_keep_proofs_and_canvases_independent ' "$RUNNER_TEMP/motion.log"
+                grep -q 'layered_trim_frames ' "$RUNNER_TEMP/motion.log"
+                grep -q 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/motion.log"
                 [[ $(grep -c 'gpu_trim case=' "$RUNNER_TEMP/motion.log") == 27 ]]
                 [[ $(grep -c 'gpu_resize case=' "$RUNNER_TEMP/motion.log") == 18 ]]
               else
