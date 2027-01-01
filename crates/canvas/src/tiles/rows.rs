@@ -6,6 +6,8 @@ use super::*;
 use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
 
 mod dense;
+#[cfg(test)]
+mod bank_cost;
 mod plan;
 mod solid;
 use solid::Solid;
