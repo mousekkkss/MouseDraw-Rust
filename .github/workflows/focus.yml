@@ -225,15 +225,17 @@ jobs:
               done
               ;;
             gpu-motion|gpu-trim|gpu-raster)
-              test_fn=layered_motion_frames
-              if [[ "$GROUP" == gpu-raster ]]; then test_fn=isolated_raster_frames; fi
-              if [[ "$GROUP" == gpu-trim ]]; then test_fn=gpu::offscreen::navigation::motion::pressure::; fi
+              filters=(layered_motion_frames)
+              if [[ "$GROUP" == gpu-raster ]]; then filters=(isolated_raster_frames); fi
+              if [[ "$GROUP" == gpu-trim ]]; then
+                filters=(layered_trim_frames resized_outputs_keep_proofs_and_canvases_independent)
+              fi
               bash tools/runner-packages.sh projection &
               setup=$!
               export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
               cargo test --locked --release -p mousedraw-composite-gpu --lib --no-run
               wait "$setup"
-              cargo test --locked --release -p mousedraw-composite-gpu --lib "$test_fn" -- --ignored --nocapture --test-threads=1 2>&1 |
+              cargo test --locked --release -p mousedraw-composite-gpu --lib -- --ignored --nocapture --test-threads=1 "${filters[@]}" 2>&1 |
                 tee "$RUNNER_TEMP/motion.log"
               if [[ "$GROUP" == gpu-trim ]]; then
                 # The adapter can print its name between the test name and "ok".

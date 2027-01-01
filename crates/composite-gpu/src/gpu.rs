@@ -18,7 +18,7 @@ mod coverage;
 #[cfg(test)]
 thread_local! {
     static FORCE_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static USE_RASTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static USE_RASTER: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static DIRECT_TILES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
@@ -583,6 +583,27 @@ impl Frame {
         scene: &Scene,
         jobs: &mut [Job<'_>],
     ) {
+        // Only an unadjusted normal raster over transparent black can
+        // bypass the intermediate native page. Avoid splitting a mixed
+        // batch for a few isolated outliers. A wholly eligible small
+        // edit costs one draw and may take the direct path immediately.
+        let eligible = |job: &Job<'_>| {
+            let [leaf] = job.stack.leaves.as_slice() else { return false; };
+            let s = leaf.style;
+            !job.stack.grouped && s.mode == 0 && s.adjustment == 0 && !s.clipped
+                && leaf.color.is_some() && leaf.channels.is_none()
+        };
+        let enabled = (2..=4).contains(&scene.level);
+        #[cfg(test)]
+        let enabled = enabled && USE_RASTER.get();
+        let threshold = jobs.len().min(RAW_PER_PAGE as usize / 2);
+        let separate = enabled
+            && jobs.iter().filter(|j| eligible(j)).take(threshold).count() == threshold;
+        let direct = |job: &Job<'_>| separate && eligible(job);
+        let side = EDGE >> scene.level;
+        // Preserve focus order across batches. Within one batch all
+        // destination slots are disjoint, including partial rectangles.
+        jobs.sort_by_key(|job| (address(job.slot, side)[2], job.stack.grouped, direct(job)));
         let capacity = self.sources.pages * RAW_PER_PAGE;
         let mut uploads = 0;
         let mut bytes = 0u64;
@@ -604,7 +625,6 @@ impl Frame {
         self.stats.upload_bytes += bytes;
         self.stats.batches += 1;
         let block = 1 << scene.level;
-        let side = EDGE / block;
         let instances = &mut self.quads;
         let records = &mut self.parameters;
         instances.clear();
@@ -668,20 +688,6 @@ impl Frame {
         );
         queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(instances));
 
-        // Only a single, unadjusted normal leaf over transparent black
-        // can skip the intermediate native target. Keep the order of
-        // stacks, samples, damaged rectangles and output slots unchanged.
-        #[cfg(test)]
-        let enabled = USE_RASTER.get() && (2..=4).contains(&scene.level);
-        #[cfg(not(test))]
-        let enabled = false;
-        let direct = |job: &Job<'_>| {
-            if !enabled || job.stack.grouped { return false; }
-            let [leaf] = job.stack.leaves.as_slice() else { return false; };
-            let s = leaf.style;
-            s.mode == 0 && s.adjustment == 0 && !s.clipped
-                && leaf.color.is_some() && leaf.channels.is_none()
-        };
         // Consecutive output slots belonging to one page share a draw.
         let mut first = 0;
         while first < jobs.len() {
@@ -704,7 +710,7 @@ impl Frame {
             let source = self.source_bind.as_ref().expect("prepared source atlas");
             let (pipeline, binding) = if simple {
                 #[cfg(test)]
-                DIRECT_TILES.set(DIRECT_TILES.get() + (end - first) as u32);
+                DIRECT_TILES.set(DIRECT_TILES.get().saturating_add((end - first) as u32));
                 (&programs.raster, source)
             } else if let Some((view, reduced)) = &self.scratch {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -940,9 +946,6 @@ impl CallbackTrait for Scene {
             }
             debug_assert!(n > 0);
             let (batch, rest) = pending.split_at_mut(n);
-            // Keep the nearest batch first but coalesce writes to each
-            // destination page within that batch.
-            batch.sort_by_key(|job| (address(job.slot, side)[2], job.stack.grouped));
             if rest.is_empty() {
                 frame.batch(programs, queue, encoder, self, batch);
             } else {

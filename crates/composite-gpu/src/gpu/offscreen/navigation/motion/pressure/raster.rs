@@ -22,7 +22,7 @@ fn covered() -> Document {
 
 fn run(gpu: &mut Gpu, case: &str, doc: &Document, zoom: f32, angle: f32, budget: u64) {
     struct Reset;
-    impl Drop for Reset { fn drop(&mut self) { USE_RASTER.set(false); } }
+    impl Drop for Reset { fn drop(&mut self) { USE_RASTER.set(true); } }
     let _reset = Reset;
     let mut expected: Option<Pixels> = None;
     let mut controls = None;
@@ -38,7 +38,9 @@ fn run(gpu: &mut Gpu, case: &str, doc: &Document, zoom: f32, angle: f32, budget:
         let s = sample.stats;
         let count = DIRECT_TILES.get();
         assert!(s.resident_bytes <= budget && s.visible_tiles != 0);
-        if direct && (2..=4).contains(&s.level) {
+        if direct && case == "mixed" {
+            assert_eq!(count, 0, "two isolated jobs should not split a mixed batch");
+        } else if direct && (2..=4).contains(&s.level) {
             assert!(count > 0 && count <= s.composited_tiles, "{case} {count} {s:?}");
         } else {
             assert_eq!(count, 0);
