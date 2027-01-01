@@ -784,7 +784,7 @@ impl Paint {
         if self.shared_opening && self.compact && !self.parallel && t.offer.is_some()
             && editor.doc().depth == mousedraw_canvas::Depth::Sixteen
         {
-            lift::Offer::first_motion(t);
+            lift::Offer::first_motion(t, editor.doc().dimensions());
         }
         // Wake the writer immediately for ink that must come from real pixels.
         // Further coalesced samples stay in the contiguous input log until a

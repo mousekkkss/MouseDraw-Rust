@@ -300,6 +300,202 @@ fn a_queued_motion_can_publish_four_original_moves_once_with_or_without_a_lift()
     }
 }
 
+// The fourth synthetic 240 Hz contact, translated to a small canvas.
+// Pressure, spacing, timing and the size of the tip are unchanged.
+fn wide(i: u64) -> InkPoint {
+    InkPoint::new(
+        32. + 48. * i as f32,
+        40. + ((i as i32 % 16 - 8).abs() - 8) as f32 * 28.,
+        0.6 + (i % 7) as f32 * 0.063,
+        600_000 + i * 4167,
+    )
+}
+
+fn wide_spec() -> StrokeSpec {
+    StrokeSpec {
+        tool: Tool::Brush, seed: 4004, color: [1751, 32133, 24084, 65535],
+        brush: Brush {
+            size: 4096., spacing: 0.085, opacity: 0.76, flow: 0.52, hardness: 0.63,
+            stabilization: 0., minimum_size: 0.41, angle: 0.43, ratio: 0.82,
+            tip: Texture::colored(17, 11, (0..187u16).map(|i| {
+                [i * 89, i * 191, i * 304, 30000 + i * 180]
+            }).collect()),
+            texture: Texture::new(7, 5, (0..35u16).map(|i| 18000 + i * 1250).collect()),
+            texture_angle: 0.39, texture_strength: 0.81, texture_scale: 1.31,
+            paper: Some(mousedraw_ink::Paper { depth: 0.71, stretch: 1.25 }),
+            ..Brush::studio_default(Tool::Brush)
+        },
+    }
+}
+
+fn wide_lane(spec: StrokeSpec, depth: Depth, low: bool) -> (Paint, Editor, Receiver<Batch>) {
+    let mut doc = Document::new(160, 80, depth).unwrap();
+    doc.active_mut().pixels.row_mut(3, 5, 160)[0] = [257, 771, 1028, 0];
+    let mut ui = Editor::new(doc);
+    let (tx, inbox) = sync_channel(2);
+    let (_reply, rx) = sync_channel(2);
+    let mut paint = Paint::with_lane(Some(Lane { tx, rx, redirect: None }));
+    paint.set_workload(true, true, true);
+    if low { paint.opening_budget(Some((192, 512, false))); }
+    paint.sharing = true;
+    assert!(paint.start(&mut ui, spec, wide(0)));
+    (paint, ui, inbox)
+}
+
+#[test]
+fn a_slow_down_allows_one_real_moving_stamp_before_a_separate_wide_lift() {
+    for (queued, moves) in [(1, 5), (1, 31), (2, 31), (3, 31), (4, 31)] {
+        let (mut paint, mut ui, inbox) = wide_lane(wide_spec(), Depth::Sixteen, true);
+        let down = inbox.try_recv().unwrap();
+        let (doc, spec, _) = down.init.as_deref().unwrap();
+        let samples: Vec<_> = (0..=moves).map(wide).collect();
+        let up = wide(moves + 1);
+        for &p in &samples[1..=queued] { paint.point(&mut ui, p); }
+        paint.dispatch(&ui);
+        let mut motion = inbox.try_recv().unwrap();
+        assert_eq!(motion.points, samples[1..=queued]);
+        for &p in &samples[queued + 1..5] { paint.point(&mut ui, p); }
+        assert_eq!(paint.trails[0].sent, 1 + queued);
+        #[cfg(feature = "diagnostics")]
+        let before = Instant::now();
+        paint.point(&mut ui, samples[5]);
+        #[cfg(feature = "diagnostics")]
+        let after = Instant::now();
+        assert_eq!(paint.trails[0].sent, 6);
+        for &p in &samples[6..] { paint.point(&mut ui, p); }
+        paint.release_at(&mut ui, up, Instant::now());
+        assert_eq!(paint.trails[0].sent, 6);
+        assert!(!paint.trails[0].seal_sent);
+        let _work = Offer::take(&mut motion, false);
+        assert_eq!(motion.points, samples[1..6]);
+        assert!(!motion.end && motion.up.is_none());
+        #[cfg(feature = "diagnostics")]
+        {
+            let (start, published) = _work.lift_suffix.unwrap();
+            assert_eq!(start, 1 + queued);
+            assert!(before <= published && published <= after);
+        }
+
+        let mut worker = Editor::new(doc.clone());
+        let mut scalar = Editor::new(doc.clone());
+        worker.take_change();
+        assert!(worker.begin(spec.clone()) && scalar.begin(spec.clone()));
+        worker.publish_raster_only();
+        worker.pack_large_on_release();
+        worker.enable_opening_replay();
+        let mut timing = Timing::default();
+        worker.push(samples[0]);
+        scalar.push(samples[0]);
+        paint.acknowledge(&mut ui, &mut timing, report(&mut worker, &down, None));
+        same(ui.doc().current_plane(), scalar.doc().current_plane());
+        let held = scalar.doc().current_plane().clone();
+        paint.dispatch(&ui);
+        let tail = inbox.try_recv().unwrap();
+        assert_eq!(tail.offset, 6);
+        assert_eq!(tail.points, samples[6..]);
+        assert!(tail.end && tail.up == Some(up) && tail.offer.is_none());
+        for &p in &samples[1..5] { scalar.push(p); }
+        same(&held, scalar.doc().current_plane());
+        scalar.push(samples[5]);
+        assert!(held.iter().any(|(k, p)| !p.same_pixels(scalar.doc().current_plane().tile(k).unwrap())));
+        if !worker.try_push_batch_into(&motion.points, &mut Vec::new()) {
+            for &p in &motion.points { worker.push(p); }
+        }
+        paint.acknowledge(&mut ui, &mut timing, report(&mut worker, &motion, None));
+        assert!(ui.drawing() && paint.committed == 0);
+        same(ui.doc().current_plane(), scalar.doc().current_plane());
+        let moving = ui.doc().current_plane().clone();
+        let expected = scalar.doc().current_plane().clone();
+        for &p in &samples[6..] { scalar.push(p); }
+        assert!(scalar.end_at(up));
+        let changed = worker.try_end_batch_at(&tail.points, up, &mut Vec::new()).unwrap_or_else(|| {
+            for &p in &tail.points { worker.push(p); }
+            worker.end_at(up)
+        });
+        assert!(changed && !worker.stroke_refused());
+        paint.acknowledge(&mut ui, &mut timing, report(&mut worker, &tail, Some(changed)));
+        assert!(!paint.busy() && paint.committed == 1 && inbox.try_recv().is_err());
+        let (_, _, replay) = paint.recorded.pop_front().unwrap();
+        assert_eq!(replay.points, samples);
+        assert_eq!(replay.up, Some(up));
+        same(&moving, &expected);
+        same(ui.doc().current_plane(), scalar.doc().current_plane());
+        assert!(ui.undo() && !ui.can_undo());
+        same(ui.doc().current_plane(), doc.current_plane());
+        assert!(ui.redo() && !ui.can_redo());
+        same(ui.doc().current_plane(), scalar.doc().current_plane());
+    }
+}
+
+#[test]
+fn the_wide_probe_stops_at_the_first_stamp_or_the_eighth_move() {
+    // First pitch is 4096 * (0.41 + 0.59 * 0.6) * 0.085, about 266 px.
+    for (step, first, through) in [
+        (110., 3, 4), (56., 5, 5), (48., 6, 6), (40., 7, 7), (35., 8, 8),
+        (30., 9, 1), (20., 14, 1),
+    ] {
+        let spec = wide_spec();
+        let mut probe = PreviewSampler::new(spec.brush.clone(), spec.tool, spec.color, spec.seed, [160, 80]);
+        let (mut paint, mut ui, inbox) = wide_lane(spec, Depth::Sixteen, true);
+        let _down = inbox.try_recv().unwrap();
+        let path: Vec<_> = (0..=14).map(|i| {
+            InkPoint::new(32. + step * i as f32, 40., 0.6, 600_000 + i * 4167)
+        }).collect();
+        let mut marks = Vec::new();
+        probe.push_into(path[0], &mut marks);
+        assert_eq!(marks.len(), 1);
+        for (i, &point) in path.iter().enumerate().skip(1) {
+            probe.push_into(point, &mut marks);
+            if i <= first { assert_eq!(marks.len(), if i < first { 1 } else { 2 }); }
+            paint.point(&mut ui, point);
+            if i == 1 { paint.dispatch(&ui); }
+            assert_eq!(paint.trails[0].sent, if i < through { 2 } else { through + 1 });
+        }
+        let mut motion = inbox.try_recv().unwrap();
+        Offer::take(&mut motion, false);
+        assert_eq!(motion.points, path[1..=through]);
+        assert!(motion.up.is_none() && !motion.end);
+    }
+}
+
+#[test]
+fn a_wide_probe_preserves_the_original_on_take_gap_or_policy_change_and_bounds_long_jumps() {
+    for variant in 0..9 {
+        let mut spec = wide_spec();
+        if variant == 5 { spec.brush.tip = Texture::new(2, 2, vec![49000; 4]); }
+        if variant == 6 { spec.brush.size = 2048.; spec.brush.spacing *= 2.; }
+        if variant == 7 { spec.brush.count = 2; }
+        let depth = if variant == 4 { Depth::Eight } else { Depth::Sixteen };
+        let mut path: Vec<_> = (0..=9).map(wide).collect();
+        if variant == 8 {
+            path[1].x += 1300.;
+            let mut sampler = PreviewSampler::new(spec.brush.clone(), spec.tool, spec.color, spec.seed, [160, 80]);
+            let mut marks = Vec::new();
+            assert!(sampler.try_push_into(path[0], &mut marks, 1));
+            marks.clear();
+            assert!(!sampler.try_push_into(path[1], &mut marks, 1));
+            assert!(marks.is_empty());
+        }
+        let (mut paint, mut ui, inbox) = wide_lane(spec, depth, variant != 3);
+        let _down = inbox.try_recv().unwrap();
+        paint.point(&mut ui, path[1]);
+        paint.dispatch(&ui);
+        let mut motion = inbox.try_recv().unwrap();
+        for &p in &path[2..5] { paint.point(&mut ui, p); }
+        if variant == 0 { Offer::take(&mut motion, false); }
+        if variant == 1 { paint.set_workload(true, false, true); }
+        if variant == 2 { paint.resume_segment(&mut ui, path[5]); }
+        else { paint.point(&mut ui, path[5]); }
+        for &p in &path[6..] { paint.point(&mut ui, p); }
+        let through = if variant >= 6 { 4 } else { 1 };
+        assert_eq!(paint.trails[0].points, path);
+        assert_eq!(paint.trails[0].sent, through + 1);
+        Offer::take(&mut motion, false);
+        assert_eq!(motion.points, path[1..=through]);
+        assert!(!motion.end && motion.up.is_none());
+    }
+}
+
 #[test]
 fn no_extension_after_worker_take_on_a_gap_or_on_an_unconstrained_device() {
     for variant in 0..7 {

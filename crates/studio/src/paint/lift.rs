@@ -2,13 +2,15 @@
 //! short suffix or a matching lift without forcing another full preview.
 //! The down packet is never eligible. There are still at most two replies.
 //! The immutable input log remains with the producer until acknowledgement.
-use super::{Batch, InkPoint, Tool, Trail, pacing::Work};
+use super::{Batch, InkPoint, PreviewSampler, Tool, Trail, pacing::Work};
 use std::{sync::{Arc, Mutex}, time::Instant};
 
-// A queued first motion prefix is the only feedback for a large bitmap
-// brush. Never bury it under a whole stroke. Match Paint::point's four
-// moves, including those already queued. The hardware up is separate.
+// The ordinary first motion prefix matches Paint::point's four moves,
+// including those already queued. Never bury it under a whole stroke.
 const MAX_POINTS: usize = 4;
+// Only a still-queued opening behind a slow down can grow past four,
+// and only as far as the first independently sampled moving impression.
+const FIRST_STAMP_LIMIT: usize = 8;
 // A later prefix may follow one *already rendered* motion packet. On
 // very large RGB contacts only, bound that queued work plus its real
 // release at 32 moves. Never hold up a worker to wait for more points.
@@ -26,8 +28,56 @@ enum State {
     PrefixOnly,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Window {
+    Short,
+    FirstStamp,
+    AfterMotion,
+}
+
+impl Window {
+    // The larger first-motion window never extends the lift allowance.
+    fn lift_limit(self) -> usize {
+        if self == Self::AfterMotion { MAX_AFTER_MOTION } else { MAX_POINTS }
+    }
+}
+
 #[derive(Clone)]
-pub(super) struct Offer(Arc<Mutex<State>>, usize);
+pub(super) struct Offer(Arc<Mutex<State>>, Window);
+
+// Probe an already received, immutable prefix only. Empty control vectors
+// and shared bitmap handles keep this clone independent of texture size.
+// A long jump, a missed allocation or an unsupported recipe must not turn
+// into unbounded preview work. In those cases keep the ordinary four moves.
+fn first_stamp(t: &Trail, size: [u32; 2]) -> bool {
+    let moves = t.points.len() - 1;
+    let ordinary = moves == MAX_POINTS;
+    let brush = &t.spec.brush;
+    if brush.count != 1 || brush.sequence.is_some() || brush.dual.is_some()
+        || brush.controls != Default::default() || brush.dynamics != Default::default()
+        || brush.symmetry != mousedraw_ink::Symmetry::None || brush.airbrush_hz != 0.
+        || brush.taper_start != 0. || brush.taper_end != 0. || brush.uses_liquid()
+        || brush.paint_mode != Default::default()
+    {
+        return ordinary;
+    }
+    let mut marks = Vec::new();
+    if marks.try_reserve_exact(1).is_err() { return ordinary; }
+    let mut sampler = PreviewSampler::new(
+        brush.clone(), t.spec.tool, t.spec.color, t.spec.seed, size,
+    );
+    for (i, &point) in t.points.iter().enumerate() {
+        marks.clear();
+        if !sampler.try_push_into(point, &mut marks, 1) { return ordinary; }
+        if i == 0 {
+            if marks.is_empty() { return ordinary; }
+        } else if !marks.is_empty() {
+            // Never swallow an earlier mark in order to reach a later one.
+            return ordinary || i == moves;
+        }
+    }
+    false
+}
 
 impl Offer {
     pub(super) fn queued(t: &Trail, compact_serial: bool, end: bool, constrained_rgb16: bool) -> Option<Self> {
@@ -39,21 +89,27 @@ impl Offer {
         {
             return None;
         }
-        let max = if constrained_rgb16 && t.sent > MAX_POINTS
-            && t.spec.brush.size >= 2048. && t.spec.brush.tip.as_ref()?.rgb().is_some()
-        {
-            MAX_AFTER_MOTION
-        } else { MAX_POINTS };
-        if t.points.len() - t.sent > max { return None; }
-        Some(Self(Arc::new(Mutex::new(State::Queued(t.sent))), max))
+        let rgb = constrained_rgb16 && t.spec.brush.size >= 2048.
+            && t.spec.brush.tip.as_ref()?.rgb().is_some();
+        let window = if rgb && t.sent > MAX_POINTS {
+            Window::AfterMotion
+        } else if rgb && t.sent == 1 && t.spec.brush.size >= 4096. {
+            Window::FirstStamp
+        } else {
+            Window::Short
+        };
+        if t.points.len() - t.sent > window.lift_limit() { return None; }
+        Some(Self(Arc::new(Mutex::new(State::Queued(t.sent))), window))
     }
 
     /// If the first move arrived alone behind a slow down, the writer may
     /// still be busy when the other native samples arrive. Publish exactly
-    /// one normal motion packet as soon as it is available. Never wait to
-    /// collect it, or grow a packet that has already started.
-    pub(super) fn first_motion(t: &mut Trail) {
-        if t.points.len() != 1 + MAX_POINTS || !(2..=MAX_POINTS).contains(&t.sent)
+    /// one motion extension. The worker is always free to take the original
+    /// packet and never waits for a later sample or a probe to finish.
+    pub(super) fn first_motion(t: &mut Trail, size: [u32; 2]) {
+        let moves = t.points.len() - 1;
+        if !(MAX_POINTS..=FIRST_STAMP_LIMIT).contains(&moves)
+            || !(2..=MAX_POINTS + 1).contains(&t.sent) || t.sent >= t.points.len()
             || t.in_flight != 2 || t.ack != 0 || t.seal_sent || t.retry || !t.gaps.is_empty()
         {
             return;
@@ -62,8 +118,18 @@ impl Offer {
         if t.spec.brush.size < 2048. || t.spec.brush.tip.as_ref().and_then(|x| x.rgb()).is_none() {
             return;
         }
+        if offer.1 == Window::FirstStamp {
+            // The worker may win either before or during the probe.
+            if !offer.0.try_lock().is_ok_and(|slot| matches!(*slot, State::Queued(1)))
+                || !first_stamp(t, size)
+            {
+                return;
+            }
+        } else if moves != MAX_POINTS {
+            return;
+        }
         let mut points = Vec::new();
-        if points.try_reserve_exact(MAX_POINTS).is_err() { return; }
+        if points.try_reserve_exact(moves).is_err() { return; }
         points.extend_from_slice(&t.points[1..]);
         let Ok(mut slot) = offer.0.try_lock() else { return; };
         if !matches!(*slot, State::Queued(1)) { return; }
@@ -87,7 +153,8 @@ impl Offer {
                 State::Queued(start) => *start,
                 // No motion after the extension. Attach just the real up
                 // without changing the publication instant of any point.
-                State::Extended { up: last, .. } if last.is_none() && t.points.len() == t.sent => {
+                State::Extended { points, up: last, .. }
+                    if points.len() <= MAX_POINTS && last.is_none() && t.points.len() == t.sent => {
                     *last = Some(up);
                     t.seal_sent = true;
                     return true;
@@ -96,7 +163,7 @@ impl Offer {
             }
         };
         let input = &t.points[start..];
-        if input.len() > offer.1 { return false; }
+        if input.len() > offer.1.lift_limit() { return false; }
         let mut points = Vec::new();
         if points.try_reserve_exact(input.len()).is_err() { return false; }
         points.extend_from_slice(input);
@@ -132,7 +199,10 @@ impl Offer {
         let mut lift_suffix = None;
         let payload = batch.offer.take().map(|offer| {
             let mut slot = offer.0.lock().unwrap_or_else(|e| e.into_inner());
-            let next = if !moved && matches!(&*slot, State::Extended { points, .. }
+            // The opening extension itself supplies the first motion and
+            // never includes a lift. Only a long *terminal* offer requires
+            // proof that earlier motion has already changed real pixels.
+            let next = if !moved && matches!(&*slot, State::Extended { points, up: Some(_), .. }
                 if points.len() > MAX_POINTS)
             {
                 State::PrefixOnly
@@ -144,10 +214,9 @@ impl Offer {
             up,
             #[cfg(feature = "diagnostics")]
             published,
-        }) = payload && (points.len() <= MAX_POINTS || moved) {
-            // No changed motion before this long packet? Leave its
-            // original prefix intact. The last unsealed reply restores
-            // normal dispatch of the remaining samples and hardware up.
+        }) = payload && (points.len() <= MAX_POINTS || moved || up.is_none()) {
+            // The suffix has one publication time. Earlier points retain
+            // the submission time of the immutable original packet.
             debug_assert!(!batch.end && batch.offset > 0 && batch.gaps.is_empty());
             debug_assert!(points.len() >= batch.points.len());
             #[cfg(feature = "diagnostics")]
