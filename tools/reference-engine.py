@@ -39,13 +39,17 @@ def stage():
     for old, new in [
         ("const REFERENCE: bool = false;", "const REFERENCE: bool = true;"),
         ("mousedraw_mds::load_for_editing(", "mousedraw_mds::load_with_limit("),
-        ("app.begin_pointer_batch((through - next + 1) as usize);", ""),
+        # alpha.1 has no native grouping hints. Classify the same packets,
+        # count zero accepted hints, and preserve every pointer_at and the
+        # original end_pointer_batch call. Do not backport a queue policy.
+        ("app.begin_lift_batch(records)", "false"),
+        ("app.begin_pointer_batch(records)", "false"),
     ]:
         if harness.count(old) != 1:
             raise SystemExit("Review the alpha.1 harness adapter")
         harness = harness.replace(old, new)
     (prior / source).write_text(harness, encoding="utf-8")
-    for module in ("interface", "layered", "source"):
+    for module in ("interface", "layered", "navigation", "playback", "source"):
         path = source.with_suffix("") / f"{module}.rs"
         shutil.copyfile(path, prior / path)
     return prior

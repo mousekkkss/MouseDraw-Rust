@@ -26,6 +26,82 @@ fn sample() -> Vec<u8> {
 }
 
 #[test]
+fn only_a_complete_single_pen_move_suffix_and_lift_qualifies() {
+    for last in [LAST, 70] {
+        for first in 0..=last {
+            for through in first..=last {
+                let records = through - first + 1;
+                let eligible = first != 0 && through == last && (13..=48).contains(&records);
+                assert_eq!(playback::lift_eligible(first, through, last), eligible);
+            }
+        }
+    }
+    assert!(!playback::lift_eligible(0, LAST, LAST));
+    assert!(!playback::lift_eligible(1, LAST - 1, LAST));
+    assert!(!playback::lift_eligible(LAST - 11, LAST, LAST));
+    assert!(playback::lift_eligible(LAST - 12, LAST, LAST));
+    assert!(playback::lift_eligible(1, 48, 48));
+    assert!(!playback::lift_eligible(1, 49, 49));
+}
+
+#[test]
+fn frame_wait_and_in_packet_wait_cover_each_original_point_once() {
+    let mut playback = playback::Playback::new(3);
+    let origin = Instant::now();
+    let at = |us| origin + Duration::from_micros(us);
+    for strokes in [1, 3] {
+        for _ in 0..strokes {
+            playback.point(origin, origin, origin).unwrap();
+            playback.packet(origin, at(4), 1, false, false).unwrap();
+            let packet = LAST * STEP + 500;
+            for index in 1..=LAST {
+                playback.point(at(index * STEP), at(packet), at(packet + index)).unwrap();
+            }
+            playback.packet(at(packet), at(packet + 100), LAST as usize, true, true).unwrap();
+            playback.settled(at(LAST * STEP), at(packet + 1400)).unwrap();
+        }
+        let report = playback.finish(json!({})).unwrap();
+        let p = &report["playback"];
+        assert_eq!(p["samples"], 41 * strokes);
+        assert_eq!(p["packets"], 2 * strokes);
+        assert_eq!(p["lift_eligible"], strokes);
+        assert_eq!(p["lift_accepted"], strokes);
+        assert_eq!(p["largest_packet"], LAST);
+        assert_eq!(p["scheduled_to_packet"]["p95_us"], 37 * STEP + 500);
+        assert_eq!(p["scheduled_to_packet"]["max_us"], 39 * STEP + 500);
+        assert_eq!(p["scheduled_to_pointer"]["max_us"], 39 * STEP + 501);
+        assert_eq!(p["packet_to_pointer"]["max_us"], LAST);
+        assert_eq!(p["scheduled_to_pointer"]["p99_us"].is_null(), strokes == 1);
+        assert_eq!(p["pointer_batch"]["n"], strokes * 2);
+        assert_eq!(p["pointer_batch"]["p95_us"], Value::Null);
+        assert_eq!(p["scheduled_lift_to_settle"]["max_us"], 1900);
+        assert_eq!(p["scheduled_lift_to_settle"]["n"], strokes);
+    }
+    assert_eq!(playback.point(at(1), origin, origin), Err("clock"));
+    playback.point(origin, origin, origin).unwrap();
+    assert_eq!(playback.finish(json!({})), Err("samples"));
+}
+
+#[test]
+fn generated_paths_cover_the_sensor_payload_not_only_coordinates() {
+    let point = Pointer {
+        source: Source::Pen, phase: Phase::Move, id: 37, x: 1., y: 2.,
+        pressure: 0.25, tilt_x: -0.25, tilt_y: 0.5, azimuth: 1., buttons: 1, time_us: STEP,
+    };
+    let original = playback::generated_path(0, point);
+    for changed in [
+        Pointer { pressure: 0.5, ..point }, Pointer { tilt_x: 0.25, ..point },
+        Pointer { tilt_y: -0.5, ..point }, Pointer { azimuth: 1.1, ..point },
+        Pointer { buttons: 0, ..point }, Pointer { phase: Phase::Up, ..point },
+        Pointer { time_us: STEP + 1, ..point }, Pointer { x: 1.1, ..point },
+        Pointer { y: 2.1, ..point }, Pointer { id: 38, ..point },
+        Pointer { source: Source::Eraser, ..point },
+    ] {
+        assert_ne!(playback::generated_path(0, changed), original);
+    }
+}
+
+#[test]
 fn compatibility_counts_distinguish_presets_from_multiple_notices_without_labels() {
     let mut notices = source::Notices::default();
     assert_eq!(notices.include(source::Notices::from_messages(&[])), 0);
@@ -188,6 +264,23 @@ fn synthetic_import_uses_native_contacts_and_reopens_both_sheets() {
     let report: Value = serde_json::from_str(&raw).unwrap();
     let counts = &report["counts"];
     assert_eq!(report["status"], "ok", "{counts}");
+    assert_eq!(report["playback_version"], 1);
+    for (phase, strokes) in [("controls", 8), ("imports", 1)] {
+        for sheet in report[phase].as_array().unwrap() {
+            let p = &sheet["playback"];
+            assert_eq!(p["samples"], strokes * 41);
+            assert_eq!(p["scheduled_to_packet"]["n"], strokes * 41);
+            assert_eq!(p["packet_to_pointer"]["n"], strokes * 41);
+            assert_eq!(p["scheduled_to_pointer"]["n"], strokes * 41);
+            assert_eq!(p["scheduled_lift_to_settle"]["n"], strokes);
+            assert_eq!(p["pointer_batch"]["n"], p["packets"]);
+            assert_eq!(p["history_eligible"], p["history_accepted"]);
+            assert_eq!(p["lift_eligible"], p["lift_accepted"]);
+        }
+    }
+    for phase in ["navigation", "interface"] {
+        assert!(report[phase].as_array().unwrap().iter().all(|s| s.get("playback").is_none()));
+    }
     for section in ["imports", "controls", "navigation", "interface"] {
         assert_eq!(report[section].as_array().unwrap().len(), 2);
     }

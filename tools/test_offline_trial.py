@@ -43,6 +43,32 @@ def sample(reference=False):
                 navigation=[sheet(0), sheet(0)], interface=[sheet(0, 12), sheet(0, 12)])
 
 
+def measured_sample(reference=False):
+    data = dict(sample(reference), playback_version=1, playback_clock="synthetic_monotonic_frame_thread_us",
+                playback_precision="exact_nearest_rank_truncated_us")
+
+    def exact(n, us):
+        return dict(series(n, us), p95_us=us if n >= 20 else None, p99_us=us if n >= 100 else None)
+
+    for phase, strokes in (("controls", 8), ("imports", 2)):
+        for sheet_data in data[phase]:
+            lane = sheet_data["aggregate"]["lanes"][0]
+            lane.update(moves=39 * strokes, changes=strokes, unchanged=0, raw_no_frame=0, raw_merged=0,
+                        drawn_by_preview=10 * strokes, drawn_by_raster=30 * strokes,
+                        worker_batches=strokes, synthetic_ends=0)
+            for key in ("down", "motion", "lift_projection"):
+                lane["device_" + key] = series(lane[key]["n"], 40)
+            # One Down, eight Moves, then the remaining 31 Moves and Up.
+            accepted = 0 if reference else strokes
+            sheet_data["playback"] = dict(
+                samples=41 * strokes, packets=3 * strokes, largest_packet=32,
+                lift_eligible=strokes, history_eligible=strokes, lift_accepted=accepted, history_accepted=accepted,
+                scheduled_to_packet=exact(41 * strokes, 10), packet_to_pointer=exact(41 * strokes, 5),
+                scheduled_to_pointer=exact(41 * strokes, 15), pointer_batch=exact(3 * strokes, 20),
+                scheduled_lift_to_settle=exact(strokes, 70))
+    return data
+
+
 class Timing(unittest.TestCase):
     def test_short_phases_keep_sample_count_and_maximum(self):
         for n in (0, 1, 8, 19, 20, 99, 100):
@@ -99,6 +125,81 @@ class Timing(unittest.TestCase):
 
 
 class Integrity(unittest.TestCase):
+    def test_synthetic_waits_have_separate_counts_and_no_private_fields(self):
+        for reference in (False, True):
+            data = measured_sample(reference)
+            phase = data["imports"][0]
+            phase["playback"]["brush_name"] = "omit-me"
+            phase["playback"]["packet_to_pointer"]["private"] = "omit-me"
+            rows = trial.measurements(data, 2, reference, True, ValueError)
+            self.assertNotIn("omit-me", json.dumps(rows))
+            self.assertTrue(all(r["playback_version"] == 1 for r in rows))
+            self.assertTrue(all("playback" not in r for r in rows[4:]))
+            self.assertEqual(rows[0]["playback"]["scheduled_to_pointer"]["p99_us"], 15)
+            p = rows[2]["playback"]
+            self.assertEqual(p["samples"], 82)
+            self.assertEqual(p["lift_eligible"], 2)
+            self.assertEqual(p["lift_accepted"], 0 if reference else 2)
+            self.assertEqual(p["scheduled_to_pointer"]["p95_us"], 15)
+            self.assertIsNone(p["scheduled_to_pointer"]["p99_us"])
+            self.assertEqual(p["scheduled_motion_to_present"]["n"], 78)
+            self.assertEqual(p["scheduled_motion_to_present"]["p95_us"], 40)
+            self.assertIsNone(p["scheduled_lift_to_present"]["p95_us"])
+            self.assertIsNone(p["pointer_batch"]["p95_us"])
+            self.assertEqual(p["scheduled_lift_to_settle"]["max_us"], 70)
+
+    def test_new_clock_must_be_complete_and_never_mix_with_old_pairs(self):
+        for key in ("playback_clock", "playback_precision", "playback_version"):
+            data = measured_sample()
+            del data[key]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "clock or precision"):
+                trial.measurements(data, 2, False, True, ValueError)
+        current = measured_sample()
+        del current["controls"][1]["playback"]
+        with self.assertRaisesRegex(ValueError, "current controls 16-bit"):
+            trial.measurements(current, 2, False, True, ValueError)
+        old_rows = trial.measurements(sample(True), 2, True, True, ValueError)
+        new_rows = trial.measurements(measured_sample(), 2, False, True, ValueError)
+        self.assertTrue(all(r["playback_version"] == 0 and "playback" not in r for r in old_rows))
+        pair = [trial.Playback([123], [[1], [2]], {}, rows) for rows in (old_rows, new_rows)]
+        log = []
+        with self.assertRaisesRegex(ValueError, "protocols differ"):
+            trial.publish(pair, log.append, ValueError)
+        self.assertEqual(log, [])
+
+    def test_broken_packet_counts_or_measurement_populations_fail(self):
+        for key, value in (("samples", 81), ("packets", 1), ("largest_packet", 12), ("lift_eligible", 3),
+                           ("history_accepted", 1), ("lift_accepted", 0), ("scheduled_to_pointer", series(83)),
+                           ("packet_to_pointer", dict(series(82, 30), p99_us=None)),
+                           ("pointer_batch", series(6)), ("scheduled_lift_to_settle", series(0))):
+            data = measured_sample()
+            data["imports"][0]["playback"][key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "current imports 8-bit"):
+                trial.measurements(data, 2, False, True, ValueError)
+        data = measured_sample(True)
+        data["controls"][0]["playback"]["lift_accepted"] = 1
+        with self.assertRaisesRegex(ValueError, "native batch hints"):
+            trial.measurements(data, 2, True, True, ValueError)
+        for key, value in (("moves", 77), ("synthetic_ends", 1), ("device_down", series(1)),
+                           ("device_motion", series(77)), ("batch_queue", series(1)),
+                           ("point_start", series(79)), ("raw_no_frame", 1), ("raw_merged", 1)):
+            data = measured_sample()
+            data["imports"][1]["aggregate"]["lanes"][0][key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "current imports 16-bit"):
+                trial.measurements(data, 2, False, True, ValueError)
+
+    def test_clean_frames_and_synchronous_fallback_preserve_original_point_count(self):
+        data = measured_sample()
+        lane = data["imports"][1]["aggregate"]["lanes"][0]
+        lane.update(drawn_by_preview=19, raw_no_frame=1, motion=series(77), device_motion=series(77, 40),
+                    point_start=series(0), point_dispatch=series(0), batch_queue=series(0),
+                    batch_delivery=series(0), batch_compute=series(0), batch_seal_compute=series(0))
+        row = trial.measurements(data, 2, False, True, ValueError)[3]
+        self.assertEqual(row["playback"]["raw_no_frame"], 1)
+        self.assertEqual(row["samples"]["point_worker"], 80)
+        self.assertEqual(row["samples"]["batch_compute"], 0)
+        self.assertIsNone(row["batch_compute"])
+
     def test_missing_and_failed_observations_are_scoped_to_one_phase_and_depth(self):
         for field in ("dropped_observations", "layer_no_projection", "schedule_error",
                       "point_progress_dropped", "no_projection", "cancelled"):

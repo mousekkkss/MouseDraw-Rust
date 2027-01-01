@@ -112,17 +112,22 @@ def counter(value, label):
     return value
 
 
-def timing(series, label):
+def timing(series, label, *, bounded=False):
     """Nearest-rank tails below these counts would just relabel the maximum."""
     n = counter(series["n"], label)
     fields = ("p50_us", "p95_us", "p99_us", "max_us")
     values = [series[k] for k in fields]
-    if n:
-        for v in values:
+    # The application diagnostics store all ranks for a nonempty histogram.
+    # Exact playback timings already suppress the tails of short sequences.
+    present = []
+    thresholds = (1, 20, 100, 1) if bounded else (1, 1, 1, 1)
+    for v, minimum in zip(values, thresholds):
+        if n >= minimum:
             counter(v, label)
-        require(values == sorted(values), f"Unordered {label} timings")
-    else:
-        require(all(v is None for v in values), f"Unexpected {label} timings without samples")
+            present.append(v)
+        else:
+            require(v is None, f"Unexpected {label} timing without enough samples")
+    require(present == sorted(present), f"Unordered {label} timings")
     return dict(n=n, p50_us=values[0], p95_us=values[1] if n >= 20 else None,
                 p99_us=values[2] if n >= 100 else None, max_us=values[3])
 
@@ -161,7 +166,65 @@ def submission(sheet):
                 interval_buckets=buckets)
 
 
-def observations(sheet, expected, phase):
+def playback_observations(record, pen, series, strokes, reference):
+    """Only phase-wide counts and rank summaries cross the reporting boundary."""
+    points = strokes * 41
+    row = {k: counter(record[k], k) for k in (
+        "samples", "packets", "largest_packet", "lift_eligible", "lift_accepted",
+        "history_eligible", "history_accepted")}
+    packets, largest = row["packets"], row["largest_packet"]
+    lifts, histories = row["lift_eligible"], row["history_eligible"]
+    require(row["samples"] == points and 1 <= largest <= 41
+            and strokes + lifts <= packets <= points and lifts <= strokes
+            and lifts + histories <= packets and packets + 12 * lifts + 5 * histories <= points
+            and largest + packets - 1 <= points <= packets * largest
+            and (not lifts or largest >= 13) and (not histories or largest >= 6),
+            "Inconsistent synthetic packets")
+    require(row["lift_accepted"] == (0 if reference else lifts)
+            and row["history_accepted"] == (0 if reference else histories),
+            "Unexpected native batch hints")
+    for key, size in (("scheduled_to_packet", points), ("packet_to_pointer", points),
+                      ("scheduled_to_pointer", points), ("pointer_batch", packets),
+                      ("scheduled_lift_to_settle", strokes)):
+        row[key] = timing(record[key], key, bounded=True)
+        require(row[key]["n"] == size, f"Incomplete {key} samples")
+    for key in ("scheduled_to_packet", "packet_to_pointer"):
+        for rank in ("p50_us", "p95_us", "p99_us", "max_us"):
+            part = row[key][rank]
+            require(part is None or part <= row["scheduled_to_pointer"][rank], "Inconsistent playback clock")
+    require(row["packet_to_pointer"]["max_us"] <= row["pointer_batch"]["max_us"],
+            "Pointer outside its packet")
+
+    # Down and Move have point-progress evidence. Up has separate seal
+    # evidence. A stationary pulse can add worker points without another
+    # pointer, and a clean batch can leave a real input without an ink frame.
+    for key in ("moves", "raw_merged", "raw_no_frame", "drawn_by_preview", "drawn_by_raster",
+                "worker_batches", "synthetic_ends", "changes", "unchanged"):
+        row[key] = counter(pen[key], key)
+    visible = row["drawn_by_preview"] + row["drawn_by_raster"]
+    require(row["moves"] == strokes * 39 and row["synthetic_ends"] == 0
+            and row["changes"] + row["unchanged"] == strokes
+            and series["lift_projection"]["n"] == row["changes"]
+            and series["down"]["n"] <= strokes and series["motion"]["n"] <= row["moves"]
+            and visible == series["down"]["n"] + series["motion"]["n"]
+            and visible + row["raw_no_frame"] == series["point_worker"]["n"]
+            and series["point_worker"]["n"] + row["raw_merged"] == strokes * 40,
+            "Incomplete original pen observations")
+    require(series["point_dispatch"]["n"] == series["point_start"]["n"] <= series["point_worker"]["n"]
+            and series["batch_queue"]["n"] == series["batch_compute"]["n"]
+            == series["batch_delivery"]["n"] <= row["worker_batches"]
+            and series["batch_seal_compute"]["n"] <= series["batch_compute"]["n"]
+            and series["lift_worker"]["n"] == series["lift_adoption"]["n"] == strokes,
+            "Incomplete worker stages")
+    for key, phase in (("down", "down"), ("motion", "motion"), ("lift_projection", "lift")):
+        # device_* is the synthetic deadline passed to pointer_at here.
+        scheduled = timing(pen["device_" + key], "scheduled " + phase)
+        require(scheduled["n"] == series[key]["n"], f"Unmatched scheduled {phase} observations")
+        row["scheduled_" + phase + "_to_present"] = scheduled
+    return row
+
+
+def observations(sheet, expected, phase, *, playback_version=0, reference=False):
     """Validate one engine, phase and depth. Do not pool diagnostics across trials."""
     agg = sheet["aggregate"]
     op, frames, lanes = agg["operations"], agg["frames"], agg["lanes"]
@@ -199,6 +262,10 @@ def observations(sheet, expected, phase):
     metrics = {k: v["p95_us"] for k, v in series.items()}
     for k in ("point_worker", "point_adoption", "lift_projection"):
         metrics[k + "_p99"] = series[k]["p99_us"]
+    require(("playback" in sheet) == bool(playback_version and expected),
+            "Missing or unexpected playback timing")
+    if playback_version and expected:
+        metrics["playback"] = playback_observations(sheet["playback"], pen, series, expected, reference)
     series["frame"] = overall
     return dict(frame_p50=overall["p50_us"], frame_us=overall["p95_us"], frame_p99=overall["p99_us"],
                 samples={k: v["n"] for k, v in series.items()},
@@ -218,6 +285,12 @@ def measurements(data, count, reference, layered, failed):
         raise failed("Unexpected synthetic scenario, clock or depth order")
     if reference and not layered:
         raise failed("Reference engine is for generated layers only")
+    version = data.get("playback_version", 0)
+    if ("playback_version" in data or "playback_clock" in data or "playback_precision" in data) and (
+            type(version) is not int or version != 1
+            or data.get("playback_clock") != "synthetic_monotonic_frame_thread_us"
+            or data.get("playback_precision") != "exact_nearest_rank_truncated_us"):
+        raise failed("Unexpected playback clock or precision")
     rows = []
     for phase, expected in (("controls", 8), ("imports", count), ("navigation", 0), ("interface", 0)):
         if len(data[phase]) != 2:
@@ -225,12 +298,13 @@ def measurements(data, count, reference, layered, failed):
         for depth, sheet in zip((8, 16), data[phase]):
             label = f"{engine} {phase} {depth}-bit"
             try:
-                metrics = observations(sheet, expected, phase)
+                metrics = observations(sheet, expected, phase, playback_version=version, reference=reference)
             except (KeyError, IndexError, TypeError):
                 raise failed(f"{label} missing diagnostic fields") from None
             except ValueError as error:
                 raise failed(f"{label} {error}") from None
-            rows.append(dict(engine=engine, phase=phase, depth=depth, presets_per_depth=count, **metrics))
+            rows.append(dict(engine=engine, phase=phase, depth=depth, presets_per_depth=count,
+                             playback_version=version, **metrics))
     return rows
 
 
@@ -249,6 +323,9 @@ def publish(results, report, failed):
             not result.rows or any(row["engine"] != engine for row in result.rows)
             for result, engine in zip(results, engines)):
         raise failed("Unexpected trial engine order")
+    versions = {row.get("playback_version", 0) for result in results for row in result.rows}
+    if len(versions) != 1:
+        raise failed("Playback protocols differ between engines")
     if paired:
         expected, actual = results
         if not expected.paths or expected.paths != actual.paths:
@@ -267,6 +344,10 @@ def publish(results, report, failed):
                     mode="paired" if paired else "single", origin="synthetic_avd_present_return")
     report("App submissions only. No optical latency or screen FPS. Null means unavailable. "
            "P95 needs 20 samples and P99 needs 100. Mixed refresh tails are per bucket.")
+    if versions == {1}:
+        report("Synthetic deadlines every 4167 us on the frame thread. Playback queue and settle ranks "
+               "use every observation, truncated to integer us. Settle is the next idle check. "
+               "Present and worker ranks use histogram upper bounds. No Android input or sensor latency.")
     for result, engine in zip(results, engines):
         prefix = "layer_trial " if result.summary else "offline_trial "
         if result.summary:

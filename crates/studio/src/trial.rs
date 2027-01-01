@@ -15,6 +15,7 @@ use std::{
 
 mod source;
 mod layered;
+mod playback;
 mod navigation;
 mod interface;
 #[cfg(test)]
@@ -41,7 +42,7 @@ enum Step {
     Prepare(Instant),
     Start,
     Drawing { origin: Instant, next: u64 },
-    Settle,
+    Settle(Instant),
     Saved(Instant),
     Verify(Receiver<Outcome<(usize, u64, [u8; 32])>>),
     Navigate(u64),
@@ -106,6 +107,7 @@ pub(super) struct Trial {
     imported: bool,
     prior: (u64, u64),
     counts: Counts,
+    playback: playback::Playback,
     reports: Vec<Value>,
     controls: Vec<Value>,
     navigation: Vec<Value>,
@@ -135,6 +137,7 @@ impl Trial {
             imported: false,
             prior: (0, 0),
             counts: Counts::default(),
+            playback: playback::Playback::new((count * passes).max(source::CONTROLS)),
             reports: vec![],
             controls: vec![],
             navigation: vec![],
@@ -201,7 +204,8 @@ impl Trial {
                 Ok(Item::Rejected) => self.counts.rejected += 1,
                 Ok(Item::Stroke { tool, brush, imported, warnings }) => {
                     if imported && self.controls.len() < self.sheet {
-                        self.controls.push(d.paint.diagnostics.end_trial().ok_or("control")?);
+                        let report = d.paint.diagnostics.end_trial().ok_or("control")?;
+                        self.controls.push(self.playback.finish(report)?);
                         d.paint.diagnostics.begin_trial();
                     }
                     self.imported = imported;
@@ -276,12 +280,13 @@ impl Trial {
                 self.step = Step::Drawing { origin: Instant::now(), next: 0 };
             }
             Step::Drawing { .. } => {}
-            Step::Settle => {
+            Step::Settle(scheduled_lift) => {
                 self.counts.peak_backlog = self.counts.peak_backlog.max(d.paint.backlog());
                 if !d.paint.busy() && !d.editor.drawing() {
                     if d.paint.committed != self.prior.0 + 1 || d.input.contact.is_some() {
                         return Err("commit");
                     }
+                    self.playback.settled(*scheduled_lift, Instant::now())?;
                     self.counts.commits += 1;
                     if self.imported {
                         let ordinal = (self.line - source::CONTROLS) % self.coverage.len();
@@ -303,7 +308,8 @@ impl Trial {
             Step::Saved(start) => {
                 if ready(d) {
                     self.counts.save_wait_ms[self.sheet - 1] = start.elapsed().as_millis() as u64;
-                    self.reports.push(d.paint.diagnostics.end_trial().ok_or("recorder")?);
+                    let report = d.paint.diagnostics.end_trial().ok_or("recorder")?;
+                    self.reports.push(self.playback.finish(report)?);
                     let path = d.projects.current.path.clone().ok_or("missing")?;
                     if !path.starts_with(self.workspace()) {
                         return Err("directory");
@@ -374,9 +380,19 @@ impl Trial {
             }
         }
         if let Step::Drawing { origin, mut next } = self.step {
-            let through = (origin.elapsed().as_micros() as u64 / STEP).min(LAST);
+            let packet = Instant::now();
+            let through = (packet.checked_duration_since(origin).ok_or("clock")?.as_micros() as u64 / STEP).min(LAST);
             if through >= next {
-                app.begin_pointer_batch((through - next + 1) as usize);
+                // The generated stream is exactly one pen, Down / Move* / Up.
+                // A delayed packet containing the Down must never use the
+                // same-contact Move* / Up hint from android/src/packet.rs.
+                let records = (through - next + 1) as usize;
+                let lift = playback::lift_eligible(next, through, LAST);
+                let accepted = if lift {
+                    app.begin_lift_batch(records)
+                } else {
+                    app.begin_pointer_batch(records)
+                };
                 while next <= through {
                     let at = origin + Duration::from_micros(next * STEP);
                     // The simulated sensor and the host frame scheduler have
@@ -391,10 +407,11 @@ impl Trial {
                     if self.layered {
                         if next == 0 { self.counts.generated_paths.push(0); }
                         let key = self.counts.generated_paths.last_mut().ok_or("path")?;
-                        *key = key.rotate_left(11) ^ u64::from(point.x.to_bits())
-                            ^ (u64::from(point.y.to_bits()) << 32);
+                        *key = playback::generated_path(*key, point);
                     }
+                    let delivered = Instant::now();
                     app.pointer_at(point, at);
+                    self.playback.point(at, packet, delivered)?;
                     if self.layered && next == 0 {
                         // All motion is already known, down to the last
                         // sample. Never invent a stationary dwell on a late
@@ -409,9 +426,14 @@ impl Trial {
                     self.counts.samples += 1;
                 }
                 app.end_pointer_batch();
+                self.playback.packet(packet, Instant::now(), records, lift, accepted)?;
                 self.counts.peak_backlog = self.counts.peak_backlog.max(app.desk.paint.backlog());
             }
-            self.step = if next > LAST { Step::Settle } else { Step::Drawing { origin, next } };
+            self.step = if next > LAST {
+                Step::Settle(origin + Duration::from_micros(LAST * STEP))
+            } else {
+                Step::Drawing { origin, next }
+            };
         }
         Ok(true)
     }
@@ -431,6 +453,9 @@ impl Trial {
             "navigation": self.navigation, "controls": self.controls, "imports": self.reports, "elapsed_ms": self.started_at.elapsed().as_millis() as u64,
             "step_us": STEP, "depth_order": [8,16], "zoom_percent": [5,10,15,25,50,100,200],
             "input": "synthetic_pressure_and_tilt", "origin": "app_present_return",
+            "playback_version": 1,
+            "playback_clock": "synthetic_monotonic_frame_thread_us",
+            "playback_precision": "exact_nearest_rank_truncated_us",
             "optical_latency": false, "physical_pen": false,
         });
         d.message = if status == "ok" { "离线验证完成" } else { "离线验证已停止" }.into();
