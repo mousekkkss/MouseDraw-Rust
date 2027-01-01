@@ -333,7 +333,11 @@ def main():
                 (prior / source).write_text(text)
             prepare(prior, path / "prior.bin")
             order = ["prior", "current", "current", "prior", "current", "prior"]
-        prepare(Path.cwd(), path / "current.bin")
+        # Keep profiling code out of ordinary capped runs, including the
+        # repeated acceptance sweep. Only the explicit trace asks the
+        # workset crate to count reuse and allocation attempts per read.
+        prepare(Path.cwd(), path / "current.bin",
+                features="mousedraw-workset/diagnostics" if args.trace_limit else None)
         failures = []
         if args.trace_limit:
             assert args.case.startswith("shallow") and not args.compare

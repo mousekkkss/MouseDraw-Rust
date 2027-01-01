@@ -19,10 +19,20 @@ use std::{
 };
 
 mod buffers;
+#[cfg(any(test, feature = "diagnostics"))]
+mod decode_trace;
 mod ownership;
 mod recall;
 use ownership::Account;
 use recall::{Prior, Recent};
+
+// No counters, environment checks or formatting in ordinary builds.
+macro_rules! trace_decode {
+    ($event:expr) => {{
+        #[cfg(any(test, feature = "diagnostics"))]
+        { $event; }
+    }};
+}
 
 const SEGMENT_BYTES: u64 = 16 << 20;
 const MAX_PAGES: usize = 1_048_576;
@@ -259,7 +269,9 @@ impl Block {
         matches!(&*lock(&self.identity.resident), Resident::Rgba(page) if tile.matches_storage(page))
     }
 
-    fn tile(&self, codec: &mut Codec, compact: bool, mode: ColdRead) -> Result<Arc<Tile>, String> {
+    fn tile(&self, codec: &mut Codec, compact: bool, mode: ColdRead,
+        #[cfg(any(test, feature = "diagnostics"))] trace: &mut decode_trace::Trace,
+    ) -> Result<Arc<Tile>, String> {
         // Keep the upgraded immutable page alive through verification.
         // Neither disk I/O nor hashing runs under the resident lock.
         if self.identity.proof.is_some() {
@@ -268,15 +280,25 @@ impl Block {
                 Resident::Selection(_) => return Err(BAD.into()),
             };
             if let Some(page) = live {
+                trace_decode!(trace.stage = "verify_live");
                 self.verify(codec)?;
+                trace_decode!(trace.proven += 1);
                 return Ok(page);
             }
         }
+        trace_decode!(trace.stage = "load");
         self.load(codec)?;
+        trace_decode!(trace.stage = "identity");
         let Resident::Rgba(live) = &mut *lock(&self.identity.resident) else {
             return Err(BAD.into());
         };
-        reuse(live, || codec.restore_tile(compact, mode))
+        reuse(live, || {
+            // Only the final, locked upgrade can establish an actual miss.
+            trace_decode!(trace.miss());
+            let tile = codec.restore_tile(compact, mode)?;
+            trace_decode!(trace.restored(&tile));
+            Ok(tile)
+        })
     }
 
     fn selection(&self, codec: &mut Codec) -> Result<Arc<SelectionPage>, String> {
@@ -910,37 +932,48 @@ impl Archive {
     }
 
     fn decode(&self, context: &Context, compact: bool, shared: &[Option<Tiles>]) -> Result<Vec<Tiles>, String> {
+        #[cfg(any(test, feature = "diagnostics"))]
+        let mut trace = decode_trace::Trace::new(compact, self.0.repeated);
         context.checkpoint()?;
         let mut codec = buffers::Workspace::take(self.0.pool.clone());
         let mode = context.cold_read(self.page_count());
+        trace_decode!(trace.mode = Some(mode));
         let mut decoded = HashMap::<usize, Arc<Tile>>::new();
         // Addresses are unique while the whole directory is borrowed.
         // An overflow only costs extra reads. Never carry a successful
         // verification to another request.
         let mut checked = HashSet::<usize>::new();
         let mut out = Vec::new();
+        trace_decode!(trace.stage = "directory");
         out.try_reserve_exact(self.plane_count()).map_err(|_| NO_MEMORY)?;
         for (i, plane) in self.0.planes.iter().enumerate() {
             if let Some(Some(live)) = shared.get(i) {
                 // Never trust a live directory in lieu of scratch integrity.
                 // Recheck every retained header and its validated disk payload.
                 for (_, block) in plane.iter() {
+                    trace_decode!(trace.stage = "checkpoint");
                     context.checkpoint()?;
+                    trace_decode!(trace.stage = "kind");
                     if block.header.key.kind != Kind::Rgba { return Err(BAD.into()); }
                     let id = Arc::as_ptr(block) as usize;
                     if !self.0.repeated || (!checked.contains(&id) && !decoded.contains_key(&id)) {
+                        trace_decode!(trace.stage = "verify_shared");
                         block.verify(&mut codec)?;
+                        trace_decode!(trace.verified_shared += 1);
                         if self.0.repeated && checked.len() < 8192 && checked.try_reserve(1).is_ok() {
                             checked.insert(id);
                         }
                     }
+                    trace_decode!(trace.shared += 1);
                 }
                 out.push(live.clone());
                 continue;
             }
             let mut tiles = Tiles::default();
             for (coord, block) in plane.iter() {
+                trace_decode!(trace.stage = "checkpoint");
                 context.checkpoint()?;
+                trace_decode!(trace.stage = "kind");
                 if block.header.key.kind != Kind::Rgba {
                     return Err(BAD.into());
                 }
@@ -950,21 +983,30 @@ impl Archive {
                 // When full, a fresh check still reuses the exact weak
                 // identity through Block::tile, including after a COW split.
                 let tile = if !self.0.repeated {
-                    block.tile(&mut codec, compact, mode)?
+                    block.tile(&mut codec, compact, mode,
+                        #[cfg(any(test, feature = "diagnostics"))] &mut trace,
+                    )?
                 } else if let Some(tile) = decoded.get(&id) {
+                    trace_decode!(trace.cached += 1);
                     Arc::clone(tile)
                 } else {
-                    let tile = block.tile(&mut codec, compact, mode)?;
+                    trace_decode!(trace.checked_again(&checked, id));
+                    let tile = block.tile(&mut codec, compact, mode,
+                        #[cfg(any(test, feature = "diagnostics"))] &mut trace,
+                    )?;
                     if decoded.len() < 8192 && decoded.try_reserve(1).is_ok() {
                         decoded.insert(id, Arc::clone(&tile));
                     }
                     tile
                 };
+                trace_decode!(trace.tiles += 1);
                 tiles.set(*coord, Some(tile));
             }
             out.push(tiles);
         }
+        trace_decode!(trace.stage = "checkpoint");
         context.checkpoint()?;
+        trace_decode!(trace.stage = "ok");
         Ok(out)
     }
 }
