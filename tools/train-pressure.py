@@ -99,6 +99,11 @@ if FIRST:
         BASE = "7e368cf7fd5775f8a155257b923ff3a42e281c8d" if DIRECT else "2153ab0457bc7101451dcf550e75a812c4fbc1f7"
 
 
+if "--large-opening" in sys.argv:
+    assert DIRECT and FIRST
+    BASE = "74cf3f0fbe51347055f510a381e568f564a9cb67"
+
+
 ADJACENT = "--adjacent-rgb" in sys.argv
 if ADJACENT:
     assert OPENING and not EDGE_SEAL and not DIRECT and "--compare" in sys.argv
