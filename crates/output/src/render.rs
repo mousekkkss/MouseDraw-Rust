@@ -3,8 +3,10 @@ use mousedraw_canvas::{EDGE,tiles,sample_span};
 use moxcms::{ColorProfile,Layout};
 use std::collections::VecDeque;
 
+mod sweep;
 #[cfg(test)]
 mod scale_checks;
+const CACHE_ROWS:usize=8;
 
 #[derive(Clone,Copy)]
 struct Crop{x:i32,y:i32,w:u32,h:u32}
@@ -236,6 +238,12 @@ pub(super) fn rows(
     let ay=Axis::new(r.h,image[1],h,s.sampler);
     let mut input=vec![[0;4];r.w as usize];
     let mut acc=vec![[0.;4];w as usize];
+    if image[1]<r.h && s.sampler!=Sampler::Nearest && let Some(slots)=sweep::slots(&ay){
+        return sweep::rows(&ay,slots,&mut acc,&mut result,ctx,|index,scan|{
+            source(&d,raw,r.x,r.y.saturating_add(index as i32),&mut input);
+            horizontal(&input,&ax,scan);
+        },finish);
+    }
     let mut cache=VecDeque::<(usize,Vec<Linear>)>::new();
     for y in 0..h{
         ctx.checkpoint()?;
@@ -248,7 +256,7 @@ pub(super) fn rows(
             let data=if let Some(index)=cache.iter().position(|v|v.0==index){
                 &cache[index].1
             }else{
-                let mut scan=if cache.len()<8{vec![[0.;4];w as usize]}else{cache.pop_front().ok_or(LIMIT)?.1};
+                let mut scan=if cache.len()<CACHE_ROWS{vec![[0.;4];w as usize]}else{cache.pop_front().ok_or(LIMIT)?.1};
                 source(&d,raw,r.x,r.y.saturating_add(index as i32),&mut input);
                 horizontal(&input,&ax,&mut scan);
                 cache.push_back((index,scan));
