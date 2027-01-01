@@ -6,8 +6,8 @@ use super::*;
 mod mixed;
 
 impl Dense {
-    pub(super) fn pigment(samples: Samples, opaque: Option<bool>) -> Box<Self> {
-        Box::new(Self {
+    pub(super) fn pigment(samples: Samples, opaque: Option<bool>) -> Option<Handle> {
+        Handle::new(Self {
             encoded: RwLock::new(Some(samples)),
             full: OnceLock::new(),
             source: None,
@@ -21,7 +21,7 @@ impl Dense {
         let mut a: RawPage<u16> = RawPage::zeroed(transient)?;
         if let Some(values) = copy { a.copy_from_slice(values); }
         let data = Samples::Alpha(Tint { rgb, clear_zero: true }, a);
-        Some(Tile::new(Storage::Dense(Self::pigment(data, None))))
+        Some(Tile::new(Storage::Dense(Self::pigment(data, None)?)))
     }
 
     fn fork(&self, rgb: [u16; 3], transient: bool) -> Option<Tile> {
@@ -206,7 +206,7 @@ impl Tile {
         };
         let opaque = pixels.iter().all(|c| c[3] == 255);
         let data = Samples::Rgba8(pixels);
-        Some(Self::new(Storage::Dense(Dense::pigment(data, Some(opaque)))))
+        Some(Self::new(Storage::Dense(Dense::pigment(data, Some(opaque))?)))
     }
 
     /// Convert directly from the A16 snapshot. An almost transparent
@@ -241,7 +241,7 @@ impl Tile {
             let rgb = [r,g,b].map(|v| u16::from(v)*257);
             Samples::Alpha8(Tint { rgb, clear_zero: clear }, alpha)
         };
-        Some(Self::new(Storage::Dense(Dense::pigment(samples, Some(opaque)))))
+        Some(Self::new(Storage::Dense(Dense::pigment(samples, Some(opaque))?)))
     }
 }
 

@@ -39,7 +39,7 @@ impl Dense {
         };
         put(&mut data, at, lane, src);
         let pair = Samples::Pair(order, fixed, data);
-        Some(Tile::new(Storage::Dense(Self::pigment(pair, None))))
+        Some(Tile::new(Storage::Dense(Self::pigment(pair, None)?)))
     }
 }
 

@@ -72,9 +72,9 @@ impl Tile {
         Self::split_samples(src)
     }
 
-    fn split_samples(src: &[Color]) -> Option<Self> {
+    pub(super) fn split_samples(src: &[Color]) -> Option<Self> {
         let strips = Strips::pack(src, |v| v.try_reserve_exact(LEN).ok())?;
-        let page = Dense::encoded_page(src, Samples::Strips(strips));
+        let page = Dense::encoded_page(src, Samples::Strips(strips))?;
         Some(Self::new(Storage::Dense(page)))
     }
 }

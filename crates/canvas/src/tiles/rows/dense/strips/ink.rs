@@ -96,8 +96,8 @@ impl Dense {
 }
 
 impl Tile {
-    fn from_ink_strips(parts: Strips) -> Self {
-        Self::new(Storage::Dense(Dense::pigment(Samples::Strips(parts), None)))
+    fn from_ink_strips(parts: Strips) -> Option<Self> {
+        Some(Self::new(Storage::Dense(Dense::pigment(Samples::Strips(parts), None)?)))
     }
 
     #[cold]
@@ -106,7 +106,7 @@ impl Tile {
         parts.resize_with(COUNT, || Part::Flat(value));
         let mut strips = Strips(parts.into_boxed_slice());
         strips.ensure(start)?;
-        Some(Self::from_ink_strips(strips))
+        Self::from_ink_strips(strips)
     }
 
     pub(in crate::tiles) fn has_ink_strips(&self) -> bool {
@@ -117,6 +117,7 @@ impl Tile {
 
     fn editable_strips(&mut self) -> Option<&mut Strips> {
         let Some(Storage::Dense(page)) = self.storage_mut() else { return None; };
+        let page = &mut **page;
         if page.opaque.is_some() { return None; }
         let Some(Samples::Strips(parts)) = page.encoded.get_mut().unwrap_or_else(|e| e.into_inner())
             else { return None; };
@@ -134,7 +135,7 @@ impl Tile {
             // original identity until a complete replacement is ready.
             let mut next = Strips::copy_for_write(tile)?;
             prepare(&mut next)?;
-            *tile = Arc::new(Self::from_ink_strips(next));
+            *tile = Arc::new(Self::from_ink_strips(next)?);
         }
         Some(())
     }

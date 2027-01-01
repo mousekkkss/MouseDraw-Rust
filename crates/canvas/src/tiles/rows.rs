@@ -20,7 +20,7 @@ pub(super) enum Storage {
     Rows(Box<Rows>),
     Solid(Box<Solid>),
     Ramp(Box<Ramp>),
-    Dense(Box<Dense>),
+    Dense(dense::Handle),
 }
 
 pub(super) struct Rows {

@@ -98,6 +98,8 @@ use sparse::Sparse;
 use palette::Palette;
 
 mod ranges;
+mod handle;
+pub(in crate::tiles) use handle::Handle;
 mod strips;
 mod coat;
 enum Samples {
@@ -263,8 +265,8 @@ pub(in crate::tiles) struct Dense {
 }
 
 impl Dense {
-    fn encoded_page(src: &[Color], samples: Samples) -> Box<Self> {
-        Box::new(Self {
+    fn encoded_page(src: &[Color], samples: Samples) -> Option<Handle> {
+        Handle::new(Self {
             encoded: RwLock::new(Some(samples)),
             full: OnceLock::new(),
             source: None,
@@ -405,7 +407,7 @@ impl Tile {
     pub fn compact_transient_samples(src: &[Color]) -> Option<Self> {
         if let Some(page) = Self::compact_mapped_samples(src) { return Some(page); }
         let encoded = Samples::Ranges(ranges::Ranges::pack(src)?);
-        Some(Self::new(Storage::Dense(Dense::encoded_page(src, encoded))))
+        Some(Self::new(Storage::Dense(Dense::encoded_page(src, encoded)?)))
     }
 
     fn pack_samples(src: &[Color], dense: bool, transient: bool, batch: Option<&mut ColdBatch>) -> Option<Self> {
@@ -427,7 +429,7 @@ impl Tile {
                     source: None,
                     opaque: Some(opaque),
                 };
-                return Some(Self::new(Storage::Dense(Box::new(page))));
+                return Some(Self::new(Storage::Dense(Handle::new(page)?)));
             }
             if let Some(rows) = plan.materialize() {
                 return Some(Self::new(Storage::Rows(rows)));
@@ -435,7 +437,7 @@ impl Tile {
         }
         if !dense { return None; }
         let samples = Samples::encode(src, transient)?;
-        Some(Self::new(Storage::Dense(Dense::encoded_page(src, samples))))
+        Some(Self::new(Storage::Dense(Dense::encoded_page(src, samples)?)))
     }
 
     /// Borrow an addressable strip or unpack just this strip into caller

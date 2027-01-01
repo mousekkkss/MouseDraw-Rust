@@ -159,7 +159,7 @@ impl Tiles {
             if !changed { return Some(false); }
             let mut data = RawPage::<u16>::zeroed(true)?;
             patch(&mut data);
-            self.install_multiply(key, base.clone(), rgb, data);
+            self.install_multiply(key, base.clone(), rgb, data)?;
             return Some(true);
         }
         let differs = |values: &Multiply| {
@@ -198,17 +198,19 @@ impl Tiles {
             data
         };
         patch(&mut data);
-        self.install_multiply(key, base.clone(), rgb, data);
+        self.install_multiply(key, base.clone(), rgb, data)?;
         Some(true)
     }
 
-    fn install_multiply(&mut self, key: [u32; 2], base: Arc<Tile>, rgb: [u16; 3], weights: RawPage<u16>) {
+    fn install_multiply(&mut self, key: [u32; 2], base: Arc<Tile>, rgb: [u16; 3], weights: RawPage<u16>) -> Option<()> {
         let values = Multiply { base, rgb, weights };
         let page = Dense {
             encoded: RwLock::new(Some(Samples::Multiply(Box::new(values)))),
             full: OnceLock::new(), source: None, opaque: None,
         };
-        self.set(key, Some(Arc::new(Tile::new(Storage::Dense(Box::new(page))))));
+        let next = Arc::new(Tile::new(Storage::Dense(Handle::new(page)?)));
+        *self.page_or_new(key[0], key[1], || None)? = next;
+        Some(())
     }
 
     pub(crate) fn write_multiply(&mut self, baseline: &Tiles, x: u32, y: u32,
@@ -226,8 +228,7 @@ impl Tiles {
             // together. Drop the exact weights independently of its heap.
             let Some(mut data) = RawPage::<u16>::zeroed(true) else { return false; };
             data[at..at + weights.len()].copy_from_slice(weights);
-            self.install_multiply(key, base.clone(), rgb, data);
-            return true;
+            return self.install_multiply(key, base.clone(), rgb, data).is_some();
         }
         // Any prefix already drawn into a different image, shared snapshot,
         // promotion or ordinary edit forces the normal RGBA writer instead.

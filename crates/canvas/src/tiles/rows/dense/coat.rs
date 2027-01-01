@@ -140,7 +140,7 @@ impl Tiles {
         table.extend(blocks);
         let Ok(blocks) = table.into_boxed_slice().try_into() else { return false; };
         let data = Coat { base: base.cloned(), blocks };
-        let page = Dense::pigment(Samples::Coat(data), None);
+        let Some(page) = Dense::pigment(Samples::Coat(data), None) else { return false; };
         let mut replacement = Some(Arc::new(Tile::new(Storage::Dense(page))));
         let Some(slot) = self.page_or_new(key[0], key[1], || replacement.take()) else {
             return false;
