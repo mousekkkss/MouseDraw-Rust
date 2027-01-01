@@ -516,6 +516,23 @@ impl Desk {
         }
         None
     }
+    // A valid OS estimate can be far below the installed-memory tier.
+    // Never treat an unknown zero or a blocked cold read as permission to
+    // park the newest step. Pressure only changes when a verified write
+    // may start. Hard byte and step limits stay with the user.
+    fn prefer_pressure_spill(&self) -> bool {
+        self.resources.limits.scratch != 0 && self.memory.is_some_and(|(free, total, low)| {
+            !low && (1..192).contains(&free) && free < total / 2
+        })
+    }
+
+    fn hot_history_target(&self) -> usize {
+        self.resources.hot_history(
+            self.history_tools.hot_limit(self.android),
+            self.low_memory() || self.prefer_pressure_spill(),
+        )
+    }
+
     pub fn poll_resources(&mut self) {
         let low = self.low_memory();
         let drawing = self.input.contact.is_some() || self.paint.busy() || self.editor.drawing();
@@ -548,7 +565,8 @@ impl Desk {
         let interactive = drawing || self.timing.interacting();
         pool.set_drawing(interactive);
         pool.adapt(load);
-        let hot = self.resources.hot_history(self.history_tools.hot_limit(self.android), low);
+        let hot = self.hot_history_target();
+        let active_spill = self.resources.compact() || self.prefer_pressure_spill();
         let next = self.poll_retrieve(hot);
         self.poll_standby(&pool, interactive, low);
         self.poll_early_spill(&pool, hot, next.is_none());
@@ -619,7 +637,7 @@ impl Desk {
         // when a single change can occupy a large part of free memory.
         // Keep the redo direction untouched. Never evict until the exact
         // version has passed the usual disk write and read-back checks.
-        let advance = drawing && resident > hot && r.compact() && !self.editor.can_redo()
+        let advance = drawing && resident > hot && active_spill && !self.editor.can_redo()
             && self.memory.is_some_and(|(free, total, os_low)| {
                 // A single contact may consume a quarter of the history
                 // budget even with abundant physical RAM. Waiting until
@@ -644,7 +662,7 @@ impl Desk {
         // While memory is still tight, avoid holding the previous full
         // plane across the next read. Advisory data alone never starts
         // this policy for the first, still resident edit.
-        let between = !drawing && r.compact() && resident > hot
+        let between = !drawing && active_spill && resident > hot
             && self.memory.is_some_and(|(free, total, os_low)| {
                 if os_low || free == 0 { return false; }
                 // On sub-GiB systems even "most of RAM free" can mean
@@ -671,7 +689,7 @@ impl Desk {
                 })
             });
         let urgent = advance || between || resident > limit / 2
-            || (low || r.compact()) && resident > hot.saturating_mul(2);
+            || (low || active_spill) && resident > hot.saturating_mul(2);
         if (!interactive || urgent)
             && resident > hot
             && r.limits.scratch > 0

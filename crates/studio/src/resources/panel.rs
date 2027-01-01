@@ -11,9 +11,9 @@ impl Desk {
         let android = self.android;
         // Show the live renderer limit independently of the uncommitted sliders.
         let active_mib = self.composition_budget() >> 20;
+        let hot = self.hot_history_target() / MIB;
         let r = &mut self.resources;
         let compact = r.compact();
-        let hot = r.hot_history(self.history_tools.hot_limit(android), low) / MIB;
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;

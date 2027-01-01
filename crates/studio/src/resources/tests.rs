@@ -3,6 +3,7 @@ pub(super) mod prune;
 mod repeat;
 mod trim;
 mod wake_cost;
+mod free_space;
 use std::time::Instant;
 
 #[test]
