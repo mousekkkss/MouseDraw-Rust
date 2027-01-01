@@ -113,7 +113,10 @@ impl Stroke {
     /// also survives finish_at(), which consumes the stroke.
     #[must_use]
     pub fn track_memory(&mut self) -> crate::StrokeMemory {
-        self.raster.track_memory()
+        let memory = self.raster.track_memory();
+        if let Some(strip) = &mut self.ribbon { strip.track(&memory); }
+        if let Some(path) = &mut self.closed { path.memory = memory.clone(); }
+        memory
     }
 
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64) -> Self {

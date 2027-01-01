@@ -42,6 +42,18 @@ impl StrokeMemory {
         Some(words.into_boxed_slice())
     }
 
+    /// Grow an existing row or index under the same rollback contract.
+    #[inline]
+    pub(crate) fn space<T>(&self, values: &mut Vec<T>, extra: usize) -> bool {
+        if extra > values.capacity() - values.len()
+            && self.0.is_some() && values.try_reserve(extra).is_err()
+        {
+            self.refuse();
+            return false;
+        }
+        true
+    }
+
     // HashMap::entry can grow even before handing out a vacant entry.
     #[inline]
     pub(crate) fn room<K: Hash + Eq, V>(&self, table: &mut HashMap<K,V>) -> bool {

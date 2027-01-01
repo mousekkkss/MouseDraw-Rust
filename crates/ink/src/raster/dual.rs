@@ -274,7 +274,7 @@ impl Raster {
                                 if brush.has_wet_edges(tool) {
                                     let first = masks.rows[row].trailing_zeros();
                                     let end = SIDE as u32 - masks.rows[row].leading_zeros();
-                                    self.wet.get_or_insert_with(Default::default)
+                                    self.wet.get_or_insert_with(|| crate::wet::Pending::new(&self.memory))
                                         .touch(x + first, y, (end - first) as usize);
                                 } else {
                                     self.combine_dual(surface, masks, &paint, x, y, x);

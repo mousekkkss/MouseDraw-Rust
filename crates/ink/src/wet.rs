@@ -70,6 +70,7 @@ impl Bounds {
 
 #[derive(Default)]
 pub(crate) struct Pending {
+    memory: crate::StrokeMemory,
     touches: HashMap<Key, Bounds>,
     targets: HashMap<Key, Bounds>,
     halo: Vec<u16>,
@@ -142,6 +143,10 @@ pub(crate) trait Source {
 }
 
 impl Pending {
+    pub(crate) fn new(memory: &crate::StrokeMemory) -> Box<Self> {
+        Box::new(Self { memory: memory.clone(), ..Default::default() })
+    }
+
     /// Do not carry a wide dirty set across multiple reports. Check after
     /// each input so a single very long segment retains its usual cost.
     pub(crate) fn can_defer(&self) -> bool {
@@ -155,6 +160,7 @@ impl Pending {
     pub(crate) fn touch(&mut self, x: u32, y: u32, n: usize) {
         debug_assert!(n > 0 && x as usize % SIDE + n <= SIDE);
         let rect = Bounds { left: x, top: y, right: x + n as u32, end: y + 1 };
+        if !self.memory.room(&mut self.touches) { return; }
         rect.include(&mut self.touches, (x / STEP, y / STEP));
     }
 
@@ -167,6 +173,7 @@ impl Pending {
             for j in y0 / STEP..y1.div_ceil(STEP) {
                 for i in x0 / STEP..x1.div_ceil(STEP) {
                     if !source.contains_ink((i, j)) { continue; }
+                    if !self.memory.room(&mut self.targets) { return; }
                     let (x, y) = (i * STEP, j * STEP);
                     Bounds {
                         left: x.max(x0), top: y.max(y0),
@@ -181,7 +188,7 @@ impl Pending {
         &mut self, source: &mut impl Source, surface: &mut impl Surface, brush: &Brush,
         tool: Tool, alpha: u16,
     ) {
-        if self.touches.is_empty() { return; }
+        if self.touches.is_empty() || self.memory.refused() { return; }
         let settings = brush.controls.wet_edges.expect("wet stroke");
         let mask = surface.mask_paint();
         let pass = Pass {
@@ -191,7 +198,15 @@ impl Pending {
             radius: settings.radius(brush.size), strength: f64::from(settings.strength),
         };
         self.expand(source, surface.size(), pass.radius);
+        // The outer halo never exceeds one pigment page plus its rim.
+        // Claim its storage once before publishing any corrected edge.
+        let side = SIDE + 2 * pass.radius as usize;
+        self.halo.clear();
+        self.center.clear();
+        if self.memory.refused() || !self.memory.space(&mut self.halo, side * side)
+            || !self.memory.space(&mut self.center, SIDE * SIDE) { return; }
         for (_, b) in self.targets.drain() {
+            if self.memory.refused() { return; }
             pass.render(source, surface, b, &mut self.halo, &mut self.center);
         }
     }

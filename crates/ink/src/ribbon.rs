@@ -152,6 +152,10 @@ impl Cursor {
 }
 
 impl Strip {
+    pub(crate) fn track(&mut self, memory: &crate::StrokeMemory) {
+        self.sheet.memory = memory.clone();
+    }
+
     pub(crate) fn new(brush: &Brush, tool: Tool, color: Color, seed: u64) -> Option<Box<Self>> {
         if tool == Tool::Smudge || !brush.has_ribbon() { return None; }
         Some(Box::new(Self {
@@ -169,6 +173,7 @@ impl Strip {
     }
 
     pub(crate) fn push(&mut self, brush: &mut Brush, p: InkPoint, dst: &mut impl Surface, out: &mut Vec<Dab>) {
+        if self.sheet.memory.refused() { return; }
         if !self.prepared {
             if brush.has_head_profile() || brush.has_procedural() {
                 brush.prepare_procedural();
@@ -192,6 +197,7 @@ impl Strip {
     }
 
     pub(crate) fn seal(&mut self, b: &mut Brush, end: InkPoint, dst: &mut impl Surface, out: &mut Vec<Dab>) {
+        if self.sheet.memory.refused() { return; }
         let tap_contact = self.cursor.last;
         if self.cursor.last != Some(end) { self.push(b, end, dst, out); }
         if !self.log.is_empty() && self.cursor.distance > 0. {
@@ -436,6 +442,7 @@ const TILE: usize = crate::wet::SIDE;
 const AREA: usize = TILE * TILE;
 #[derive(Default)]
 struct Sheet {
+    memory: crate::StrokeMemory,
     pages: HashMap<(u32, u32), Page>,
     originals: Originals,
     journal: bool,
@@ -594,6 +601,7 @@ impl Sheet {
             let n = n.min(old.len()).min(TILE - col).min(selection.map_or(n, |v| v.len()));
             assert!(n > 0, "empty ribbon span");
             let key = (x / TILE as u32, y / TILE as u32);
+            if self.memory.refused() { return; }
             let mut pages = Some(&mut self.pages);
             let mut page = None;
             let (mut first, mut last) = (n, 0);
@@ -604,7 +612,11 @@ impl Sheet {
                 let at = x + i as u32;
                 let Some(q) = sample(at) else { continue; };
                 if q.density * 65535. < 0.5 { continue; }
-                let page = page.get_or_insert_with(|| pages.take().unwrap().entry(key).or_default());
+                if let Some(table) = pages.take() {
+                    if !self.memory.room(table) { return; }
+                    page = Some(table.entry(key).or_default());
+                }
+                let page = page.as_deref_mut().unwrap();
                 let k = (y as usize % TILE) * TILE + col + i;
                 // Repainting with one arm accumulates. Across arms use a
                 // union, including taps whose mirrored ends are reversed.
@@ -620,15 +632,18 @@ impl Sheet {
                     };
                     let incoming = (q.density * 65535.).round() as u16;
                     if incoming < before || (incoming == before && owner < arm) { continue; }
-                    let owners = page.owners.get_or_insert_with(|| vec![[0; 2]; AREA].into_boxed_slice());
+                    if page.owners.is_none() { page.owners = self.memory.words([0; 2], AREA); }
+                    let Some(owners) = &mut page.owners else { return; };
                     owners[k][channel] = arm;
                 }
                 if secondary {
-                    let plane = page.mask.get_or_insert_with(|| vec![0; AREA].into_boxed_slice());
+                    if page.mask.is_none() { page.mask = self.memory.words(0, AREA); }
+                    let Some(plane) = &mut page.mask else { return; };
                     let prior = if replace { 0. } else { f64::from(plane[k]) };
                     plane[k] = (prior + (65535. - prior) * q.density).round() as u16;
                 } else {
-                    let paint = page.ink.get_or_insert_with(|| vec![Pigment::default(); AREA].into_boxed_slice());
+                    if page.ink.is_none() { page.ink = self.memory.words(Pigment::default(), AREA); }
+                    let Some(paint) = &mut page.ink else { return; };
                     let mut base = old[i];
                     if replace && paint[k].color.paint[3] != 0 {
                         base = paint[k].color.original;
@@ -663,7 +678,7 @@ impl Sheet {
                 }
             }
             if wet && page.is_some() {
-                self.wet.get_or_insert_with(Default::default).touch(x, y, n);
+                self.wet.get_or_insert_with(|| crate::wet::Pending::new(&self.memory)).touch(x, y, n);
             }
             if first < last && self.journal {
                 self.originals.save(dst, x + first as u32, x + last as u32, y);

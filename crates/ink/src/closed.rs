@@ -54,7 +54,11 @@ impl Band {
         }
     }
 
-    fn spans(&self, out: &mut Vec<Span>) {
+    fn spans(&self, out: &mut Vec<Span>, memory: &crate::StrokeMemory) -> bool {
+        out.clear();
+        // Each complete pair of crossings adds at most one interval.
+        let count = self.rim.len() + self.dot.len() + self.cuts.len() / 2;
+        if !memory.space(out, count) { return false; }
         out.clone_from(&self.rim);
         for &d in &self.dot { union(out, d); }
         let mut arms = 0;
@@ -65,11 +69,12 @@ impl Band {
             if arms == 0 { union(out, (start,x)); }
         }
         debug_assert_eq!(arms,0);
+        true
     }
 
-    fn freeze(&mut self, tmp: &mut Vec<Span>) {
+    fn freeze(&mut self, tmp: &mut Vec<Span>, memory: &crate::StrokeMemory) {
         if self.cuts.is_empty() && self.dot.is_empty() { return; }
-        self.spans(tmp);
+        if !self.spans(tmp, memory) { return; }
         self.cuts.clear();
         self.dot.clear();
         std::mem::swap(tmp, &mut self.rim);
@@ -150,6 +155,7 @@ impl Edge {
 
 #[derive(Default)]
 pub(crate) struct Closed {
+    pub(crate) memory: crate::StrokeMemory,
     first: Option<[f32;2]>,
     last: Option<[f32;2]>,
     rows: HashMap<u32,Row>,
@@ -171,9 +177,10 @@ fn project(arm: Arm, pivot: [f32;2], p: [f32;2]) -> Point {
 
 impl Closed {
     pub(crate) fn lift(&mut self) {
+        if self.memory.refused() { return; }
         for y in self.open.drain(..) {
             let row = self.rows.get_mut(&y).unwrap();
-            for lane in &mut row.lanes { lane.freeze(&mut self.tmp); }
+            for lane in &mut row.lanes { lane.freeze(&mut self.tmp, &self.memory); }
             row.pending = false;
         }
         self.dots.clear();
@@ -185,6 +192,8 @@ impl Closed {
     pub(crate) fn push(&mut self, brush: &Brush, tool: Tool, color: Color, seed: u64,
         plan: &Plan, point: InkPoint, dst: &mut impl Surface)
     {
+        let mem = &self.memory;
+        if mem.refused() { return; }
         let mask = dst.mask_paint();
         let lock = dst.alpha_lock() && !mask;
         let erasing = tool == Tool::Eraser;
@@ -203,11 +212,16 @@ impl Closed {
         for y in self.dots.drain(..) {
             let row = self.rows.get_mut(&y).unwrap();
             for lane in &mut row.lanes {
+                if !mem.space(&mut row.dirty, lane.dot.len()) { return; }
                 for d in lane.dot.drain(..) { dirty(&mut row.dirty,d); }
             }
-            if !row.dirty.is_empty() { self.touched.push(y); }
+            if !row.dirty.is_empty() {
+                if !mem.space(&mut self.touched, 1) { return; }
+                self.touched.push(y);
+            }
         }
         plan.outlines(|i,arm,crop| {
+            if mem.refused() { return; }
             let a = project(arm,pivot,start);
             let b = project(arm,pivot,prior);
             let c = project(arm,pivot,next);
@@ -226,32 +240,43 @@ impl Closed {
                     let inner = if fill { triangle(a,b,c,sy,bounds) } else { None };
                     let rim = edge.span(sy,bounds);
                     if inner.is_none() && rim.is_none() { continue; }
-                    let row: &mut Row = target.get_or_insert_with(|| {
-                        let row = rows.take().unwrap().entry(y).or_default();
+                    if let Some(table) = rows.take() {
+                        if !mem.room(table) { return; }
+                        let row = table.entry(y).or_default();
                         if row.dirty.is_empty() {
+                            if !mem.space(&mut self.touched, 1) { return; }
                             self.touched.push(y);
-                            if tap { self.dots.push(y); }
+                            if tap {
+                                if !mem.space(&mut self.dots, 1) { return; }
+                                self.dots.push(y);
+                            }
                         }
                         if !row.pending {
+                            if !mem.space(&mut self.open, 1) { return; }
                             row.pending = true;
                             self.open.push(y);
                         }
-                        row
-                    });
+                        target = Some(row);
+                    }
+                    let row = target.as_deref_mut().unwrap();
+                    if !mem.space(&mut row.dirty, 2) { return; }
                     let lane = &mut row.lanes[j];
                     if let Some(span) = inner {
+                        if !mem.space(&mut lane.cuts, 2) { return; }
                         lane.toggle(span.0,1<<i);
                         lane.toggle(span.1,1<<i);
                         dirty(&mut row.dirty,span);
                     }
                     if let Some(span) = rim {
-                        if tap { union(&mut lane.dot,span); }
-                        else { union(&mut lane.rim,span); }
+                        let dest = if tap { &mut lane.dot } else { &mut lane.rim };
+                        if !mem.space(dest, 1) { return; }
+                        union(dest, span);
                         dirty(&mut row.dirty,span);
                     }
                 }
             }
         });
+        if mem.refused() { return; }
         let paper = brush.texture.as_ref().filter(|_| brush.texture_strength > 0.).map(|t| {
             let (basis,scale) = brush.paper_projection(t);
             let view = t.view(scale);
@@ -279,9 +304,10 @@ impl Closed {
             for (lo,hi) in row.dirty.drain(..) {
                 let length = (hi-lo) as usize;
                 self.delta.clear();
+                if !mem.space(&mut self.delta, length+2) { return; }
                 self.delta.resize(length+2,0);
                 for lane in &row.lanes {
-                    lane.spans(&mut self.tmp);
+                    if !lane.spans(&mut self.tmp, mem) { return; }
                     for &(a,b) in &self.tmp {
                         let a = a.max(lo*Q);
                         let b = b.min(hi*Q);

@@ -863,7 +863,7 @@ impl Raster {
                 }
                 if wet {
                     if page.is_some() {
-                        self.wet.get_or_insert_with(Default::default).touch(x, y, n);
+                        self.wet.get_or_insert_with(|| crate::wet::Pending::new(&self.memory)).touch(x, y, n);
                     }
                 } else {
                     self.flush(surface, x, y, first, last);
