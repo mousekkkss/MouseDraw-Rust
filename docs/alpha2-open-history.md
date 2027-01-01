@@ -116,3 +116,16 @@
 | 4096 | 128 / 16 | 3 | 1480 / 1064.3 | — | — |
 
 4 GiB 档另有一组相同内容可共享的四个完整底图，峰值为 947.4 MiB。复测通过不保证任意密度、任意可用内存都能打开。
+
+## 历史文件分配失败
+
+[限制前后的读取和写入](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53086017661)分别在 x86_64 和 ARM64 的 Linux 子进程中先保存一份已知正确的历史，再把可用虚拟地址空间压缩到当前映射量之上 0、64、144、192、256、280、320、384、416、512、768、2048 KiB。检查完整块校验、旧档案读取、磁盘配额回收和失败后的重试。
+
+|测试|中止进程|直接完成|恢复额度后原进程完成|
+|---|---:|---:|---:|
+|[原压缩路径](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53086017661)|26|6|16|
+|[修复后](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53086611687)|0|12|36|
+
+`precision.yml` 选 `spool-short-check`。源页、解码缓冲和目录的关键扩容改用可失败的预留。写完后，校验直接复用源页缓冲。弱索引无法扩容时跳过发布索引，磁盘目录仍以校验完成的块为准。主动返回内存不足不会发布半份历史。测试范围只覆盖指定场景，不能保证系统在任何低内存情况下都不会结束进程。
+
+[可用磁盘较多](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53087441901)、[冷解码](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53087511942)、[预测编码](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53087564089)和[常规压缩](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53087563540)在两种架构通过。某些图块改用无损稀疏表示后，预估的恢复占用已小于旧版，旧断言要求数值相等导致误报。现在要求文件尺寸和恢复预算均不增加，重复运行结果一致，实际加载的像素缓冲能装进所报预算，精确额度可读，少一字节必须拒绝。另核对每个场景全部图层摘要。
