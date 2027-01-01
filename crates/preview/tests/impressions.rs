@@ -1,4 +1,4 @@
-//! Real Vulkan/DX12 test. Inputs are analytic marks and tiny synthetic planes.
+//! Real Vulkan/DX12 test. Inputs are analytic marks and synthetic planes.
 use egui::{Context, Painter, Pos2, Rect, pos2};
 use egui_wgpu::{Renderer, ScreenDescriptor};
 use mousedraw_canvas::{Brush, Depth, Document, Editor, InkPoint, StrokeSpec, Tool};
@@ -1025,4 +1025,43 @@ fn ready_sheet_and_reused_preview_buffers_match_new_frames_after_every_handoff()
             }
         }
     }
+    check_striped_tip(&mut gpu);
+}
+
+fn check_striped_tip(gpu: &mut TestGpu) {
+    // At 769 pixels wide, a 512 KiB RGBA16 scratch buffer holds 85 rows.
+    // Compare both edges and all three joins, including the short last upload.
+    let (w, h) = (769u32, 321u32);
+    let colors = (0..w * h)
+        .map(|k| {
+            let v = k as u16;
+            let alpha = if k % 23 == 0 { 0 } else { 0x993f };
+            [v.rotate_left(5), !v, v.wrapping_mul(4349), alpha]
+        })
+        .collect();
+    let s = spec(Brush {
+        size: w as f32,
+        pressure_size: false,
+        tip: Some(Texture::colored(w, h, colors).unwrap()),
+        ..Brush::default()
+    });
+    let doc = blank();
+    let mut mark = first_mark(&s, pos2(31.5, 31.5));
+    mark.radius = w as f32 * 0.5;
+    mark.ratio = 1.;
+    mark.angle = 0.;
+    let draw = |gpu: &mut TestGpu, budget| {
+        trim(&mut gpu.renderer);
+        mousedraw_preview::set_material_budget(&mut gpu.renderer, budget, true);
+        [0, 85, 170, 255, 320].map(|row| {
+            let y = 32. + h as f32 * 0.5 - row as f32;
+            let dab = mousedraw_ink::Dab { y, ..mark };
+            let frame = gpu.draw(|p| paint_dabs(p, &s, &doc, VIEW, &[], &[dab], &[]));
+            assert!(frame.iter().any(|pixel| pixel[3] != 0));
+            frame
+        })
+    };
+    let full = draw(gpu, None);
+    let striped = draw(gpu, Some(1));
+    assert_eq!(striped, full);
 }
