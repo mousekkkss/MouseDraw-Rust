@@ -19,6 +19,16 @@ def main(target):
         raise SystemExit("Explicitly dispatched trial required")
     if target not in ("aarch64-linux-android", "x86_64-linux-android"):
         raise SystemExit("Unsupported ABI")
+    prior = stage()
+    subprocess.run(["cargo", "build", "--locked", "--release", "--features", "device-trial",
+                    "--target", target, "-p", "mousedraw-android"], cwd=prior, check=True,
+                   env=dict(os.environ, CARGO_TARGET_DIR=str(prior / "target")))
+    out = Path("target") / target / "release" / "libmousedraw_reference.so"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(prior / "target" / target / "release" / "libmousedraw_android.so", out)
+
+
+def stage():
     prior = Path(os.environ["RUNNER_TEMP"]) / "reference-engine"
     subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
     subprocess.run(["git", "worktree", "add", "--detach", prior, BASE], check=True)
@@ -38,12 +48,7 @@ def main(target):
     for module in ("interface", "layered", "source"):
         path = source.with_suffix("") / f"{module}.rs"
         shutil.copyfile(path, prior / path)
-    subprocess.run(["cargo", "build", "--locked", "--release", "--features", "device-trial",
-                    "--target", target, "-p", "mousedraw-android"], cwd=prior, check=True,
-                   env=dict(os.environ, CARGO_TARGET_DIR=str(prior / "target")))
-    out = Path("target") / target / "release" / "libmousedraw_reference.so"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(prior / "target" / target / "release" / "libmousedraw_android.so", out)
+    return prior
 
 
 if __name__ == "__main__":
