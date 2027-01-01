@@ -140,7 +140,33 @@ fn pressure_hint_reserves_bands_and_the_next_motion_without_address_exhaustion()
     assert!(over_opening_budget(usize::MAX, 1));
 }
 
+// Before the very first allocation count full 32-pixel blocks with
+// the same clipping and global phase as the writer. Under a real RAM
+// limit a mixed register/recipe prefix can lose the ability to extend
+// on the next motion. Never discard a page already materialized.
+fn wide_over_budget([left, top, right, bottom]: [u32; 4]) -> bool {
+    let blocks = |lo, hi: u32| hi.div_ceil(SIDE as u32).saturating_sub(lo / SIDE as u32) as usize;
+    let count = blocks(left, right).saturating_mul(blocks(top, bottom));
+    over_opening_budget(count, 0)
+}
+
+#[test]
+fn charge_complete_rgb_blocks_only_above_the_existing_budget() {
+    // 4915 full blocks fit, 4916 do not. Partial borders still occupy
+    // full blocks, including the two corners of a shifted rectangle.
+    assert!(!wide_over_budget([0, 0, 4096, 1216]));
+    assert!(wide_over_budget([1, 1, 4097, 1217]));
+    assert!(!wide_over_budget([0, 0, 16384, 256]));
+    assert!(wide_over_budget([1, 1, 4097, 1280]));
+    assert!(wide_over_budget([0, 0, u32::MAX, u32::MAX]));
+    assert!(!wide_over_budget([0, 4096, 4096, 4096]));
+}
+
 impl Raster {
+    pub(in crate::raster) fn defer_wide_opening(&self, bounds: [u32; 4]) -> bool {
+        self.budget_opening && self.pages.is_empty() && wide_over_budget(bounds)
+    }
+
     /// For a medium RGB tip check before the first allocation, then at
     /// the usual 1024-block boundary. A wide RGB
     /// impression can itself outgrow the remaining address space. Visit

@@ -3,12 +3,12 @@
 use super::*;
 
 // Exercise the same row API as compositing. No retained expanded buffers.
-fn scan(plane: &Tiles) -> u64 {
+fn scan_region(plane: &Tiles, width: u32, height: u32) -> u64 {
     let mut row = [[0; 4]; 128];
     let mut h = DefaultHasher::new();
-    for y in 0..1391 {
-        for x in (0..1792).step_by(128) {
-            let colors = plane.scan_row(x, y, 1792, &mut row);
+    for y in 0..height {
+        for x in (0..width).step_by(128) {
+            let colors = plane.scan_row(x, y, width, &mut row);
             assert_eq!(colors.len(), 128);
             colors.hash(&mut h);
         }
@@ -68,11 +68,14 @@ fn live_footprint() {
     let size = items.next().unwrap().parse::<u32>().unwrap();
     let mode = items.next().unwrap();
     let opening = std::env::var_os("MD_OPENING_READ").is_some();
-    let mut doc = Document::new(1792, 1391, depth).unwrap();
-    for y in (8..1391u32).step_by(69) {
-        for x in (0..1792u32).step_by(128) {
+    let wide = std::env::var_os("MD_TEST_WIDE_BUDGET").is_some();
+    let (width, height) = if wide { (4096, 4096) } else { (1792, 1391) };
+    let scan = |plane: &Tiles| scan_region(plane, width, height);
+    let mut doc = Document::new(width, height, depth).unwrap();
+    for y in (8..height).step_by(69) {
+        for x in (0..width).step_by(128) {
             let v = ((x + 39 * y) % 256) as u16 * 257;
-            doc.active_mut().pixels.row_mut(x, y, 1792).fill([v, !v, 257, v]);
+            doc.active_mut().pixels.row_mut(x, y, width).fill([v, !v, 257, v]);
         }
     }
     let before = scan(doc.current_plane());
@@ -96,6 +99,7 @@ fn live_footprint() {
     assert!(ed.begin(spec));
     ed.pack_large_on_release();
     if opening { ed.enable_opening_replay(); }
+    if wide { ed.enable_budgeted_opening(); }
     let point = |i: usize| {
         let press = match mode {
             "plain" | "fixed" | "tap" | "gap" => 0.74,
@@ -104,7 +108,8 @@ fn live_footprint() {
             _ => unreachable!(),
         };
         let x = if i < 7 { i } else { 12 - i };
-        InkPoint::new(466.8 + x as f32 * 134., 536.6 + i as f32 * 21.7,
+        let (cx, cy) = if wide { (1466.8, 1836.6) } else { (466.8, 536.6) };
+        InkPoint::new(cx + x as f32 * 134., cy + i as f32 * 21.7,
             press, i as u64 * 4167)
     };
     let mut path: [InkPoint; 13] = std::array::from_fn(point);

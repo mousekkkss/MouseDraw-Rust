@@ -1122,7 +1122,8 @@ impl Paint {
         let compact_serial = self.compact && !parallel && !t.retry;
         let offer = lift::Offer::queued(t, compact_serial, end, constrained);
         let opening = if compact_serial && !end && let Some((doc, spec, history)) = init.as_deref() {
-            if self.scarce_memory && history.is_none() && budgeted_rgb(doc, spec) {
+            let wide_base = self.shared_opening && doc.active_layer().pixels.len() >= 768;
+            if (self.scarce_memory || wide_base) && history.is_none() && budgeted_rgb(doc, spec) {
                 Opening::Budgeted
             } else if self.shared_opening || limited_rgb {
                 Opening::Shared

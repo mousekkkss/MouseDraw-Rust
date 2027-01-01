@@ -316,3 +316,29 @@ fn repeated_multiply_hint(doc: &Document, spec: &StrokeSpec) {
         assert_eq!(rx.try_recv().unwrap().parallel, case == "same", "{case}");
     }
 }
+
+#[test]
+fn avoid_a_mixed_down_only_on_a_large_retained_plane_at_the_lowest_tier() {
+    use mousedraw_canvas::{PIXELS, Tile};
+    let tile = Arc::new(Tile::from_pixels(vec![[314, 1, 19, 0]; PIXELS]).unwrap());
+    for (pages, memory, expected) in [
+        (767, 512, Opening::Shared), (768, 512, Opening::Budgeted),
+        (900, 512, Opening::Budgeted), (900, 1024, Opening::Shared),
+        (900, 2048, Opening::Off), (900, 4096, Opening::Off),
+    ] {
+        let mut doc = Document::new(4096, 4096, Depth::Sixteen).unwrap();
+        for i in 0..pages { doc.active_mut().pixels.set([i % 32, i / 32], Some(tile.clone())); }
+        let mut spec = rgb();
+        spec.brush.texture = Texture::new(2, 2, vec![42, 91, 716, 150]);
+        spec.brush.texture_strength = 0.7;
+        spec.brush.paper = Some(mousedraw_ink::Paper { depth: 0.61, stretch: 1.25 });
+        let (mut paint, inbox) = writer(false, true);
+        paint.opening_budget(Some((341, memory, false)));
+        let mut ui = Editor::new(doc);
+        assert!(paint.start(&mut ui, spec, InkPoint::new(2001., 2072., 0.8, 101)));
+        let down = inbox.try_recv().unwrap();
+        assert_eq!(down.opening, expected);
+        assert_eq!(down.parallel, memory >= 2048);
+        assert!(down.compact && !down.retry);
+    }
+}

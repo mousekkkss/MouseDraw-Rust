@@ -116,6 +116,10 @@ if ADJACENT:
         BASE = "78a6c136027e52c2789bd1e83c1857db6675a510"
     if "--anchor-phase" in sys.argv:
         BASE = "6d9c2ddd2d2293ccdb19e5f21fe2bd4c9966e5c9"
+    if "--wide-budget" in sys.argv:
+        assert FIRST
+        BASE = "55e29874d00255e88940ba8190f2d618a8ee5c76"
+        os.environ["MD_TEST_WIDE_BUDGET"] = "1"
     if "--fixed-peak" in sys.argv:
         BASE = "febddf0f525f7266b9263d6400a1fe582cd37c8e"
     if "--quad-paint" in sys.argv:
@@ -218,10 +222,13 @@ def main():
         if FIRST:
             sizes = [1024, 2048, 4096] if DIRECT or EDGE_SEAL or ADJACENT else [2048, 4096]
             types = ["tap", "gap", "plain", "fixed", "rise", "return"]
+        depths = [8, 16]
+        if "--wide-budget" in sys.argv:
+            depths, sizes, types = [16], [4096], ["tap", "fixed", "return"]
         for seq, rev in enumerate(order):
-            for bits, size, kind in product([8, 16], sizes, types):
+            for bits, size, kind in product(depths, sizes, types):
                 run(folder / rev, rev, seq, f"{bits} {size} {kind}", reference)
-            assert len(reference) == len(types) * len(sizes) * 2
+            assert len(reference) == len(types) * len(sizes) * len(depths)
 
 
 if __name__ == "__main__":

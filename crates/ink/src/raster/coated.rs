@@ -407,6 +407,11 @@ impl Raster {
             } else { None };
             let wide = (b.size >= 4096. && color).then_some((left, right));
             let mut tail_recipe = (opening.is_none() || (b.size >= 4096. && !color)).then_some(false);
+            if tail_recipe.is_none() && wide.is_some()
+                && self.defer_wide_opening([left, top, right, bottom])
+            {
+                tail_recipe = Some(true);
+            }
             let together = prior.as_ref().zip(pair.as_ref());
             let mut current_scan = crate::EMPTY_SCAN;
             let mut prior_scan = crate::EMPTY_SCAN;
