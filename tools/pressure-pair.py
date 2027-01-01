@@ -20,6 +20,14 @@ def main(experiment):
         series = (("shallow-mul4", "shallow-color4", "shallow-cross4")
                   if experiment == "streak" else ("shallow-cross8", "shallow-cross16"))
         cases = [CASES[name][0] for name in series]
+    elif experiment in ("trim", "trim-trace"):
+        # Pin both sides: change only the real queue load passed during a
+        # recent trim. Same binaries, input order and OS signal on every
+        # later rerun, irrespective of subsequent brush changes.
+        base = "0f4eed60e52dad9a0a6a419952374506f2111c6b"
+        compare = "c543c40583cc88aa75dafa9e441f541a2360fca7"
+        series = (None, "shallow-cross8", "shallow-color4")
+        cases = [CASES["shallow-huge"][0], CASES["shallow-cross8"][0], CASES["shallow-color4"][0]]
     elif experiment == "large-plane":
         base = "b3a697d76a622fca424acdb77c61bfc1ff63a459"
         series = ("shallow-cross16", None, "shallow-cross16")
@@ -119,8 +127,11 @@ def main(experiment):
             current = root / "comparison"
             subprocess.run(["git", "merge-base", "--is-ancestor", compare, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", current, compare], check=True)
+        tracing = experiment == "trim-trace"
+        if tracing:
+            os.environ["MD_TEST_SHALLOW_TRACE"] = "1"
         for name, source in (("prior", prior), ("current", current)):
-            prepare(source, root / name)
+            prepare(source, root / name, features="mousedraw-workset/diagnostics,heap-trace" if tracing else None)
             measure(root / name)
         os.environ.update(MD_TEST_SERIAL_TRUTH="1", MD_TEST_RECOVERY_COUNTS="1",
                           MD_TEST_BURST="1", MD_TEST_PACED_PAINT="1")
