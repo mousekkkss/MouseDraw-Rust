@@ -210,6 +210,13 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
             this.scale = scale;
             if (target == surface && attached) {
                 resize(width, height, scale);
+                // A ready signal may have arrived while an intermediate
+                // viewport was skipped. Recheck on the next Looper turn,
+                // even when this geometry matches the original one.
+                if (gate.resumeHeldAfterViewport()) {
+                    worker.removeCallbacks(acquireCheck);
+                    worker.post(acquireCheck);
+                }
                 return;
             }
             if (target != null && target != surface) {
@@ -362,6 +369,7 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
     @Override public void doFrame(long frameTimeNanos) { pulse.onVsync(frameTimeNanos); }
 
     private void continueFrame() {
+        if (!gate.live()) return;
         worker.removeCallbacks(acquireCheck);
         long frameTimeNanos = gate.takeHeldTime();
         if (frameTimeNanos >= 0) render(frameTimeNanos, -1);

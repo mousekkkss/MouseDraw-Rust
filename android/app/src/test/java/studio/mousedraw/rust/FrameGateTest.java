@@ -28,6 +28,22 @@ public class FrameGateTest {
         assertFalse(gate.hold(1, 999));
     }
 
+    @Test public void skippedIntermediateResizeDoesNotLeaveAReadyFrameWaitingForTheTimer() {
+        FrameGate gate = new FrameGate();
+        gate.resume(gate.activityChanged());
+        assertTrue(gate.useWindow(gate.viewport(1024, 768, 2)));
+        assertTrue(gate.hold(FrameGate.PENDING, 890));
+        long skipped = gate.viewport(640, 480, 2);
+        long restored = gate.viewport(1024, 768, 2);
+        assertFalse(gate.canContinue(2));
+        assertFalse(gate.useWindow(skipped));
+        assertFalse(gate.resumeHeldAfterViewport());
+        assertTrue(gate.useWindow(restored));
+        assertTrue(gate.resumeHeldAfterViewport());
+        assertEquals(890, gate.takeHeldTime());
+        assertFalse(gate.resumeHeldAfterViewport());
+    }
+
     @Test public void viewportAndSessionBarriersFenceLateDriverWakes() {
         for (boolean pause : new boolean[]{true, false}) {
             FrameGate gate = new FrameGate();

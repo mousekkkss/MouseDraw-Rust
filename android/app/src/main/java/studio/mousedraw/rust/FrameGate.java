@@ -35,8 +35,10 @@ final class FrameGate {
         return time;
     }
 
+    boolean resumeHeldAfterViewport() { return awaitingSurface() && live(); }
+
     boolean canContinue(int wake) {
-        return wake == 2 && awaitingSurface() && live();
+        return wake == 2 && resumeHeldAfterViewport();
     }
     private float intervalMs = 1000f / 60;
 
