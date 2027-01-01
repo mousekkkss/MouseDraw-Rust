@@ -943,6 +943,15 @@ impl Editor {
         let layer = self.doc.active_mut();
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
+        if live.compact_wide && !eight && !mask && !lock && pending.is_some()
+            && !live.dirty.is_empty() && live.stroke.live_multiply()
+        {
+            let _settled = pixels.settle_multiply_prefix(&live.before.pixels, &live.dirty);
+            #[cfg(feature = "heap-trace")]
+            if _settled != 0 && std::env::var_os("MD_TEST_SHALLOW_TRACE").is_some() {
+                eprintln!("lean_step settle_prefix pages={_settled}");
+            }
+        }
         let mut target = Target {
             // Prefer recycling the colour prefix's heap as bands finish.
             // On a large existing plane the new material can instead be

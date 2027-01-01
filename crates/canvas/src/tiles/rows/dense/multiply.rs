@@ -303,6 +303,26 @@ impl Tile {
 }
 
 impl Tiles {
+    // An ongoing archive may still own the input of a previous Multiply
+    // when the first packet paints over it. In that case the displayed
+    // prefix is already RGBA. Just before sealing, check that input once
+    // more, before detaching the still-visible RGBA prefix. Successful
+    // absorption only reuses private storage and retires its A16 table.
+    pub(crate) fn settle_multiply_prefix(&self, baseline: &Tiles,
+                                         dirty: &std::collections::BTreeSet<crate::Coord>) -> usize {
+        let mut released = 0;
+        for &key in dirty {
+            let Some(current) = self.tile(key) else { continue; };
+            if !matches!(current.storage(), Some(Storage::Raw(_))) { continue; }
+            if let Some(before) = baseline.tile(key)
+                && before.settle_previous_multiply()
+            {
+                released += 1;
+            }
+        }
+        released
+    }
+
     #[cfg(test)]
     fn update_multiply(&mut self, baseline: &Tiles, x: u32, y: u32, rgb: [u16; 3],
                        weights: &[u16], touched: &[bool]) -> Option<bool> {
