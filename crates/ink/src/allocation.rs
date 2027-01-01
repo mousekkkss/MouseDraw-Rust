@@ -22,12 +22,34 @@ impl StrokeMemory {
     }
 
     #[cold]
+    #[cfg_attr(feature = "heap-trace", track_caller)]
     pub fn refuse(&self) {
         if let Some(flag) = &self.0 {
+            #[cfg(not(feature = "heap-trace"))]
             flag.store(true, Ordering::Relaxed);
+            #[cfg(feature = "heap-trace")]
+            if !flag.swap(true, Ordering::Relaxed) {
+                // Only synthetic heap-trace builds need a refusal location.
+                // Never include inputs, allocation addresses, paths or names.
+                use std::io::Write;
+                let caller = std::panic::Location::caller();
+                let site = match caller.file().rsplit(['/', '\\']).next() {
+                    Some("history.rs") => "target",
+                    Some("raster.rs") => "pigment",
+                    Some("coated.rs") => "material",
+                    Some("coverage.rs") => "coverage",
+                    Some("packet.rs") => "packet",
+                    Some("path.rs") => "stroke",
+                    Some("allocation.rs") => "allocation",
+                    _ => "other",
+                };
+                let _ = writeln!(std::io::stderr().lock(),
+                    "lean_step shortage site={site} line={}", caller.line());
+            }
         }
     }
 
+    #[cfg_attr(feature = "heap-trace", track_caller)]
     pub(crate) fn words<T: Copy>(&self, fill: T, n: usize) -> Option<Box<[T]>> {
         if self.refused() { return None; }
         let mut words = Vec::new();
@@ -44,6 +66,7 @@ impl StrokeMemory {
 
     /// Grow an existing row or index under the same rollback contract.
     #[inline]
+    #[cfg_attr(feature = "heap-trace", track_caller)]
     pub(crate) fn space<T>(&self, values: &mut Vec<T>, extra: usize) -> bool {
         if extra > values.capacity() - values.len()
             && self.0.is_some() && values.try_reserve(extra).is_err()
@@ -56,6 +79,7 @@ impl StrokeMemory {
 
     // HashMap::entry can grow even before handing out a vacant entry.
     #[inline]
+    #[cfg_attr(feature = "heap-trace", track_caller)]
     pub(crate) fn room<K: Hash + Eq, V>(&self, table: &mut HashMap<K,V>) -> bool {
         if table.len() == table.capacity() && self.0.is_some() && table.try_reserve(1).is_err() {
             self.refuse();
