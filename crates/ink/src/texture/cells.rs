@@ -165,3 +165,7 @@ fn measure_interior_cells() {
         println!("stamp_cell {size} {hits} {result:?}");
     }
 }
+
+#[cfg(test)]
+#[path = "cells_compare.rs"]
+mod compare;
