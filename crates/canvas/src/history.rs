@@ -206,6 +206,9 @@ thread_local! {
 }
 
 struct Target<'a> {
+    // One refused allocation, on the worker's already released packet only.
+    // Never wait with a tile lock held or replay any accepted pixels here.
+    reclaim: Option<&'a dyn Fn() -> bool>,
     // Only the terminal packet can defer completed bands until it is wide enough.
     seal_band: Option<(Depth, Option<u32>)>,
     retry_multiply: bool,
@@ -380,7 +383,7 @@ impl Surface for Target<'_> {
         if !self.memory.refused() {
             let blank = self.mask_row.map_or(tiles::CLEAR, |r| r[0]);
             let row = if self.transient {
-                self.pixels.transient_row(x, y, self.size[0], blank, true)
+                self.pixels.transient_with(x, y, self.size[0], blank, true, &mut self.reclaim)
             } else {
                 self.pixels.ink_row(x, y, self.size[0], blank)
             };
@@ -400,7 +403,10 @@ impl Surface for Target<'_> {
         if let Some(rgb) = self.pigment {
             let n = tiles::span(x, self.size[0]).min(src.len());
             if self.memory.refused() { return n; }
-            if !self.pixels.deposit_pigment(x, y, rgb, &src[..n], self.transient) {
+            if !self.pixels.deposit_pigment(x, y, rgb, &src[..n], self.transient)
+                && (!self.reclaim.take().is_some_and(|ready| ready())
+                    || !self.pixels.deposit_pigment(x, y, rgb, &src[..n], self.transient))
+            {
                 self.memory.refuse();
                 return n;
             }
@@ -836,6 +842,17 @@ impl Editor {
         Some(self.end_inner(Some(raw), Some((points, dabs))).0)
     }
 
+    /// As above, but permit the worker to reclaim a previously submitted
+    /// history plane on a real allocation refusal. A false callback or a
+    /// second failure follows the original refusal and rollback protocol.
+    pub fn try_end_batch_with_reclaim(
+        &mut self, points: &[InkPoint], raw: InkPoint, dabs: &mut Vec<Dab>,
+        reclaim: &dyn Fn() -> bool,
+    ) -> Option<bool> {
+        if !self.batchable(points, true) { return None; }
+        Some(self.end_with_reclaim(Some(raw), Some((points, dabs)), Some(reclaim)).0)
+    }
+
     /// Worker-only batching for a consecutive packet of ordinary pigment.
     /// False means nothing was consumed. The caller keeps its original
     /// one-event loop in that case (including restore and lower sampling).
@@ -844,6 +861,7 @@ impl Editor {
         let Some(live) = self.live.as_mut() else { return false; };
         let size = self.doc.dimensions();
         let mut target = Target {
+            reclaim: None,
             transient: live.pack_stroke && live.wide,
             seal_band: None,
             retry_multiply: live.compact_wide && self.doc.depth == Depth::Sixteen,
@@ -876,6 +894,7 @@ impl Editor {
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
+            reclaim: None,
             transient: live.pack_stroke && live.wide,
             seal_band: None,
             retry_multiply: false,
@@ -929,6 +948,10 @@ impl Editor {
         self.end_inner(raw, None)
     }
     fn end_inner(&mut self, raw: Option<InkPoint>, pending: Option<(&[InkPoint], &mut Vec<Dab>)>) -> (bool,bool) {
+        self.end_with_reclaim(raw, pending, None)
+    }
+    fn end_with_reclaim(&mut self, raw: Option<InkPoint>, pending: Option<(&[InkPoint], &mut Vec<Dab>)>,
+                        reclaim: Option<&dyn Fn() -> bool>) -> (bool,bool) {
         let Some(mut live) = self.live.take() else {
             return (false,true);
         };
@@ -953,6 +976,7 @@ impl Editor {
             }
         }
         let mut target = Target {
+            reclaim,
             // Prefer recycling the colour prefix's heap as bands finish.
             // On a large existing plane the new material can instead be
             // handed off to several readers and pin many allocator pages.

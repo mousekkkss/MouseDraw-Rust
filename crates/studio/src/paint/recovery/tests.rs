@@ -239,3 +239,51 @@ fn absolute_deadline_cancellation_and_explicit_flush_never_depend_on_disk() {
     assert_eq!(f.ui.parked().count(), 0);
     assert!(f.ui.undo() && f.ui.doc().current_plane().is_empty());
 }
+
+#[test]
+fn page_recovery_belongs_to_a_real_release_and_shares_the_replay_deadline() {
+    for (size, eligible) in [(2048., false), (4096., true)] {
+        let mut f = Fixture::constrained();
+        assert!(f.paint.start(&mut f.ui, spec(size), point(0)));
+        let down = f.inbox.try_recv().unwrap();
+        assert!(down.reclaim.is_none());
+        f.release();
+        let up = f.inbox.try_recv().unwrap();
+        assert!(up.end && up.up == Some(point(3)));
+        assert_eq!(up.reclaim.is_some(), eligible);
+        if !eligible { continue; }
+        let notice = up.reclaim.unwrap();
+        assert!(!notice.wait_for_return(&up.ticket, Duration::ZERO));
+        let start = notice.first_refusal().unwrap();
+        let wait = super::Wait::eligible(&f.paint.trails[0], &f.ui, Some(&notice)).unwrap();
+        assert_eq!(wait.started, Some(start));
+        assert_eq!(f.ui.parked().count(), 0);
+        assert_ne!(f.old.strong_count(), 0);
+        drop(f.cold);
+        // A failed or cancelled task only permits a new allocation.
+        assert!(notice.wait_for_return(&up.ticket, Duration::ZERO));
+        assert_ne!(f.old.strong_count(), 0);
+        drop(f.paint);
+        assert!(!notice.wait_for_return(&up.ticket, super::MAX_WAIT));
+    }
+}
+
+#[test]
+fn verified_receipt_must_be_adopted_before_the_worker_sees_room() {
+    let mut f = Fixture::constrained();
+    let (id, snapshot) = f.ui.cold_snapshot(0).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let disk = Spool::new(temp.path(), 8 << 20).unwrap();
+    let archive = disk.freeze_snapshot(snapshot, None, 80 << 20, &Context::standalone()).unwrap();
+    let notice = f.paint.pending_park.clone().unwrap();
+    let active = Arc::new(());
+    let ticket = Arc::downgrade(&active);
+    assert!(f.ready.set(archive).is_ok());
+    assert!(!notice.wait_for_return(&ticket, Duration::ZERO));
+    assert_ne!(f.old.strong_count(), 0);
+    assert!(!f.paint.try_park(&mut f.ui));
+    assert_eq!(f.old.strong_count(), 0);
+    assert!(notice.wait_for_return(&ticket, Duration::ZERO));
+    assert_eq!(f.ui.waiting_for(false), Some(id));
+    assert!(f.cold.archive(id).is_some());
+}

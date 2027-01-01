@@ -217,3 +217,52 @@ fn preview_commit_undo_and_redo_match_full_pages_and_every_fault_restores_histor
         }
     }
 }
+
+#[test]
+fn one_refused_page_can_resume_after_verified_reclamation_without_mutating_readers() {
+    let data: Vec<_> = (0..PIXELS).map(|i| [i as u16, 1, 65535, if i % 3 == 0 { 7 } else { 0 }]).collect();
+    let source = Arc::new(Tile::from_pixels(data.clone()).unwrap());
+    let token = Arc::downgrade(&source);
+    for (fail, allow) in [(0, false), (0, true), (COUNT, true), (OK, true)] {
+        let calls = Cell::new(0);
+        let give_back = || { calls.set(calls.get() + 1); allow };
+        let mut attempt: Option<&dyn Fn() -> bool> = Some(&give_back);
+        let mut dst = source.clone();
+        pressure(fail, || {
+            let row = Tile::working_with(&mut dst, true, LEN, SIDE, &mut attempt);
+            assert_eq!(row.is_some(), allow);
+            if let Some(row) = row { row[5] = CLEAR; }
+        });
+        assert_eq!(calls.get(), usize::from(fail != OK));
+        assert_eq!(attempt.is_some(), fail == OK);
+        assert!(source.matches_storage(&token) && source.matches_pixels(&data));
+        if allow {
+            let mut reference = data.clone();
+            reference[LEN + 5] = CLEAR;
+            assert!(dst.matches_pixels(&reference));
+            if fail != OK {
+                let held = dst.clone();
+                pressure(0, || assert!(Tile::working_with(&mut dst, true, 0, 1, &mut attempt).is_none()));
+                assert!(Arc::ptr_eq(&held, &dst));
+                assert_eq!(calls.get(), 1);
+            }
+        } else {
+            assert!(Arc::ptr_eq(&source, &dst));
+        }
+    }
+}
+
+#[test]
+fn blank_page_retries_after_both_allocators_refuse_once() {
+    let mut fresh = Tiles::default();
+    let blank = [1, 17, 513, 0];
+    let mut resume: Option<&dyn Fn() -> bool> = Some(&|| true);
+    pressure(0, || {
+        let span = fresh.transient_with(5, 7, EDGE, blank, true, &mut resume).unwrap();
+        assert_eq!(span[0], blank);
+        span[0] = CLEAR;
+    });
+    assert!(resume.is_none());
+    assert_eq!(page(&fresh).pixel(7 * SIDE + 5), CLEAR);
+    assert_eq!(page(&fresh).pixel(7 * SIDE + 4), blank);
+}

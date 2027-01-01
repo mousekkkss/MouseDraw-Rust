@@ -17,18 +17,36 @@ pub(super) struct Wait {
 
 impl Wait {
     pub(super) fn eligible(t: &Trail, editor: &Editor, pending: Option<&ParkNotice>) -> Option<Self> {
+        let notice = Self::candidate(t, editor, pending)?;
+        Some(Self {
+            started: notice.first_refusal(), notice,
+            #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+            id: t.id,
+        })
+    }
+
+    pub(super) fn candidate(t: &Trail, editor: &Editor, pending: Option<&ParkNotice>) -> Option<ParkNotice> {
         if !t.initial_compact_serial || !t.initial_constrained || t.retry
             || t.spec.tool != Tool::Brush || t.spec.brush.size < 4096.
             || t.history.is_some() || editor.doc().edit_mask
         {
             return None;
         }
-        let notice = pending.filter(|p| p.large_previous_plane(editor))?.clone();
-        Some(Self {
-            notice, started: None,
-            #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
-            id: t.id,
-        })
+        pending.filter(|p| p.large_previous_plane(editor)).cloned()
+    }
+
+    // The producer keeps processing input while the worker tries to
+    // recover one page. Charge the same deadline as the fallback replay.
+    #[cold]
+    pub(super) fn reclaim(notice: &ParkNotice, ticket: &std::sync::Weak<()>, _id: u64) -> bool {
+        #[cfg(test)]
+        let start = Instant::now();
+        let ready = notice.wait_for_return(ticket, MAX_WAIT / 2);
+        #[cfg(test)]
+        if std::env::var_os("MD_TEST_RECOVERY_COUNTS").is_some() {
+            eprintln!("page_return {_id} {} {}", start.elapsed().as_micros(), u8::from(ready));
+        }
+        ready
     }
 
     pub(super) fn start(&mut self, editor: &Editor) {

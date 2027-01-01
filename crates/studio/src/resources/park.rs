@@ -14,11 +14,12 @@ pub(super) struct Pending {
     id: HistoryId,
     ready: Ready,
     adopted: AtomicBool,
+    first_refusal: OnceLock<std::time::Instant>,
 }
 
 impl Pending {
     pub(super) fn new(id: HistoryId, ready: Ready) -> Arc<Self> {
-        Arc::new(Self { id, ready, adopted: AtomicBool::new(false) })
+        Arc::new(Self { id, ready, adopted: AtomicBool::new(false), first_refusal: OnceLock::new() })
     }
 
     fn archive(&self) -> Option<&FrozenDocument> {
@@ -47,6 +48,28 @@ impl Notice {
                     plane.len() >= LARGE / mousedraw_canvas::tiles::BYTES
                 })
             })
+    }
+
+    pub(crate) fn first_refusal(&self) -> Option<std::time::Instant> {
+        self.0.upgrade()?.first_refusal.get().copied()
+    }
+
+    // This path runs only on the serial raster lane after hardware lift
+    // and after *both* full and striped allocation have failed. Do not
+    // submit work, adopt an archive, lock the editor or retain the slot
+    // over a sleep. A retired receipt permits a new allocation attempt,
+    // never an assumption that pixels were archived or can be discarded.
+    #[cold]
+    pub(crate) fn wait_for_return(&self, ticket: &Weak<()>, budget: Duration) -> bool {
+        loop {
+            if ticket.strong_count() == 0 { return false; }
+            let Some(slot) = self.0.upgrade() else { return true; };
+            if slot.adopted.load(Ordering::Acquire) { return true; }
+            let elapsed = slot.first_refusal.get_or_init(std::time::Instant::now).elapsed();
+            drop(slot);
+            if elapsed >= budget { return false; }
+            std::thread::sleep((budget - elapsed).min(Duration::from_millis(4)));
+        }
     }
 
     // Called only at packet boundaries and during explicit flushes. If the

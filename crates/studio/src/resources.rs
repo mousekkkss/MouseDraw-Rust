@@ -587,6 +587,9 @@ impl Desk {
             && !(req.early && self.editor.preparing(req.id))
             && let Some(result) = req.task.try_take()
         {
+            // Keep the receipt live through park(), so a refused pen
+            // allocation cannot race the release of the verified plane.
+            let _parking = r.cold.pending.clone();
             let req = r.cold.take_spill().unwrap();
             match result {
                 Ok((spool, snapshot)) => {

@@ -80,11 +80,17 @@ impl Tile {
 
     #[inline]
     fn working_span(tile: &mut Arc<Self>, transient: bool, start: usize, n: usize) -> Option<&mut [Color]> {
+        Self::working_with(tile, transient, start, n, &mut None)
+    }
+
+    #[inline]
+    fn working_with<'a>(tile: &'a mut Arc<Self>, transient: bool, start: usize, n: usize,
+                        reclaim: &mut Option<&dyn Fn() -> bool>) -> Option<&'a mut [Color]> {
         debug_assert!(start < PIXELS && n <= SIDE - start % SIDE);
         if Self::prepare_raw(tile, transient) {
             return Some(&mut Arc::get_mut(tile)?.writable()[start..start + n]);
         }
-        Self::strip_span(tile, start, n)
+        Self::strip_span(tile, start, n, reclaim)
     }
 
     pub fn from_pixels(pixels: Vec<Color>) -> Option<Self> {
@@ -200,12 +206,21 @@ impl Tiles {
     }
     pub(crate) fn transient_row(&mut self, x: u32, y: u32, width: u32, blank: Color,
                                 transient: bool) -> Option<&mut [Color]> {
+        self.transient_with(x, y, width, blank, transient, &mut None)
+    }
+    pub(crate) fn transient_with<'a>(&'a mut self, x: u32, y: u32, width: u32, blank: Color,
+                                      transient: bool, reclaim: &mut Option<&dyn Fn() -> bool>)
+                                      -> Option<&'a mut [Color]> {
         let [cx, cy] = coord(x, y);
         let i = offset(x, y);
         let tile = self.page_or_new(cx, cy, || {
-            Some(Arc::new(Tile::blank_ink(blank, transient, i)?))
+            let make = || Tile::blank_ink(blank, transient, i);
+            let new = make().or_else(|| {
+                if reclaim.take().is_some_and(|ready| ready()) { make() } else { None }
+            })?;
+            Some(Arc::new(new))
         })?;
-        Tile::working_span(tile, transient, i, span(x, width))
+        Tile::working_with(tile, transient, i, span(x, width), reclaim)
     }
 
     pub fn row_mut_with(&mut self, x: u32, y: u32, width: u32, blank: Color) -> &mut [Color] {

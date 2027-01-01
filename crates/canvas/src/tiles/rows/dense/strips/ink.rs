@@ -141,8 +141,14 @@ impl Tile {
     }
 
     #[cold]
-    pub(in crate::tiles) fn strip_span(tile: &mut Arc<Self>, start: usize, n: usize) -> Option<&mut [Color]> {
-        Self::prepare_strips(tile, |v| v.ensure(start))?;
+    pub(in crate::tiles) fn strip_span<'a>(tile: &'a mut Arc<Self>, start: usize, n: usize,
+                                           reclaim: &mut Option<&dyn Fn() -> bool>) -> Option<&'a mut [Color]> {
+        if Self::prepare_strips(tile, |v| v.ensure(start)).is_none() {
+            if !reclaim.take().is_some_and(|ready| ready()) { return None; }
+            // Both the full page and the narrow blocks failed. The
+            // directory and its reader remain intact. Retry exactly once.
+            return Self::working_with(tile, true, start, n, &mut None);
+        }
         let parts = Arc::get_mut(tile)?.editable_strips()?;
         let Part::Raw(words) = &mut parts.0[start / LEN] else { unreachable!() };
         Some(&mut words[start % LEN..][..n])

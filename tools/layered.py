@@ -282,7 +282,14 @@ def run(binary, label, case, seq, seed, single):
             for name in ("first_motion", "lift"):
                 assert len(timed[name + "_us"]) == timed["n"]
                 assert timed[name + "_p95_us"] is None
-            timed.update(rev=label, seq=seq, process_limit_mib=limit, peak_kib=usage.ru_maxrss)
+            # Keep contacts requiring page recovery distinct even when
+            # the original worker succeeds without a full input replay.
+            returns = [list(map(int, line.split("page_return ", 1)[1].split()))
+                       for line in result.splitlines() if "page_return " in line]
+            assert all(len(x) == 3 and x[2] in (0, 1) for x in returns)
+            assert len({x[0] for x in returns}) == len(returns)
+            timed.update(rev=label, seq=seq, process_limit_mib=limit, peak_kib=usage.ru_maxrss,
+                         page_returns=returns)
             print("a2_paced", json.dumps(timed, separators=(",", ":")), flush=True)
         info.update(rev=label, seq=seq, limit_mib=limit, rss_kib=usage.ru_maxrss)
         print("a2_layer", json.dumps(info, separators=(",", ":")), flush=True)

@@ -327,6 +327,7 @@ fn partition_weights(doc: &Document, spec: &StrokeSpec) -> bool {
 }
 
 struct Batch {
+    reclaim: Option<crate::resources::ParkNotice>,
     offer: Option<lift::Offer>,
     retry: bool,
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -382,6 +383,7 @@ impl Lane {
         // Wake an idle writer. A full inbox already holds expired batches.
         // Both cases cause the same reset before the next live contact.
         let _ = self.tx.try_send(Batch {
+            reclaim: None,
             offer: None,
             retry: false,
             #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -514,7 +516,14 @@ impl Lane {
                             if TERMINAL && batch.end && run.last
                                 && let Some(up) = batch.up
                             {
-                                if let Some(changed) = editor.try_end_batch_at(points, up, &mut dabs) {
+                                let done = if let Some(notice) = batch.reclaim.as_ref() {
+                                    editor.try_end_batch_with_reclaim(points, up, &mut dabs, &|| {
+                                        recovery::Wait::reclaim(notice, &batch.ticket, batch.id)
+                                    })
+                                } else {
+                                    editor.try_end_batch_at(points, up, &mut dabs)
+                                };
+                                if let Some(changed) = done {
                                     sealed = Some(changed);
                                     break;
                                 }
@@ -1124,6 +1133,11 @@ impl Paint {
             Opening::Off
         };
         let batch = Batch {
+            // An offered motion packet uses this only if a real lift
+            // arrives before rasterization. Never delay a live preview.
+            reclaim: if (end || offer.is_some()) && t.sent > 0 {
+                recovery::Wait::candidate(t, editor, self.pending_park.as_ref())
+            } else { None },
             offer: offer.clone(),
             // Read only with init. A thermal event must never split or
             // recombine the tile ownership of an ongoing contact.
