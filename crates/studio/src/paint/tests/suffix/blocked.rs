@@ -16,6 +16,92 @@ fn setup(depth: Depth) -> (crate::App, Editor, Receiver<Batch>, SyncSender<Packe
     (app, worker, work, reply)
 }
 
+// Two consecutive native packets can arrive much closer together than
+// their original pen timestamps. Keep acquisition held throughout. The
+// packet gate sees a deterministic 446 us, independent of host CPU speed.
+fn short_history(count: usize, down_in_flight: bool) {
+    let (mut app, mut raster, work, reply) = setup(Depth::Sixteen);
+    let mut direct = Editor::new(raster.doc().clone());
+    let now = Instant::now();
+    app.intake.held = Some((now, now));
+    let d = &mut app.desk;
+    assert!(d.paint.start(&mut d.editor, contact(false), point(0)));
+    let down = work.try_recv().unwrap();
+    let submitted = d.paint.trails[0].submitted.unwrap();
+    if !down_in_flight {
+        assert!(reply.try_send(execute(&mut raster, &down)).is_ok());
+        app.worker_ready(|| {});
+    }
+    assert_eq!(app.begin_pointer_batch(count), count >= 6);
+    let d = &mut app.desk;
+    let samples: Vec<_> = (1..=count as u64).map(point).collect();
+    for &p in &samples {
+        d.paint.point(&mut d.editor, p);
+    }
+    assert!(work.try_recv().is_err());
+    assert_eq!(d.paint.trails[0].in_flight, usize::from(down_in_flight));
+    d.paint.packet_complete(&mut d.editor, &mut d.timing, submitted + Duration::from_micros(446));
+    if down_in_flight {
+        // There is still a real prefix wake to refill this slot. Preserve
+        // the small-packet throttle, including the single-move case.
+        assert!(work.try_recv().is_err());
+        assert!(reply.try_send(execute(&mut raster, &down)).is_ok());
+        app.worker_ready(|| {});
+    }
+    // Otherwise no reply, next point, or display frame is guaranteed.
+    let moves = work.try_recv().expect("an idle writer must receive the complete native history");
+    assert_eq!((moves.id, moves.offset), (down.id, 1));
+    assert_eq!(moves.points, samples);
+    assert!(!moves.end && moves.up.is_none() && work.try_recv().is_err());
+    assert!(reply.try_send(execute(&mut raster, &moves)).is_ok());
+    app.worker_ready(|| {});
+    assert!(app.frame_pending() && !app.desk.editor.can_undo());
+    assert_eq!(app.desk.paint.backlog(), 0);
+    same_plane(&app.desk.editor, &raster);
+
+    let up = InkPoint::new(samples.last().unwrap().x + 3., 21., 0., 80_000);
+    let d = &mut app.desk;
+    d.paint.release_at(&mut d.editor, up, Instant::now());
+    let end = work.try_recv().unwrap();
+    assert_eq!((end.id, end.offset), (down.id, count + 1));
+    assert!(end.end && end.points.is_empty() && end.up == Some(up));
+    assert!(reply.try_send(execute(&mut raster, &end)).is_ok());
+    app.worker_ready(|| {});
+    assert!(app.frame_pending() && app.desk.editor.drawing());
+    assert!(app.desk.paint.recorded.is_empty() && work.try_recv().is_err());
+    app.intake.held = None;
+    let d = &mut app.desk;
+    d.paint.poll(&mut d.editor, &mut d.timing);
+    assert_eq!((d.paint.committed, d.paint.recorded.len()), (1, 1));
+    let full: Vec<_> = std::iter::once(point(0)).chain(samples).collect();
+    assert_eq!(d.paint.recorded[0].2.points, full);
+    assert_eq!(d.paint.recorded[0].2.up, Some(up));
+    assert!(direct.begin(contact(false)));
+    for p in full { direct.push(p); }
+    assert!(direct.end_at(up));
+    same_plane(&d.editor, &direct);
+    assert!(d.editor.undo() && d.editor.doc().current_plane().is_empty() && !d.editor.can_undo());
+    assert!(d.editor.redo() && !d.editor.can_redo());
+    same_plane(&d.editor, &direct);
+}
+
+#[test]
+fn six_moves_after_a_fast_down_do_not_wait_for_a_held_surface() {
+    short_history(6, false);
+}
+
+#[test]
+fn seven_moves_after_a_fast_down_do_not_wait_for_a_held_surface() {
+    short_history(7, false);
+}
+
+#[test]
+fn outstanding_down_preserves_the_submillisecond_gate_and_supplies_the_next_wake() {
+    for count in [1, 6, 7] {
+        short_history(count, true);
+    }
+}
+
 #[test]
 fn blocked_android_frame_consumes_only_prefixes_and_preserves_the_real_up() {
     for depth in [Depth::Eight, Depth::Sixteen] {

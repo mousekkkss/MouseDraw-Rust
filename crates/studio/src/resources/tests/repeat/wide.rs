@@ -3,6 +3,8 @@
 use super::*;
 use std::sync::Weak;
 
+mod frame;
+
 const PAGES: u32 = 768;
 const LAST: usize = 5;
 
