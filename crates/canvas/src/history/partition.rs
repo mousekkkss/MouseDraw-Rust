@@ -127,7 +127,7 @@ mod tests {
             (Depth::Sixteen, 128, 1024., true, false, false),
         ] {
             let mut doc = Document::new(2048, 1024, depth).unwrap();
-            let page = Arc::new(crate::Tile::default());
+            let page = std::sync::Arc::new(crate::Tile::default());
             for n in 0..count {
                 doc.active_mut().pixels.set([n % 16, n / 16], Some(page.clone()));
             }
