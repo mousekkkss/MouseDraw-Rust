@@ -451,6 +451,9 @@ struct Sheet {
 #[derive(Default)]
 struct Page {
     ink: Option<Box<[Pigment]>>,
+    // Dry editor spans can borrow the exact pre-stroke plane. Standalone
+    // targets and deferred wet transfers retain their original values here.
+    base: Option<Box<[Color]>>,
     mask: Option<Box<[u16]>>,
     // Only tiles reached by a non-original arm need these two bytes
     // per pixel. A 24-way fan does not require 24 colour planes.
@@ -458,7 +461,7 @@ struct Page {
 }
 #[derive(Clone, Copy, Default)]
 struct Pigment {
-    color: Deposit,
+    paint: Color,
     peak: u16,
 }
 struct Sample {
@@ -593,12 +596,18 @@ impl Sheet {
         if cap == 0 { return; }
         let mut output = [[0;4]; TILE];
         let mut current_scan = crate::EMPTY_SCAN;
+        let mut baseline_scan = crate::EMPTY_SCAN;
+        let shared = !wet && dst.immutable_pickup();
         while x < end {
             let old = dst.scan(x, y, &mut current_scan);
             let selection = if wet { None } else { dst.mask(x, y) };
             let col = x as usize % TILE;
             let n = (end - x) as usize;
-            let n = n.min(old.len()).min(TILE - col).min(selection.map_or(n, |v| v.len()));
+            let baseline = if shared {
+                Some(dst.scan_baseline(x, y, &mut baseline_scan).expect("immutable ribbon surface"))
+            } else { None };
+            let n = n.min(old.len()).min(TILE - col).min(selection.map_or(n, |v| v.len()))
+                .min(baseline.map_or(n, |v| v.len()));
             assert!(n > 0, "empty ribbon span");
             let key = (x / TILE as u32, y / TILE as u32);
             if self.memory.refused() { return; }
@@ -628,7 +637,7 @@ impl Sheet {
                     let before = if secondary {
                         page.mask.as_ref().map_or(0, |m| m[k])
                     } else {
-                        page.ink.as_ref().map_or(0, |ink| ink[k].color.paint[3])
+                        page.ink.as_ref().map_or(0, |ink| ink[k].paint[3])
                     };
                     let incoming = (q.density * 65535.).round() as u16;
                     if incoming < before || (incoming == before && owner < arm) { continue; }
@@ -642,20 +651,31 @@ impl Sheet {
                     let prior = if replace { 0. } else { f64::from(plane[k]) };
                     plane[k] = (prior + (65535. - prior) * q.density).round() as u16;
                 } else {
-                    if page.ink.is_none() { page.ink = self.memory.words(Pigment::default(), AREA); }
-                    let Some(paint) = &mut page.ink else { return; };
-                    let mut base = old[i];
-                    if replace && paint[k].color.paint[3] != 0 {
-                        base = paint[k].color.original;
-                        paint[k] = Pigment::default();
+                    if page.ink.is_none() {
+                        if !shared {
+                            page.base = self.memory.words([0; 4], AREA);
+                            if page.base.is_none() { return; }
+                        }
+                        page.ink = self.memory.words(Pigment::default(), AREA);
                     }
-                    paint[k].color.add_density(base, q.color, q.density);
-                    paint[k].peak = paint[k].peak.max(q.peak);
+                    let Some(paint) = &mut page.ink else { return; };
+                    let cell = &mut paint[k];
+                    if cell.paint[3] == 0 {
+                        if let Some(base) = &mut page.base { base[k] = old[i]; }
+                    } else if replace {
+                        *cell = Pigment::default();
+                    }
+                    let mut deposit = Deposit { paint: cell.paint, original: [0; 4] };
+                    deposit.add_density([0; 4], q.color, q.density);
+                    cell.paint = deposit.paint;
+                    cell.peak = cell.peak.max(q.peak);
                 }
                 if wet { continue; }
                 let Some(plane) = &page.ink else { continue; };
-                let Pigment { color: Deposit { original, paint }, peak } = plane[k];
+                let Pigment { paint, peak } = plane[k];
                 if paint[3] == 0 { continue; }
+                let original = if let Some(base) = &page.base { base[k] }
+                    else { baseline.expect("pre-stroke row")[i] };
                 let mut amount = paint[3];
                 if let Some(tip) = b.dual.as_ref().filter(|d| d.strength > 0.) {
                     amount = tip.density(amount, page.mask.as_ref().map_or(0, |m| m[k]));
@@ -705,11 +725,13 @@ impl crate::wet::Source for Sheet {
     {
         let Some(page) = self.pages.get(&key) else { return };
         let Some(plane) = &page.ink else { return };
+        let original = page.base.as_deref().expect("wet ribbon originals");
         let tip = brush.dual.as_ref().filter(|d| d.strength > 0.);
         patch.read(|k| {
             let p = plane[k];
             let second = page.mask.as_ref().map_or(0, |v| v[k]);
-            crate::wet::Cell::from(p.color, p.peak, second, tip, transfer)
+            let deposit = Deposit { original: original[k], paint: p.paint };
+            crate::wet::Cell::from(deposit, p.peak, second, tip, transfer)
         });
     }
 

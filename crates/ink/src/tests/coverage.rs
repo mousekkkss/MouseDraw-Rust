@@ -24,6 +24,8 @@ impl<S: Surface> Surface for Painting<'_, S> {
         self.current.mask(x, y)
     }
     fn unmasked_layer(&self) -> bool { self.current.unmasked_layer() }
+    fn mask_paint(&self) -> bool { self.current.mask_paint() }
+    fn alpha_lock(&self) -> bool { self.current.alpha_lock() }
     fn immutable_pickup(&self) -> bool {
         self.immutable
     }

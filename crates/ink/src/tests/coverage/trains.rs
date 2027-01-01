@@ -2,6 +2,50 @@ use super::*;
 use crate::{DualMode, DualStroke, DualTip, PaintMode, Paper, Symmetry, Texture, blend::Blend};
 
 #[test]
+fn ribbon_origins_match_at_each_crossing_even_with_shorter_baseline_spans() {
+    for mode in 0..8 {
+        let mut seed = Grid::blank(7);
+        for (j, p) in seed.pixels.iter_mut().enumerate() {
+            *p = if j % 4 == 0 { [217, 33333, 7133, 0] } else { pigment(j * 31) };
+        }
+        seed.mask = Some((0..W * H).map(|j| pigment(11 * j)[3]).collect());
+        seed.locked = mode == 1;
+        seed.mask_paint = mode == 2;
+        let mut b = super::super::round::brush(33., true);
+        b.controls.ribbon = Some(crate::Ribbon::default());
+        b.tip = Texture::colored(17, 13, (0..17 * 13).map(pigment).collect());
+        b.opacity = 0.79;
+        b.flow = 0.57;
+        b.stabilization = 0.;
+        b.symmetry = if mode < 4 { Symmetry::X } else { Symmetry::Radial(3) };
+        if mode == 4 { b.taper_end = 22.; }
+        if mode == 5 { b.paint_mode = PaintMode::Color(Blend::Multiply); }
+        if mode >= 6 { b.dual = Some(DualTip::default()); }
+        if mode == 7 {
+            b.controls.wet_edges = Some(crate::WetEdges { strength: 0.9, width: 0.1 });
+        }
+        let tool = if mode == 3 { Tool::Eraser } else { Tool::Brush };
+        let mut gold = seed.clone();
+        let mut act = Painting { original: &seed, current: seed.clone(), immutable: true };
+        act.current.span = 41;
+        let mut reference = Stroke::new(b.clone(), tool, INK, 61);
+        let mut stroke = Stroke::new(b, tool, INK, 61);
+        for (n, (x, y)) in [(5., 9.), (61., 39.), (83., 16.), (6., 40.), (71., 13.)]
+            .into_iter().enumerate()
+        {
+            let p = InkPoint::new(x, y, 0.48 + n as f32 * 0.11, n as u64 * 4000);
+            if n == 3 { reference.start_segment(); stroke.start_segment(); }
+            assert_eq!(reference.push(p, &mut gold), stroke.push(p, &mut act));
+            assert!(gold.pixels == act.current.pixels, "ribbon {mode} after {n}");
+        }
+        let up = InkPoint::new(41., 25., 0., 24001);
+        assert_eq!(reference.finish_at(up, &mut gold), stroke.finish_at(up, &mut act));
+        assert!(gold.pixels == act.current.pixels, "ribbon {mode} at release");
+        assert_ne!(gold.writes, 0);
+    }
+}
+
+#[test]
 fn independent_coverage_matches_full_originals_at_every_contact_and_lift() {
     let path: Vec<_> = (0..16).map(|i| {
         let a = i as f32 * 1.13;
