@@ -493,6 +493,12 @@ impl Raster {
         }
         let independent = brush.independent_dual();
         if independent || tool == Tool::Smudge {
+            // Only the dry, persistent A plane can borrow the original
+            // document. Transport reads the live surface on every pickup,
+            // and wet edges need complete, independently readable cells.
+            let share = tool == Tool::Brush && brush.size >= 128. && !self.scalar
+                && !wet && !self.capture && self.epochs.is_empty() && !brush.needs_length()
+                && !brush.uses_liquid() && surface.immutable_pickup();
             let layers = self.dual.get_or_insert_with(Default::default);
             let plane = layers.plane(if tool == Tool::Smudge { index } else { 0 }, arm);
             let peaks = dynamic || material;
@@ -503,7 +509,7 @@ impl Raster {
                 let (x, stop) = oval.as_ref().map_or((x, stop), |r| r.clip(y, x, stop));
                 if x < stop {
                     plane.record(surface, x, stop, y, tool, mark, &head, &variants, peaks,
-                        material, fine, wet, !independent, &self.memory);
+                        material, fine, wet, !independent, share, &self.memory);
                     if self.memory.refused() { return; }
                 }
             }
