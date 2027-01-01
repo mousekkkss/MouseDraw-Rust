@@ -140,11 +140,26 @@ $info.Environment.Remove('GITHUB_TOKEN') | Out-Null
 
 function Get-DrawingHandle {
     $client.Refresh()
-    if ($client.HasExited) { throw "Application exited with $($client.ExitCode)" }
+    if ($client.HasExited) {
+        try {
+            $events = Get-WinEvent -FilterHashtable @{ LogName='Application'; Id=1000; StartTime=$client.StartTime } -ErrorAction Stop
+            foreach ($evt in $events) {
+                $props = $evt.Properties
+                if ($props.Count -ge 7 -and $props[0].Value -ceq 'MouseDraw-Rust.exe' -and
+                    $props[3].Value -match '^[A-Za-z0-9._-]+$' -and $props[6].Value -match '^[0-9a-f]{8}$') {
+                    Write-Host "Hosted test fault in $($props[3].Value) exception $($props[6].Value)"
+                }
+            }
+        } catch { Write-Host 'No hosted application fault record available' }
+        throw "Application exited with $($client.ExitCode)"
+    }
     $window = $client.MainWindowHandle
     if (!$window) { return [IntPtr]::Zero }
     $ownerId = [uint32]0
-    $null = [NativeCanvasProbe]::GetWindowThreadProcessId($window,[ref]$ownerId)
+    $thread = [NativeCanvasProbe]::GetWindowThreadProcessId($window,[ref]$ownerId)
+    # Process.Refresh can race a temporary startup window's destruction.
+    # A vanished handle is never a valid target for input or readback.
+    if (!$thread -and !$ownerId) { return [IntPtr]::Zero }
     if ($ownerId -ne $client.Id) { throw 'Window owner mismatch' }
     if ($client.MainWindowTitle -notmatch '^MouseDraw\s+[0-9]') {
         $diagnostic = [NativeCanvasProbe]::Describe($window) -replace '[\r\n]+',' '
