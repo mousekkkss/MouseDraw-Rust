@@ -180,6 +180,16 @@ impl Codec {
         }
     }
 
+    /// The next large mutable plane needs a real capture page. Claim an
+    /// empty slot before verifying thousands of smaller unchanged blocks
+    /// can fragment the last contiguous space. Never touch the bytes here.
+    /// Existing full-size readback or output slots suffice, and refusal
+    /// leaves all ordinary allocation and collision paths available.
+    pub(super) fn anticipate_plane(&mut self) -> bool {
+        self.restored.capacity() >= BYTES || self.packed.capacity() >= BYTES
+            || reserve_to(&mut self.source, BYTES)
+    }
+
     // After checking unchanged compressed pages the only allocation can
     // be a partially filled encoded buffer. If a separate RGBA page was
     // refused, keep an equally large replacement for compression and

@@ -130,3 +130,44 @@ fn recycled_capture_preserves_proof_and_validates_raw_tint_and_solid_with_two_sl
         }
     });
 }
+
+#[test]
+fn a_large_plane_can_reserve_its_only_capture_before_proof_reads_fragment_the_heap() {
+    let mut codec = Codec::new();
+    planned(&[(BYTES, false)], || assert!(codec.anticipate_plane()));
+    assert!(codec.source.is_empty());
+    let reserved = codec.source.as_ptr();
+    let (other, h, proof) = verified();
+    codec.packed = other.packed;
+    codec.verify_live(h, &proof).unwrap();
+    let tile = Tile::from_pixels(vec![[65535, 19, 7, 0]; PIXELS]).unwrap();
+    let key = planned(&[], || {
+        assert!(codec.anticipate_plane());
+        codec.pixels(&tile).unwrap()
+    });
+    assert_eq!(reserved, codec.source.as_ptr());
+    codec.verify_live(h, &proof).unwrap();
+    assert_eq!(codec.reserved(), PACKED + BYTES);
+    let mut reference = Codec::new();
+    assert_eq!(reference.pixels(&tile).unwrap(), key);
+    assert!(reference.source == codec.source);
+}
+
+#[test]
+fn an_early_refusal_or_an_existing_full_slot_never_requires_a_second_page() {
+    let (mut codec, h, proof) = verified();
+    planned(&[DENY], || assert!(!codec.anticipate_plane()));
+    codec.verify_live(h, &proof).unwrap();
+    planned(RETRY, || codec.capture_space(BYTES)).unwrap();
+    codec.verify_live(h, &proof).unwrap();
+    for input in [true, false] {
+        let mut codec = Codec::new();
+        if input { codec.restored = Vec::with_capacity(BYTES); }
+        else { codec.packed = Vec::with_capacity(BYTES); }
+        planned(&[], || {
+            assert!(codec.anticipate_plane());
+            codec.capture_space(BYTES).unwrap();
+        });
+        assert_eq!(codec.reserved(), BYTES);
+    }
+}

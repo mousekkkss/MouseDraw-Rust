@@ -1175,6 +1175,8 @@ impl Spool {
             writer.history = charge.is_some();
             if writer.history && previous.large_plane {
                 writer.last_yield = Some(std::cell::Cell::new(writer.work.get()));
+                let _ready = writer.codec.anticipate_plane();
+                writer_note!("early_page", "ready={} reserved={}", _ready, writer.codec.reserved());
             }
             if writer.history { writer.index = Some(WriteIndex::for_history(planes)); }
             writer.sibling = previous.sibling;
