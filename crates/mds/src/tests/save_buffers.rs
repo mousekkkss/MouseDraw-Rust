@@ -2,6 +2,7 @@
 //! cover buffers. Other tests, the allocator and the file format are untouched.
 use super::*;
 use std::cell::RefCell;
+mod stream;
 
 thread_local! {
     static WINDOW: RefCell<Option<(usize, Vec<usize>)>> = const { RefCell::new(None) };
@@ -97,9 +98,18 @@ fn exact_save_and_cover_limits_preserve_pixels_on_both_png_fallbacks() {
     let (err, requests) = limited(single, || save(budget - 1));
     assert!(err.err().unwrap().contains("内存额度"));
     assert!(requests.is_empty());
-    let (err, requests) = limited(single - 1, || save(budget));
+    // The renderer must still decline the original output allocation.
+    // Only a staging writer may recover, with a fully verified raw block.
+    let (err, requests) = limited(single - 1, || thumbnail::render(&edited, &ctx));
     assert_eq!(err.err().unwrap(), write::LOW_MEMORY);
     assert_eq!(requests, [single]);
+    // Reject every transfer window after a successful streaming capture.
+    // Neither original slot nor the document body may have been touched.
+    let (err, requests) = limited((16 << 10) - 1, || save(budget));
+    assert_eq!(err.err().unwrap(), write::LOW_MEMORY);
+    assert_eq!(requests[0], single);
+    assert!(requests[1] > single);
+    assert_eq!(&requests[2..], &[256 << 10, 64 << 10, 16 << 10]);
     assert_eq!(before, fs::read(&path).unwrap());
     assert_eq!(base, stamp(&path).unwrap());
     assert_same(&original, &load(&path, &ctx).unwrap().0);
@@ -111,6 +121,22 @@ fn exact_save_and_cover_limits_preserve_pixels_on_both_png_fallbacks() {
     assert_eq!(bounded.len(), single);
     let rgba = |png: &[u8]| image::load_from_memory(png).unwrap().to_rgba8();
     assert_eq!(rgba(&bounded), rgba(&normal));
+    for limit in [single - 1, 16 << 10] {
+        let copy = dir.path().join(format!("stream-{limit}.mds"));
+        let prior = checkpoint(&copy, &original, None, 1, &ctx).unwrap().stamp;
+        let (streamed, requests) = limited(limit, ||
+            save_with_limit(&copy, &edited, Some(&prior), 2, budget, &ctx));
+        let streamed = streamed.unwrap();
+        assert_eq!(requests[0], single);
+        assert!(!requests.contains(&output) && !requests.contains(&probe));
+        assert_eq!(requests.last().copied(), Some(limit.min(256 << 10)));
+        assert_eq!(preview(&copy).unwrap(), bounded);
+        let (reopened, current) = load(&copy, &ctx).unwrap();
+        assert_eq!(current, streamed.stamp);
+        assert_eq!(current.generation, 2);
+        assert_same(&edited, &reopened);
+        assert_same(&original, &load_version(&copy, 1, &ctx).unwrap());
+    }
     let (saved, requests) = limited(single, || save(budget));
     let saved = saved.unwrap();
     // The output request failed. No IDAT probe is needed, and the

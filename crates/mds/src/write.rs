@@ -347,6 +347,64 @@ impl<W: Write> Writer<'_, W> {
         Ok(block)
     }
 
+    fn cover(&mut self, doc: &Document) -> Result<Option<Block>> {
+        match thumbnail::render(doc, self.ctx) {
+            Ok(png) => png.as_deref().map(|bytes| self.put(THUMB, bytes)).transpose(),
+            Err(error) if error == LOW_MEMORY => self.stream_cover(doc).map(Some),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Write a raw THUMB block into staging only. Its digest is unknown
+    /// until the final byte, so even a repeated cover needs fresh readback
+    /// verification at this offset. Never publish a partial ledger entry.
+    fn stream_cover(&mut self, doc: &Document) -> Result<Block> {
+        use sha2::{Digest, Sha256};
+        let ctx = self.ctx;
+        let plan = thumbnail::Stream::plan(doc, ctx)?;
+        let raw = u32::try_from(plan.len).map_err(|_| crate::INVALID)?;
+        let mut block = Block {
+            at: self.next, stored: raw, raw, codec: 0, kind: THUMB, digest: [0; 32],
+        };
+        block.check(THUMB, u64::MAX)?;
+        let end = block.end()?;
+        // The stored PNG may be much larger than an ordinary compressed
+        // cover. Always check its actual size, even inside a sampled range.
+        if let Some(dir) = self.disk { space(dir, u64::from(raw))?; }
+        self.pending.try_reserve(1).map_err(|_| LOW_MEMORY)?;
+        let mut hash = Sha256::new().chain_update([THUMB]);
+        let mut left = plan.len;
+        let out = &mut *self.out;
+        plan.write(ctx, |bytes| {
+            left = left.checked_sub(bytes.len()).ok_or(crate::INVALID)?;
+            let mut rest = bytes;
+            while !rest.is_empty() {
+                if ctx.cancelled() { ctx.checkpoint()?; }
+                match out.write(rest) {
+                    Ok(0) => return Err(crate::DISK.into()),
+                    Ok(n) => rest = rest.get(n..).ok_or(crate::INVALID)?,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(io(e)),
+                }
+            }
+            hash.update(bytes);
+            Ok(())
+        })?;
+        if left != 0 { return Err(crate::INVALID.into()); }
+        ctx.checkpoint()?;
+        block.digest = hash.finalize().into();
+        self.pending.insert(block.digest, block);
+        self.next = end;
+        self.checked = end;
+        self.stats.written_bytes += u64::from(raw);
+        self.stats.encoded_blocks += 1;
+        #[cfg(test)]
+        if std::env::var_os("MD_PRESSURE_MODE").is_some() {
+            eprintln!("bounded_cover streamed {raw}");
+        }
+        Ok(block)
+    }
+
     fn index(&mut self, data: &[u8]) -> Result<Plane> {
         Ok(Plane {
             index: if data.is_empty() {
@@ -567,15 +625,10 @@ pub(crate) fn stage(
     drop(originals);
     cover.release_packed(&mut w.packed);
     let journal=matches!(cover,Cover::Journal);
-    let png = match cover {
-        Cover::Generate => thumbnail::render(doc, ctx)?,
+    let preview = match cover {
+        Cover::Generate => w.cover(doc)?,
         Cover::Skip|Cover::Journal => None,
     };
-    let preview = png
-        .as_deref()
-        .map(|bytes| w.put(THUMB, bytes))
-        .transpose()?;
-    drop(png);
     let manifest = Manifest {
         version,
         previous: previous.map(|p| p.root),

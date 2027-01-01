@@ -122,7 +122,10 @@ fn styled(doc:&Document,[w,h]:[u32;2],ctx:&Context)->Result<Vec<u8>>{
     Ok(out)
 }
 
-pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
+// Both capture paths must use the same admission checks, dimensions and
+// neighbourhood policy. Running this again after a failed allocation also
+// observes cancellation before the first streamed byte.
+fn layout(doc: &Document, ctx: &Context) -> Result<Option<([u32; 2], bool)>> {
     ctx.checkpoint()?;
     let mut slice = CoverSlice::new(ctx);
     let mut neighbourhood=false;
@@ -142,8 +145,13 @@ pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
     let size = doc
         .dimensions()
         .map(|d| ((d * limit.min(span) + span / 2) / span).max(1));
+    Ok(Some((size, neighbourhood || style::present(doc))))
+}
+
+pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
+    let Some((size, neighbourhood)) = layout(doc, ctx)? else { return Ok(None); };
     let [w, h] = size;
-    let pixels=if neighbourhood||style::present(doc){
+    let pixels=if neighbourhood{
         styled(doc,size,ctx)?
     }else if flat::supports(doc){
         flat::render(doc,size,ctx)?
@@ -176,6 +184,39 @@ pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
     };
     validate(&bytes)?;
     Ok(Some(bytes))
+}
+
+/// Only used by the staging writer after render() returned LOW_MEMORY.
+/// A group or neighbourhood operation may need more than one source row.
+/// Never silently drop it, reduce the cover or skip a requested preview.
+pub(super) struct Stream<'a> {
+    doc: &'a Document,
+    size: [u32; 2],
+    pub(super) len: usize,
+}
+
+impl<'a> Stream<'a> {
+    pub(super) fn plan(doc: &'a Document, ctx: &Context) -> Result<Self> {
+        let Some((size, false)) = layout(doc, ctx)? else {
+            return Err(crate::write::LOW_MEMORY.into());
+        };
+        if !flat::supports(doc) { return Err(crate::write::LOW_MEMORY.into()); }
+        Ok(Self { doc, size, len: stored::length(size[0], size[1])? })
+    }
+
+    pub(super) fn write(self, ctx: &Context, emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let [w, h] = self.size;
+        let mut slice = CoverSlice::new(ctx);
+        stored::stream(w, h, |y, row| {
+            let sy = source(y, h, self.doc.height);
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                if x.is_multiple_of(32) { slice.poll()?; }
+                let sx = source(x as u32, w, self.doc.width);
+                pixel.copy_from_slice(&rgba8(sample(self.doc, sx, sy, true)));
+            }
+            Ok(())
+        }, emit)
+    }
 }
 
 #[cfg(test)]

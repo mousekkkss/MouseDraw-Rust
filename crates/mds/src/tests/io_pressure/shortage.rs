@@ -62,6 +62,15 @@ fn partial_save(path: &Path, ctx: &Context, mode: &str) -> Result<()> {
     let (d, after) = load_for_editing(&target, 256 << 20, ctx)?;
     assert_eq!(after.generation, 2);
     assert_same(&edited, &d);
+    if mode == "save" {
+        // The pressure barrier has now restored the address-space limit.
+        // Compare decoded RGBA against a fresh normal render of the edit.
+        let actual = image::load_from_memory(&preview(&target)?).unwrap().to_rgba8();
+        let normal = thumbnail::render(&edited, ctx)?.unwrap();
+        let expected = image::load_from_memory(&normal).unwrap().to_rgba8();
+        assert_eq!(actual.dimensions(), (384, 384));
+        assert_eq!(actual, expected);
+    }
     println!("memory_recovery {mode} {status} {}", d.layers.len());
     Ok(())
 }
