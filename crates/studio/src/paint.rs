@@ -655,6 +655,7 @@ pub struct Paint {
     compact: bool,
     shared_opening: bool,
     limited_rgb: bool,
+    parallel_multiply: Option<mousedraw_canvas::tiles::TilesToken>,
     scarce_memory: bool,
     // Only the visible frame can arm this one-shot deadline. A stationary
     // pen without predicted dabs needs no extra frame.
@@ -715,6 +716,7 @@ impl Paint {
             compact: false,
             shared_opening: false,
             limited_rgb: false,
+            parallel_multiply: None,
             scarce_memory: false,
             retract: Cell::new(None),
             serial: 0,
@@ -1068,6 +1070,9 @@ impl Paint {
         let single_coat = t.single_coat || limited_rgb || constrained && self.parallel && self.compact && !t.retry && !end
             && init.as_deref().is_some_and(|(doc, spec, history)| {
                 history.is_none() && compact_coat(doc, spec)
+                    && (spec.brush.paint_mode == Default::default()
+                        || self.scarce_memory
+                        || !self.parallel_multiply.as_ref().is_some_and(|token| token.matches(doc.current_plane())))
             });
         let parallel = self.parallel && !single_coat;
         let compact_serial = self.compact && !parallel && !t.retry;
@@ -1285,6 +1290,15 @@ impl Paint {
         self.recovery = None;
         self.retained -= trail.samples();
         let replayable=trail.history.is_none()&&trail.gaps.is_empty();
+        // A fixed Multiply over a successful parallel Multiply can stay
+        // partitioned. Never use a numeric revision across tabs or pin
+        // the last plane. A COW edit, replay or different type of stroke
+        // immediately disqualifies the hint.
+        self.parallel_multiply = (changed && replayable && !trail.retry
+            && trail.initial_constrained && !trail.initial_compact_serial
+            && trail.spec.brush.paint_mode != Default::default()
+            && compact_coat(editor.doc(), &trail.spec))
+            .then(|| editor.doc().current_plane().token());
         if changed && let Some(queue) = &mut self.action_results {
             use mousedraw_actions::{MAX_SAMPLES,MAX_STEPS};
             queue.last = Some(editor.revision());

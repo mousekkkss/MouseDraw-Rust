@@ -35,8 +35,9 @@ def main(experiment):
         series = ("shallow-color4", "shallow-cross4", "shallow-cross8", "shallow-color4")
         cases = [CASES[name][0] for name in series[:-1]]
         cases.append((4096, 1536, 4096, 48, 16, 4096, 0, 0))
-    elif experiment == "ownership":
-        base = "d6fa0e46a289d60eda4b4a9106b41d72f88655ae"
+    elif experiment in ("ownership", "consecutive"):
+        base = ("d6fa0e46a289d60eda4b4a9106b41d72f88655ae" if experiment == "ownership"
+                else "51b54ab46f7be214b930bc3a5c7b59f7cbd59657")
         # Same alternating color/Multiply sequence on a larger plane.
         # The last case keeps the ordinary two owners as a control.
         series = ("shallow-mul4", "shallow-cross4", "shallow-cross4", "shallow-cross4")

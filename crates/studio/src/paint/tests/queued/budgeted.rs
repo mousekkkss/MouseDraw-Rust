@@ -242,6 +242,7 @@ fn only_the_fixed_single_color_multiply_can_share_a_large_plane() {
     doc.active_mut().alpha_lock = true;
     assert!(!compact_coat(&doc, &spec));
     doc.active_mut().alpha_lock = false;
+    repeated_multiply_hint(&doc, &spec);
     for (budget, single) in [(512, true), (1024, false), (8192, false)] {
         let mut ui = Editor::new(doc.clone());
         let (mut paint, inbox) = writer(false, true);
@@ -257,5 +258,40 @@ fn only_the_fixed_single_color_multiply_can_share_a_large_plane() {
         let next = inbox.try_recv().unwrap();
         assert_eq!(!next.parallel, single);
         assert!(next.init.is_none() && next.opening == Opening::Off);
+    }
+}
+
+// Inject just the receipt so no raster, time or memory probes influence
+// the scheduling assertions. Only a matching committed directory qualifies.
+fn repeated_multiply_hint(doc: &Document, spec: &StrokeSpec) {
+    for case in ["same", "edited", "other", "retry", "low", "empty", "rgb"] {
+        let mut ui = Editor::new(Document::new(4096, 4096, Depth::Sixteen).unwrap());
+        let (mut p, rx) = writer(false, true);
+        p.opening_budget(Some((352, 512, false)));
+        let down = InkPoint::new(13., 37., 0.87, 1);
+        assert!(p.start(&mut ui, spec.clone(), down));
+        assert!(rx.try_recv().unwrap().parallel);
+        assert!(!p.trails[0].initial_compact_serial);
+        if case == "retry" { p.trails[0].retry = true; }
+        let previous = Editor::new(doc.clone());
+        p.complete(&previous, case != "empty");
+        drop(previous);
+        let mut target = doc.clone();
+        if case == "edited" { target.active_mut().pixels.row_mut(1, 7, 4096)[0][0] ^= 1; }
+        if case == "other" {
+            let mut copy = Tiles::default();
+            for (key, entry) in target.current_plane().iter() { copy.set(key, Some(entry.clone())); }
+            target.active_mut().pixels = copy;
+        }
+        if case == "low" { p.observe_opening_pressure(120, 512, false); }
+        let mut next = spec.clone();
+        if case == "rgb" {
+            next.brush.tip = rgb().brush.tip;
+            next.brush.paint_mode = Default::default();
+            next.brush.paper = Some(mousedraw_ink::Paper { depth: 0.61, stretch: 1.25 });
+        }
+        let mut edit = Editor::new(target);
+        assert!(p.start(&mut edit, next, down));
+        assert_eq!(rx.try_recv().unwrap().parallel, case == "same", "{case}");
     }
 }
