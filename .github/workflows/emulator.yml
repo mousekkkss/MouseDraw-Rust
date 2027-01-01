@@ -6,7 +6,7 @@ on:
       open_probe:
         description: Measure opening a generated MDS or pair an Android process with a Linux desktop
         type: choice
-        options: [none, small, medium, large, sync, layers, paired]
+        options: [none, small, medium, large, sync, layers, paired, stream, stream-first]
         default: none
       side_by_side:
         description: Run the independent preview with a unique Android app ID
@@ -37,6 +37,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
       MD_PAIRED_TRIAL: ${{ inputs.trial && inputs.open_probe == 'paired' && '1' || '0' }}
+      MD_CLOCK_STREAM: ${{ inputs.trial && startsWith(inputs.open_probe, 'stream') && inputs.open_probe || '' }}
       MD_OPEN_EDGE: ${{ inputs.open_probe == 'small' && '2048' || inputs.open_probe == 'medium' && '4096' || inputs.open_probe == 'large' && '8192' || '' }}
       MD_OPEN_MEMORY: ${{ inputs.open_probe == 'small' && '1536' || inputs.open_probe == 'medium' && '2560' || inputs.open_probe == 'large' && '4096' || '' }}
       CARGO_INCREMENTAL: '0'
@@ -179,7 +180,7 @@ jobs:
         timeout-minutes: 26
         env:
           MOUSEDRAW_OFFLINE_TRIAL: '1'
-          MOUSEDRAW_LAYER_TRIAL: ${{ (inputs.open_probe == 'layers' || inputs.open_probe == 'paired') && '1' || '0' }}
+          MOUSEDRAW_LAYER_TRIAL: ${{ (inputs.open_probe == 'layers' || inputs.open_probe == 'paired' || startsWith(inputs.open_probe, 'stream')) && '1' || '0' }}
           MOUSEDRAW_ALL_PRESETS: ${{ inputs.extended && '1' || '0' }}
         run: python3 tools/emulator-smoke.py
       - name: Check the native gallery, pen strokes and window recovery

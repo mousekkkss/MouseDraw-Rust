@@ -292,7 +292,31 @@ def observations(sheet, expected, phase, *, playback_version=0, reference=False)
                 **submission(sheet), **metrics)
 
 
-def measurements(data, count, reference, layered, failed):
+CLOCKS = {False: "synthetic_monotonic_frame_thread_us", True: "synthetic_monotonic_owner_wake_us"}
+
+
+def owner_summary(data):
+    """Only active, measured input during a blocked acquire counts as an independent run."""
+    fields = ("stream_wakes", "stream_samples", "stream_signals")
+    totals = {key: counter(data[key], key) for key in fields}
+    pairs = data["stream_by_phase"]
+    require(type(pairs) is list and len(pairs) == 4, "Missing owner phases")
+    observed = []
+    for index, pair in enumerate(pairs):
+        require(type(pair) is list and len(pair) == 2, "Missing owner counters")
+        packets, samples = [counter(x, "owner") for x in pair]
+        sheet = data[("controls", "imports")[index % 2]][index // 2]["playback"]
+        strokes = sheet["samples"] // 41
+        require(packets <= samples <= 40 * strokes and packets <= sheet["packets"] - strokes
+                and bool(samples) == bool(packets), "Inconsistent owner packet count")
+        observed.append([packets, samples])
+    require(sum(p[0] for p in observed) == totals["stream_wakes"]
+            and sum(p[1] for p in observed) == totals["stream_samples"]
+            and all(totals.values()), "Missing or unmatched owner clock activity")
+    return dict(**totals, stream_by_phase=observed)
+
+
+def measurements(data, count, reference, layered, failed, *, stream=False):
     engine = "reference" if reference else "current"
     if data.get("reference_engine") is not reference:
         raise failed("The wrong trial engine was loaded")
@@ -302,10 +326,14 @@ def measurements(data, count, reference, layered, failed):
         raise failed("Unexpected synthetic scenario, clock or depth order")
     if reference and not layered:
         raise failed("Reference engine is for generated layers only")
+    if stream and (reference or not layered or "playback_clock" not in data):
+        raise failed("Owner clock is for current generated layers only")
+    if not stream and any(k.startswith("stream_") for k in data):
+        raise failed("Unexpected owner counters")
     version = data.get("playback_version", 0)
     if ("playback_version" in data or "playback_clock" in data or "playback_precision" in data) and (
             type(version) is not int or version != 1
-            or data.get("playback_clock") != "synthetic_monotonic_frame_thread_us"
+            or data.get("playback_clock") != CLOCKS[stream]
             or data.get("playback_precision") != "exact_nearest_rank_truncated_us"):
         raise failed("Unexpected playback clock or precision")
     rows = []
@@ -336,10 +364,20 @@ class Playback(NamedTuple):
     rows: list
 
 
-def publish(results, report, failed):
+def publish(results, report, failed, *, delivery=None):
     """Release timings only after both sides have passed and matched."""
     paired = len(results) == 2
-    engines = ("reference", "current") if paired else ("current",)
+    if delivery is not None:
+        if not paired or delivery not in ((False, True), (True, False)):
+            raise failed("Expected one run per delivery clock")
+        for result, stream in zip(results, delivery):
+            if (not result.summary or bool(result.summary.get("stream_samples")) != stream
+                    or any(row.get("playback", {}).get("clock") != CLOCKS[stream]
+                           for row in result.rows if row.get("phase") in ("controls", "imports"))):
+                raise failed("Unexpected owner or frame clock")
+        engines = ("current", "current")
+    else:
+        engines = ("reference", "current") if paired else ("current",)
     if len(results) != len(engines) or any(
             not result.rows or any(row["engine"] != engine for row in result.rows)
             for result, engine in zip(results, engines)):
@@ -354,7 +392,7 @@ def publish(results, report, failed):
         if not expected.digests or expected.digests != actual.digests:
             mismatch = [d for d, a, b in zip((8, 16), expected.digests or [], actual.digests or []) if a != b]
             raise failed(f"Generated reference and candidate document contents differ at {mismatch}")
-        report("Both isolated engines matched after every generated sheet")
+        report("Both isolated sessions matched after every generated sheet")
     # This is the Actions attempt, not the number of engine launches or
     # worker replays. A separate dispatch has its own run ID.
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
@@ -362,14 +400,17 @@ def publish(results, report, failed):
     if any(not re.fullmatch("[1-9][0-9]{0,19}", s) for s in (attempt, run_id)):
         raise failed("Invalid hosted trial identity")
     identity = dict(run=run_id, workflow_attempt=int(attempt), workflow_retry=attempt != "1",
-                    mode="paired" if paired else "single", origin="synthetic_avd_present_return")
+                    mode="clock_pair" if delivery else "paired" if paired else "single",
+                    origin="synthetic_avd_present_return")
     report("App submissions only. No optical latency or screen FPS. Null means unavailable. "
            "P95 needs 20 samples and P99 needs 100. Mixed refresh tails are per bucket.")
     if versions == {1}:
-        report("Synthetic deadlines every 4167 us on the frame thread. Playback queue and settle ranks "
+        report("Synthetic deadlines every 4167 us on the reported clock. Playback queue and settle ranks "
                "use every observation, truncated to integer us. Settle is the next idle check. "
                "Present and worker ranks use histogram upper bounds. No Android input or sensor latency.")
-    for result, engine in zip(results, engines):
+    for index, (result, engine) in enumerate(zip(results, engines)):
+        if delivery:
+            identity.update(delivery="owner" if delivery[index] else "frame", position=index + 1)
         prefix = "layer_trial " if result.summary else "offline_trial "
         if result.summary:
             report("layer_trial_summary " + json.dumps(dict(**identity, engine=engine, **result.summary)))
@@ -384,19 +425,24 @@ def exercise(emulator, apk, report, failed):
     if "Success" not in command("install", "-t", "--no-streaming", apk, timeout=70):
         raise failed("Trial installation failed")
     paired = os.environ.get("MD_PAIRED_TRIAL") == "1"
+    clock = os.environ.get("MD_CLOCK_STREAM", "")
+    delivery = {"stream": (False, True), "stream-first": (True, False)}.get(clock)
+    if clock and (paired or not delivery):
+        raise failed("Invalid owner clock request")
+    if (paired or delivery) and os.environ.get("MOUSEDRAW_LAYER_TRIAL") != "1":
+        raise failed("Paired mode is for generated layers only")
     results = []
-    if paired:
-        if os.environ.get("MOUSEDRAW_LAYER_TRIAL") != "1":
-            raise failed("Paired mode is for generated layers only")
-        results.append(playback(emulator, report, failed, True))
-        command("shell", "am", "force-stop", PACKAGE)
-        command("shell", "run-as", PACKAGE, "mv", "files/bench", "files/completed-reference")
-        command("shell", "input", "keyevent", "KEYCODE_HOME")
-    results.append(playback(emulator, report, failed, False))
-    publish(results, report, failed)
+    for index, stream in enumerate(delivery or ((False, False) if paired else (False,))):
+        if index:
+            command("shell", "am", "force-stop", PACKAGE)
+            target = "files/completed-clock" if delivery else "files/completed-reference"
+            command("shell", "run-as", PACKAGE, "mv", "files/bench", target)
+            command("shell", "input", "keyevent", "KEYCODE_HOME")
+        results.append(playback(emulator, report, failed, paired and not index, stream=stream))
+    publish(results, report, failed, delivery=delivery)
 
 
-def playback(emulator, report, failed, reference):
+def playback(emulator, report, failed, reference, *, stream=False):
     command = emulator.command
     report("Engine reference" if reference else "Engine current")
     # QEMU reports boot completion before rotation, launcher and early
@@ -426,6 +472,8 @@ def playback(emulator, report, failed, reference):
         command("shell", "-T", private + "sh -c 'cat > files/bench/scenario'", stdin="layers\n")
         if reference:
             command("shell", private + "touch files/bench/reference")
+        if stream:
+            command("shell", private + "touch files/bench/stream")
     for index in range(0 if layered else count):
         payload = fixture(index)
         command("shell", "-T", private + f"sh -c 'base64 -d > files/bench/{index:03}.prbr'",
@@ -470,7 +518,7 @@ def playback(emulator, report, failed, reference):
                 and c.get("rejected") == [0, 0] and c.get("unchanged") == [0, 0]
                 for c in coverage)):
         raise failed("Individual synthetic input coverage mismatch")
-    rows = measurements(data, count, reference, layered, failed)
+    rows = measurements(data, count, reference, layered, failed, stream=stream)
     report("Both touch layouts passed 24 layer taps, 38 diameter and 38 foreground sampling frames")
     report(f"Checked {count} generated presets per depth and {41 * expected_commits} input samples")
     summary = {}
@@ -499,6 +547,13 @@ def playback(emulator, report, failed, reference):
                            acquire_wakes=wakes, acquire_elapsed_us=wait_us)
             if "surface_wait_us" in data:
                 summary.update(surface_breakdown(data["surface_wait_us"], completed, wait_us))
+        if stream:
+            try:
+                summary.update(owner_summary(data))
+                require(summary.get("acquire_returns", 0) > 0 and summary["stream_wakes"] <= summary["acquire_wakes"],
+                        "Missing blocked acquisitions")
+            except (KeyError, TypeError, ValueError):
+                raise failed("Unverified owner clock activity") from None
         if not all(summary["reload_us"]):
             raise failed("Both project reloads must be measured")
         report("4K/48 and 8K/128 generated workflows passed exact MDS reload")

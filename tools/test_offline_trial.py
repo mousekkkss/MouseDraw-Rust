@@ -289,6 +289,36 @@ class Integrity(unittest.TestCase):
             self.assertEqual(rates["current", "imports", 8], 25)
             self.assertIsNone(rates["current", "imports", 16])
 
+    def test_stream_needs_a_measured_owner_clock_and_matching_output_in_either_order(self):
+        a, b = measured_sample(), measured_sample()
+        b.update(playback_clock=trial.CLOCKS[True], stream_samples=21, stream_wakes=4,
+                 stream_signals=3, stream_by_phase=[[1, 10], [0, 0], [1, 4], [2, 7]])
+        first = trial.Playback([17], [[3], [4]], dict(reload_us=[1, 2]),
+                               trial.measurements(a, 2, False, True, ValueError))
+        second = trial.Playback(first.paths, first.digests, trial.owner_summary(b),
+                                trial.measurements(b, 2, False, True, ValueError, stream=True))
+        with patch.dict(os.environ, GITHUB_RUN_ID="7", GITHUB_RUN_ATTEMPT="1"):
+            for order in ((False, True), (True, False)):
+                pair = [[first, second][i] for i in order]
+                log = []
+                trial.publish(pair, log.append, ValueError, delivery=order)
+                phases = [json.loads(s.removeprefix("layer_trial_summary ")) for s in log
+                          if s.startswith("layer_trial_summary ")]
+                self.assertEqual([p["delivery"] for p in phases], ["owner" if v else "frame" for v in order])
+                self.assertEqual([p["position"] for p in phases], [1, 2])
+                self.assertTrue(all(p["mode"] == "clock_pair" and p["engine"] == "current" for p in phases))
+                with self.assertRaises(ValueError):
+                    trial.publish(pair[::-1], self.fail, ValueError, delivery=order)
+        with self.assertRaises(ValueError):
+            trial.measurements(b, 2, False, True, ValueError)
+        with self.assertRaises(ValueError):
+            trial.measurements(a, 2, False, True, ValueError, stream=True)
+        for bad in (dict(stream_samples=20), dict(stream_signals=0), dict(stream_wakes=True),
+                    dict(stream_by_phase=[[1, 10], [0, 0], [1, 4], [5, 7]], stream_wakes=7),
+                    dict(stream_by_phase=[[1, 321], [0, 0], [1, 4], [2, 7]], stream_samples=332)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                trial.owner_summary(dict(b, **bad))
+
     def test_failed_pair_cannot_publish_unmatched_timings(self):
         a = trial.Playback([123], [[1], [2]], {}, [{"engine": "reference"}])
         b = a._replace(rows=[{"engine": "current"}])
