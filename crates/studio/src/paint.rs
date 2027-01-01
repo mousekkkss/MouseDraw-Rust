@@ -5,6 +5,7 @@
 pub(crate) mod diagnostics;
 mod pacing;
 mod lift;
+mod recovery;
 use mousedraw_canvas::{Change, Document, Editor, InkPoint, StrokeSpec, Tiles, Tool, rgba8};
 use mousedraw_canvas::history::HistoryInk;
 use mousedraw_ink::{Dab, PreviewSampler};
@@ -521,6 +522,7 @@ struct Trail {
     // The worker chooses its writer only when it accepts the init batch.
     // Subsequent pressure hints cannot turn a split contact into a serial one.
     initial_compact_serial: bool,
+    initial_constrained: bool,
     retry: bool,
     id: u64,
     ticket: std::sync::Arc<()>,
@@ -586,6 +588,7 @@ pub struct Paint {
     pub(crate) diagnostics:diagnostics::Monitor,
     lane: Option<Lane>,
     pub(crate) pending_park: Option<crate::resources::ParkNotice>,
+    recovery: Option<recovery::Wait>,
     trails: VecDeque<Trail>,
     // Only the first stroke can have acknowledged samples. Count the
     // retained input (including lifts) once, even during a worker restart.
@@ -647,6 +650,7 @@ impl Paint {
             overlap_frames: true,
             lane,
             pending_park: None,
+            recovery: None,
             trails: VecDeque::new(),
             retained: 0,
             trim_after_shortage: false,
@@ -720,6 +724,7 @@ impl Paint {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             handoff: None,
             initial_compact_serial: false,
+            initial_constrained: false,
             retry: false,
             id: self.serial,
             ticket: std::sync::Arc::new(()),
@@ -858,6 +863,7 @@ impl Paint {
             t.display.seal(up);
             if let Some(raw) = up { lift::Offer::seal(t, raw, self.compact && !self.parallel); }
         }
+        self.check_recovery(editor);
         self.dispatch(editor);
     }
     pub fn cancel(&mut self, editor: &mut Editor) {
@@ -869,6 +875,7 @@ impl Paint {
             drop(cancelled); // expire the worker's ticket before replacing its mailbox
             self.retract.set(None);
             if self.trails.is_empty() {
+                self.recovery = None;
                 if sent && let Some(lane) = &mut self.lane { lane.abandon(); }
                 editor.cancel();
             }
@@ -889,6 +896,7 @@ impl Paint {
     fn disconnect(&mut self) {
         #[cfg(feature="diagnostics")]
         self.diagnostics.restart();
+        self.recovery = None;
         self.lane = None;
         if let Some(t) = self.trails.front_mut() {
             #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -900,6 +908,7 @@ impl Paint {
             }
             t.offer = None;
             t.initial_compact_serial = false;
+            t.initial_constrained = false;
             t.ack = 0;
             t.sent = 0;
             t.in_flight = 0;
@@ -919,6 +928,14 @@ impl Paint {
         };
         if (t.retry && t.released.is_none()) || t.in_flight >= 2 || t.seal_sent || (t.sent == t.points.len() && t.released.is_none()) {
             return;
+        }
+        if t.retry && let Some(wait) = &mut self.recovery {
+            if !flush {
+                wait.start(editor);
+                return;
+            }
+            wait.report("flush", editor);
+            self.recovery = None;
         }
         // Split only when BOTH slots can take the complete suffix now.
         // A single free slot, a pending lift or a lifecycle flush must not
@@ -986,7 +1003,10 @@ impl Paint {
         };
         match sent {
             Ok(()) => {
-                if t.sent == 0 { t.initial_compact_serial = compact_serial; }
+                if t.sent == 0 {
+                    t.initial_compact_serial = compact_serial;
+                    t.initial_constrained = constrained;
+                }
                 t.offer = offer;
                 t.in_flight += 1;
                 t.sent = through;
@@ -1020,14 +1040,17 @@ impl Paint {
             if t.retry { eprintln!("contact_replay_refused"); }
             else { eprintln!("contact_replay_start"); }
             if std::env::var_os("MD_TEST_SHALLOW_TRACE").is_some() {
-                eprintln!("lean_step replay id={} retry={} ack={} sent={} seal={} waiting={}",
-                    t.id, t.retry, t.ack, t.sent, t.seal_sent, t.in_flight);
+                eprintln!("lean_step replay id={} retry={} ack={} sent={} seal={} waiting={} park={} used={}",
+                    t.id, t.retry, t.ack, t.sent, t.seal_sent, t.in_flight,
+                    editor.parked().count(), editor.history_bytes());
             }
         }
         if !t.retry {
+            self.recovery = recovery::Wait::eligible(t, editor, self.pending_park.as_ref());
             t.retry = true;
             t.offer = None;
             t.initial_compact_serial = false;
+            t.initial_constrained = false;
             t.display = DisplayInk::default();
             t.ack = 0;
             t.sent = 0;
@@ -1121,6 +1144,7 @@ impl Paint {
         let Some(mut trail) = self.trails.pop_front() else {
             return;
         };
+        self.recovery = None;
         self.retained -= trail.samples();
         let replayable=trail.history.is_none()&&trail.gaps.is_empty();
         if changed && let Some(queue) = &mut self.action_results {
@@ -1259,6 +1283,7 @@ impl Paint {
     }
     pub fn poll(&mut self, editor: &mut Editor, timing: &mut Timing) {
         self.take_ready(editor,timing);
+        self.check_recovery(editor);
         if self.lane.is_none() {
             // A thread creation failure must not make the canvas read-only.
             while let Some(t) = self.trails.front_mut() {

@@ -26,10 +26,25 @@ impl Pending {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Notice(Weak<Pending>);
 
 impl Notice {
+    // Only consider an already submitted large plane. The byte count
+    // alone may refer to a long run of small edits, or the very first
+    // stroke over an empty layer. Keep no live plane in the notice.
+    pub(crate) fn large_previous_plane(&self, editor: &Editor) -> bool {
+        const LARGE: usize = 64 << 20;
+        if editor.history_bytes() < LARGE || editor.can_redo() { return false; }
+        let Some(slot) = self.0.upgrade() else { return false; };
+        !slot.adopted.load(Ordering::Acquire)
+            && editor.cold_snapshot(0).is_some_and(|(id, snapshot)| {
+                slot.id == id && snapshot.plane_parts().is_some_and(|(_, plane)| {
+                    plane.len() >= LARGE / mousedraw_canvas::tiles::BYTES
+                })
+            })
+    }
+
     // Called only at packet boundaries and during explicit flushes. If the
     // identity was exchanged or invalidated, park() leaves the editor alone.
     // A true return means it may be worth another poll during a long drain.
@@ -45,6 +60,13 @@ impl Notice {
 }
 
 impl ColdHistory {
+    #[cfg(test)]
+    pub(crate) fn staged_receipt(&mut self, id: HistoryId) -> (Notice, Arc<OnceLock<FrozenDocument>>) {
+        let ready = Ready::default();
+        self.pending = Some(Pending::new(id, ready.clone()));
+        (self.notice().unwrap(), ready)
+    }
+
     pub(super) fn notice(&self) -> Option<Notice> {
         self.pending.as_ref().filter(|s| !s.adopted.load(Ordering::Acquire))
             .map(|slot| Notice(Arc::downgrade(slot)))

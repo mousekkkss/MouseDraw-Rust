@@ -653,9 +653,10 @@ impl Desk {
             r.cold.retry_at = self.now + if Scheduler::queue_full(&e) { 0.25 } else { 20. };
             r.warning = e;
         }
-        if drawing && let Some(notice) = r.cold.notice() {
+        if (drawing || between) && let Some(notice) = r.cold.notice() {
             self.paint.pending_park = Some(notice);
         }
+        self.paint.resume_after_spill(&mut self.editor);
         if urgent && let Some(spill) = r.cold.saving.as_mut()
             && !spill.expedited
         {
@@ -680,6 +681,9 @@ impl Desk {
     }
     pub fn resource_wake(&self, ctx: &egui::Context) {
         self.resources.standby.wake(ctx, self.now);
+        if let Some(remaining) = self.paint.recovery_wake() {
+            ctx.request_repaint_after(remaining);
+        }
         if let Some((_, disk)) = &self.resources.spool
             && let Some(delay) = disk.history_expiry().into_iter().chain(disk.buffer_expiry()).min()
         {
