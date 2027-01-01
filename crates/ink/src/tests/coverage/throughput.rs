@@ -75,6 +75,7 @@ fn bitmap_material_cost() {
                 }
                 let mut pen = Stroke::new(b.for_precision(high), Tool::Brush, INK, 181);
                 assert!(pen.can_batch_layer());
+                if dry { assert!(pen.can_batch()); }
                 let mut image = Painting { original, immutable: true,
                     current: Layer(Field { pixels: original.0.pixels.clone(), writes: 0 }) };
                 assert!(image.immutable_pickup() && image.unmasked_layer());
@@ -112,7 +113,6 @@ fn bitmap_material_cost() {
                 let (packed, inside) = (COATED.get(), INTERIOR.get());
                 println!("coat_visits {kind} {size} {high} {packed} {inside}");
                 if dry {
-                    assert!(pen.can_batch());
                     assert_eq!(packed, 0);
                 } else {
                     assert_eq!(packed == 0, singles, "wrong path for the benchmark");
