@@ -36,6 +36,7 @@ fn equal(a: &Tiles, b: &Tiles) {
 #[test]
 #[ignore = "requires isolated Linux pressure harness"]
 fn bounded_stroke() {
+    use mousedraw_ink::{DualStroke, DualTip};
     let mode = std::env::var("MD_DAB_CASE").unwrap();
     let depth = if mode.ends_with('8') { Depth::Eight } else { Depth::Sixteen };
     let mut ed = Editor::new(Document::new(2048,2048,depth).unwrap());
@@ -55,7 +56,21 @@ fn bounded_stroke() {
     spec.brush.stabilization = 0.;
     spec.brush.minimum_size = 1.;
     spec.seed += 31;
-    if !mode.starts_with("bitmap") && !mode.starts_with("seal") {
+    if mode.starts_with("dual") || mode.starts_with("smudge_dual") {
+        spec.brush.dual = Some(DualTip {
+            independent: Some(DualStroke {
+                spacing: 0.08, flow: 0.78, ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!(spec.brush.independent_dual());
+    }
+    if mode.contains("_grain") {
+        spec.brush.texture = spec.brush.tip.clone();
+        spec.brush.texture_strength = 0.8;
+        spec.brush.pressure_opacity = true;
+    }
+    if !mode.starts_with("bitmap") && !mode.starts_with("seal") && !mode.contains("_tip") {
         spec.brush.tip = None;
     }
     if mode.starts_with("wet") { spec.brush.wetness = 0.68; }

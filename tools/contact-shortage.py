@@ -40,14 +40,15 @@ def trial(target, mode, extra, baseline, lane):
         code = child.wait(timeout=10)
     text = "".join(output)
     failure = re.search(r"memory allocation of (\d+) bytes failed", text)
+    healthy = 192 if "--more" in sys.argv else 96
     if limited and code == -signal.SIGABRT and failure and not released:
         print("shortage_abort", mode, extra, failure.group(1))
-        return baseline and extra < 96
+        return baseline and extra < healthy
     if not limited or not released or code or "1 passed" not in text:
         print("shortage_incomplete", mode, extra, code, text[-580:])
         return False
     committed = f"pressure_stroke {mode} true" in text
-    if not committed and (extra >= 96 or f"pressure_stroke {mode} false" not in text):
+    if not committed and (extra >= healthy or f"pressure_stroke {mode} false" not in text):
         print("shortage_invalid", mode, extra, text[-250:])
         return False
     replayed = f"pressure_replay {mode} true" in text
@@ -67,8 +68,13 @@ def main():
         modes = ["bitmap16", "pigment16", "over16", "wet16", "smudge16", "over8", "seal8"]
         if lane:
             modes = ["serial16", "pair16", "pair8", "serial_hold16", "pair_hold16", "pair_hold8"]
+        levels = (3, 17, 96) if lane else (1, 3, 8, 17, 96)
+        if "--more" in sys.argv:
+            modes = ["dual16", "dual_tip8", "dual_grain16", "smudge_tip16",
+                     "smudge_dual_grain8", "wet_tip16", "grain_grain16"]
+            levels = (1, 3, 8, 17, 48, 192)
         for mode in modes:
-            for extra in ((3, 17, 96) if lane else (1, 3, 8, 17, 96)):
+            for extra in levels:
                 if not trial(target, mode, extra, "--baseline" in sys.argv, lane):
                     failed.append((mode, extra))
         assert not failed, failed
