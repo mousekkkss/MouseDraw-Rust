@@ -110,6 +110,8 @@ if ADJACENT:
     BASE = "8fe96dc96f8107686b47ac9bf327c354e7e984f5"
     if "--group-classic" in sys.argv:
         BASE = "1935f23f6c9b5a84956e870b7de9ba216fbd1107"
+    if "--quad-paint" in sys.argv:
+        BASE = "04f15dee3332b32c46ce5130d7fd2de3c091bdd5"
 
 
 def run(binary, rev, seq, params, reference):
