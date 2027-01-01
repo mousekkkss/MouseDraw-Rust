@@ -8,6 +8,7 @@ use crate::{
 };
 
 mod opening;
+mod quad;
 #[cfg(test)]
 thread_local! {
     pub(in crate::raster) static SEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -117,6 +118,12 @@ impl<const N: usize> Line<N> {
                     crate::tests::measurement::MASK_GROUPS.with(|v| v.set(v.get() + 1));
                     row.mask_group(x + at as u32).map(|amount| (amount, dab.color))
                 };
+                if FINE && PEAK
+                    && self.fine_group::<COLOR>(at, samples, dab.flow, dab.ceiling, material, per_tip)
+                {
+                    at += 4;
+                    continue;
+                }
                 for (lane, (amount, ink)) in samples.into_iter().enumerate() {
                     let i = at + lane;
                     let coverage = if !COLOR && per_tip { amount * self.sheet[i] } else { amount };
