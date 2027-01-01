@@ -1,6 +1,8 @@
 //! Keep an existing layer, a live stroke, successive confirmations and its
 //! undo record. Each child starts cold, with the same two stamp sequences.
 use super::*;
+
+mod frames;
 use mousedraw_ink::{DualMode, DualStroke, DualTip};
 
 #[test]

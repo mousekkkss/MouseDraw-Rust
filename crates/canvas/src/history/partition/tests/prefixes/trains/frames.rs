@@ -1,0 +1,110 @@
+//! Three retained frames and the actual release. Read each image both
+//! immediately and again after every write. Timings exclude validation.
+use super::*;
+
+// Exercise the same row API as compositing. No retained expanded buffers.
+fn scan(plane: &Tiles) -> u64 {
+    let mut row = [[0; 4]; 128];
+    let mut h = DefaultHasher::new();
+    for y in 0..1391 {
+        for x in (0..1792).step_by(128) {
+            let colors = plane.scan_row(x, y, 1792, &mut row);
+            assert_eq!(colors.len(), 128);
+            colors.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+#[test]
+#[ignore = "measure shared live pigment and its actual projection"]
+fn live_footprint() {
+    let args = std::env::var("MD_TWO_TIPS").unwrap();
+    let mut items = args.split_whitespace();
+    let depth = match items.next().unwrap() {
+        "8" => Depth::Eight,
+        "16" => Depth::Sixteen,
+        _ => unreachable!(),
+    };
+    let size = items.next().unwrap().parse::<u32>().unwrap();
+    let mode = items.next().unwrap();
+    let mut doc = Document::new(1792, 1391, depth).unwrap();
+    for y in (8..1391u32).step_by(69) {
+        for x in (0..1792u32).step_by(128) {
+            let v = ((x + 39 * y) % 256) as u16 * 257;
+            doc.active_mut().pixels.row_mut(x, y, 1792).fill([v, !v, 257, v]);
+        }
+    }
+    let before = scan(doc.current_plane());
+    let mut ed = Editor::new(doc);
+    let mut spec = specimen(size, "rgb");
+    let b = &mut spec.brush;
+    b.stabilization = 0.;
+    b.angle = 0.43;
+    b.ratio = 0.82;
+    b.spacing = 0.085;
+    b.minimum_size = 0.41;
+    if mode != "plain" {
+        b.texture = Texture::new(67, 59, (0..67 * 59)
+            .map(|i| (i as u16).wrapping_mul(35023)).collect());
+        b.texture_strength = 0.81;
+        b.texture_angle = 0.39;
+        b.texture_scale = 1.31;
+        b.paper = Some(mousedraw_ink::Paper { depth: 0.71, stretch: 1.25 });
+        assert!(b.dynamic_ceiling());
+    }
+    assert!(ed.begin(spec));
+    ed.pack_large_on_release();
+    let point = |i: usize| {
+        let press = match mode {
+            "plain" | "fixed" => 0.74,
+            "rise" => 0.6 + i as f32 * 0.028,
+            "return" => 0.94 - i as f32 * 0.025,
+            _ => unreachable!(),
+        };
+        let x = if i < 7 { i } else { 12 - i };
+        InkPoint::new(466.8 + x as f32 * 134., 536.6 + i as f32 * 21.7,
+            press, i as u64 * 4167)
+    };
+    let path: [InkPoint; 13] = std::array::from_fn(point);
+    let mut up = point(12);
+    up.x -= 54.;
+    up.time_us += 4167;
+    up.pressure = 0.;
+    let mut dabs = Vec::new();
+    let mut frames = Vec::with_capacity(4);
+    let mut hashes = [0u64; 4];
+    let mut times = [0u128; 4];
+    let mut reads = [0u128; 4];
+    for (i, packet) in [&path[..1], &path[1..6], &path[6..11], &path[11..]].into_iter().enumerate() {
+        dabs.clear();
+        let start = Instant::now();
+        if i < 3 {
+            assert!(ed.try_push_batch_into(packet, &mut dabs));
+        } else {
+            assert_eq!(ed.try_end_batch_at(packet, up, &mut dabs), Some(true));
+        }
+        times[i] = start.elapsed().as_micros();
+        let frame = ed.doc().current_plane().clone();
+        let read = Instant::now();
+        hashes[i] = scan(&frame);
+        reads[i] = read.elapsed().as_micros();
+        assert_ne!(hashes[i], if i == 0 { before } else { hashes[i-1] });
+        frames.push(frame);
+    }
+    let mut h = DefaultHasher::new();
+    for (i, frame) in frames.iter().enumerate() {
+        let start = Instant::now();
+        let current = scan(frame);
+        let delayed = start.elapsed().as_micros();
+        assert_eq!(hashes[i], current);
+        current.hash(&mut h);
+        println!("projection {i} {} {delayed}", reads[i]);
+    }
+    assert!(ed.undo());
+    assert_eq!(scan(ed.doc().current_plane()), before);
+    assert!(ed.redo());
+    assert_eq!(scan(ed.doc().current_plane()), hashes[3]);
+    let [a,b,c,d] = times;
+    println!("double_train {} {a} {b} {c} {d} {}", h.finish(), bytes(&frames));
+}

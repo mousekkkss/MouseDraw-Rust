@@ -82,9 +82,15 @@ if "--exact-over" in sys.argv:
     BASE = "0691661c3269e7704861c42d847fd03f10f35f8e"
 
 
+MOTION = "--motion" in sys.argv
+if MOTION:
+    assert OPENING and "--compare" in sys.argv
+    BASE = "7325c367784e8b9c774d63c25a48f94e2429087f"
+
+
 def run(binary, rev, seq, params, reference):
     with tempfile.TemporaryFile() as fp:
-        with subprocess.Popen([binary, "trains::independent_footprint", "--ignored", "--nocapture",
+        with subprocess.Popen([binary, "frames::live_footprint" if MOTION else "trains::independent_footprint", "--ignored", "--nocapture",
                                "--test-threads=1"], stdout=fp, stderr=subprocess.STDOUT,
                               env=dict(os.environ, MD_TWO_TIPS=params, MALLOC_ARENA_MAX="2")) as job:
             _, status, usage = os.wait4(job.pid, 0)
@@ -97,6 +103,11 @@ def run(binary, rev, seq, params, reference):
     digest = row.split()[0]
     assert reference.setdefault(params, digest) == digest
     print("train_pressure", rev, seq, params, row, usage.ru_maxrss, flush=True)
+    if MOTION:
+        reads = [line.split("projection ", 1)[1] for line in output.splitlines() if "projection " in line]
+        assert len(reads) == 4
+        for line in reads:
+            print("projection_pressure", rev, seq, params, line)
 
 
 def main():
@@ -116,6 +127,16 @@ def main():
             probe = old / parent.with_suffix("") / "trains.rs"
             marker = '    if std::env::var_os("MD_TRAIN_RECOVER").is_some() { ed.recover_on_release(); }'
             data = probe.read_text()
+            if MOTION:
+                test = parent.with_suffix("") / "trains" / "frames.rs"
+                (old / test).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(test, old / test)
+                # Keep rounding separate from the A16 ownership experiment.
+                for rel in ("color.rs", "color/measure.rs"):
+                    ink = Path("crates/ink/src") / rel
+                    shutil.copyfile(ink, old / ink)
+            else:
+                data = data.replace("mod frames;", "")
             assert data.count(marker) == 1
             compact = '    if std::env::var_os("MD_TRAIN_COMPACT").is_some() { ed.pack_large_on_release(); }'
             assert data.count(compact) == 1
@@ -142,6 +163,8 @@ def main():
             types = [f"blend_lift{n}" for n in (0, 1, 2, 3)]
         if OPENING:
             types = [f"rgb_lift{n}" for n in (0, 1, 2, 3)]
+        if MOTION:
+            types = ["plain", "fixed", "rise", "return"]
         for seq, rev in enumerate(order):
             for bits, size, kind in product([8, 16], sizes, types):
                 run(folder / rev, rev, seq, f"{bits} {size} {kind}", reference)
