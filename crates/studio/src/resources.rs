@@ -522,10 +522,25 @@ impl Desk {
         // plane across the next read. Advisory data alone never starts
         // this policy for the first, still resident edit.
         let between = !drawing && r.compact() && resident > hot
-            && (low || r.adaptive.limited() && self.editor.parked().next().is_some())
             && self.memory.is_some_and(|(free, total, os_low)| {
-                !os_low && free != 0 && free <= 384 && free < total / 2
-                    && resident >= free as usize * (MIB / 12)
+                if os_low || free == 0 || free >= total / 2 { return false; }
+                let bytes = (free as usize).saturating_mul(MIB);
+                if free <= 384 && resident >= bytes / 12
+                    && (low || r.adaptive.limited() && self.editor.parked().next().is_some())
+                {
+                    return true;
+                }
+                // A large restore may need the current image, an older
+                // resident and the next full destination at once. Check
+                // both ends of the timeline without decoding or walking
+                // the documents. Keep a normal first undo hot when no
+                // adjacent step requires reading back from the spool.
+                let large = bytes / 7;
+                resident >= large && [false, true].into_iter().any(|redo| {
+                    self.editor.waiting_for(redo)
+                        .and_then(|id| r.cold.archive(id))
+                        .is_some_and(|archive| archive.restore_bytes() >= large)
+                })
             });
         let urgent = advance || between || resident > limit / 2
             || (low || r.compact()) && resident > hot.saturating_mul(2);
