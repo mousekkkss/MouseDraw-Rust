@@ -700,6 +700,36 @@ impl CircleRow<'_> {
         }
     }
 
+    /// The dab, falloff and flow stay constant for this entire span.
+    /// Keep the grain in binary32 and preserve the scalar zero threshold
+    /// before computing the remaining fine density in binary64.
+    #[inline(never)]
+    pub(crate) fn texture_fringe<const FINE: bool>(
+        &self, x: u32, values: &mut [u16], sheet: &[f32],
+    ) {
+        let c = self.circle;
+        debug_assert_eq!(values.len(), sheet.len());
+        for (i, (a, &factor)) in values.iter_mut().zip(sheet).enumerate() {
+            let u = (x as f32 + i as f32 + 0.5 - c.x) * c.inv;
+            let d = u * u + self.vertical_sq;
+            let edge = if c.analytic {
+                analytic_coverage(d.sqrt(), c.hardness, c.area)
+            } else {
+                c.area * ((c.outer - d.sqrt()) / c.width).clamp(0., 1.)
+            };
+            let area = if d <= c.inner_sq { c.area } else if d >= c.outer_sq { 0. } else { edge };
+            let coverage = area * factor;
+            if FINE {
+                let density = if coverage * c.flow * f32::from(u16::MAX) + 0.5 >= 1. {
+                    f64::from(coverage) * f64::from(c.flow)
+                } else { 0. };
+                *a = (f64::from(*a) + f64::from(u16::MAX - *a) * density + 0.5) as u16;
+            } else {
+                *a += crate::color::mul(u16::MAX - *a, crate::color::unit(coverage * c.flow));
+            }
+        }
+    }
+
     /// Texture multiplies actual coverage before flow and the only
     /// conversion to a 16-bit deposit. Never quantize the intermediate.
     #[inline]

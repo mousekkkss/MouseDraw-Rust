@@ -375,6 +375,24 @@ pub(super) fn soft_row(row: &CircleRow<'_>, x: u32, line: &mut [u16]) {
     }
 }
 
+/// Process a stationary sheet without quantizing the grain before flow.
+/// A wide interior has constant area but still has a different factor per pixel.
+pub(super) fn textured_row<const FINE: bool>(
+    row: &CircleRow<'_>, x: u32, line: &mut [u16], factors: &[f32],
+) {
+    if let Some((first, stop, area, flow)) = row.uniform_core(x, line.len()) {
+        if first != 0 {
+            row.texture_fringe::<FINE>(x, &mut line[..first], &factors[..first]);
+        }
+        uniform::fill::<FINE>(&mut line[first..stop], &factors[first..stop], area, flow);
+        if stop != line.len() {
+            row.texture_fringe::<FINE>(x + stop as u32, &mut line[stop..], &factors[stop..]);
+        }
+    } else {
+        row.texture_fringe::<FINE>(x, line, factors);
+    }
+}
+
 #[inline]
 fn accumulate<const FINE: bool>(runs: &[Run<'_>], left: u32, line: &mut [u16], factors: &[f32],
     add: impl Fn(&CircleRow<'_>, f32, f32, u16) -> u16)
@@ -389,6 +407,10 @@ fn accumulate<const FINE: bool>(runs: &[Run<'_>], left: u32, line: &mut [u16], f
         if start >= end { continue; }
         let range = (start - left) as usize..(end - left) as usize;
         let density = &mut line[range.clone()];
+        if use_core && !factors.is_empty() && density.len() >= 32 {
+            textured_row::<FINE>(&run.row, start, density, &factors[range]);
+            continue;
+        }
         if use_core && FINE && factors.is_empty() && run.row.soft_span(density.len()) {
             soft_row(&run.row, start, density);
             continue;

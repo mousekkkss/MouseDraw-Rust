@@ -248,7 +248,20 @@ impl Raster {
         let mut factors = [1.; TILE_ROW];
         let cached = cache && span.pixels.len() <= TILE_ROW && paper.stationary();
         if cached {
-            self.project(paper, span.x, span.y, &mut factors[..span.pixels.len()]);
+            let n = span.pixels.len();
+            let factors = &mut factors[..n];
+            self.project(paper, span.x, span.y, factors);
+            if n >= 32 {
+                let mut line = [0; TILE_ROW];
+                let line = &mut line[..n];
+                self.coverage.load(span.x, span.y, line);
+                if fine {
+                    super::packet::textured_row::<true>(arc, span.x, line, factors);
+                } else {
+                    super::packet::textured_row::<false>(arc, span.x, line, factors);
+                }
+                return self.coverage.accumulated(&mut self.changes, span, false, line);
+            }
         }
         let x = span.x;
         let py = span.y as f32 + 0.5;
