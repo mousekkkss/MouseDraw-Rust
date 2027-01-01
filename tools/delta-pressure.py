@@ -10,20 +10,27 @@ from layered import prepare
 BASE = "162fb79bd79aba18a9951f298fcde1d2d14472c9"
 
 
-def main(paired):
+def main(paired, versions):
+    if versions:
+        assert os.environ.get("GITHUB_ACTIONS") == "true"
+    base = "4efd4bbe5bc62425222655c2648ab0faf0ca75f3" if versions else BASE
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         old = folder / "prior"
         order = ["current"]
-        if paired:
-            subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
-            subprocess.run(["git", "worktree", "add", "--detach", old, BASE], check=True)
+        if paired or versions:
+            subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
+            subprocess.run(["git", "worktree", "add", "--detach", old, base], check=True)
             test = Path("crates/delta/src/tests/pressure.rs")
             (old / test).parent.mkdir(parents=True, exist_ok=True)
             (old / test).write_bytes(test.read_bytes())
-            with (old / test.parent.with_suffix(".rs")).open("a", encoding="utf-8") as f:
-                f.write("\nmod pressure;\n")
-            prepare(old, folder / "prior.bin", "delta")
+            if not versions:
+                with (old / test.parent.with_suffix(".rs")).open("a", encoding="utf-8") as f:
+                    f.write("\nmod pressure;\n")
+            try:
+                prepare(old, folder / "prior.bin", "delta")
+            finally:
+                subprocess.run(["git", "worktree", "remove", "--force", old], check=True)
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), folder / "current.bin", "delta")
         reference = {}
@@ -46,4 +53,4 @@ def main(paired):
 
 
 if __name__ == "__main__":
-    main("--compare" in sys.argv)
+    main("--compare" in sys.argv, "--versions" in sys.argv)

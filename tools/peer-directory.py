@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 
 from layered import prepare
 
@@ -43,14 +44,16 @@ def exchange(binary, n, clock):
 
 def main():
     assert os.environ.get("GITHUB_ACTIONS") == "true"
+    versions = "--versions" in sys.argv
+    base = "4efd4bbe5bc62425222655c2648ab0faf0ca75f3" if versions else BASE
     with tempfile.TemporaryDirectory() as root:
         root = Path(root)
-        subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
-        for rev, commit in (("prior", BASE), ("current", "HEAD")):
+        subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
+        for rev, commit in (("prior", base), ("current", "HEAD")):
             work = root / "tree"
             subprocess.run(["git", "worktree", "add", "--detach", work, commit], check=True)
             try:
-                if rev == "prior":
+                if rev == "prior" and not versions:
                     src = Path("crates/coop/src/tests/directory_cost.rs")
                     (work / src).parent.mkdir(exist_ok=True)
                     test = src.read_text()

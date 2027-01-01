@@ -10,6 +10,6 @@ serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 serde_bytes = "0.11"
 snap = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 crc32fast = "1"
 bytemuck = "1"
