@@ -70,6 +70,73 @@ fn apply<const GROUP: usize, const METHOD: usize>(input: &Line, out: &mut Output
     }
 }
 
+// A lane is always an independent pixel. Its four weighted additions
+// stay in the original source order, even when all texels are shared.
+#[inline(always)]
+fn tap_group<const N: usize>(cell: &mut Cell, view: View<'_>, input: &[[f32; 2]], out: &mut [(u32, Color)]) {
+    let mut xx = [0.; N];
+    let mut yy = [0.; N];
+    let mut index = [0; N];
+    for p in 0..N {
+        let x = input[p][0] * view.w as f32 - 0.5;
+        let y = input[p][1] * view.h as f32 - 0.5;
+        let (col, row) = (x as u32, y as u32);
+        index[p] = (row * view.w + col) as usize;
+        xx[p] = x - col as f32;
+        yy[p] = y - row as f32;
+    }
+    if index.iter().any(|&i| i != index[0]) {
+        for (&[u,v], dst) in input.iter().zip(out) {
+            *dst = cell.sample::<true>(view, u, v).finish(INK);
+        }
+        return;
+    }
+    if cell.index != index[0] { cell.update(view, index[0]); }
+    let [a, dx, b, dy] = cell.alpha;
+    let mut top = [0.; N];
+    let mut bottom = [0.; N];
+    let mut u = [0.; N];
+    let mut v = [0.; N];
+    for i in 0..N {
+        top[i] = a + dx * xx[i];
+        bottom[i] = b + dy * xx[i];
+        u[i] = f64::from(xx[i]);
+        v[i] = f64::from(yy[i]);
+    }
+    let mut total = [0.; N];
+    let mut channels = [[0.; N]; 3];
+    for tap in 0..4 {
+        for i in 0..N {
+            let w = (if tap & 1 == 0 {1. - u[i]} else {u[i]})
+                * (if tap < 2 {1. - v[i]} else {v[i]}) * cell.weights[tap];
+            total[i] += w;
+            for (channel, rgb) in channels.iter_mut().zip(cell.rgb[tap]) { channel[i] += rgb * w; }
+        }
+    }
+    if !total.contains(&0.) {
+        for channel in &mut channels {
+            for i in 0..N { channel[i] /= total[i]; }
+        }
+        for i in 0..N {
+            let coverage = top[i] + (bottom[i] - top[i]) * yy[i];
+            let [r,g,b] = channels.map(|c| pigment_word(c[i]));
+            out[i] = (coverage.to_bits(), [r,g,b,INK[3]]);
+        }
+    } else {
+        for i in 0..N {
+            let coverage = top[i] + (bottom[i] - top[i]) * yy[i];
+            out[i] = Sample { coverage, total: total[i], value: channels.map(|c| c[i]) }.finish(INK);
+        }
+    }
+}
+
+fn grouped<const N: usize>(input: &Line, out: &mut Output, view: View<'_>) {
+    let mut cache = Cell::EMPTY;
+    for (src, dst) in input.chunks_exact(N).zip(out.chunks_exact_mut(N)) {
+        tap_group::<N>(&mut cache, view, src, dst);
+    }
+}
+
 #[test]
 #[ignore = "per-texel ordered RGB interpolation, synthetic inputs only"]
 fn measure_ordered_projections() {
@@ -80,10 +147,11 @@ fn measure_ordered_projections() {
         [n, n.rotate_right(3), n.wrapping_mul(37)]
     }).collect();
     let view = View { w:97,h:89,data:&data,rgb:Some(&colors) };
-    let variants: [Kernel; 9] = [
+    let variants: [Kernel; 12] = [
         apply::<0,0>,apply::<0,1>,apply::<0,2>,
         apply::<1,0>,apply::<1,1>,apply::<1,2>,
         apply::<2,0>,apply::<2,1>,apply::<2,2>,
+        grouped::<2>, grouped::<4>, grouped::<8>,
     ];
     for size in [256u32,512,1024,2048,4096] {
         let mut rows = Vec::new();
@@ -103,10 +171,10 @@ fn measure_ordered_projections() {
             }
             rows.push(row);
         }
-        let mut ns = [[0u128; 9];9];
+        let mut ns = [[0u128; 9];12];
         for rep in 0..9 {
-            for i in 0..9 {
-                let k = (i+rep)%9;
+            for i in 0..variants.len() {
+                let k = (i+rep)%variants.len();
                 let mut out = [(0,[0;4]);128];
                 let start = Instant::now();
                 for input in &rows {
