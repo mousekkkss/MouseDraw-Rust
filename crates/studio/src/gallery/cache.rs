@@ -292,10 +292,17 @@ impl Cache {
                 Priority::Idle
             };
             match pool.submit(priority, cap, move |work| {
-                let picture = model::thumbnail(&folder, &c, edge, cap, work)?;
+                #[cfg(feature = "open-probe")]
+                crate::open_probe::event(if large { "large_started" } else { "thumb_started" });
+                let picture = model::thumbnail(&folder, &c, edge, cap, work);
+                #[cfg(feature = "open-probe")]
+                crate::open_probe::event(if large { "large_loaded" } else { "thumb_loaded" });
+                let picture = picture?;
                 work.checkpoint()?;
                 let prepared = Prepared::convert(picture, cap)?;
                 work.checkpoint()?;
+                #[cfg(feature = "open-probe")]
+                crate::open_probe::event(if large { "large_ready" } else { "thumb_ready" });
                 Ok(prepared)
             }) {
                 Ok(task) => {

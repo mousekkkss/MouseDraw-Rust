@@ -511,7 +511,12 @@ impl Gallery {
         let (root, data, state) = (self.root.clone(), desk.data.clone(), self.state.clone());
         let size = pool.stats().memory_limit.min(16 << 20);
         match pool.submit(Priority::Save, size, move |ctx| {
-            state.store(&data, &root, ctx)
+            #[cfg(feature = "open-probe")]
+            crate::open_probe::event("layout_started");
+            let result = state.store(&data, &root, ctx);
+            #[cfg(feature = "open-probe")]
+            crate::open_probe::event("layout_stored");
+            result
         }) {
             Ok(ticket) => {
                 self.work.tasks.save = Some(ticket);

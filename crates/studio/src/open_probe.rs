@@ -42,6 +42,22 @@ pub fn event(label: &'static str) {
     }
 }
 
+pub fn admission(stats: mousedraw_workset::Stats) {
+    let Some(trace) = TRACE.get() else { return; };
+    let [interactive, save, background, idle] = stats.active_by_priority;
+    if let Ok(mut out) = trace.sink.lock() {
+        for (key, n) in [
+            ("active_read", interactive), ("active_save", save),
+            ("active_background", background), ("active_idle", idle),
+            ("queued", stats.queued), ("reserved_mib", stats.running_bytes >> 20),
+            ("parallel_mib", stats.parallel_limit >> 20),
+            ("max_mib", stats.memory_limit >> 20),
+        ] {
+            let _ = writeln!(out, "{key} {n}");
+        }
+    }
+}
+
 pub fn presented(desk: &crate::desk::Desk) {
     let Some(t) = TRACE.get() else { return };
     if desk.gallery.open {

@@ -216,6 +216,8 @@ impl Desk {
         crate::open_probe::event("admit");
         let budget = self.resources.limits.bytes();
         match self.resources.queue().and_then(|pool| {
+            #[cfg(feature = "open-probe")]
+            crate::open_probe::admission(pool.stats());
             pool.submit(Priority::Interactive, budget, move |ctx| {
                 #[cfg(feature = "open-probe")]
                 crate::open_probe::event("read");
