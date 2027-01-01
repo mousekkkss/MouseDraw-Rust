@@ -259,3 +259,75 @@ fn transient_refusal_replays_every_sample_once_or_rejects_the_whole_edit() {
         assert!(!paint.busy() && !editor.drawing() && paint.backlog() == 0);
     }
 }
+
+// A real Undo can arrive after the retry was submitted but before its
+// final acknowledgement is adopted. Never consume the previous edit on a
+// failed retry. An actual later successful contact must still undo normally.
+fn undo_at_final_reply(refused: bool, queued: bool) {
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut d = crate::desk::Desk::new(Default::default(), true, None);
+        d.editor = Editor::new(Document::new(160, 40, depth).unwrap());
+        assert!(d.editor.begin(contact(false)));
+        d.editor.push(point(5));
+        assert!(d.editor.end());
+        let previous = Editor::new(d.editor.doc().clone());
+        let (tx, work) = sync_channel(2);
+        let (reply, rx) = sync_channel(2);
+        d.paint = Paint::with_lane(Some(Lane { tx, rx, redirect: None }));
+        assert!(d.paint.start(&mut d.editor, contact(true), point(0)));
+        let down = work.try_recv().unwrap();
+        let mut worker = Editor::new(previous.doc().clone());
+        let mut rejected = execute(&mut worker, &down);
+        rejected.refused = true;
+        assert!(reply.try_send(rejected).is_ok());
+        d.paint.poll(&mut d.editor, &mut d.timing);
+        assert!(d.paint.trails[0].retry);
+        assert!(work.try_recv().unwrap().ticket.upgrade().is_none());
+        d.paint.release_at(&mut d.editor, InkPoint::new(21., 18., 0., 8000), Instant::now());
+        let retry = work.try_recv().unwrap();
+        assert!(retry.retry && retry.end);
+        let mut worker = Editor::new(previous.doc().clone());
+        let mut sealed = execute(&mut worker, &retry);
+        assert_eq!(sealed.sealed, Some(true));
+        sealed.refused = refused;
+        if queued {
+            assert!(d.paint.start(&mut d.editor, contact(false), point(2)));
+            d.paint.release_at(&mut d.editor, InkPoint::new(62., 23., 0., 24000), Instant::now());
+        }
+        assert!(retry.redirect.as_ref().unwrap().try_send(sealed).is_ok());
+        drop(work); // a later queued stroke completes through the synchronous fallback
+        d.undo();
+        assert!(!d.paint.busy() && !d.editor.drawing());
+        assert_eq!(d.paint.refused_contact, refused);
+        assert!(d.editor.can_undo(), "the previous stroke must still exist");
+        same_plane(&d.editor, &previous);
+        if refused && !queued {
+            assert!(!d.editor.can_redo());
+            d.undo(); // the next explicit request is independent
+            assert!(d.editor.doc().current_plane().is_empty());
+            d.redo();
+            same_plane(&d.editor, &previous);
+        } else {
+            assert!(d.editor.can_redo());
+            d.redo();
+            assert!(d.editor.can_undo() && !d.editor.can_redo());
+            d.undo();
+            same_plane(&d.editor, &previous);
+        }
+    }
+}
+
+#[test]
+fn undo_during_refused_lift_preserves_the_previous_edit() {
+    undo_at_final_reply(true, false);
+}
+
+#[test]
+fn undo_during_recovered_lift_consumes_only_the_new_edit() {
+    undo_at_final_reply(false, false);
+}
+
+#[test]
+fn undo_after_an_earlier_refusal_still_applies_to_a_queued_success() {
+    undo_at_final_reply(true, true);
+}
