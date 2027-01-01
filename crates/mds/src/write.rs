@@ -90,6 +90,13 @@ impl Staged {
         Ok(())
     }
 
+    fn single_commit_root(&self) -> bool {
+        // Both stage() and Repack build one generation at a time. Preserve
+        // the old "exclude every root" rule even if that ever changes.
+        let mut roots = self.fresh.iter().filter(|(_, block)| block.kind == ROOT);
+        roots.next() == Some((&self.head.root.digest, &self.head.root)) && roots.next().is_none()
+    }
+
     pub fn publish(&mut self) {
         let pages=self.cache.planes.values().map(|p|p.pages.len())
             .chain(self.cache.assets.values().map(|a|a.parts.parts.len()))
@@ -106,6 +113,18 @@ impl Staged {
         }
         let free=capacity-ledger.len();
         let n = free.min(self.fresh.len());
+        // On a first save or after a reset, move the checked buckets instead
+        // of keeping both maps live during a full rehash. Only take a normal
+        // growth table, never a sparse or oversized staging reservation.
+        if ledger.capacity() == 0
+            && n == self.fresh.len()
+            && self.fresh.capacity() < n.saturating_mul(2)
+            && self.single_commit_root()
+        {
+            self.fresh.remove(&self.head.root.digest);
+            std::mem::swap(&mut *ledger, &mut self.fresh);
+            return;
+        }
         if ledger.try_reserve(n).is_ok() {
             ledger.extend(self.fresh.drain().filter(|(_, b)| b.kind != ROOT).take(n));
         }
@@ -151,6 +170,8 @@ const LOG_INLINE:usize=512<<10;
 mod reservation;
 #[cfg(test)]
 mod ledger;
+#[cfg(test)]
+mod handoff;
 pub use reservation::{compact_reservation,embedded_reservation,log_reservation,save_reservation};
 pub(crate) use reservation::{check_save,rebind_cost,COMPACT_LIMIT};
 
