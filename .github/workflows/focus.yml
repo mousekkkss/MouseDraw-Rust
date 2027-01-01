@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [park-replay, export-strips, export-pick, late-lift, open-limits, proof-check, save-retry, retirement, heat-begin, gpu-spans, gpu-sparse, cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-trim, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [park-replay, export-strips, export-pick, late-lift, open-limits, proof-check, save-retry, retirement, heat-begin, gpu-spans, gpu-sparse, cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-trim, gpu-raster, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -224,8 +224,9 @@ jobs:
                 fi
               done
               ;;
-            gpu-motion|gpu-trim)
+            gpu-motion|gpu-trim|gpu-raster)
               test_fn=layered_motion_frames
+              if [[ "$GROUP" == gpu-raster ]]; then test_fn=isolated_raster_frames; fi
               if [[ "$GROUP" == gpu-trim ]]; then test_fn=gpu::offscreen::navigation::motion::pressure::; fi
               bash tools/runner-packages.sh projection &
               setup=$!
@@ -241,6 +242,9 @@ jobs:
                 grep -q 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/motion.log"
                 [[ $(grep -c 'gpu_trim case=' "$RUNNER_TEMP/motion.log") == 27 ]]
                 [[ $(grep -c 'gpu_resize case=' "$RUNNER_TEMP/motion.log") == 18 ]]
+              elif [[ "$GROUP" == gpu-raster ]]; then
+                grep -q '1 passed' "$RUNNER_TEMP/motion.log"
+                [[ $(grep -c 'gpu_direct case=' "$RUNNER_TEMP/motion.log") == 40 ]]
               else
                 grep -q '1 passed' "$RUNNER_TEMP/motion.log"
               fi

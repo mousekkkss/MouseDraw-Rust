@@ -5,6 +5,7 @@ use super::*;
 use mousedraw_canvas::Tile;
 
 mod resize;
+mod raster;
 
 const NORMAL: u64 = 64 << 20;
 const LOW: u64 = 24 << 20;

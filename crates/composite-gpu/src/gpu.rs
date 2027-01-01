@@ -18,6 +18,8 @@ mod coverage;
 #[cfg(test)]
 thread_local! {
     static FORCE_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static USE_RASTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DIRECT_TILES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 const SHADER: &str = concat!(
@@ -59,6 +61,7 @@ struct Programs {
     grouped_native: RenderPipeline,
     present: RenderPipeline,
     native: RenderPipeline,
+    raster: RenderPipeline,
     reduce: RenderPipeline,
     scratch: BindGroupLayout,
     sources: BindGroupLayout,
@@ -248,6 +251,7 @@ impl Programs {
                 ..Default::default()
             }),
             blend,
+            raster: make("tile_vertex", "raster_fragment", &sources, RGBA, true),
             grouped,
             grouped_native,
             native,
@@ -664,25 +668,45 @@ impl Frame {
         );
         queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(instances));
 
+        // Only a single, unadjusted normal leaf over transparent black
+        // can skip the intermediate native target. Keep the order of
+        // stacks, samples, damaged rectangles and output slots unchanged.
+        #[cfg(test)]
+        let enabled = USE_RASTER.get() && (2..=4).contains(&scene.level);
+        #[cfg(not(test))]
+        let enabled = false;
+        let direct = |job: &Job<'_>| {
+            if !enabled || job.stack.grouped { return false; }
+            let [leaf] = job.stack.leaves.as_slice() else { return false; };
+            let s = leaf.style;
+            s.mode == 0 && s.adjustment == 0 && !s.clipped
+                && leaf.color.is_some() && leaf.channels.is_none()
+        };
         // Consecutive output slots belonging to one page share a draw.
         let mut first = 0;
         while first < jobs.len() {
             let page = address(jobs[first].slot, side)[2];
             let grouped = jobs[first].stack.grouped;
             let mut end = first + 1;
-            let limit = if self.scratch.is_some() {
+            let simple = direct(&jobs[first]);
+            let limit = if !simple && self.scratch.is_some() {
                 jobs.len().min(first + RAW_PER_PAGE as usize)
             } else {
                 jobs.len()
             };
             while end < limit
                 && jobs[end].stack.grouped == grouped
+                && direct(&jobs[end]) == simple
                 && address(jobs[end].slot, side)[2] == page
             {
                 end += 1;
             }
             let source = self.source_bind.as_ref().expect("prepared source atlas");
-            let (pipeline, binding) = if let Some((view, reduced)) = &self.scratch {
+            let (pipeline, binding) = if simple {
+                #[cfg(test)]
+                DIRECT_TILES.set(DIRECT_TILES.get() + (end - first) as u32);
+                (&programs.raster, source)
+            } else if let Some((view, reduced)) = &self.scratch {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Parallel native-resolution composition"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {

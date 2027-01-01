@@ -197,3 +197,28 @@ fn reduce_fragment(q:OverviewQuad)->@location(0) vec4u {
     if sum.a==0.0 {return vec4u(0u);}
     return encode(vec4f(sum.rgb/sum.a,sum.a/f32(block*block)));
 }
+
+// A native normal raster over transparent black needs exactly one
+// 16-bit opacity product before the usual row-major associated sum.
+// Handle the original raster/vector coverage and partial canvas edges
+// identically to the full native pass. Never average separate layers.
+@fragment
+fn raster_fragment(job:Job)->@location(0) vec4u {
+    let local=vec2u(job.position.xy)-job.place.xy;
+    let block=job.place.w;
+    let start=job.stack.xy+local*block;
+    let last=job.size-vec2u(1u);
+    let fields=textureLoad(metadata,vec2i(i32(job.stack.z),0),0);
+    var sum=vec4f(0.0);
+    for(var y=0u;y<block;y+=1u) {
+        for(var x=0u;x<block;x+=1u) {
+            let offset=min(start+vec2u(x,y),last)-job.stack.xy;
+            let src=paint_at(fields,offset);
+            let alpha=product(src.a,opacity_at(fields,offset));
+            let c=vec4f(vec4u(src.rgb,alpha))/ONE;
+            sum+=vec4f(c.rgb*c.a,c.a);
+        }
+    }
+    if sum.a==0.0 {return vec4u(0u);}
+    return encode(vec4f(sum.rgb/sum.a,sum.a/f32(block*block)));
+}
