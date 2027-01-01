@@ -344,10 +344,13 @@ impl Ramps {
     #[cfg(test)]
     pub(super) fn pack(rows: &Rows) -> Option<Box<Self>> {
         Self::encode(std::array::from_fn(|i| rows.row_id(i) as u8), rows.data.chunks_exact(SIDE))
+            .map(Box::new)
     }
 
+    // Let the caller choose the owning box only after checking whether
+    // this page needs any external segment storage.
     pub(super) fn encode<'a>(mut index: [u8; SIDE],
-        rows: impl ExactSizeIterator<Item = &'a [Color]>) -> Option<Box<Self>> {
+        rows: impl ExactSizeIterator<Item = &'a [Color]>) -> Option<Self> {
         // Smaller payloads keep borrowed rows for free. Samples are not
         // consulted during line detection, only distinct rows already
         // proven byte-for-byte equal by the row encoder.
@@ -364,13 +367,13 @@ impl Ramps {
             if steps.len() <= 2 && lines.len() <= ROW_LIMIT {
                 let pair = [steps[0], steps.get(1).copied().unwrap_or_default()];
                 let rows = Segments::Inline(pair, PackedRows::pack(&index));
-                return Some(Box::new(Self { rows }));
+                return Some(Self { rows });
             }
             let mut data = Vec::new();
             if data.try_reserve_exact(steps.len()).is_ok() {
                 data.extend_from_slice(steps);
                 let rows = Segments::Stepped(index, data.into_boxed_slice());
-                return Some(Box::new(Self { rows }));
+                return Some(Self { rows });
             }
         }
         let rows = {
@@ -387,7 +390,11 @@ impl Ramps {
             for id in &mut index { *id = offsets[*id as usize]; }
             Segments::Individual(width as u8, index, runs.into_boxed_slice())
         };
-        Some(Box::new(Self { rows }))
+        Some(Self { rows })
+    }
+
+    pub(super) fn is_inline(&self) -> bool {
+        matches!(&self.rows, Segments::Inline(..))
     }
 
     pub(super) fn bytes(&self) -> usize {
@@ -404,10 +411,21 @@ impl Ramps {
     }
 
     pub(super) fn sample_row(&self, y: usize, columns: &[u8], scratch: &mut [Color; SIDE]) {
+        if let &[col] = columns {
+            let x = usize::from(col);
+            scratch[x] = self.pixel(y, x);
+            return;
+        }
         self.rows.gather::<true>(self.rows.id(y), columns, scratch);
     }
 
     pub(super) fn copy_grid(&self, xs: &[u8], ys: &[u8], stride: usize, dst: &mut [Color]) {
+        if let &[col] = xs {
+            for (&row, out) in ys.iter().zip(dst.chunks_mut(stride)) {
+                out[0] = self.pixel(usize::from(row), usize::from(col));
+            }
+            return;
+        }
         // In a small stepped grid each column has the same segment on
         // every row. Project its horizontal term once and step vertically.
         // Keep the original byte mode until both integer terms are added.

@@ -9,12 +9,13 @@ mod dense;
 mod plan;
 mod solid;
 use solid::Solid;
-use dense::Dense;
+use dense::{Dense, Ramp};
 
 pub(super) enum Storage {
     Raw(RawPage),
     Rows(Box<Rows>),
     Solid(Box<Solid>),
+    Ramp(Box<Ramp>),
     Dense(Box<Dense>),
 }
 
@@ -113,6 +114,7 @@ impl Tile {
             (Storage::Raw(a), Storage::Raw(b)) => a == b,
             (Storage::Solid(a), Storage::Solid(b)) => a.value == b.value,
             (Storage::Solid(_), _) | (_, Storage::Solid(_)) => (0..SIDE).all(|y| self.same_row(other, y)),
+            (Storage::Ramp(_), _) | (_, Storage::Ramp(_)) => (0..SIDE).all(|y| self.same_row(other, y)),
             (Storage::Dense(_), _) | (_, Storage::Dense(_)) => (0..SIDE).all(|y| self.same_row(other, y)),
             _ => (0..SIDE).all(|y| self.row(y) == other.row(y)),
         }
@@ -140,6 +142,7 @@ impl Tile {
         match &self.storage {
             Storage::Raw(pixels) => pixels[index],
             Storage::Solid(p) => { assert!(index < PIXELS); p.value }
+            Storage::Ramp(p) => p.pixel(index),
             Storage::Rows(rows) => rows.row(index / SIDE)[index % SIDE],
             Storage::Dense(page) => {
                 let mut value = [CLEAR];
@@ -160,6 +163,7 @@ impl Tile {
         prior.as_ptr() == Arc::as_ptr(self)
             || matches!(&self.storage, Storage::Dense(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
             || matches!(&self.storage, Storage::Solid(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
+            || matches!(&self.storage, Storage::Ramp(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
             || matches!(&self.storage, Storage::Rows(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
     }
 
@@ -180,6 +184,7 @@ impl Tile {
             Storage::Raw(_) => BYTES,
             Storage::Dense(page) => page.bytes(),
             Storage::Solid(page) => page.bytes(),
+            Storage::Ramp(page) => page.bytes(),
             Storage::Rows(rows) => size_of::<Rows>() + std::mem::size_of_val(&*rows.data)
                 + if rows.full.get().is_some() { BYTES } else { 0 },
         }
@@ -193,6 +198,7 @@ impl Tile {
             Storage::Raw(raw) => Some(raw),
             Storage::Dense(page) => page.full.get().map(AsRef::as_ref),
             Storage::Solid(p) => p.full.get().map(AsRef::as_ref),
+            Storage::Ramp(p) => p.full.get().map(AsRef::as_ref),
             Storage::Rows(rows) => rows.full.get().map(AsRef::as_ref),
         }
     }
@@ -205,6 +211,7 @@ impl Tile {
             Storage::Raw(raw) => Cow::Borrowed(raw),
             Storage::Dense(page) => page.read(0..PIXELS),
             Storage::Solid(p) => p.read(0..PIXELS),
+            Storage::Ramp(p) => p.read(0..PIXELS),
             Storage::Rows(rows) => match rows.full.get() {
                 Some(pixels) => Cow::Borrowed(pixels),
                 None => Cow::Owned(rows.expand().into_vec()),
@@ -222,6 +229,7 @@ impl Tile {
             Storage::Raw(raw) => Cow::Borrowed(&raw[pixels]),
             Storage::Dense(page) => page.read(pixels),
             Storage::Solid(p) => p.read(pixels),
+            Storage::Ramp(p) => p.read(pixels),
             Storage::Rows(rows) => {
                 if let Some(full) = rows.full.get() {
                     return Cow::Borrowed(&full[pixels]);
@@ -252,11 +260,12 @@ impl Tile {
         match &self.storage {
             Storage::Raw(data) => &data[start..start+len],
             Storage::Solid(p) => p.span(start, len),
+            Storage::Ramp(_) if len == 0 => { assert!(start <= PIXELS); &[] }
             Storage::Rows(rows) if start < PIXELS && len <= SIDE - start % SIDE => {
                 let x = start % SIDE;
                 &rows.row(start / SIDE)[x..x+len]
             }
-            Storage::Rows(_) | Storage::Dense(_) => &self.pixels()[start..start+len],
+            Storage::Rows(_) | Storage::Dense(_) | Storage::Ramp(_) => &self.pixels()[start..start+len],
         }
     }
 
@@ -268,6 +277,7 @@ impl Tile {
             Storage::Raw(raw) => raw,
             Storage::Dense(page) => page.promote(),
             Storage::Solid(p) => p.full.get_or_init(|| p.expand()),
+            Storage::Ramp(p) => p.full.get_or_init(|| p.expand()),
             Storage::Rows(rows) => rows.full.get_or_init(|| rows.expand()),
         }
     }
@@ -282,6 +292,9 @@ impl Tile {
         if let Storage::Solid(p) = &mut self.storage {
             self.storage = Storage::Raw(p.full.take().unwrap_or_else(|| p.expand()).into());
         }
+        if let Storage::Ramp(p) = &mut self.storage {
+            self.storage = Storage::Raw(p.full.take().unwrap_or_else(|| p.expand()));
+        }
         if let Storage::Rows(rows) = &mut self.storage {
             let data = rows.full.take().unwrap_or_else(|| rows.expand()).into();
             self.storage = Storage::Raw(data);
@@ -295,7 +308,7 @@ impl Tile {
             Storage::Raw(data) => data,
             Storage::Rows(rows) => &rows.data,
             Storage::Solid(p) => std::slice::from_ref(&p.value),
-            Storage::Dense(_) => unreachable!("dense pages record their own coverage"),
+            Storage::Dense(_) | Storage::Ramp(_) => unreachable!("encoded pages record their own coverage"),
         }
     }
 
@@ -303,6 +316,7 @@ impl Tile {
     /// Packed tiles only need to inspect their distinct rows. All mutable
     /// access, including quantization and copy-on-write, invalidates the proof.
     pub fn is_opaque(&self) -> bool {
+        if let Storage::Ramp(p) = &self.storage { return p.opaque; }
         if let Storage::Dense(page) = &self.storage {
             return page.opaque.unwrap_or_else(|| *self.opaque.get_or_init(|| page.coverage()));
         }
@@ -312,7 +326,8 @@ impl Tile {
     pub fn is_empty(&self) -> bool {
         // Cold encoders reject blank tiles. A live A16 write proves at
         // least one nonzero pixel in its most recent span.
-        !matches!(&self.storage, Storage::Dense(_)) && self.stored_pixels().iter().all(|c| *c == CLEAR)
+        !matches!(&self.storage, Storage::Dense(_) | Storage::Ramp(_))
+            && self.stored_pixels().iter().all(|c| *c == CLEAR)
     }
 }
 
@@ -373,6 +388,7 @@ impl Tiles {
                         Storage::Dense(d) => d.source = Some(Arc::downgrade(tile)),
                         Storage::Rows(r) => r.source = Some(Arc::downgrade(tile)),
                         Storage::Solid(r) => r.source = Some(Arc::downgrade(tile)),
+                        Storage::Ramp(r) => r.source = Some(Arc::downgrade(tile)),
                         Storage::Raw(_) => unreachable!(),
                     }
                     let packed = Arc::new(cold);
