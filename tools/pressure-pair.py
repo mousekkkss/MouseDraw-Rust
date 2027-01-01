@@ -25,6 +25,10 @@ def main(experiment):
         series = ("shallow-cross16", None, "shallow-cross16")
         cases = [CASES["shallow-cross16"][0], CASES["shallow-giant"][0],
                  (1024, 640, 16384, 256, 16, 4096, 0, 0)]
+    elif experiment == "implicit":
+        base = "1de92b3e4a5b50b6efdb10701a18a1fdb8e273fd"
+        cases = [CASES["shallow512"][2], CASES["shallow-budget"][0], CASES["shallow-dense"][0],
+                 (4096, 1536, 4096, 48, 16, 2048, 0, 0)]
     elif experiment == "medium":
         base = "7350b48c73864ba9a172502340b390fa80ac6cde"
         cases = [CASES["shallow512"][2], CASES["shallow-budget"][0], CASES["shallow-dense"][0],
