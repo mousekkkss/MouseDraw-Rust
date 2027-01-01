@@ -72,6 +72,7 @@ mod tests {
 
     mod source;
     mod materials;
+    mod prefixes;
 
     fn wide() -> StrokeSpec {
         let mut brush = Brush::studio_default(Tool::Brush);
