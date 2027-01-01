@@ -2,10 +2,16 @@
 use super::*;
 use mousedraw_ink::{Contact, Paper};
 
+#[track_caller]
 fn same(a: &Tiles, b: &Tiles) {
     assert_eq!(a.len(), b.len());
     for (k, p) in a.iter() {
-        assert!(p.same_pixels(b.tile(k).unwrap()), "changed tile {k:?}");
+        let q = b.tile(k).unwrap();
+        if !p.same_pixels(q) {
+            let differences: Vec<_> = p.pixels().iter().zip(q.pixels()).enumerate()
+                .filter(|(_, (x, y))| x != y).collect();
+            panic!("tile {k:?} incorrect {} first {:?}", differences.len(), differences[0]);
+        }
     }
 }
 
@@ -104,15 +110,24 @@ fn run(depth: Depth, size: f32, fine: bool, way: u8) {
     for (a,b) in snapshots { same(&a, &b); }
 }
 
-#[test]
-fn deferred_rgb_handles_first_mark_gaps_fallbacks_cancel_and_full_tail() {
-    for depth in [Depth::Eight, Depth::Sixteen] {
-        for way in 0..=5 {
-            run(depth, if way % 2 == 0 { 1024. } else { 2048. }, way % 2 == 1, way);
-        }
-        run(depth, 4096., true, 0);
-    }
+macro_rules! check_color {
+    ($way:expr, $eight:ident, $sixteen:ident) => {
+        #[test]
+        fn $eight() { run(Depth::Eight, if $way % 2 == 0 { 1024. } else { 2048. }, $way % 2 == 1, $way); }
+        #[test]
+        fn $sixteen() { run(Depth::Sixteen, if $way % 2 == 0 { 1024. } else { 2048. }, $way % 2 == 1, $way); }
+    };
 }
+check_color!(0, rgb8_ordered, rgb16_ordered);
+check_color!(1, rgb8_synthetic, rgb16_synthetic);
+check_color!(2, rgb8_gap, rgb16_gap);
+check_color!(3, rgb8_point, rgb16_point);
+check_color!(4, rgb8_cancel, rgb16_cancel);
+check_color!(5, rgb8_overflow, rgb16_overflow);
+#[test]
+fn rgb8_wide() { run(Depth::Eight, 4096., true, 0); }
+#[test]
+fn rgb16_wide() { run(Depth::Sixteen, 4096., true, 0); }
 
 #[test]
 fn only_large_eligible_serial_image_brushes_can_remember_marks() {
