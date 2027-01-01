@@ -118,7 +118,7 @@ fn lane(src: &[u16], extra: usize) -> [u16; N] {
 }
 
 impl Ranges {
-    pub(super) fn pack(src: &[Color]) -> Option<Box<Self>> {
+    pub(super) fn pack(src: &[Color]) -> Option<Self> {
         Self::pack_with(src, |n| {
             if !crate::tiles::raw::mapping_space(n) {
                 return Err(std::io::ErrorKind::OutOfMemory.into());
@@ -127,7 +127,7 @@ impl Ranges {
         })
     }
 
-    fn pack_with(src: &[Color], map: impl FnOnce(usize) -> std::io::Result<MmapMut>) -> Option<Box<Self>> {
+    fn pack_with(src: &[Color], map: impl FnOnce(usize) -> std::io::Result<MmapMut>) -> Option<Self> {
         if src.len() != PIXELS { return None; }
         let groups = src.as_chunks::<N>().0;
         // Reject noisy pages before initializing the full working tables.
@@ -201,7 +201,7 @@ impl Ranges {
                 store(&mut dst[at..at+extra+1], columns[c], base[c], extra);
             }
         }
-        Some(Box::new(Self(backing)))
+        Some(Self(backing))
     }
 
     #[inline]
@@ -212,7 +212,9 @@ impl Ranges {
         }
     }
 
-    pub(super) fn bytes(&self) -> usize { size_of::<Self>() + std::mem::size_of_val(self.words()) }
+    // The backing handle is already inside Samples. Only its pixels are
+    // charged separately from the Dense record.
+    pub(super) fn payload(&self) -> usize { std::mem::size_of_val(self.words()) }
 
     #[inline]
     fn group(words: &[u16], at: usize) -> (u16, &[u16]) {
@@ -314,7 +316,7 @@ mod tests {
             }
         }
         let page = Ranges::pack(&src).unwrap();
-        assert_eq!(page.bytes(), size_of::<Ranges>() + words*2);
+        assert_eq!(page.payload(), words*2);
         let mut full = vec![CLEAR; PIXELS];
         page.fill(0, &mut full);
         assert_eq!(full, src);
@@ -357,8 +359,9 @@ mod tests {
         }).unwrap();
         assert!(matches!(&heap.0, Backing::Heap(_)));
         assert_eq!(heap.words(), mapped.words());
-        assert_eq!(heap.bytes(), size_of::<Ranges>() + bytes);
-        assert_eq!(mapped.bytes(), heap.bytes());
+        assert_eq!(heap.payload(), bytes);
+        assert_eq!(mapped.payload(), heap.payload());
+        assert!(size_of::<Ranges>() <= size_of::<Samples>());
         let mut pixels = vec![CLEAR; PIXELS];
         let mut alpha = vec![0u16; PIXELS];
         heap.fill(0, &mut pixels);
@@ -389,7 +392,12 @@ mod tests {
         assert!(Tile::compact_mapped_samples(&source).is_none());
         let p = Tile::compact_transient_samples(&source).unwrap();
         let Some(Storage::Dense(page)) = p.storage() else { panic!(); };
-        assert!(matches!(*page.encoded.read().unwrap(), Some(Samples::Ranges(_))));
+        let payload = {
+            let lock = page.encoded.read().unwrap();
+            let Some(Samples::Ranges(packed)) = &*lock else { panic!("expected range coding") };
+            packed.payload()
+        };
+        assert_eq!(p.buffer_bytes(), size_of::<Dense>() + payload);
         assert!(p.buffer_bytes() < BYTES && p.restore_payload_bytes() >= BYTES);
         let mut pixels = vec![CLEAR; PIXELS];
         p.copy_pixels(&mut pixels);

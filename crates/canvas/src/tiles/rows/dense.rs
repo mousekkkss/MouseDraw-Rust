@@ -103,7 +103,9 @@ mod coat;
 enum Samples {
     Coat(coat::Coat),
     Strips(strips::Strips),
-    Ranges(Box<ranges::Ranges>),
+    // Fits alongside the other sample formats. Never allocate a second
+    // descriptor after the last available range payload was reserved.
+    Ranges(ranges::Ranges),
     Multiply(Box<multiply::Multiply>),
     Ramps(Box<runs::Ramps>),
     Sparse(Box<Sparse>),
@@ -187,7 +189,7 @@ impl Samples {
         match self {
             Self::Coat(v) => v.bytes(),
             Self::Strips(v) => v.bytes(),
-            Self::Ranges(v) => v.bytes(),
+            Self::Ranges(v) => v.payload(),
             Self::Multiply(v) => v.bytes(),
             Self::Ramps(v) => v.bytes(),
             Self::Sparse(v) => v.bytes(),
