@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use crate::tiles::{PIXELS, EDGE};
 
 fn page(n: u16) -> Arc<Tile> {
@@ -111,4 +111,195 @@ fn window_limits_work_at_the_far_row_and_empty_intervals() {
     assert!(t.is_empty() && t.within(0, 0));
     assert_eq!(snapshot.len(), 4);
     assert!(!snapshot.within(18, last));
+}
+
+#[test]
+fn loaded_singletons_keep_repeated_rows_holes_and_the_last_column_distinct() {
+    let ends = u32::MAX;
+    for keys in [
+        [[1, 3], [8, 0], [1, 2], [3, 0]],
+        [[17, ends - 2], [1, ends], [ends, ends], [0, 4]],
+    ] {
+        let mut flat = Tiles::for_load(keys.len()).unwrap();
+        let mut regular = Tiles::default();
+        for (i, key) in keys.into_iter().enumerate() {
+            let value = page(i as u16 + 1);
+            flat.set(key, Some(value.clone()));
+            regular.set(key, Some(value));
+        }
+        assert!(flat.0.flat && !regular.0.flat);
+        let id = |(k, p): ([u32; 2], &Arc<Tile>)| (k, Arc::as_ptr(p));
+        assert!(flat.iter().map(id).eq(regular.iter().map(id)));
+        for a in keys.into_iter().chain([[0, 1], [4, 0], [1, 4], [0, 0]]) {
+            assert_eq!(flat.tile(a).map(Arc::as_ptr), regular.tile(a).map(Arc::as_ptr));
+            assert_eq!(flat.within(a[0], a[1]), regular.within(a[0], a[1]));
+            for b in keys.into_iter().chain([[0, 1], [4, 0], [1, 4], [ends, ends]]) {
+                assert!(flat.window(a, b).map(id).eq(regular.window(a, b).map(id)));
+                assert!(flat.iter_rect(a, b).map(id).eq(regular.iter_rect(a, b).map(id)));
+            }
+        }
+        let old = flat.clone();
+        for k in keys { flat.set(k, None); }
+        assert!(flat.is_empty() && old.iter().map(id).eq(regular.iter().map(id)));
+    }
+}
+
+#[test]
+fn small_plane_edits_detach_only_the_written_page_and_grow_back_to_rows() {
+    let mut t = Tiles::for_load(SMALL).unwrap();
+    let common = page(1101);
+    for x in (0..8).rev() {
+        for y in (0..4).rev() {
+            t.set([x, y], Some(common.clone()));
+        }
+    }
+    assert_eq!(t.len(), SMALL);
+    let before = t.clone();
+    let token = t.token();
+    let edit = [3, 1];
+    t.ink_row(3 * EDGE, EDGE, 16 * EDGE, [0; 4]).unwrap()[0] = [1232; 4];
+    assert!(!token.matches(&t) && token.matches(&before));
+    assert!(t.0.flat);
+    assert_eq!(before.pixel(3 * EDGE, EDGE), [1101; 4]);
+    assert_eq!(t.pixel(3 * EDGE, EDGE), [1232; 4]);
+    for (key, old) in before.iter() {
+        assert_eq!(Arc::ptr_eq(t.tile(key).unwrap(), old), key != edit);
+    }
+    let dirty = BTreeSet::from([edit, [11, 0]]);
+    assert!(t.quantize_compact([16 * EDGE; 2], &dirty));
+    assert_eq!(t.pixel(3 * EDGE, EDGE), [1285; 4]);
+    let root = Arc::get_mut(&mut t.0).unwrap();
+    let row = root.get_mut(&2).unwrap();
+    assert_eq!(row.unique_before(5).unwrap().map(|(&x, _)| x).collect::<Vec<_>>(), [0,1,2,3,4]);
+    assert_eq!(root.get_mut(&2).unwrap().iter_mut().count(), 8);
+    assert!(root.get_mut(&5).is_none());
+    assert!(root.get_mut(&2).unwrap().unique_page(9).is_none());
+    let mut inserted = t.clone();
+    inserted.set([7, 11], Some(common.clone()));
+    assert!(!inserted.0.flat);
+    assert!(t.0.flat);
+    t.page_or_new(7, 11, || Some(common)).unwrap();
+    assert!(!t.0.flat);
+    assert_eq!(t.len(), SMALL + 1);
+    for (key, tile) in t.iter() {
+        assert!(Arc::ptr_eq(tile, inserted.tile(key).unwrap()));
+    }
+    assert_eq!(before.len(), SMALL);
+    assert!(before.tile([7, 11]).is_none());
+}
+
+#[test]
+fn resuming_an_idle_pack_mid_row_never_pins_superseded_pages() {
+    let mut source = Tiles::for_load(6).unwrap();
+    let mut ids = Vec::new();
+    for x in 0..6 {
+        let p = page(4500 + x as u16);
+        ids.push(Arc::downgrade(&p));
+        source.set([x, 3], Some(p));
+    }
+    let (resume, packed, saved) = source.compact_portion([2, 3], || Ok(())).unwrap();
+    let packed = packed.unwrap();
+    assert!(resume.is_none() && saved > 0);
+    for (key, p) in source.iter() {
+        let compact = packed.tile(key).unwrap();
+        assert_eq!(Arc::ptr_eq(p, compact), key[0] < 2);
+        assert!(compact.matches_storage(&ids[key[0] as usize]));
+        assert!(compact.same_pixels(p));
+    }
+    drop(source);
+    for (i, weak) in ids.iter().enumerate() {
+        assert_eq!(weak.upgrade().is_some(), i < 2);
+    }
+    assert_eq!(packed.pixel(5 * EDGE, 3 * EDGE), [4505; 4]);
+}
+
+#[test]
+#[ignore = "isolated directory load, lookup and first edit on Linux"]
+fn cold_directory_cost() {
+    use std::{hint::black_box, time::Instant};
+    let layout = std::env::var("MD_COLD_LAYOUT").unwrap();
+    let grid: u32 = std::env::var("MD_COLD_GRID").unwrap().parse().unwrap();
+    assert!(matches!(grid, 32 | 64 | 128));
+    assert!(matches!(layout.as_str(), "rows" | "flat"));
+    let flat = layout == "flat";
+    let rss = || {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        status.lines().find_map(|s| s.strip_prefix("VmRSS:")).unwrap()
+            .split_whitespace().next().unwrap().parse::<usize>().unwrap()
+    };
+    const N: usize = 512;
+    // Use the sparse layered fixture's exact 20-coordinate stride. Only
+    // the directory is measured, using a fixed pair of shared payloads.
+    let keys: Vec<[[u32; 2]; 20]> = (0..N as u32).map(|z| {
+        let mut ordered = std::array::from_fn(|i| {
+            let k = (7 * z + 17 * i as u32) % (grid * grid);
+            [k % grid, k / grid]
+        });
+        ordered.sort_unstable_by_key(|&[x, y]| [y, x]);
+        ordered
+    }).collect();
+    let pages = [page(9), page(21)];
+    let mut planes = Vec::with_capacity(N);
+    let before = rss();
+    let now = Instant::now();
+    for positions in &keys {
+        let mut plane = if flat { Tiles::for_load(positions.len()).unwrap() }
+            else { Tiles::default() };
+        for (i, &key) in positions.iter().enumerate() {
+            plane.set(key, Some(pages[i % 2].clone()));
+        }
+        planes.push(plane);
+    }
+    let build = now.elapsed().as_nanos();
+    let kib = rss().saturating_sub(before);
+    // Exact live directory allocations only, excluding the two payloads
+    // and test vectors. Both Arc<Directory> and its slots occupy a block.
+    let mut blocks = 2 * N;
+    for plane in &planes {
+        assert_eq!(plane.len(), 20);
+        assert_eq!(plane.0.flat, flat);
+        blocks += 2 * plane.0.rows.iter().filter(|e| matches!(e.1, Band::Shared(_))).count();
+    }
+    let now = Instant::now();
+    let mut hits = 0usize;
+    for _ in 0..32 {
+        for (plane, positions) in planes.iter().zip(&keys) {
+            let plane = black_box(plane);
+            for &[x, y] in positions {
+                let hit = plane.tile([x, y]).unwrap();
+                hits += 1 + usize::from(Arc::ptr_eq(hit, &pages[0]));
+                hits += usize::from(plane.tile([x + grid, y]).is_some());
+            }
+        }
+    }
+    let lookup = now.elapsed().as_nanos();
+    assert_eq!(hits, 32 * N * 30);
+    let lo = [grid / 8, grid / 4];
+    let hi = [grid * 3 / 4, grid / 2];
+    let now = Instant::now();
+    let mut visible = 0usize;
+    for _ in 0..24 {
+        for plane in &planes {
+            for ([x, y], _) in black_box(plane).window(lo, hi) {
+                visible += (y * grid + x + 1) as usize;
+            }
+        }
+    }
+    let scan = now.elapsed().as_nanos();
+    let sum: usize = keys.iter().flatten().filter_map(|&[x, y]| {
+        (lo[0] <= x && x <= hi[0] && lo[1] <= y && y <= hi[1])
+            .then_some((y * grid + x + 1) as usize)
+    }).sum();
+    assert_eq!(visible, 24 * sum);
+    let now = Instant::now();
+    for i in 0..4096 {
+        let plane = &planes[i % N];
+        let key = keys[i % N][2 * (i % 10)];
+        let mut next = plane.clone();
+        next.set(key, Some(pages[1].clone()));
+        assert!(Arc::ptr_eq(black_box(&next).tile(key).unwrap(), &pages[1]));
+        assert!(Arc::ptr_eq(plane.tile(key).unwrap(), &pages[0]));
+    }
+    let edit = now.elapsed().as_nanos();
+    eprintln!("cold_case layout={layout} grid={grid} blocks={blocks} kib={kib} build={build} lookup={lookup} scan={scan} edit={edit} check={hits}-{visible}");
 }
