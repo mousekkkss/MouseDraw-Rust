@@ -37,6 +37,12 @@ def main(experiment):
         base = "1de92b3e4a5b50b6efdb10701a18a1fdb8e273fd"
         cases = [CASES["shallow512"][2], CASES["shallow-budget"][0], CASES["shallow-dense"][0],
                  (4096, 1536, 4096, 48, 16, 2048, 0, 0)]
+    elif experiment in ("held-middle", "held-middle-trace"):
+        base = "cf058e23b9f5ae58d1e9472dd7660182a2a6a5a9"
+        compare = "477a57da35bcf14b8abfbb4e00e154ac32b78e77"
+        cases = [CASES["shallow-budget"][0], CASES["shallow512"][2],
+                 CASES["shallow-dense"][0], (4096, 1536, 8192, 128, 16, 2048, 0, 0),
+                 (512, 352, 4096, 48, 16, 3072, 0, 0)]
     elif experiment == "medium":
         base = "7350b48c73864ba9a172502340b390fa80ac6cde"
         cases = [CASES["shallow512"][2], CASES["shallow-budget"][0], CASES["shallow-dense"][0],
@@ -127,7 +133,7 @@ def main(experiment):
             current = root / "comparison"
             subprocess.run(["git", "merge-base", "--is-ancestor", compare, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", current, compare], check=True)
-        tracing = experiment == "trim-trace"
+        tracing = experiment in ("trim-trace", "held-middle-trace")
         if tracing:
             os.environ["MD_TEST_SHALLOW_TRACE"] = "1"
         for name, source in (("prior", prior), ("current", current)):
@@ -144,8 +150,10 @@ def main(experiment):
                     os.environ["MD_TEST_BRUSHES"] = STREAKS[series[i]][1]
             os.environ["MD_TEST_FREE"] = str(case[1])
             first = None
-            for seq, name in enumerate(("prior", "current", "current", "prior",
-                                        "current", "prior", "prior", "current")):
+            order = ("prior", "current", "current", "prior", "current", "prior", "prior", "current")
+            if experiment.startswith("held-middle") and i == 0:
+                order = order * 4 + order[:4]
+            for seq, name in enumerate(order):
                 print("case_pair", experiment, i, name, seq, flush=True)
                 digest = run(root / name, name, case, seq, seed, False)
                 if not digest:
