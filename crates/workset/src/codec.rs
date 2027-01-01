@@ -363,13 +363,16 @@ impl Codec {
         }
     }
 
-    pub(super) fn verify_live(&self, expected: Header, proof: &[u8; 32]) -> Result<(), String> {
-        if self.packed.len() != expected.length || crc32fast::hash(&self.packed) != expected.encoded
-            || &Self::identity(&self.packed) != proof
-        {
+    pub(super) fn verify_identity(&self, expected: Header, proof: &[u8; 32]) -> Result<(), String> {
+        if self.packed.len() != expected.length || &Self::identity(&self.packed) != proof {
             return Err(BAD.into());
         }
         Ok(())
+    }
+
+    pub(super) fn verify_live(&self, expected: Header, proof: &[u8; 32]) -> Result<(), String> {
+        if crc32fast::hash(&self.packed) != expected.encoded { return Err(BAD.into()); }
+        self.verify_identity(expected, proof)
     }
 
     /// All lengths come from the retained directory, never the scratch file.

@@ -48,6 +48,8 @@ macro_rules! writer_note {
 }
 
 mod snapshot;
+mod verified;
+pub use verified::VerifiedThaw;
 
 // Item timings are nested inside the wall-clock phases, not added to
 // them. The ordinary build evaluates only the original expression.
@@ -319,6 +321,13 @@ impl Stored {
         #[cfg(feature = "heap-trace")]
         let _item = spill_time::item(spill_time::Item::Prior);
         self.read(codec)?;
+        // A cold read can install a new resident or admit a deduplication
+        // candidate reused by a later verified thaw. Establish provenance
+        // on these same bytes before decode can swap its scratch buffers.
+        // The decoder still checks both CRCs, including for unproven pages.
+        if let Some(proof) = &self.identity.proof {
+            codec.verify_identity(self.header, proof)?;
+        }
         codec.decode(self.header)
     }
 

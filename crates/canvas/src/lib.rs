@@ -33,7 +33,7 @@ pub use mousedraw_ink::{Brush, Color, InkPoint, Tool};
 pub use selection::{Selection, SelectionPage, SelectionToken};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
-pub use tiles::{CLEAR, EDGE, PIXELS, SIDE, Tile, Tiles};
+pub use tiles::{CLEAR, EDGE, PIXELS, SIDE, Tile, Tiles, TilesToken};
 
 pub type Coord = [u32; 2];
 pub type LayerId = u64;

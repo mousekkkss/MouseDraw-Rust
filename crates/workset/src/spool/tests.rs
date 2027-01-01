@@ -482,6 +482,7 @@ mod adjacent;
 mod hibernate;
 mod recall;
 mod fast_verify;
+mod verified;
 mod pressure;
 
 #[test]

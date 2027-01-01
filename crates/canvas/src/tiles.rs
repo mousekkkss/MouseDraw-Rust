@@ -104,6 +104,12 @@ impl TilesToken {
     pub fn matches(&self, tiles: &Tiles) -> bool {
         self.0.as_ptr() == Arc::as_ptr(&tiles.0)
     }
+
+    /// Compare the original directory allocations even after both have
+    /// expired. Neither token keeps the directory or its pixels alive.
+    pub fn same_origin(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
 }
 
 pub fn coord(x: u32, y: u32) -> Coord {
@@ -248,6 +254,24 @@ pub fn span(x: u32, width: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn weak_origins_survive_expiry_but_never_cross_a_cow_edit() {
+        let mut tiles = Tiles::default();
+        tiles.row_mut(0, 0, 1)[0] = [17, 23, 39, 0];
+        let left = tiles.token();
+        let right = tiles.clone().token();
+        let old_page = Arc::downgrade(tiles.tile([0, 0]).unwrap());
+        assert!(left.same_origin(&right));
+        tiles.row_mut(0, 0, 1)[0] = [17, 23, 39, 0];
+        assert!(old_page.upgrade().is_none());
+        let detached = tiles.token();
+        assert!(!left.matches(&tiles));
+        drop(tiles);
+        assert!(left.same_origin(&right));
+        assert!(!right.same_origin(&detached));
+        assert!(!right.same_origin(&Tiles::default().token()));
+    }
+
     #[test]
     fn snapshots_copy_only_written_tile() {
         let mut tiles = Tiles::default();
