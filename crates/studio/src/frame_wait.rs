@@ -79,6 +79,28 @@ mod tests {
     }
 
     #[test]
+    fn held_frame_rearms_the_first_pen_even_if_a_non_ink_job_woke_first() {
+        let mut app = App::new(Default::default(), true, None);
+        let now = Instant::now();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let out = calls.clone();
+        let isolated = crate::wake::Wake::default();
+        isolated.bind(Arc::new(move || { out.fetch_add(1, Ordering::Relaxed); }));
+        app.desk.wake = isolated.clone();
+        app.intake.held = Some((now, now));
+        let mut rearmed = false;
+        app.worker_ready(|| rearmed = true);
+        assert!(rearmed && !app.desk.paint.busy());
+        isolated.notify();
+        isolated.notify();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        app.intake.held = None;
+        app.worker_ready(|| unreachable!());
+        isolated.notify();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
     fn pressure_pause_and_density_barriers_revoke_exactly_one_held_frame() {
         let data = tempfile::tempdir().unwrap();
         let mut app = App::new(data.path().to_owned(), true, None);

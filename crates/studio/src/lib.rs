@@ -305,7 +305,7 @@ impl App {
     pub fn worker_ready(&mut self, rearm_native: impl FnOnce()) {
         #[cfg(feature = "device-trial")]
         if self.frame_pending() && let Some(trial) = &mut self.trial { trial.surface_counts[3] += 1; }
-        if self.desk.paint.queued_contact() || self.frame_pending() && self.desk.paint.busy() {
+        if self.desk.paint.queued_contact() || self.frame_pending() {
             rearm_native();
             self.desk.wake.begin();
         }
@@ -317,30 +317,36 @@ impl App {
             return Ok(None);
         }
         let continuation = self.intake.held.take();
-        let (start, acquiring) = if let Some(times) = continuation {
-            times
+        let (start, acquiring, asynchronous) = if let Some((start, acquiring)) = continuation {
+            (start, acquiring, false)
         } else {
             #[cfg(feature = "device-trial")]
             self.step_trial();
             // Poll and start pigment work once, even when the continuation
             // is reached via a watchdog instead of the original fd signal.
             let start = Instant::now();
+            let asynchronous = self.desk.android && self.intake.enabled(start,
+                self.desk.raw.focused, self.desk.low_memory(), self.desk.memory);
+            // Clear the desk latch before taking any replies. A completion
+            // racing the poll must still be able to refill the next slot.
+            if asynchronous { self.desk.wake.begin(); }
             self.desk.paint.before_acquire(&mut self.desk.editor,&mut self.desk.timing);
-            (start, Instant::now())
+            (start, Instant::now(), asynchronous)
         };
         let intake = acquiring.duration_since(start);
-        let asynchronous = self.desk.android && self.intake.enabled(acquiring,
-            self.desk.raw.focused, self.desk.low_memory(), self.desk.memory);
         let Some(target) = self.display.as_mut() else { return Ok(None); };
         let result = if continuation.is_some() {
-            target.acquire_async(None, false)?
+            target.acquire_async(None, false)
         } else if asynchronous {
-            self.desk.wake.begin();
-            target.acquire_async(self.intake.wake.clone(), true)?
+            target.acquire_async(self.intake.wake.clone(), true)
         } else {
-            target.acquire()?
+            target.acquire()
         };
-        let frame = match result {
+        #[cfg(feature = "device-trial")]
+        if continuation.is_some() && result.is_err() && let Some(trial) = &mut self.trial {
+            trial.surface_counts[2] += 1;
+        }
+        let frame = match result? {
             gpu::Acquisition::Frame(frame) => frame,
             gpu::Acquisition::Pending => {
                 self.intake.held = Some((start, acquiring));

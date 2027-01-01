@@ -297,6 +297,12 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_frame(
 ) -> jlong {
     checked(env, |env| {
         on_desk(|session| {
+            // A watchdog can arrive before an unrelated worker's socket
+            // callback. Leave that byte for consumeWake until the texture
+            // is ready, otherwise this check cannot service the ink slot.
+            if session.app.frame_pending() && !session.app.frame_ready() {
+                return Ok(crate::frame::PENDING);
+            }
             if !session.app.frame_pending() && let Ok(ns) = u64::try_from(wake_delay_ns) {
                 session.app.frame_wake(std::time::Duration::from_nanos(ns));
             }
