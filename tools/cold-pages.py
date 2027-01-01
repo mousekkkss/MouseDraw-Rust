@@ -1,5 +1,6 @@
 """Build isolated baseline and current binaries, alternate the exact same workload."""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,10 @@ from layered import prepare
 BASE = "c3caceb545ee7a0276d4084d51c9a4c5d36aa728"
 if "--palette" in sys.argv:
     BASE = "3ea5098a2cc762207a95b1e8068bd524c2f5df05"
+
+if "--channels" in sys.argv:
+    BASE = "1f70b03d5ac9333f402892c432fe6b5d95777799"
+    os.environ["MD_CHANNEL_PAIR"] = "1"
 
 
 def main(paired):
@@ -38,9 +43,10 @@ def main(paired):
             if run.returncode or "test result: ok. 1 passed" not in run.stdout:
                 raise RuntimeError(run.stdout[-1000:])
             cases = [s.split("page_case ")[1] for s in run.stdout.splitlines() if "page_case " in s]
-            assert len(cases) == 18
+            count = 26 if "--channels" in sys.argv else 18
+            assert len(cases) == count
             sizes = {int(k): int(n) for k,n,*_ in (s.split() for s in cases)}
-            assert len(sizes) == 18
+            assert set(sizes) == set(range(count))
             if reference is None:
                 reference = sizes
             assert all(sizes[i] <= n for i,n in reference.items())

@@ -52,6 +52,15 @@ fn generate(k: u32, seed: u32) -> Vec<Color> {
                 let c = p[1] % 8;
                 [c*3771, c*1813, c*777,0]
             },
+            18 => [917, 11939, p[2], p[3]],
+            19 => [p[0], 35231, p[2], 62519],
+            20 => [0, p[1], 59, p[3]],
+            21 => [p[0], p[1], 61, 0],
+            22 => [p[0], 40436, 9104, p[3]],
+            23 => [50000, p[0], p[2], 0],
+            24 if i == PIXELS - 1 => [8191, 67, p[2], 0],
+            24 => [8191, 66, p[2], p[3]],
+            25 => [514, 1285, byte()[2], byte()[3]],
             _ => CLEAR,
         }
     }).collect()
@@ -60,7 +69,7 @@ fn generate(k: u32, seed: u32) -> Vec<Color> {
 #[test]
 #[ignore="inspect exact compact representations and bounded row readers"]
 fn cold_line_footprint() {
-    for k in 0..18 {
+    for k in 0..if std::env::var_os("MD_CHANNEL_PAIR").is_some() { 26 } else { 18 } {
         let src: Vec<_> = (0..192).map(|i| generate(k,i)).collect();
         let raw: Vec<_> = src.iter().map(|s|Tile::from_pixels(s.clone()).unwrap()).collect();
         let start = Instant::now();
