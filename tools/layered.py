@@ -146,7 +146,11 @@ def run(binary, label, case, seq, seed, single):
             return None
         if "MD_TEST_CYCLES" in env:
             info = json.loads("{" + result.split("cycle_pass {", 1)[1].splitlines()[0])
-            assert info["groups"] == int(env["MD_TEST_CYCLES"])
+            if "MD_TEST_HOUR" in env:
+                assert info["measured_ms"] >= 3_600_000 and 4 <= info["groups"] <= 16384
+                assert info["groups"] % 4 == 0
+            else:
+                assert info["groups"] == int(env["MD_TEST_CYCLES"])
             assert info["pens"] == info["groups"] * 8 and info["samples"] == info["groups"] * 426
             assert info["sleeps"] and info["memory"] == mem
             info.update(limit_mib=limit, peak_kib=usage.ru_maxrss, rev=label, seq=seq)
@@ -168,6 +172,7 @@ def main():
     cli.add_argument("--locality", action="store_true")
     cli.add_argument("--arenas", action="store_true")
     cli.add_argument("--long", action="store_true")
+    cli.add_argument("--hour", action="store_true")
     cli.add_argument("--verify-live", action="store_true")
     cli.add_argument("--timed-verification", action="store_true")
     args = cli.parse_args()
@@ -239,6 +244,9 @@ def main():
             order = ["arena2", "arena1", "arena1", "arena2", "arena1", "arena2"]
         if args.case.startswith("cycle"):
             os.environ["MD_TEST_CYCLES"] = "120" if args.long else "28" if args.compare else "4"
+        if args.hour:
+            assert args.case.startswith("cycle") and not args.compare
+            os.environ.update(MD_TEST_HOUR="1", MD_TEST_CYCLES="16384")
         if args.case in ("idle8", "idle16"):
             os.environ["MD_TEST_PACK"] = "1"
             os.environ["MD_TEST_STANDBY"] = "440"

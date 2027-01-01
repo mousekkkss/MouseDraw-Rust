@@ -52,7 +52,9 @@ fn constrained_session() {
     let mem = arg("MD_TEST_MEMORY_MIB");
     let size = arg("MD_TEST_BRUSH_SIZE");
     let groups = arg("MD_TEST_CYCLES") as usize;
-    assert!((2..=240).contains(&groups) && (64..=1024).contains(&size));
+    let hour = std::env::var_os("MD_TEST_HOUR").is_some();
+    if hour { assert_eq!(groups, 16384); } else { assert!((2..=240).contains(&groups)); }
+    assert!((64..=1024).contains(&size));
     let rounds = 8;
     let started = Instant::now();
     let root = tempfile::tempdir().unwrap();
@@ -94,6 +96,11 @@ fn constrained_session() {
     let mut last = [0u8; 32];
     let mut first = None;
     let mut committed = 0u64;
+    let mut peak_scratch = 0u64;
+    let mut clocks = Vec::new();
+    let mut completed = 0;
+    let mut peak_history = 0usize;
+    let painting_from = Instant::now();
     for group in 0..groups {
         d.event(room(group % 4 == 2));
         d.event(Event::ThermalLevel([0, 2, 3, 0][group % 4]));
@@ -181,7 +188,11 @@ fn constrained_session() {
         d.event(Event::ThermalLevel(0));
         d.event(Event::PowerSaver(false));
         d.now += 3.;
-        if group % 12 == 3 || group + 1 == groups {
+        // End only after a full cycle of the four load profiles. The final
+        // group always exercises a real sleep, restore and history round-trip.
+        let finished = group + 1 == groups
+            || (hour && group % 4 == 3 && painting_from.elapsed() >= Duration::from_secs(3600));
+        if group % 12 == 3 || finished {
             d.view.zoom = 0.23;
             d.view.fitted = false;
             d.view.mirror = true;
@@ -207,19 +218,39 @@ fn constrained_session() {
         }
         first.get_or_insert(last);
         let current = complex::rss();
-        memory.push(current[0]);
-        if group % 8 == 0 || group + 1 == groups {
+        completed = group + 1;
+        let scratch = d.resources.spool.as_ref().map_or(0, |(_, disk)| disk.used_bytes() as u64);
+        peak_scratch = peak_scratch.max(scratch);
+        peak_history = peak_history.max(d.editor.history_cursor());
+        if !hour || group % 8 == 0 || finished {
+            memory.push(current[0]);
+        }
+        if (hour && group % 64 == 0) || finished {
+            clocks.push([completed as u64, painting_from.elapsed().as_millis() as u64,
+                current[0] as u64, scratch, d.editor.history_cursor() as u64]);
+        }
+        if group % 8 == 0 || finished {
             eprintln!("cycle_progress {} {group} {current:?} saves={} sleeps={} elapsed={:?}",
                 mem, save.len(), wake.len(), started.elapsed());
         }
+        if finished { break; }
     }
+    let measured_ms = painting_from.elapsed().as_millis();
+    if hour { assert!(measured_ms >= 3_600_000); }
     assert_ne!(first, Some(last));
+    let ends = |all: &[u128], each: usize| {
+        let n = (completed.min(128) * each).min(all.len());
+        [quantiles(&mut all[..n].to_vec()), quantiles(&mut all[all.len()-n..].to_vec())]
+    };
+    let windows = [ends(&down, rounds), ends(&settle, 1), ends(&save, 1), ends(&reopen, 1)];
     eprintln!("cycle_pass {}", serde_json::json!({
         "memory":mem, "edge":edge, "layers":arg("MD_TEST_LAYERS"),
         "bits":arg("MD_TEST_BITS"), "size":size,
         "elapsed_ms":started.elapsed().as_millis(), "rss_kib":memory,
         "pens":committed, "samples":samples, "peak_backlog":peak_backlog,
-        "groups":groups, "sleeps":wake.len(),
+        "groups":completed, "sleeps":wake.len(), "measured_ms":measured_ms,
+        "scratch_max":peak_scratch, "history_max":peak_history, "samples_over_time":clocks,
+        "windows":windows, "rss_every":(if hour {8} else {1}),
         "down_us":quantiles(&mut down), "after_burst_us":quantiles(&mut settle),
         "save_us":quantiles(&mut save), "reopen_us":quantiles(&mut reopen),
         "sleep_us":quantiles(&mut sleep), "wake_us":quantiles(&mut wake),
