@@ -5,6 +5,16 @@ use super::{BUDGET, Context, Document, HashSet, Loader, Plane, RGBA, Read, Resul
 use mousedraw_canvas::{Layer,PIXELS,Tiles, tiles::BYTES};
 use std::sync::Arc;
 
+// Don't reserve for every logical reference. A shared attachment or
+// page can recur thousands of times and needs only one slot.
+fn first<T: Eq + std::hash::Hash>(seen: &mut HashSet<T>, value: T) -> Result<bool> {
+    if seen.len() == seen.capacity() {
+        if seen.contains(&value) { return Ok(false); }
+        seen.try_reserve(1).map_err(|_| BUDGET)?;
+    }
+    Ok(seen.insert(value))
+}
+
 /// A metadata-only summary must continue to report the logical byte total
 /// to transport and untrusted-content checks. A local open can instead
 /// prove that *entire ordered lists* of validated blocks are identical.
@@ -19,7 +29,7 @@ pub(super) fn shared_attachments(
     let mut seen=HashSet::new();
     for (i,asset) in body.assets.values().enumerate(){
         tick(ctx,i)?;
-        if !seen.insert(asset.parts.as_slice()){
+        if !first(&mut seen, asset.parts.as_slice())?{
             estimate=estimate.checked_sub(asset.len().saturating_mul(2)).ok_or(BUDGET)?;
         }
     }
@@ -56,19 +66,20 @@ impl<R:Read+Seek> Loader<'_,R>{
         for plane in planes {
             self.ctx.checkpoint()?;
             let Some(index)=plane.index else{continue};
-            if !indexes.insert(index) {continue;}
+            if !first(&mut indexes, index)? {continue;}
             // Like the actual loader, compare the entire checked location,
             // type, lengths, codec and digest. An equal digest at another
             // offset is not permission to skip that copy or its validation.
             let entries=match plane.entries(self.input,self.grid,RGBA){
                 Ok(v)=>v,
+                Err(e) if e == BUDGET => return Err(e),
                 Err(_) if self.repair=>continue,
                 Err(e)=>return Err(e),
             };
             for (_,block) in entries{
                 visited+=1;
                 tick(self.ctx,visited)?;
-                pages.insert(block);
+                first(&mut pages, block)?;
                 if pages.len()>available {
                     if !local { return Err(BUDGET.into()); }
                     // Studio may reopen a document whose exact resident
@@ -124,7 +135,7 @@ pub fn document_charge(d:&Document,budget:usize,ctx:&Context)->Result<usize>{
     for (i,(name,asset)) in d.assets.iter().enumerate(){
         tick(ctx,i)?;
         fixed=fixed.saturating_add(name.len()+256);
-        if d.assets.len()==1||originals.insert(Arc::as_ptr(asset)){
+        if d.assets.len()==1||first(&mut originals, Arc::as_ptr(asset))?{
             fixed=fixed.saturating_add(asset.len());
         }
     }
@@ -154,7 +165,7 @@ fn charge<'a>(planes:impl Iterator<Item=&'a Tiles>,references:usize,selection:us
         for (_,tile) in tiles.iter(){
             visited+=1;
             tick(ctx,visited)?;
-            if seen.insert(Arc::as_ptr(tile)) {
+            if first(&mut seen, Arc::as_ptr(tile))? {
                 cost=cost.saturating_add(BYTES);
                 if cost>=budget {return Ok(estimate);}
             }

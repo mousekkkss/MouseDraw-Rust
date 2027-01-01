@@ -199,70 +199,8 @@ struct PlaneState {
     pages: PageIndex,
 }
 
-type PageRef = (Weak<Tile>, Block);
-
-// Plane::entries validates row-major order. Tiles::iter emits the same
-// order, so a small immutable stamp needs just one allocation. Retain
-// the tree for large planes to avoid a large contiguous reservation.
-// Both variants use [y, x] internally. File records still use [x, y].
-enum PageIndex {
-    Flat(Vec<(Coord, PageRef)>),
-    Tree(BTreeMap<Coord, PageRef>),
-}
-
-impl PageIndex {
-    fn new(count: usize, failure: &'static str) -> Result<Self> {
-        if count > 32 {
-            return Ok(Self::Tree(BTreeMap::new()));
-        }
-        let mut entries = Vec::new();
-        entries.try_reserve_exact(count).map_err(|_| failure)?;
-        Ok(Self::Flat(entries))
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            Self::Flat(v) => v.len(),
-            Self::Tree(t) => t.len(),
-        }
-    }
-
-    fn append(&mut self, [x, y]: Coord, value: PageRef) {
-        let key = [y, x];
-        match self {
-            Self::Flat(v) => {
-                debug_assert!(v.len() < v.capacity() && v.last().is_none_or(|p| p.0 < key));
-                v.push((key, value));
-            }
-            Self::Tree(t) => { t.insert(key, value); }
-        }
-    }
-
-    fn get(&self, &[x, y]: &Coord) -> Option<&PageRef> {
-        let key = [y, x];
-        match self {
-            Self::Flat(v) => Some(&v[v.binary_search_by_key(&key, |p| p.0).ok()?].1),
-            Self::Tree(t) => t.get(&key),
-        }
-    }
-
-    fn rebind(&self, translate: impl Fn(&Block) -> Result<Block>) -> Result<Self> {
-        let mut next = Self::new(self.len(), write::LOW_MEMORY)?;
-        let mut move_page = |[y, x]: Coord, (weak, block): &PageRef| -> Result<()> {
-            next.append([x, y], (weak.clone(), translate(block)?));
-            Ok(())
-        };
-        match self {
-            Self::Flat(v) => {
-                for (key, value) in v { move_page(*key, value)?; }
-            }
-            Self::Tree(t) => {
-                for (key, value) in t { move_page(*key, value)?; }
-            }
-        }
-        Ok(next)
-    }
-}
+mod page_index;
+use page_index::PageIndex;
 
 struct AssetState {
     token: Weak<[u8]>,

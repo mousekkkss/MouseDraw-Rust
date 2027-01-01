@@ -415,3 +415,60 @@ fn small_cold_records_survive_local_open_then_shared_mask_copy_and_checkpoint() 
     assert!(frozen.same(live.active_layer().mask.as_ref().unwrap()));
     assert_same(&doc, &load_version(&path, 1, &ctx).unwrap());
 }
+
+#[test]
+fn partial_stamp_reservations_never_publish_or_classify_as_damage() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("refuse-directory.mds");
+    let ctx = Context::standalone();
+    let mut doc = repeated();
+    let first = checkpoint(&path, &doc, None, 1, &ctx).unwrap();
+    let unchanged = fs::read(&path).unwrap();
+    doc.active_mut().pixels.row_mut(0, 0, 16384)[0] = [77, 83, 109, 7];
+    for at in [0, 1, 2] {
+        let reject = || crate::page_index::DENY.with(|n| n.set(Some(at)));
+        reject();
+        assert_eq!(load_for_editing(&path, CAP, &ctx).err().as_deref(), Some(BUDGET));
+        reject();
+        assert_eq!(recover_with_limit(&path, CAP, &ctx).err().as_deref(), Some(BUDGET));
+        reject();
+        let msg = checkpoint(&path, &doc, Some(&first.stamp), 2, &ctx).err().unwrap();
+        assert!(save_allocation_refused(&msg));
+        assert!(!save_allocation_refused(BUDGET));
+        assert_eq!(fs::read(&path).unwrap(), unchanged);
+        assert!(crate::page_index::DENY.with(|n| n.get().is_none()));
+        let (again, stamp) = load_for_editing(&path, CAP, &ctx).unwrap();
+        assert_eq!(stamp.generation, 1);
+        assert_eq!(again.current_plane().pixel(0, 0), HIDDEN);
+    }
+    let saved = checkpoint(&path, &doc, Some(&first.stamp), 2, &ctx).unwrap();
+    assert_eq!(saved.stats.encoded_tiles, 1);
+    let (again, stamp) = load_for_editing(&path, CAP, &ctx).unwrap();
+    assert_eq!(stamp.generation, 2);
+    assert_eq!(again.current_plane().pixel(0, 0), [77, 83, 109, 7]);
+    assert_eq!(again.current_plane().pixel(128, 0), HIDDEN);
+    assert_eq!(load_version(&path, 1, &ctx).unwrap().current_plane().pixel(0, 0), HIDDEN);
+}
+
+#[test]
+fn sparse_repairs_search_only_written_stamp_chunks_and_rebind_their_actual_length() {
+    let source = repeated();
+    let owner = Arc::downgrade(source.current_plane().tile([0,0]).unwrap());
+    for count in [0, 1, 32, 33, 55, 56, 57, 112, 127, 175, 319] {
+        let mut pages = PageIndex::new(320, BUDGET).unwrap();
+        for i in 0..count {
+            let record = Block { at: u64::from(i), stored: 8, raw: 131072, codec: 0,
+                                 kind: RGBA, digest: [i as u8; 32] };
+            pages.append([2 * (i % 32), i / 32], (owner.clone(), record));
+        }
+        let moved = pages.rebind(|b| Ok(Block { at: b.at + 1, ..*b })).unwrap();
+        assert_eq!(moved.len(), count as usize);
+        for i in 0..320 {
+            let pos = [2 * (i % 32), i / 32];
+            let expected = (i < count).then_some(u64::from(i));
+            assert_eq!(pages.get(&pos).map(|v| v.1.at), expected);
+            assert_eq!(moved.get(&pos).map(|v| v.1.at - 1), expected);
+            assert!(moved.get(&[pos[0]+1, pos[1]]).is_none());
+        }
+    }
+}

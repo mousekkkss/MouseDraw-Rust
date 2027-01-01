@@ -1,0 +1,98 @@
+//! Plane::entries validates row-major order and Tiles::iter supplies the
+//! same sequence. Reserve the complete stamp before touching the pixels.
+//! The key remains [y,x] here and the file still stores [x,y].
+use super::{Block, Coord, Result, Tile, Weak, write};
+
+type PageRef = (Weak<Tile>, Block);
+type Entry = (Coord, PageRef);
+const PER_CHUNK: usize = 4096 / size_of::<Entry>();
+
+pub(super) enum PageIndex {
+    Flat(Vec<Entry>),
+    Paged { blocks: Vec<Vec<Entry>>, len: usize },
+}
+
+#[cfg(test)]
+thread_local! {
+    // Reject one exact reservation, isolated to one synthetic reader.
+    pub(super) static DENY: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+fn reserve<T>(count: usize, failure: &'static str) -> Result<Vec<T>> {
+    #[cfg(test)]
+    if count != 0 && DENY.with(|v| {
+        let Some(n) = v.get() else { return false };
+        v.set(n.checked_sub(1));
+        n == 0
+    }) { return Err(failure.into()); }
+    let mut v = Vec::new();
+    v.try_reserve_exact(count).map_err(|_| failure)?;
+    Ok(v)
+}
+
+impl PageIndex {
+    pub(super) fn new(count: usize, failure: &'static str) -> Result<Self> {
+        if count <= 32 { return Ok(Self::Flat(reserve(count, failure)?)); }
+        // Each allocation for the entries is <=4 KiB, independent of the
+        // maximum canvas size. Failure drops any already reserved blocks.
+        let mut blocks = reserve(count.div_ceil(PER_CHUNK), failure)?;
+        for first in (0..count).step_by(PER_CHUNK) {
+            blocks.push(reserve(PER_CHUNK.min(count - first), failure)?);
+        }
+        Ok(Self::Paged { blocks, len: 0 })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Flat(v) => v.len(),
+            Self::Paged { len, .. } => *len,
+        }
+    }
+
+    pub(super) fn append(&mut self, [x, y]: Coord, value: PageRef) {
+        let key = [y, x];
+        let v = match self {
+            Self::Flat(v) => v,
+            Self::Paged { blocks, len } => {
+                let i = *len / PER_CHUNK;
+                debug_assert!(i == 0 || blocks[i-1].last().is_some_and(|p| p.0 < key));
+                *len += 1;
+                &mut blocks[i]
+            }
+        };
+        debug_assert!(v.len() < v.capacity() && v.last().is_none_or(|p| p.0 < key));
+        v.push((key, value));
+    }
+
+    pub(super) fn get(&self, &[x, y]: &Coord) -> Option<&PageRef> {
+        let key = [y, x];
+        let v = match self {
+            Self::Flat(v) => v,
+            Self::Paged { blocks, len } => {
+                // Repair can skip damaged records. Never inspect empty
+                // reservations following the last actual page.
+                let used = &blocks[..len.div_ceil(PER_CHUNK)];
+                let end = used.partition_point(|b| b[0].0 <= key);
+                &used[end.checked_sub(1)?]
+            }
+        };
+        Some(&v[v.binary_search_by_key(&key, |p| p.0).ok()?].1)
+    }
+
+    pub(super) fn rebind(&self, translate: impl Fn(&Block) -> Result<Block>) -> Result<Self> {
+        let mut next = Self::new(self.len(), write::LOW_MEMORY)?;
+        let mut copy = |entries: &[Entry]| -> Result<()> {
+            for ([y, x], (weak, block)) in entries {
+                next.append([*x, *y], (weak.clone(), translate(block)?));
+            }
+            Ok(())
+        };
+        match self {
+            Self::Flat(v) => copy(v)?,
+            Self::Paged { blocks, .. } => {
+                for v in blocks { copy(v)?; }
+            }
+        }
+        Ok(next)
+    }
+}

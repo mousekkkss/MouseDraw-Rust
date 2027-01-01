@@ -851,10 +851,15 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         block.check(RGBA, u64::MAX)?;
         self.seen.try_reserve(1).map_err(|_| BUDGET)?;
         crate::prepare_buffer(&mut self.samples, mousedraw_canvas::PIXELS, [0; 4])?;
-        block.read_into(self.input, 0, bytemuck::cast_slice_mut(&mut self.samples),
-            &mut self.compressed).inspect_err(|error| {
-                if self.repair && error == DAMAGED { self.damaged.insert(block); }
-            })?;
+        if let Err(error) = block.read_into(self.input, 0, bytemuck::cast_slice_mut(&mut self.samples),
+            &mut self.compressed)
+        {
+            if self.repair && error == DAMAGED {
+                self.damaged.try_reserve(1).map_err(|_| BUDGET)?;
+                self.damaged.insert(block);
+            }
+            return Err(error);
+        }
         self.remember(block);
         #[cfg(target_endian = "big")]
         for v in self.samples.iter_mut().flatten() { *v = u16::from_le(*v); }
@@ -967,25 +972,30 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         let faults=self.faults;
         let entries = self.entries(plane, RGBA, &label)?;
         let mut pages = crate::PageIndex::new(entries.len(), BUDGET)?;
-        let mut tiles = Tiles::for_load(entries.len()).ok_or(BUDGET)?;
-        for ([x, y], block) in entries {
+        // Directory rows and weak stamp entries are both reserved before
+        // pixel decoding. A damaged block is skipped only in repair mode.
+        let tiles = Tiles::try_load_present(&entries, |[x, y], &block| -> Result<_> {
             self.pulse()?;
             match self.page(block, cold) {
                 Ok(tile) => {
                     pages.append([x, y], (Arc::downgrade(&tile), block));
-                    tiles.set([x, y], Some(tile));
+                    Ok(Some(tile))
                 }
-                Err(e) if e==BUDGET=>return Err(e),
-                Err(e) => self.warn(format!(
-                    "{}的图块 ({x},{y}) 损坏，已使用默认值。{e}",
-                    label()
-                ))?,
+                Err(e) if e == BUDGET => Err(e),
+                Err(e) => {
+                    self.warn(format!(
+                        "{}的图块 ({x},{y}) 损坏，已使用默认值。{e}", label()
+                    ))?;
+                    Ok(None)
+                }
             }
-        }
+        })?.ok_or(BUDGET)?;
+        drop(entries);
         let state=Arc::new(PlaneState{token:tiles.token(),plane,pages});
         // Keep individual diagnostics for every damaged reference until
         // the report is full. Only this load owns the strong plane handle.
         if let Some(index)=plane.index && self.warning_bytes==before {
+            self.planes.try_reserve(1).map_err(|_| BUDGET)?;
             self.planes.insert(index,(tiles.clone(),state.clone(),self.faults!=faults));
         }
         self.cache.planes.insert(key,state);
