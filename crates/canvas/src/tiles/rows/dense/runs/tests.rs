@@ -60,10 +60,34 @@ fn irregular_rows_retain_only_actual_segments_including_the_last_possible_offset
         }).collect();
         let ramps = check(&raw);
         let count: usize = (0..SIDE / 2).map(bands).sum();
-        assert!(matches!(&ramps.rows, Segments::Individual(v) if v.len() == count));
+        assert!(matches!(&ramps.rows, Segments::Individual(width, v)
+            if *width as usize == kind && v.len() == count));
         assert_eq!(ramps.bytes(), size_of::<Ramps>() + count * size_of::<Run>());
         if kind == 4 { assert_eq!(ramps.index[SIDE - 1], 252); }
     }
+}
+
+#[test]
+fn equal_segment_counts_allow_moving_boundaries_and_one_pixel_tails() {
+    let raw: Vec<_> = (0..PIXELS).map(|i| {
+        let (x, y) = (i % SIDE, i / SIDE / 2);
+        let edge = if y == 63 { SIDE - 1 } else { 2 + (19 * y) % 125 };
+        let mut p = word(x, y, 1);
+        if x >= edge { p[0] ^= 0x8000; }
+        p
+    }).collect();
+    let ramps = check(&raw);
+    assert!(matches!(&ramps.rows, Segments::Individual(2, v) if v.len() == 128));
+}
+
+#[test]
+fn mixed_lengths_cannot_be_inferred_from_a_whole_number_average() {
+    let raw: Vec<_> = (0..PIXELS).map(|i| {
+        let y = i / SIDE / 2;
+        word(i % SIDE, y, [2, 1, 3, 2][y % 4])
+    }).collect();
+    let ramps = check(&raw);
+    assert!(matches!(&ramps.rows, Segments::Individual(0, v) if v.len() == 128));
 }
 
 #[test]
@@ -79,7 +103,7 @@ fn late_hidden_channel_bias_slope_or_boundary_changes_disallow_a_shared_step() {
             pixel
         }).collect();
         let ramps = check(&raw);
-        assert!(matches!(&ramps.rows, Segments::Individual(v)
+        assert!(matches!(&ramps.rows, Segments::Individual(_, v)
             if v.len() == 16 + usize::from(change == 2)));
     }
 }

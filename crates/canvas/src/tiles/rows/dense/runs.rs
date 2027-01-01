@@ -20,9 +20,20 @@ struct Run {
 }
 
 impl Run {
-    #[inline]
+    #[inline(always)]
     fn pixel(self, x: usize) -> Color {
-        let word: Color = std::array::from_fn(|i| self.bias[i].wrapping_add(self.slope[i].wrapping_mul(x as u16)));
+        self.point(x, 0, [0; 4])
+    }
+
+    // Point reads only need the final four words. Keep horizontal and
+    // vertical multiplies independent and apply byte wrapping just once.
+    #[inline(always)]
+    fn point(&self, x: usize, row: u8, delta: Color) -> Color {
+        let word: Color = std::array::from_fn(|i| {
+            let dx = self.slope[i].wrapping_mul(x as u16);
+            let dy = delta[i].wrapping_mul(u16::from(row));
+            self.bias[i].wrapping_add(dx).wrapping_add(dy)
+        });
         if self.bytes { word.map(|v| (v & 255) * 257) } else { word }
     }
 
@@ -107,12 +118,45 @@ impl Step {
 
 enum Segments {
     // index[y] points at the first run; the terminal end == SIDE delimits it.
-    Individual(Box<[Run]>),
+    // The width is zero for mixed rows. Uniform rows can use a single
+    // bounds check for the entire group without appending dummy records.
+    Individual(u8, Box<[Run]>),
     // index[y] is the original distinct-row number.
     Stepped(Box<[Step]>),
 }
 
 impl Segments {
+    #[inline(always)]
+    fn point(&self, id: u8, x: usize) -> Color {
+        // Fixed-size groups are complete: a two-way selection is safe
+        // even at the very last pixel of the very last distinct line.
+        #[inline(always)]
+        fn pick<T>(group: &[T], x: usize, end: impl Fn(&T) -> u8) -> &T {
+            match group {
+                [a] => a,
+                [a, b] => if x < end(a) as usize { a } else { b },
+                [a, b, c] => if x < end(a) as usize { a } else if x < end(b) as usize { b } else { c },
+                [a, b, c, d] => if x < end(b) as usize {
+                    if x < end(a) as usize { a } else { b }
+                } else if x < end(c) as usize { c } else { d },
+                _ => unreachable!("a complete ramp row has one to four segments"),
+            }
+        }
+        let at = usize::from(id);
+        let run = match self {
+            Self::Stepped(steps) => {
+                let step = pick(steps, x, |s| s.base.end);
+                return step.base.point(x, id, step.delta);
+            }
+            Self::Individual(1, runs) => &runs[at],
+            Self::Individual(2, runs) => pick(&runs.as_chunks::<2>().0[at / 2], x, |r| r.end),
+            Self::Individual(3, runs) => pick(&runs.as_chunks::<3>().0[at / 3], x, |r| r.end),
+            Self::Individual(4, runs) => pick(&runs.as_chunks::<4>().0[at / 4], x, |r| r.end),
+            Self::Individual(_, _) => return self.run(id, x).pixel(x),
+        };
+        run.point(x, 0, [0; 4])
+    }
+
     #[inline]
     fn run(&self, id: u8, x: usize) -> Run {
         #[inline]
@@ -123,7 +167,7 @@ impl Segments {
             else { &runs[3] }
         }
         match self {
-            Self::Individual(runs) => *select(&runs[id as usize..], x, |r| r.end),
+            Self::Individual(_, runs) => *select(&runs[id as usize..], x, |r| r.end),
             Self::Stepped(steps) => select(steps, x, |s| s.base.end).at(id),
         }
     }
@@ -168,26 +212,29 @@ impl Ramps {
             let mut runs = Vec::new();
             runs.try_reserve_exact(lines.iter().map(Line::len).sum()).ok()?;
             let mut offsets = [0; SIDE / 2];
+            let mut width = lines[0].len();
             for (offset, line) in offsets.iter_mut().zip(lines.iter()) {
                 *offset = u8::try_from(runs.len()).ok()?;
-                runs.extend_from_slice(&line.0[..line.len()]);
+                let n = line.len();
+                if n != width { width = 0; }
+                runs.extend_from_slice(&line.0[..n]);
             }
             for id in &mut index { *id = offsets[*id as usize]; }
-            Segments::Individual(runs.into_boxed_slice())
+            Segments::Individual(width as u8, runs.into_boxed_slice())
         };
         Some(Box::new(Self { index, rows }))
     }
 
     pub(super) fn bytes(&self) -> usize {
         size_of::<Self>() + match &self.rows {
-            Segments::Individual(v) => std::mem::size_of_val(&**v),
+            Segments::Individual(_, v) => std::mem::size_of_val(&**v),
             Segments::Stepped(v) => std::mem::size_of_val(&**v),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn pixel(&self, y: usize, x: usize) -> Color {
-        self.rows.run(self.index[y], x).pixel(x)
+        self.rows.point(self.index[y], x)
     }
 
     pub(super) fn fill(&self, start: usize, dst: &mut [Color]) {
