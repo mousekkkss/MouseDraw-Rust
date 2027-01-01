@@ -13,7 +13,16 @@ def main(experiment):
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     # Production link profile on both sides, including the whole application.
     os.environ["CARGO_PROFILE_RELEASE_LTO"] = "thin"
-    if experiment == "motion":
+    compare = None
+    if experiment == "return":
+        base = "695f153d76d9103f62ed26a85e626b3ff391c7bb"
+        compare = "de8436336a9c2cad9ddc29d69f07533c0522668e"
+        cases = [CASES["shallow-rgb4"][0], CASES["shallow-huge"][0], CASES["shallow512"][2]]
+    elif experiment == "first":
+        base = "976703f91a0f615ae23f0e9b5746981dc0ce7a23"
+        cases = [CASES["shallow-rgb4"][0], CASES["shallow-huge"][0],
+                 (4096, 1536, 8192, 128, 16, 4096, 0, 0)]
+    elif experiment == "motion":
         base = "0c68917643875ddde4255d6c81a8a2e96fa250c7"
         cases = [CASES["shallow512"][2], CASES["shallow-budget"][0],
                  (4096, 1536, 8192, 128, 16, 2048, 0, 0)]
@@ -33,7 +42,12 @@ def main(experiment):
         prior = root / "baseline"
         subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
         subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
-        for name, source in (("prior", prior), ("current", Path.cwd())):
+        current = Path.cwd()
+        if compare:
+            current = root / "comparison"
+            subprocess.run(["git", "merge-base", "--is-ancestor", compare, "HEAD"], check=True)
+            subprocess.run(["git", "worktree", "add", "--detach", current, compare], check=True)
+        for name, source in (("prior", prior), ("current", current)):
             prepare(source, root / name)
             measure(root / name)
         os.environ.update(MD_TEST_SERIAL_TRUTH="1", MD_TEST_RECOVERY_COUNTS="1",
