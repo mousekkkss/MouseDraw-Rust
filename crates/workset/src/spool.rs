@@ -43,6 +43,8 @@ macro_rules! writer_note {
     }};
 }
 
+mod snapshot;
+
 // Observe the existing Result before '?' converts it. In particular a
 // scratch allocation can be refused even when the restore charge fits.
 macro_rules! writer_result {
@@ -838,6 +840,7 @@ struct Previous<'a> {
     frozen: Option<&'a FrozenDocument>,
     recent: Option<recall::Restored>,
     sibling: bool,
+    source: Weak<Document>,
 }
 
 impl Spool {
@@ -959,7 +962,7 @@ impl Spool {
         limit: usize, context: &Context) -> Result<FrozenDocument, String>
     {
         self.freeze_one(Cow::Borrowed(doc), Previous {
-            frozen: prior, recent: self.recent.find(doc), sibling: false,
+            frozen: prior, recent: self.recent.find(doc), sibling: false, source: Weak::new(),
         }, limit, context)
     }
 
@@ -972,7 +975,7 @@ impl Spool {
     {
         let recent = self.recent.find(&doc);
         self.freeze_one(Cow::Owned(doc), Previous {
-            frozen: prior, recent, sibling: false,
+            frozen: prior, recent, sibling: false, source: Weak::new(),
         }, limit, context)
     }
 
@@ -1028,7 +1031,7 @@ impl Spool {
         -> Result<FrozenDocument, String>
     {
         self.freeze_one(doc, Previous {
-            frozen: sibling.or(prior), recent: None, sibling: sibling.is_some(),
+            frozen: sibling.or(prior), recent: None, sibling: sibling.is_some(), source: Weak::new(),
         }, limit, context)
     }
 
@@ -1037,14 +1040,22 @@ impl Spool {
     {
         context.checkpoint()?;
         let doc = source.as_ref();
-        let mut charge = doc.selection.as_ref().map_or(0, Selection::bytes);
+        let charge = Self::history_charge(planes(doc), doc.selection.as_ref(), limit)?;
+        self.freeze_inner(source, previous, Some(charge), context)
+    }
+
+    fn history_charge<'a>(roots: impl Iterator<Item = &'a Tiles> + Clone,
+        selection: Option<&Selection>, limit: usize)
+        -> Result<(usize, usize, PlaneCharges), String>
+    {
+        let mut charge = selection.map_or(0, Selection::bytes);
         let mut tokens = Vec::new();
-        let count = planes(doc).count();
+        let count = roots.clone().count();
         tokens.try_reserve_exact(count).map_err(|_| {
             writer_note!("charge_tokens", "planes={} limit={}", count, limit);
             NO_MEMORY
         })?;
-        for plane in planes(doc) {
+        for plane in roots.clone() {
             let bytes = plane_charge(plane);
             charge = charge.checked_add(bytes).ok_or_else(|| {
                 writer_note!("charge_overflow", "charged={} add={} limit={}", charge, bytes, limit);
@@ -1053,12 +1064,12 @@ impl Spool {
             tokens.push((plane.token(), bytes));
         }
         let restore = if charge > limit {
-            alias_charge(doc, limit).ok_or_else(|| {
+            alias_roots(roots, selection, limit).ok_or_else(|| {
                 writer_note!("history_charge", "full={} limit={} planes={}", charge, limit, count);
                 NO_MEMORY
             })?
         } else { charge };
-        self.freeze_inner(source, previous, Some((restore, charge, tokens)), context)
+        Ok((restore, charge, tokens))
     }
 
     fn freeze_inner(&self, doc: Cow<'_, Document>, previous: Previous<'_>,
@@ -1087,14 +1098,22 @@ impl Spool {
             planes.push(std::mem::replace(extra, empty.clone()));
         }
         let selection = metadata.selection.take();
+        self.commit_history(Arc::new(metadata), &planes, selection.as_ref(), hints,
+            previous, charge, context)
+    }
+
+    fn commit_history(&self, metadata: Arc<Document>, planes: &[Tiles],
+        selection: Option<&Selection>, hints: Option<underlay::Hints>, previous: Previous<'_>,
+        charge: Option<(usize, usize, PlaneCharges)>, context: &Context) -> Result<FrozenDocument, String>
+    {
         if planes.len() > MAX_LAYERS * 2 {
             return Err("暂存图层数量超出上限".into());
         }
         let write = |prior: Option<Prior<'_>>| -> Result<Archive, String> {
             let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
-            let mut writer = Writer::new(&self.disk, context, pool, &planes).with_selection(selection.as_ref());
+            let mut writer = Writer::new(&self.disk, context, pool, planes).with_selection(selection);
             writer.history = charge.is_some();
-            if writer.history { writer.index = Some(WriteIndex::for_history(&planes)); }
+            if writer.history { writer.index = Some(WriteIndex::for_history(planes)); }
             writer.sibling = previous.sibling;
             let aliases = charge.as_ref().is_some_and(|(n, full, _)| n < full);
             for (i, plane) in planes.iter().enumerate() {
@@ -1111,7 +1130,7 @@ impl Spool {
                 let old = prior.as_ref().and_then(|prev| prev.pages().0.planes.get(i)).map(Arc::as_ref);
                 writer.plane(old)?;
             }
-            if let Some(alpha) = &selection {
+            if let Some(alpha) = selection {
                 writer.selection(alpha)?;
             }
             writer.finish()
@@ -1135,7 +1154,8 @@ impl Spool {
             references,
             restore,
             metadata,
-            selection: selection.map(|s| s.base()),
+            source: previous.source,
+            selection: selection.map(Selection::base),
             pages,
         })))
     }
@@ -1262,7 +1282,7 @@ impl Archive {
     }
 }
 
-fn planes(doc: &Document) -> impl Iterator<Item = &Tiles> {
+fn planes(doc: &Document) -> impl Iterator<Item = &Tiles> + Clone {
     doc.layers.iter().flat_map(|l| std::iter::once(&l.pixels).chain(l.mask.iter()))
         .chain(doc.planes.values())
 }
@@ -1272,10 +1292,16 @@ fn page_charge(page: &Tile) -> usize {
 }
 
 fn alias_charge(doc: &Document, limit: usize) -> Option<usize> {
-    let mut total = doc.selection.as_ref().map_or(0, Selection::bytes);
+    alias_roots(planes(doc), doc.selection.as_ref(), limit)
+}
+
+fn alias_roots<'a>(roots: impl Iterator<Item = &'a Tiles> + Clone,
+    selection: Option<&Selection>, limit: usize) -> Option<usize>
+{
+    let mut total = selection.map_or(0, Selection::bytes);
     let mut seen = Some(HashSet::new());
     let mut count = 0;
-    for plane in planes(doc) {
+    for plane in roots.clone() {
         for (_, page) in plane.iter() {
             if count == MAX_PAGES {
                 writer_note!("charge_max_pages", "pages={}", count);
@@ -1295,7 +1321,7 @@ fn alias_charge(doc: &Document, limit: usize) -> Option<usize> {
                     writer_note!("charge_scan", "pages={} charged={} limit={}", count, total, limit);
                     return None;
                 }
-                !planes(doc).flat_map(Tiles::iter).take(count)
+                !roots.clone().flat_map(Tiles::iter).take(count)
                     .any(|(_, prior)| Arc::ptr_eq(page, prior))
             };
             count += 1;
@@ -1337,7 +1363,8 @@ struct Frozen {
     tokens: PlaneCharges,
     references: usize,
     restore: usize,
-    metadata: Document,
+    metadata: Arc<Document>,
+    source: Weak<Document>,
     selection: Option<u16>,
     pages: Archive,
 }

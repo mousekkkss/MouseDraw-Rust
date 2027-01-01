@@ -13,7 +13,11 @@ pub(super) struct Hints {
 impl Hints {
     pub(super) fn capture(doc: &Document) -> Option<Self> {
         if doc.edit_mask || doc.depth != mousedraw_canvas::Depth::Sixteen { return None; }
-        let active = &doc.active_layer().pixels;
+        Self::for_plane(doc, &doc.active_layer().pixels)
+    }
+
+    pub(super) fn for_plane(doc: &Document, active: &Tiles) -> Option<Self> {
+        if doc.edit_mask || doc.depth != mousedraw_canvas::Depth::Sixteen { return None; }
         if active.len() < 256 { return None; }
         let mut pages = Vec::new();
         for (key, page) in active.iter() {
@@ -26,7 +30,8 @@ impl Hints {
             pages.push((key, rgb));
         }
         if pages.is_empty() { return None; }
-        let plane = planes(doc).position(|tiles| std::ptr::eq(tiles, active))?;
+        let slot = &doc.active_layer().pixels;
+        let plane = planes(doc).position(|tiles| std::ptr::eq(tiles, slot))?;
         Some(Self { plane, layer: doc.active, pages })
     }
 

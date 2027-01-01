@@ -89,7 +89,12 @@ jobs:
           if [[ "$SUITE" == cycle-latest ]]; then opts+=(--compare --hour-baseline); fi
           if [[ "$SUITE" == repeat-proof ]]; then opts+=(--proof); fi
           if [[ "$SUITE" == shallow-extra ]]; then
-            [[ "${{ inputs.repeat_tight }}" == true && "$MD_TIGHT_TRIALS" == 6 ]]
+            [[ "${{ inputs.repeat_tight }}" == true && "$MD_TIGHT_TRIALS" =~ ^(6|18|30)$ ]]
+            # Each named extra workload contains exactly one case.
+            if [[ "$MD_TIGHT_TRIALS" != 6 ]]; then
+              [[ "$SCENARIO" == all || -z "$SCENARIO" ]]
+              opts+=(--scenario 1)
+            fi
             if [[ "${{ inputs.trace_extra }}" == true ]]; then opts+=(--trace-limit); fi
           fi
           if [[ "$SUITE" == shallow* && "${{ inputs.repeat_tight }}" == true ]]; then opts+=(--proof); fi

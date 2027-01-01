@@ -66,9 +66,12 @@ impl Recent {
     }
 
     pub(super) fn find(&self, doc: &Document) -> Option<Restored> {
+        self.find_active(doc.layer(doc.active)?.plane(doc.edit_mask))
+    }
+
+    pub(super) fn find_active(&self, active: &Tiles) -> Option<Restored> {
         let mut slots = lock(&self.0);
         if slots.is_empty() { return None; }
-        let active = doc.layer(doc.active)?.plane(doc.edit_mask);
         let i = slots.iter().rposition(|r| {
             r.at.elapsed() < LIFETIME && r.current.matches(active)
         })?;

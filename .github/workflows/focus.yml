@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [lock-graph, gpu-columns, gpu-motion, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -44,6 +44,12 @@ jobs:
         run: |
           set -euo pipefail
           case "$GROUP" in
+            cold-directory)
+              cargo test --locked -p mousedraw-workset --lib spool:: -- --nocapture --test-threads=1 2>&1 |
+                tee "$RUNNER_TEMP/cold.log"
+              grep -q 'spool::snapshot::tests::' "$RUNNER_TEMP/cold.log"
+              grep -q 'trimmed_workspace bytes=' "$RUNNER_TEMP/cold.log"
+              ;;
             lock-graph)
               # Expose the dependency-only change Cargo would make, without
               # compiling a project or ever accepting an unlocked build.

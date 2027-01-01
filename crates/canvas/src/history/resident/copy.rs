@@ -59,6 +59,14 @@ fn detach(handle: Arc<Document>) -> Option<Document> {
 }
 
 impl ColdSnapshot {
+    /// Borrow the immutable plane-less editing base and the one plane
+    /// belonging to this revision. Directory reuse requires identical Arc
+    /// ownership, not the same layer id, dimensions, name or revision.
+    pub fn plane_parts(&self) -> Option<(&Arc<Document>, &Tiles)> {
+        let Resident::Plane(p) = &self.0 else { return None; };
+        Some((&p.base, &p.pixels))
+    }
+
     /// Keep the live history entry if a layer directory cannot be built.
     pub fn try_into_document(self) -> Option<Document> {
         match self.0 {

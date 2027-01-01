@@ -306,19 +306,23 @@ impl Resources {
         };
         let restore_limit = self.limits.bytes();
         self.cold.older.try_reserve(1).map_err(|_| "工作内存不足，已保留历史原件")?;
-        let prior = self.cold.older.values().next().cloned();
+        // Probe a bounded number of immutable identities. No directory
+        // comparison, pixel reads or layer copying on the input thread.
+        let prior = self.cold.older.values().take(8)
+            .find(|old| old.matches_directory(&snapshot))
+            .or_else(|| self.cold.older.values().next()).cloned();
         // An idle save can become urgent during the very next contact.
         let ready = park::Ready::default();
         let pending = park::Pending::new(id, ready.clone());
         let task = self.queue()?.submit(priority, 2 * MIB, move |ctx| {
-            let snapshot = snapshot.try_into_document()
-                .ok_or("暂存工作内存不足，已保留原有历史记录")?;
-            ColdHistory::check_restore(&snapshot, restore_limit)?;
+            if restore_limit < MIB {
+                return Err("恢复所需空间超过工作内存上限，已保留内存原件".into());
+            }
             let disk = match spool {
                 Some(s) => s,
                 None => Spool::new(path, limit)?,
             };
-            let frozen = disk.freeze_owned_history(snapshot, prior.as_ref(), restore_limit.saturating_sub(MIB), ctx)?;
+            let frozen = disk.freeze_snapshot(snapshot, prior.as_ref(), restore_limit - MIB, ctx)?;
             let _ = ready.set(frozen.clone());
             Ok((disk, frozen))
         })?;
