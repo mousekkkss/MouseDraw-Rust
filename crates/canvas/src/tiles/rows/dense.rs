@@ -90,6 +90,7 @@ impl Tint {
 mod sparse;
 mod palette;
 mod grid;
+mod live;
 use sparse::Sparse;
 use palette::Palette;
 
@@ -202,7 +203,8 @@ pub(in crate::tiles) struct Dense {
     encoded: RwLock<Option<Samples>>,
     pub(super) full: OnceLock<Box<[Color]>>,
     pub(super) source: Option<std::sync::Weak<Tile>>,
-    pub(super) opaque: bool,
+    // Writable A16 pages recompute this value on demand after each edit.
+    pub(super) opaque: Option<bool>,
 }
 
 impl Dense {
@@ -212,7 +214,7 @@ impl Dense {
             encoded: RwLock::new(Some(samples)),
             full: OnceLock::new(),
             source: None,
-            opaque: src.iter().all(|p| p[3] == u16::MAX),
+            opaque: Some(src.iter().all(|p| p[3] == u16::MAX)),
         }))
     }
 

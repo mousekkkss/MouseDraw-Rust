@@ -82,6 +82,16 @@ pub trait Surface {
     fn row(&self, x: u32, y: u32) -> &[Color];
     fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color];
 
+    /// Commit a non-empty portion of the next row. A surface can use a
+    /// lossless representation without lending a full mutable pixel page.
+    #[inline]
+    fn write_span(&mut self, x: u32, y: u32, src: &[Color]) -> usize {
+        let dst = self.row_mut(x, y);
+        let len = dst.len().min(src.len());
+        dst[..len].copy_from_slice(&src[..len]);
+        len
+    }
+
     /// Read a span without requiring a permanent expansion of compressed
     /// pixels. The default surface still lends its original row, of any length.
     fn scan<'a>(&'a self, x: u32, y: u32, _scratch: &'a mut Scanline) -> &'a [Color] {

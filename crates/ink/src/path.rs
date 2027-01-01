@@ -215,6 +215,20 @@ impl Stroke {
         self.tool == Tool::Brush && self.raster.can_batch(&self.brush, self.color)
     }
 
+    /// A compact writer can try a single underlying RGB. The actual final
+    /// span must still prove equality for every channel before committing.
+    pub fn packet_pigment(&self) -> Option<[u16; 3]> {
+        if self.tool != Tool::Brush || self.closed.is_some() || self.pull.is_some()
+            || self.ribbon.is_some() || self.brush.tip.as_ref().is_some_and(|t| t.rgb().is_some())
+            || !(self.raster.can_batch(&self.brush, self.color)
+                || self.raster.can_coat(&self.brush, self.color))
+        {
+            return None;
+        }
+        let [r,g,b,_] = self.color;
+        Some([r,g,b])
+    }
+
     /// The editor can additionally guarantee a selection-free immutable
     /// snapshot. Other Surface implementations must explicitly opt in.
     pub fn can_batch_layer(&self) -> bool {

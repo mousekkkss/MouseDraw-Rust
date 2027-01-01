@@ -32,6 +32,10 @@ impl Tiles {
             // page. A missing mask reads the layer default, not transparent.
             let Some(band)=bands.get_mut(&cy) else {withdrawn=true;continue;};
             let Some(tile)=Arc::make_mut(band).get_mut(&cx) else {withdrawn=true;continue;};
+            if let Some(converted) = tile.quantized_ink(w, h) {
+                *tile = Arc::new(converted);
+                continue;
+            }
             let page=Arc::make_mut(tile).writable();
             let visible=&mut page[..h*SIDE];
             if w==SIDE {

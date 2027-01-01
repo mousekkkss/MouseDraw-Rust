@@ -4,11 +4,18 @@
 use super::*;
 
 impl Editor {
-    /// Opt a raster worker into a bounded lossless conversion at pen-up.
+    /// Opt a raster worker into lossless prefix storage and a bounded
+    /// conversion of the remaining raw tiles at pen-up.
     /// This hint expires with the current contact, including cancellation.
     pub fn pack_on_release(&mut self) {
         if let Some(live) = &mut self.live {
             live.pack_stroke = true;
+            if live.mask_row.is_none() && live.before.base.selection.is_none()
+                && live.restore.is_none() && live.lower.is_none()
+                && !live.before.base.active_layer().alpha_lock
+            {
+                live.pigment = live.stroke.packet_pigment();
+            }
         }
     }
 
@@ -73,6 +80,45 @@ mod tests {
     mod source;
     mod materials;
     mod prefixes;
+
+    #[test]
+    fn pigment_prefix_survives_cancel_recolor_and_complete_undo() {
+        for depth in [Depth::Eight, Depth::Sixteen] {
+            let mut ed = Editor::new(Document::new(273, 183, depth).unwrap());
+            let mut spec = wide();
+            spec.brush.tip = None;
+            spec.brush.stabilization = 0.;
+            let down = InkPoint::new(92., 96., 0.83, 0);
+            let up = InkPoint::new(194., 73., 0., 9750);
+            assert!(ed.begin(spec.clone()));
+            ed.pack_on_release();
+            assert!(ed.live.as_ref().unwrap().pigment.is_some());
+            ed.push(down);
+            ed.push(InkPoint::new(122., 93., 0.78, 6000));
+            let held = ed.doc().current_plane().clone();
+            assert!(held.tile([0,0]).is_some_and(|p| p.buffer_bytes() < tiles::BYTES / 3));
+            let first = held.pixel(92,96);
+            assert_ne!(first[3], 0);
+            ed.cancel();
+            assert!(!ed.can_undo() && ed.doc().current_plane().is_empty());
+            let mut appearances = Vec::new();
+            for color in [spec.color, [5373, 61238, 1212, 65535]] {
+                spec.color = color;
+                assert!(ed.begin(spec.clone()));
+                ed.pack_on_release();
+                ed.push(down);
+                assert!(ed.end_at(up));
+                appearances.push(ed.doc().current_plane().pixel(92,96));
+            }
+            assert_ne!(appearances[0], appearances[1]);
+            assert!(ed.undo());
+            assert_eq!(ed.doc().current_plane().pixel(92,96), appearances[0]);
+            assert!(ed.undo() && ed.doc().current_plane().is_empty());
+            assert!(ed.redo() && ed.redo());
+            assert_eq!(ed.doc().current_plane().pixel(92,96), appearances[1]);
+            assert_eq!(held.pixel(92,96), first);
+        }
+    }
 
     fn wide() -> StrokeSpec {
         let mut brush = Brush::studio_default(Tool::Brush);

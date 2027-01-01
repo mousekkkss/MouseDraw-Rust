@@ -74,6 +74,7 @@ struct Entry {
 struct Live {
     before: Plane,
     pack_stroke: bool,
+    pigment: Option<[u16; 3]>,
     mask_row: Option<Box<[Color; tiles::SIDE]>>,
     stroke: Stroke,
     dirty: BTreeSet<Coord>,
@@ -153,6 +154,7 @@ impl Suspended {
 }
 struct Target<'a> {
     pixels: &'a mut Tiles,
+    pigment: Option<[u16; 3]>,
     mask_row: Option<&'a [Color; tiles::SIDE]>,
     selection: Option<&'a crate::Selection>,
     baseline: &'a Tiles,
@@ -206,6 +208,21 @@ impl Surface for Target<'_> {
             self.size[0],
             self.mask_row.map_or(tiles::CLEAR, |r| r[0]),
         )
+    }
+    fn write_span(&mut self, x: u32, y: u32, src: &[Color]) -> usize {
+        if let Some(rgb) = self.pigment {
+            let n = tiles::span(x, self.size[0]).min(src.len());
+            let key = tiles::coord(x, y);
+            self.change.mark(key);
+            self.dirty.insert(key);
+            self.pixels.write_pigment(x, y, rgb, &src[..n]);
+            n
+        } else {
+            let dst = self.row_mut(x, y);
+            let n = dst.len().min(src.len());
+            dst[..n].copy_from_slice(&src[..n]);
+            n
+        }
     }
     fn mask_paint(&self) -> bool {
         self.mask_row.is_some()
@@ -492,6 +509,7 @@ impl Editor {
         self.live = Some(Live {
             before: self.capture_plane(),
             pack_stroke: false,
+            pigment: None,
             mask_row: mask.then(|| Box::new([[0, 0, 0, mask_default]; tiles::SIDE])),
             lower: (!mask && spec.brush.sample_lower && self.doc.active_index() != Some(0))
                 .then(|| Underlay::new(&self.doc)),
@@ -540,6 +558,7 @@ impl Editor {
         let Some(live) = self.live.as_mut() else { return false; };
         let size = self.doc.dimensions();
         let mut target = Target {
+            pigment: live.pigment,
             pixels: self.doc.active_mut().plane_mut(false),
             baseline: &live.before.pixels,
             selection: None, mask_row: None, lower: None, size, lock: false,
@@ -563,6 +582,7 @@ impl Editor {
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
+            pigment: live.pigment,
             pixels,
             baseline: &live.before.pixels,
             selection: live.before.base.selection.as_ref(),
@@ -611,6 +631,7 @@ impl Editor {
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
+            pigment: live.pigment,
             pixels,
             baseline: &live.before.pixels,
             selection: live.before.base.selection.as_ref(),

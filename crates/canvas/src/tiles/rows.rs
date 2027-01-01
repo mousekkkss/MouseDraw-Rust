@@ -335,12 +335,15 @@ impl Tile {
     /// Packed tiles only need to inspect their distinct rows. All mutable
     /// access, including quantization and copy-on-write, invalidates the proof.
     pub fn is_opaque(&self) -> bool {
-        if let Storage::Dense(page) = &self.storage { return page.opaque; }
+        if let Storage::Dense(page) = &self.storage {
+            return page.opaque.unwrap_or_else(|| *self.opaque.get_or_init(|| page.coverage()));
+        }
         *self.opaque.get_or_init(|| self.stored_pixels().iter().all(|p| p[3] == u16::MAX))
     }
 
     pub fn is_empty(&self) -> bool {
-        // An all-zero tile always satisfies Rows::pack before Dense.
+        // Cold encoders reject blank tiles. A live A16 write proves at
+        // least one nonzero pixel in its most recent span.
         !matches!(&self.storage, Storage::Dense(_)) && self.stored_pixels().iter().all(|c| *c == CLEAR)
     }
 }

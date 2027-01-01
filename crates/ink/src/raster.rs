@@ -342,10 +342,8 @@ impl Raster {
             }
         }
         while first < last {
-            let dst = surface.row_mut(x + first as u32, y);
-            let len = dst.len().min(last - first);
-            assert!(len > 0, "empty writable surface span");
-            dst[..len].copy_from_slice(&self.changes[first..first + len]);
+            let len = surface.write_span(x + first as u32, y, &self.changes[first..last]);
+            assert!(len > 0 && len <= last - first, "invalid writable surface span");
             first += len;
         }
     }
