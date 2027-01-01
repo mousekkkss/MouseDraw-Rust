@@ -188,11 +188,21 @@ def run(binary, label, case, seq, seed, single):
                            "-ex", f"set exec-wrapper prlimit --as={limit << 20} --core=0 --",
                            "-ex", "run", "-ex", "bt 26", "--args", binary, test, "--exact",
                            "--ignored", "--nocapture", "--test-threads=1"]
-                    replay = subprocess.run(cmd, cwd=seed, timeout=180, env=dict(env, TMPDIR=trace),
-                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                    for line in replay.stdout.splitlines():
-                        if line.startswith("#") or "memory allocation of" in line or "lean_step " in line:
-                            print("shallow_trace", label, line.strip()[:205], flush=True)
+                    # Thread placement can move a small failing allocation
+                    # between arenas. Diagnostic descendants never replace a
+                    # failed timed run or supply acceptance measurements.
+                    for attempt in range(5):
+                        with tempfile.TemporaryDirectory(dir=trace) as child:
+                            replay = subprocess.run(cmd, cwd=seed, timeout=180, env=dict(env, TMPDIR=child),
+                                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                        lines = replay.stdout.splitlines()
+                        got = any(line.startswith("#0") for line in lines)
+                        print("diagnostic_replay", label, seq, attempt, got, flush=True)
+                        if got:
+                            for line in lines:
+                                if line.startswith("#") or "memory allocation of" in line or "lean_step " in line:
+                                    print("shallow_trace", label, line.strip()[:205], flush=True)
+                            break
         if env.get("MD_TEST_PACED_PAINT"):
             for line in result.splitlines():
                 for mark in ("paced_abort ", "paced_pressure "):
