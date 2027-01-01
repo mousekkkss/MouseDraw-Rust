@@ -87,6 +87,58 @@ struct WriteJob {
 struct Start {
     entered: Arc<AtomicBool>,
 }
+#[derive(Clone, Copy)]
+enum JournalRefusal {
+    Allocation,
+    Directory,
+}
+
+// Never identify a cancelled or refused write by searching a user-visible
+// warning. Only one journal ticket can be live. Reuse its entry marker
+// after polling the previous result instead of allocating one per stroke.
+#[derive(Default)]
+struct JournalAdmission {
+    entered: Option<Arc<AtomicBool>>,
+    bytes: usize,
+    revision: u64,
+    refusal: Option<JournalRefusal>,
+    spent: Option<u64>,
+}
+
+impl JournalAdmission {
+    fn start(&mut self, revision: u64, bytes: usize) -> Arc<AtomicBool> {
+        self.bytes = bytes;
+        self.revision = revision;
+        let entered = self.entered.get_or_insert_with(|| Arc::new(AtomicBool::new(false)));
+        entered.store(false, Ordering::Release);
+        entered.clone()
+    }
+
+    fn rejected(&mut self, error: &str) {
+        self.refusal = if self.entered.as_ref().is_some_and(|s| !s.load(Ordering::Acquire))
+            || mds::save_allocation_refused(error)
+        {
+            Some(JournalRefusal::Allocation)
+        } else if mds::save_needs_more_memory(error) {
+            Some(JournalRefusal::Directory)
+        } else {
+            None
+        };
+    }
+
+    fn retry_once(&mut self, revision: u64, pool: &Scheduler) -> bool {
+        if self.spent == Some(revision) { return false; }
+        match self.refusal {
+            None => return false,
+            Some(JournalRefusal::Directory) if self.revision == revision
+                && pool.stats().memory_limit <= self.bytes => return false,
+            _ => {}
+        }
+        self.spent = Some(revision);
+        self.refusal = None;
+        true
+    }
+}
 struct Reissue {
     kind: Destination,
     revision: u64,
@@ -117,6 +169,7 @@ pub struct Writes {
     log: Option<LogJob>,
     waiting_log: bool,
     log_retry: f64,
+    journal_admission: JournalAdmission,
     // Only a hint, never used as a commit stamp. The cached file may
     // expire or be displaced by another document at any time.
     parked: Option<usize>,
@@ -157,6 +210,7 @@ impl Writes {
             log: None,
             waiting_log: false,
             log_retry: 0.,
+            journal_admission: JournalAdmission::default(),
             parked: None,
             #[cfg(test)]
             journal_written:0,
@@ -259,9 +313,10 @@ impl Writes {
         self.writing() || self.log.is_some() || self.waiting_log
             || ((self.discard.is_some()||self.retire_child.is_some()) && (self.log_base.is_some()||self.parked.is_some()))
     }
-    /// Monitor only tickets that can still advance without a foreground
-    /// frame. A failed retirement awaiting a later retry is not a worker.
-    pub(super) fn paused_work(&self) -> (bool, bool) {
+    /// The document clock is frozen while the host is paused. Once all
+    /// writers have settled, give a refused private checkpoint one last
+    /// admission on the next pulse. No requests for a library or copy.
+    pub(super) fn paused_work(&mut self, editor: Option<&Editor>, pool: &Scheduler) -> (bool, bool) {
         let main = self.active.as_ref().is_some_and(|job| job.task.observe_save_progress());
         let recovery = match &self.log {
             Some(LogJob::Write(task)) => task.observe_save_progress(),
@@ -269,7 +324,17 @@ impl Writes {
             Some(LogJob::Clean(task)) => task.observe_save_progress(),
             Some(LogJob::Compact(..)) | None => false,
         };
-        (self.writing() || self.log.is_some() || self.waiting_log, main || recovery)
+        let pending = self.writing() || self.log.is_some() || self.waiting_log;
+        if !pending && self.log_retry > 0. && self.discard.is_none() && self.retire_child.is_none()
+            && let Some(editor) = editor
+            && editor.committed_unsaved() && !editor.drawing()
+            && self.log_base.as_ref().is_none_or(|s| s.revision != editor.revision())
+            && self.journal_admission.retry_once(editor.revision(), pool)
+        {
+            self.log_retry = 0.;
+            return (true, false);
+        }
+        (pending, main || recovery)
     }
     pub(super) fn child_retirement_error(&self)->Option<&str>{
         if self.log.is_none()&&(self.log_base.is_some()||self.parked.is_some()){
@@ -330,6 +395,8 @@ impl Writes {
                     self.log_base = stamp;
                     self.log_warning = None;
                     self.log_retry = 0.;
+                    self.journal_admission.refusal = None;
+                    self.journal_admission.spent = None;
                 }
                 Err(e) if compact => {
                     self.tidy_after=now+120.;
@@ -340,6 +407,9 @@ impl Writes {
                     }
                 }
                 Err(e) => {
+                    if matches!(job, Some(LogJob::Write(_))) {
+                        self.journal_admission.rejected(&e);
+                    }
                     if cleanup && self.discard.is_some() {
                         self.parked=None;
                         self.log_base = None;
@@ -405,6 +475,12 @@ impl Writes {
         if self.log.is_some() || now < self.log_retry || !self.log_path.is_absolute() {
             return Ok(());
         }
+        // Only the ordinary foreground backoff can restore this allowance
+        // after a second refusal of the same revision.
+        if self.log_retry > 0. {
+            self.journal_admission.spent = None;
+        }
+        self.journal_admission.refusal = None;
         let retiring=self.discard.is_some()||self.retire_child.is_some();
         if self.log_base.is_none()&&(!editor.committed_unsaved()||retiring)&&!(retiring&&self.parked.is_some()){
             return Ok(());
@@ -455,14 +531,19 @@ impl Writes {
             self.waiting_log = true;
             return Ok(());
         }
-        let (revision, mut doc) = snapshot(editor).ok_or(SNAPSHOT_MEMORY)?;
+        let Some((revision, mut doc)) = snapshot(editor) else {
+            self.journal_admission.refusal = Some(JournalRefusal::Allocation);
+            return Err(SNAPSHOT_MEMORY.into());
+        };
         let label = serde_json::to_string(&safe_name(title)).map_err(|e| e.to_string())?;
         doc.metadata
             .insert("mousedraw.recovery.title".into(), label.into());
         // A coarse escape bound can exceed the queue limit. The worker
         // checks the precise requirement before writing the journal.
         let reservation=mds::log_reservation(&doc,base.as_ref()).min(pool.stats().memory_limit);
+        let entered = self.journal_admission.start(revision, reservation);
         let task = pool.submit(Priority::Save, reservation, move |ctx| {
+            entered.store(true, Ordering::Release);
             fs::create_dir_all(path.parent().ok_or("恢复位置无效")?).map_err(|e| e.to_string())?;
             mds::checkpoint_log_with_limit(&path, &doc, base.as_ref(), revision, reservation, ctx)
         })?;

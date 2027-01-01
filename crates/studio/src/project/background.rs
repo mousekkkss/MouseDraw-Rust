@@ -79,9 +79,9 @@ impl App {
         // ordinary foreground dispatch. In particular do not open a picker.
         desk.tick_writes(&pool);
         let projects = &mut desk.projects;
-        let (mut pending, mut progress) = projects.current.io.paused_work();
-        for tab in &projects.tabs {
-            let (waiting, advanced) = tab.file.io.paused_work();
+        let (mut pending, mut progress) = projects.current.io.paused_work(Some(&desk.editor), &pool);
+        for tab in &mut projects.tabs {
+            let (waiting, advanced) = tab.file.io.paused_work(tab.body.editor_mut().as_deref(), &pool);
             pending |= waiting;
             progress |= advanced;
         }
