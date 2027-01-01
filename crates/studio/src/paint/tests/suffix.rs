@@ -34,6 +34,7 @@ fn execute(worker: &mut Editor, batch: &Batch) -> Packet {
     }
     let sealed = batch.end.then(|| worker.end_at(batch.up.unwrap()));
     Packet {
+        refused: false,
         work: None,
         id: batch.id, ack: batch.offset + batch.points.len(), sealed,
         pixels: worker.doc().current_plane().clone(), change: worker.take_change(),
@@ -170,5 +171,90 @@ fn cancelling_a_late_movement_drops_queued_and_unpublished_answers() {
         for ready in [1, 2] {
             exercise(depth, ready, ready == 2, true);
         }
+    }
+}
+
+#[test]
+fn transient_refusal_replays_every_sample_once_or_rejects_the_whole_edit() {
+    for recovery in ["retry", "cancel", "permanent", "queued"] {
+        let mut editor = Editor::new(Document::new(160, 40, Depth::Sixteen).unwrap());
+        let mut worker = Editor::new(editor.doc().clone());
+        let mut direct = Editor::new(editor.doc().clone());
+        let mut timing = Timing::default();
+        let (tx, work) = sync_channel(2);
+        let (reply, rx) = sync_channel(2);
+        let mut paint = Paint::with_lane(Some(Lane { tx, rx, redirect: None }));
+        paint.sharing = true;
+        paint.action_results = Some(ActionResults::default());
+        let stroke = contact(true);
+        assert!(direct.begin(stroke.clone()));
+        assert!(paint.start(&mut editor, stroke, point(0)));
+        direct.push(point(0));
+        let down = work.try_recv().unwrap();
+        assert!(reply.try_send(execute(&mut worker, &down)).is_ok());
+        paint.poll(&mut editor, &mut timing);
+        for i in 1..=4 {
+            paint.point(&mut editor, point(i));
+            direct.push(point(i));
+        }
+        let moves = work.try_recv().unwrap();
+        let mut failure = execute(&mut worker, &moves);
+        failure.refused = true;
+        assert!(reply.try_send(failure).is_ok());
+        paint.poll(&mut editor, &mut timing);
+        assert!(moves.ticket.upgrade().is_none());
+        assert!(paint.trim_after_shortage && paint.trails[0].retry);
+        assert!(editor.doc().current_plane().is_empty());
+        assert!(editor.drawing() && !editor.can_undo());
+        let purge = work.try_recv().unwrap();
+        assert!(purge.ticket.upgrade().is_none());
+        assert!(work.try_recv().is_err());
+        if recovery == "cancel" {
+            paint.cancel(&mut editor);
+            assert!(!editor.drawing() && !paint.busy() && !editor.can_undo());
+            assert!(!paint.refused_contact);
+            continue;
+        }
+        direct.start_segment();
+        direct.push(point(5));
+        paint.resume_segment(&mut editor, point(5));
+        assert!(work.try_recv().is_err());
+        let up = InkPoint::new(136., 18., 0., 68000);
+        let _ = direct.end_at(up);
+        paint.release_at(&mut editor, up, Instant::now());
+        let retry = work.try_recv().unwrap();
+        assert!(retry.end && retry.compact && !retry.parallel && retry.offset == 0);
+        assert_eq!(retry.points, (0..=5).map(point).collect::<Vec<_>>());
+        assert_eq!(retry.gaps, [5]);
+        assert_eq!(retry.up, Some(up));
+        if recovery == "queued" {
+            assert!(paint.start(&mut editor, contact(false), point(0)));
+        }
+        let mut second = Editor::new(editor.doc().clone());
+        let mut rendered = execute(&mut second, &retry);
+        rendered.refused = recovery == "permanent" || recovery == "queued";
+        assert!(retry.redirect.as_ref().unwrap().try_send(rendered).is_ok());
+        paint.poll(&mut editor, &mut timing);
+        assert!(paint.recorded.is_empty()); // lifted return only syncs tiles
+        if recovery == "retry" {
+            assert!(editor.can_undo() && !paint.refused_contact);
+            same_plane(&editor, &direct);
+            assert!(editor.undo() && !editor.can_undo());
+            assert!(editor.redo());
+            same_plane(&editor, &direct);
+            assert_eq!(paint.committed, 1);
+            assert_eq!(paint.action_results.as_ref().unwrap().strokes.len(), 1);
+        } else {
+            assert!(paint.refused_contact && !editor.can_undo());
+            assert!(editor.doc().current_plane().is_empty());
+            assert!(paint.action_results.as_ref().unwrap().strokes.is_empty());
+            assert_eq!(paint.committed, 0);
+            if recovery == "queued" {
+                assert!(editor.drawing() && paint.busy());
+                assert!(!paint.trails[0].retry);
+                paint.cancel(&mut editor);
+            }
+        }
+        assert!(!paint.busy() && !editor.drawing() && paint.backlog() == 0);
     }
 }

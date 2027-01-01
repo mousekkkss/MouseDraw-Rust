@@ -283,6 +283,7 @@ struct Batch {
     up: Option<InkPoint>,
 }
 struct Packet {
+    refused: bool,
     work: Option<pacing::Work>,
     id: u64,
     ack: usize,
@@ -381,6 +382,7 @@ impl Lane {
                             break;
                         };
                         let packet = Packet {
+                            refused: joined.refused,
                             work,
                             id: batch.id, ack: batch.offset + count,
                             pixels: joined.image, change: joined.change, sealed: joined.sealed,
@@ -426,6 +428,7 @@ impl Lane {
                     }
                     let sealed = sealed.or_else(|| batch.end.then(|| commit(editor, batch.up)));
                     let packet = Packet {
+                        refused: editor.stroke_refused(),
                         work,
                         id: *id,
                         ack,
@@ -452,6 +455,7 @@ impl Lane {
     }
 }
 struct Trail {
+    retry: bool,
     id: u64,
     ticket: std::sync::Arc<()>,
     spec: StrokeSpec,
@@ -519,6 +523,8 @@ pub struct Paint {
     // Only the first stroke can have acknowledged samples. Count the
     // retained input (including lifts) once, even during a worker restart.
     retained: usize,
+    pub(crate) trim_after_shortage: bool,
+    pub(crate) refused_contact: bool,
     prefix_us: u64,
     urgent: bool,
     parallel: bool,
@@ -571,6 +577,8 @@ impl Paint {
             lane,
             trails: VecDeque::new(),
             retained: 0,
+            trim_after_shortage: false,
+            refused_contact: false,
             prefix_us: pacing::prefix_us(60.),
             urgent: false,
             parallel: true,
@@ -626,6 +634,7 @@ impl Paint {
             .then(|| editor.doc().active_layer().pixels.clone());
         self.retained += 1;
         self.trails.push_back(Trail {
+            retry: false,
             id: self.serial,
             ticket: std::sync::Arc::new(()),
             display,
@@ -809,7 +818,7 @@ impl Paint {
         let Some(t) = self.trails.front_mut() else {
             return;
         };
-        if t.in_flight >= 2 || t.seal_sent || (t.sent == t.points.len() && t.released.is_none()) {
+        if (t.retry && t.released.is_none()) || t.in_flight >= 2 || t.seal_sent || (t.sent == t.points.len() && t.released.is_none()) {
             return;
         }
         // Split only when BOTH slots can take the complete suffix now.
@@ -831,8 +840,8 @@ impl Paint {
         let batch = Batch {
             // Read only with init. A thermal event must never split or
             // recombine the tile ownership of an ongoing contact.
-            parallel: self.parallel,
-            compact: self.compact,
+            parallel: self.parallel && !t.retry,
+            compact: self.compact || t.retry,
             id: t.id,
             ticket: std::sync::Arc::downgrade(&t.ticket),
             redirect: lane.redirect.take(),
@@ -869,11 +878,52 @@ impl Paint {
             Err(TrySendError::Disconnected(_)) => self.disconnect(),
         }
     }
+    // The application holds the exact point log (including resumed
+    // segments and the hardware up) until a confirmed commit. When memory
+    // runs out, revoke old replies and try once after lift. A single
+    // terminal batch can omit the live masks and shared display copies.
+    fn allocation_refused(&mut self, editor: &mut Editor) {
+        let Some(t) = self.trails.front_mut() else { return; };
+        self.trim_after_shortage = true;
+        editor.cancel();
+        t.ticket = std::sync::Arc::new(());
+        if let Some(lane) = &mut self.lane { lane.abandon(); }
+        self.retract.set(None);
+        if !t.retry {
+            t.retry = true;
+            t.display = DisplayInk::default();
+            t.ack = 0;
+            t.sent = 0;
+            t.seal_sent = false;
+            t.in_flight = 0;
+            t.submitted = None;
+            #[cfg(feature="diagnostics")]
+            self.diagnostics.restart();
+            if begin(editor, t.spec.clone(), t.history.clone()) {
+                return;
+            }
+        }
+        self.refused_contact = true;
+        #[cfg(feature="diagnostics")]
+        self.diagnostics.cancel(t.id);
+        self.complete(editor, false);
+        if let Some(next) = self.trails.front_mut() {
+            next.baseline = Some(editor.doc().active_layer().pixels.clone());
+            let ok = begin(editor, next.spec.clone(), next.history.clone());
+            debug_assert!(ok);
+        }
+    }
+
     fn acknowledge(&mut self, editor: &mut Editor, timing: &mut Timing, p: Packet) {
         let Some(t) = self.trails.front_mut() else {
             return;
         };
         if t.id != p.id || p.ack < t.ack {
+            return;
+        }
+        if p.refused {
+            drop(p);
+            self.allocation_refused(editor);
             return;
         }
         if let Some(work) = p.work {
@@ -1025,9 +1075,11 @@ impl Paint {
         if self.lane.is_none() {
             // A thread creation failure must not make the canvas read-only.
             while let Some(t) = self.trails.front_mut() {
+                if t.retry && t.released.is_none() { break; }
                 if t.sent == 0 {
                     editor.cancel();
                     begin(editor,t.spec.clone(),t.history.clone());
+                    if t.retry { editor.pack_on_release(); }
                 }
                 let mut gap=t.gaps.partition_point(|&i|i<t.sent);
                 for (i,&point) in t.points[t.sent..].iter().enumerate() {
@@ -1037,11 +1089,19 @@ impl Paint {
                     }
                     editor.push(point);
                 }
+                if editor.stroke_refused() {
+                    self.allocation_refused(editor);
+                    continue;
+                }
                 t.sent = t.points.len();
                 t.ack = t.sent;
                 t.display.trim(t.ack);
                 if let Some(up) = t.released {
                     let changed = commit(editor, t.up);
+                    if editor.stroke_refused() {
+                        self.allocation_refused(editor);
+                        continue;
+                    }
                     #[cfg(feature="diagnostics")]
                     if self.diagnostics.active(){
                         self.diagnostics.ack(t.id,t.ack,editor.revision(),Some(changed),changed,Instant::now());

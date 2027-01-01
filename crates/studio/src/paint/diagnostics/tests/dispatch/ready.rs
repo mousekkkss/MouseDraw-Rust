@@ -85,7 +85,7 @@ fn coalesced_wake_sends_a_waiting_hardware_lift_once_without_a_mid_callback_comm
     assert!(inbox.try_recv().is_err());
     let pixels = editor.doc().current_plane().clone();
     let reply = |ack, sealed| {
-        assert!(out.try_send(Packet { id: first.id, ack, sealed,
+        assert!(out.try_send(Packet { refused: false, id: first.id, ack, sealed,
             change: Change::None, pixels: pixels.clone(), work: None, completed: Instant::now()
         }).is_ok());
     };

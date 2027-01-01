@@ -50,6 +50,7 @@ fn queued_strokes_advance_between_frames_and_keep_the_final_seal_for_poll() {
                 for point in part.points { worker.push(point); }
                 let sealed = part.end.then(|| worker.end_at(part.up.unwrap()));
                 assert!(reply.try_send(Packet {
+                    refused: false,
                     work: None, id, ack, pixels: worker.doc().current_plane().clone(),
                     change: worker.take_change(), sealed, completed: Instant::now(),
                 }).is_ok());
@@ -95,7 +96,7 @@ fn partial_work_can_land_while_the_surface_or_ui_is_prepared_without_a_mid_layou
         assert!(worker.begin(first.init.unwrap().1));
         worker.push(first.points[0]);
         let respond=|editor:&mut Editor,ack,sealed|{
-            let r=Packet{work:None,id,ack,pixels:editor.doc().current_plane().clone(),
+            let r=Packet { refused: false, work:None,id,ack,pixels:editor.doc().current_plane().clone(),
                 change:editor.take_change(),sealed,completed:Instant::now()};
             assert!(reply.try_send(r).is_ok());
         };
@@ -180,7 +181,7 @@ fn late_partial_answers_can_send_a_waiting_release_without_a_layout_commit() {
             assert_eq!(moves.points,[sample(1),sample(2),sample(3),sample(4)]);
             let id=first.id;
             let send=|r:&mut Editor,ack,sealed| {
-                assert!(reply.try_send(Packet{work:None,id,ack,sealed,
+                assert!(reply.try_send(Packet { refused: false, work:None,id,ack,sealed,
                     change:r.take_change(),pixels:r.doc().current_plane().clone(),
                     completed:Instant::now()}).is_ok());
             };
@@ -254,7 +255,7 @@ fn late_up_leaves_tool_undo_new_contact_focus_and_leave_at_their_normal_boundari
             let ack=b.offset+b.points.len();
             for point in b.points {e.push(point);}
             let sealed=b.end.then(||e.end_at(b.up.unwrap()));
-            assert!(reply.try_send(Packet{work:None,id:b.id,ack,sealed,change:e.take_change(),
+            assert!(reply.try_send(Packet { refused: false, work:None,id:b.id,ack,sealed,change:e.take_change(),
                 pixels:e.doc().current_plane().clone(),completed:Instant::now()}).is_ok());
         };
         apply(&mut worker,work.try_recv().unwrap());
@@ -439,6 +440,7 @@ fn flush_after_cancel_waits_for_the_new_mailbox_and_keeps_one_undo() {
         for point in live.points { worker.push(point); }
         assert!(worker.end_at(live.up.unwrap()));
         assert!(live.redirect.unwrap().send(Packet {
+            refused: false,
             work: None,
             id: live.id,
             ack: 2,

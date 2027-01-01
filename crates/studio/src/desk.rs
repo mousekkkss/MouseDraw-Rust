@@ -532,6 +532,12 @@ impl Desk {
         let spray = self.spray();
         self.frame_count += 1;
         self.now = time.as_secs_f64();
+        if std::mem::take(&mut self.paint.trim_after_shortage) {
+            self.event(Event::MemoryPressure);
+        }
+        if std::mem::take(&mut self.paint.refused_contact) {
+            self.message = "内存不足，已撤回未完成的笔画。请先保存，关闭其他工程后重试。".into();
+        }
         self.poll_resources();
         self.tick_lan();
         self.tick_selection();

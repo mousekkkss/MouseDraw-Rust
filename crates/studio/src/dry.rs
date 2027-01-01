@@ -132,6 +132,7 @@ struct Active {
 }
 
 pub(crate) struct Frame {
+    pub refused: bool,
     pub image: Tiles,
     pub change: Change,
     pub sealed: Option<bool>,
@@ -209,6 +210,16 @@ impl Pair {
         if input.ticket.as_ref().is_some_and(|t| t.strong_count() == 0) {
             return None;
         }
+        // Failure on even one side invalidates the entire contact,
+        // including any prefixes already owned by the visible editor.
+        if left.editor.stroke_refused() || right.editor.stroke_refused() {
+            return Some(Frame {
+                refused: true,
+                image: Tiles::default(),
+                change: Change::None,
+                sealed: None,
+            });
+        }
         let sealed = match (a, b) {
             (Some(x), Some(y)) if input.end.is_some() => Some(x || y),
             (None, None) if input.end.is_none() => None,
@@ -225,6 +236,7 @@ impl Pair {
             });
         }
         Some(Frame {
+            refused: false,
             image,
             change,
             sealed,
