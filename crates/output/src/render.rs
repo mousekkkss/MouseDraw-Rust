@@ -3,6 +3,9 @@ use mousedraw_canvas::{EDGE,tiles,sample_span};
 use moxcms::{ColorProfile,Layout};
 use std::collections::VecDeque;
 
+#[cfg(test)]
+mod scale_checks;
+
 #[derive(Clone,Copy)]
 struct Crop{x:i32,y:i32,w:u32,h:u32}
 impl Crop{
@@ -170,6 +173,8 @@ fn original(doc:&Document)->Option<&Tiles>{
     interchange::direct(doc,true)
 }
 fn source(doc:&Document,direct:Option<&Tiles>,x:i32,y:i32,out:&mut [Color]){
+    #[cfg(test)]
+    scale_checks::read_row();
     let dx=x.saturating_neg().max(0) as usize;
     if y<0||y>=doc.height as i32||dx>=out.len()||x>=doc.width as i32{out.fill([0;4]);return;}
     let x=x.max(0) as u32;
