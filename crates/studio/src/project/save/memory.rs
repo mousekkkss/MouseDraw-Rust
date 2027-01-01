@@ -6,6 +6,7 @@ use mousedraw_workset::Context;
 use std::sync::mpsc;
 
 mod failures;
+mod journal;
 mod retry;
 
 thread_local! {
