@@ -30,7 +30,8 @@ def prepare_signal(root, binary, prior=False):
         harness.update(sha256(body).digest())
     print("signal_harness", binary.name, harness.hexdigest(),
           "overlay", str(MEASUREMENT) if prior else "none", flush=True)
-    prepare(root, binary)
+    trace = os.environ.get("MD_TEST_SHALLOW_TRACE") == "1"
+    prepare(root, binary, features="mousedraw-workset/diagnostics,heap-trace" if trace else None)
     return harness.digest()
 
 
@@ -65,7 +66,10 @@ def measure(binary, build, case, seq, seed, free, low):
     return result
 
 
-def main(base=None, tier=None):
+def main(base=None, tier=None, trace=False):
+    if trace:
+        assert tier is not None and base is None
+        os.environ["MD_TEST_SHALLOW_TRACE"] = "1"
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     os.environ.update(CARGO_PROFILE_RELEASE_LTO="thin", MD_TEST_SERIAL_TRUTH="1",
                       MD_TEST_PACED_PAINT="1", MD_TEST_RECOVERY_COUNTS="1",
@@ -116,4 +120,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("base", nargs="?")
     parser.add_argument("--tier", type=int, choices=CAPS.keys())
+    parser.add_argument("--trace", action="store_true")
     main(**vars(parser.parse_args()))

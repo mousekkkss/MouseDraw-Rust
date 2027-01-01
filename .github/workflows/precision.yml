@@ -14,7 +14,7 @@ on:
       trace_extra:
         type: boolean
         default: false
-        description: Enable allocator counters on a separate shallow-extra run
+        description: Enable allocator counters on a separate shallow-extra or shallow-signal run
       tier:
         type: choice
         description: Limit shallow, cycle-cost or cycle-hour to one memory tier
@@ -94,7 +94,8 @@ jobs:
           if [[ "$SUITE" == cycle-latest ]]; then opts+=(--compare --hour-baseline); fi
           if [[ "$SUITE" == repeat-proof ]]; then opts+=(--proof); fi
           if [[ "$SUITE" == shallow-signal ]]; then
-            python3 -u tools/pressure-signals.py --tier "${CASE#shallow}"
+            if [[ "${{ inputs.trace_extra }}" == true ]]; then opts+=(--trace); fi
+            python3 -u tools/pressure-signals.py --tier "${CASE#shallow}" "${opts[@]}"
             exit 0
           fi
           if [[ "$SUITE" == shallow-extra ]]; then
