@@ -312,14 +312,6 @@ impl Stroke {
         }
     }
 
-    /// Keep a prefix of a budgeted opening in real registers when both
-    /// the device and the process have room. Only legal before a down.
-    pub fn allow_opening_window(&mut self) {
-        if self.cursor.point.is_none() && self.raster.budget_opening {
-            self.raster.opening_window = true;
-        }
-    }
-
     /// A large, already started contact may finish without another
     /// full group. Do not change isolated taps or the start of a gap.
     pub fn large_tail(&self) -> bool {

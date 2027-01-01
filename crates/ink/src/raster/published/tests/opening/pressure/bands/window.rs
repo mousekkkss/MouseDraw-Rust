@@ -18,8 +18,6 @@ fn windowed_bands_keep_rgb_registers_and_only_advance_the_implicit_tail() {
     for (real, terminal) in [(1, false), (2, true)] {
         let mut a = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
         let mut t = raster();
-        t.budget_opening = true;
-        t.opening_window = true;
         let mut gold = Bands::new();
         let mut seen = Bands::new();
         let mut history = Vec::new();

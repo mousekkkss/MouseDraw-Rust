@@ -359,7 +359,11 @@ impl Raster {
             let series = if pressure && b.size >= 2048. && material && color
                 && heads.len() == dabs.len() && !self.memory.refused()
                 && let Some(old) = prior.as_ref()
-                && old.len() + heads.len() <= Opening::LIMIT && self.carries_opening(old, cap)
+                && old.len() + heads.len() <= Opening::LIMIT && (if b.size == 4096. {
+                    self.carries_opening(old, cap)
+                } else {
+                    self.wholly_deferred(old)
+                })
             {
                 heads.iter().try_fold(old.clone(), |prefix, (head, _, _, dab, bounds)| {
                     Opening::follow(b, head, **dab, *bounds, cap, prefix)

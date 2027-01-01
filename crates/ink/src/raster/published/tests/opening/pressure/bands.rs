@@ -2,6 +2,7 @@
 //! actual global block coordinates even when reusing a small test sheet.
 use super::*;
 mod window;
+mod retained;
 
 const COUNT: usize = 3;
 struct Bands([Sheet; COUNT]);
