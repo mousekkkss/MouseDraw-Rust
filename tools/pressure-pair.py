@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 from code_footprint import measure
-from layered import CASES, prepare, run
+from layered import CASES, STREAKS, prepare, run
 
 
 def main(experiment):
@@ -14,7 +14,13 @@ def main(experiment):
     # Production link profile on both sides, including the whole application.
     os.environ["CARGO_PROFILE_RELEASE_LTO"] = "thin"
     compare = None
-    if experiment == "retain":
+    series = ()
+    if experiment in ("streak", "streak-cross"):
+        base = "85a745a678689ecf132c161d531a108af6965f85"
+        series = (("shallow-mul4", "shallow-color4", "shallow-cross4")
+                  if experiment == "streak" else ("shallow-cross8", "shallow-cross16"))
+        cases = [CASES[name][0] for name in series]
+    elif experiment == "retain":
         base = "76fb85e6fa68743c3c34027a7394a93783efd7b3"
         cases = [CASES["shallow-rgb4"][0], CASES["shallow-huge"][0],
                  (4096, 1536, 8192, 128, 16, 4096, 0, 0)]
@@ -93,6 +99,8 @@ def main(experiment):
                           MD_TEST_BURST="1", MD_TEST_PACED_PAINT="1")
         for i, case in enumerate(cases):
             seed = root / f"seed-{i}"
+            if series:
+                os.environ["MD_TEST_BRUSHES"] = STREAKS[series[i]][1]
             os.environ["MD_TEST_FREE"] = str(case[1])
             first = None
             for seq, name in enumerate(("prior", "current", "current", "prior",
