@@ -24,6 +24,7 @@ fn layered_fixture(edge: u32, layers: u32, depth: Depth, textured: bool, full: u
     let active = doc.layers.pop().unwrap();
     let grid = edge / EDGE;
     let independent = std::env::var_os("MD_TEST_UNIQUE_PLANES").is_some();
+    let painted = std::env::var("MD_TEST_EDIT_BASE").ok();
     let word = |n: u32| match depth {
         Depth::Eight => (n as u8 as u16) * 257,
         Depth::Sixteen => n as u16,
@@ -47,6 +48,10 @@ fn layered_fixture(edge: u32, layers: u32, depth: Depth, textured: bool, full: u
                 .map(|p| {
                     let x = (p % SIDE) as u32;
                     let y = (p / SIDE) as u32;
+                    if entire && k == 1 && painted.as_deref() == Some("tint") {
+                        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                        return [word(id),word(id + 31),word(id + 15337),word(rng >> 11)];
+                    }
                     if entire || textured || id % 8 == 0 {
                         if independent {
                             let mut sample = || {
@@ -84,6 +89,13 @@ fn layered_fixture(edge: u32, layers: u32, depth: Depth, textured: bool, full: u
         doc.layers.push(layer);
     }
     doc.layers.push(active);
+    if painted.is_some() {
+        assert_eq!(full, 1);
+        let first_full = doc.layers.remove(1);
+        doc.active = first_full.id;
+        doc.layers.push(first_full);
+        assert_eq!(doc.current_plane().len(), (grid * grid) as usize);
+    }
     doc.validate().unwrap();
     doc
 }

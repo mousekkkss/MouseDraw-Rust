@@ -11,6 +11,11 @@ import tempfile
 TEST = "paint::tests::memory::complex::synthetic_layered_brush"
 # Device report, address-space limit, canvas, layers, bits, size, local texture, full layers.
 CASES = {
+    "overlay512": [(512, 320, 2048, 24, 8, 2048, 0, 1)],
+    "overlay1024": [(1024, 480, 4096, 48, 8, 2048, 0, 1)],
+    "overlay2048": [(2048, 768, 4096, 48, 16, 2048, 0, 1)],
+    "overlay3072": [(3072, 1024, 4096, 128, 16, 4096, 0, 1)],
+    "overlay4096": [(4096, 1200, 4096, 128, 8, 4096, 0, 1)],
     "cross2048": [(2048, 864, 8192, 48, 16, 2048, 0, 0)],
     "cross3072": [(3072, 1024, 8192, 128, 8, 3072, 0, 0)],
     "cross4096": [(4096, 1408, 8192, 128, 16, 4096, 0, 0)],
@@ -171,6 +176,8 @@ def main():
         order = ["current"]
         if args.compare:
             base = "987dde0351204d3a8ed8443ccc55defd63cb4b2f"
+            if args.case.startswith("overlay"):
+                base = "f2632bf9aecfdb8530c7f93220b5952789282230"
             if args.case.startswith("cross"):
                 base = "672d8cfc6204609508be50ff96d2853f95851087"
             if args.texture_base:
@@ -241,6 +248,12 @@ def main():
                 os.environ["MD_TEST_FREE"] = "220"
         if args.case.startswith("churn"):
             os.environ["MD_TEST_REOPEN"] = "6"
+        if args.case.startswith("overlay"):
+            os.environ["MD_TEST_EDIT_BASE"] = "tint" if args.case == "overlay3072" else "rgb"
+            os.environ["MD_TEST_BRUSHES"] = {
+                "overlay512": "grain", "overlay1024": "mono", "overlay2048": "paper",
+                "overlay3072": "multiply", "overlay4096": "color",
+            }[args.case]
         if args.case.startswith("grain"):
             os.environ["MD_TEST_BRUSHES"] = ",".join(["grain"] * 10)
         if args.case.startswith("quota"):

@@ -182,6 +182,12 @@ fn synthetic_layered_brush() {
     let mut idle_us = 0;
     let mut parked = 0;
     let mut history = Vec::new();
+    let mut original = Vec::new();
+    // Keep only weak handles. A probe must never force a COW detach.
+    let mut watched = std::env::var_os("MD_TEST_EDIT_BASE").map(|_| {
+        desk.editor.doc().current_plane().iter().map(|(_, tile)|
+            (Arc::downgrade(tile), tile.buffer_bytes())).collect::<Vec<_>>()
+    });
     let mut samples = Vec::new();
     let mut peak_backlog = 0;
     let mut dispatch = Vec::new();
@@ -232,6 +238,18 @@ fn synthetic_layered_brush() {
         memory.push(rss());
         assert!(desk.paint.worker_available());
         history.push(desk.editor.history_bytes());
+        if let Some(watched) = watched.take() {
+            let mut bytes = [0usize; 4];
+            for (page, size) in watched {
+                let live = page.upgrade().expect("first undo snapshot must still be live");
+                let now = live.buffer_bytes();
+                bytes[0] += 1;
+                bytes[1] += size;
+                bytes[2] += now;
+                bytes[3] += usize::from(now > size);
+            }
+            original.push(bytes);
+        }
         assert_eq!(desk.editor.history_cursor(), i + 1,
             "after {name}, committed={}, resident={history:?}, parked={parked}, limit={cap}",
             desk.paint.committed);
@@ -382,7 +400,7 @@ fn synthetic_layered_brush() {
             "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
             "rss_hwm_kib":memory,"churn":churn,"retaining":retaining,"pages_open":pages_open,"pages_finish":pages_finish,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
-            "switch_us":steps,"reclaim":reclaim,
+            "switch_us":steps,"reclaim":reclaim,"original":original,
             "written_bytes":saved.stats.written_bytes,"encoded_tiles":saved.stats.encoded_tiles,
             "shared_planes":saved.stats.shared_planes,"shared_tiles":saved.stats.shared_tiles,
             "storage":storage,"idle_us":idle_us,"parked":parked,"history":history,"restore_us":restore_us,
