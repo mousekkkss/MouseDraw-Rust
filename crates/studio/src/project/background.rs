@@ -53,6 +53,7 @@ mod tests {
     use mousedraw_workset::{Context, Priority};
     use std::sync::mpsc;
     use std::time::Instant;
+    mod retirement;
 
     fn preview(path: &std::path::Path, android: bool) -> App {
         let mut app = App::new(path.to_owned(), android, None);

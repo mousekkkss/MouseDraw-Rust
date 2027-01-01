@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [heat-begin, gpu-spans, gpu-sparse, cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [retirement, heat-begin, gpu-spans, gpu-sparse, cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -44,6 +44,10 @@ jobs:
         run: |
           set -euo pipefail
           case "$GROUP" in
+            retirement)
+              cargo test --locked -p mousedraw-studio --lib project::background:: -- --nocapture --test-threads=2 2>&1 | tee "$RUNNER_TEMP/paused.log"
+              grep -q 'project::background::tests::retirement::' "$RUNNER_TEMP/paused.log"
+              ;;
             heat-begin)
               cargo test --locked -p mousedraw-studio --lib paint::tests::queued::first_contact_observes_heat_and_recovers_after_idle_before_the_next_frame -- --include-ignored --exact --nocapture 2>&1 |
                 tee "$RUNNER_TEMP/heat.log"
