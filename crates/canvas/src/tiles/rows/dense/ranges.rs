@@ -171,9 +171,12 @@ impl Ranges {
             Ok(map) => Backing::Mapped(map),
             Err(_) => {
                 let mut data = Vec::new();
-                data.try_reserve_exact(total).ok()?;
-                data.resize(total, 0);
-                Backing::Heap(data.into_boxed_slice())
+                if data.try_reserve_exact(total).is_err() {
+                    Backing::Mapped(crate::tiles::raw::last_mapping(total * size_of::<u16>())?)
+                } else {
+                    data.resize(total, 0);
+                    Backing::Heap(data.into_boxed_slice())
+                }
             }
         };
         let words: &mut [u16] = match &mut backing {

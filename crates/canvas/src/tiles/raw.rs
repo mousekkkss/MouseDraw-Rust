@@ -47,6 +47,24 @@ pub(super) fn mapping_space(n: usize) -> bool {
 pub(super) fn mapping_space(_: usize) -> bool { true }
 
 
+// The ordinary probe reserves a generous window for encoders and
+// directory allocations. A failed heap reservation can occur while
+// smaller holes are still available in a fragmented address space.
+// Keep a separate untouched window through the second attempt, then
+// immediately return it to the OS. No file, I/O or persistent reserve.
+#[cold]
+pub(super) fn last_mapping(n: usize) -> Option<MmapMut> {
+    #[cfg(unix)]
+    {
+        let window = MmapMut::map_anon(1 << 20).ok()?;
+        let data = MmapMut::map_anon(n).ok()?;
+        drop(window);
+        Some(data)
+    }
+    #[cfg(not(unix))]
+    { let _ = n; None }
+}
+
 pub(super) enum RawPage<T = Color> {
     // The page length is a type invariant. A fixed array does not carry
     // an additional word for its length on every cold or promoted tile.
@@ -65,7 +83,16 @@ impl<T: bytemuck::Pod> RawPage<T> {
     fn anonymous() -> Option<Self> {
         let size = PIXELS.checked_mul(size_of::<T>())?;
         if size == 0 || !mapping_space(size) { return None; }
-        let map = MmapMut::map_anon(size).ok()?;
+        Self::mapped(MmapMut::map_anon(size).ok()?)
+    }
+
+    #[cold]
+    fn last(transient: bool) -> Option<Self> {
+        if !transient { return None; }
+        Self::mapped(last_mapping(PIXELS.checked_mul(size_of::<T>())?)?)
+    }
+
+    fn mapped(map: MmapMut) -> Option<Self> {
         // Catch alignment or layout differences before publishing the map.
         if bytemuck::try_cast_slice::<u8, T>(&map).ok()?.len() != PIXELS { return None; }
         // Keep the mapping handle out of ordinary heap-backed pages.
@@ -88,7 +115,7 @@ impl<T: bytemuck::Pod> RawPage<T> {
             return Some(data);
         }
         let mut data = Vec::new();
-        data.try_reserve_exact(PIXELS).ok()?;
+        if data.try_reserve_exact(PIXELS).is_err() { return Self::last(transient); }
         data.resize(PIXELS, T::zeroed());
         Some(data.into_boxed_slice().into())
     }
@@ -101,7 +128,11 @@ impl RawPage {
             return Some(data);
         }
         let mut data = Vec::new();
-        data.try_reserve_exact(PIXELS).ok()?;
+        if data.try_reserve_exact(PIXELS).is_err() {
+            let mut data = Self::last(transient)?;
+            if color != CLEAR { data.fill(color); }
+            return Some(data);
+        }
         data.resize(PIXELS, color);
         Some(data.into_boxed_slice().into())
     }
@@ -112,7 +143,11 @@ impl RawPage {
             return Some(data);
         }
         let mut data = Vec::new();
-        data.try_reserve_exact(PIXELS).ok()?;
+        if data.try_reserve_exact(PIXELS).is_err() {
+            let mut data = Self::last(transient)?;
+            tile.copy_pixels(&mut data);
+            return Some(data);
+        }
         if let Some(words) = tile.contiguous_pixels() {
             data.extend_from_slice(words);
         } else {
@@ -153,6 +188,15 @@ impl PartialEq for RawPage {
 }
 
 impl Tile {
+    /// A cold load that could obtain neither a preferred mapping nor a
+    /// contiguous heap page may still fit in a smaller address window.
+    pub(super) fn last_copy(words: &[Color]) -> Option<Self> {
+        if words.len() != PIXELS { return None; }
+        let mut data = RawPage::last(true)?;
+        data.copy_from_slice(words);
+        Some(Self::new(Storage::Raw(data)))
+    }
+
     /// Only for scratch restore after compact encodings were tried. The
     /// caller can fall back to a heap page on unsupported systems.
     pub fn transient_copy(words: &[Color]) -> Option<Self> {
@@ -178,6 +222,22 @@ mod tests {
             }
         }
         assert_eq!(window.bytes, 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn smaller_address_window_keeps_the_full_page_and_refuses_invalid_layouts() {
+        let rgba: Vec<Color> = (0..PIXELS).map(|i| [i as u16, 0, 1117, (i % 997) as u16]).collect();
+        let page = Tile::last_copy(&rgba).unwrap();
+        assert_eq!(page.contiguous_pixels().unwrap(), &rgba);
+        assert!(Tile::last_copy(&rgba[1..]).is_none());
+        assert!(RawPage::<u16>::last(false).is_none());
+        let alpha = RawPage::<u16>::last(true).unwrap();
+        assert_eq!(alpha.len(), PIXELS);
+        assert!(alpha.iter().all(|&v| v == 0));
+        for n in [1, BYTES - 8, BYTES + 8] {
+            assert!(RawPage::<Color>::mapped(MmapMut::map_anon(n).unwrap()).is_none());
+        }
     }
 
     #[test]

@@ -62,6 +62,11 @@ impl Tile {
     /// Emergency scratch restore from verified RGBA16 samples. Nothing is
     /// attached to the editor until the entire history read succeeds.
     pub fn fragmented_samples(src: &[Color]) -> Option<Self> {
+        if let Some(mapped) = Self::last_copy(src) { return Some(mapped); }
+        Self::split_samples(src)
+    }
+
+    fn split_samples(src: &[Color]) -> Option<Self> {
         let strips = Strips::pack(src, |v| v.try_reserve_exact(LEN).ok())?;
         let page = Dense::encoded_page(src, Samples::Strips(strips));
         Some(Self::new(Storage::Dense(page)))
@@ -101,7 +106,7 @@ mod tests {
     #[test]
     fn fragmented_page_keeps_hidden_words_spans_masks_grid_and_detachment() {
         let data = pixels();
-        let page = Tile::fragmented_samples(&data).unwrap();
+        let page = Tile::split_samples(&data).unwrap();
         let mut copy = vec![CLEAR; PIXELS];
         page.copy_pixels(&mut copy);
         assert_eq!(copy, data);
