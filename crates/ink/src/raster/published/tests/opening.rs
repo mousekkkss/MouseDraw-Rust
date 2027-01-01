@@ -259,6 +259,27 @@ fn a_reader_that_won_the_upgrade_keeps_just_its_original_block() {
     stale(&old, &screen.original, &expected);
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn the_initial_contact_stays_off_direct_mappings() {
+    let mut stroke = Stroke::new(material(), Tool::Brush, INK, 157);
+    let memory = stroke.track_memory();
+    let mut screen = Sheet::new();
+    stroke.enable_opening_replay();
+    assert!(!memory.direct_pages());
+    stroke.push_batch_into(&[down()], &mut screen, &mut Vec::new());
+    assert!(memory.direct_pages());
+    for block in screen.table.iter().flatten() {
+        let DisplayBlock::First { registers, .. } = &block.0 else { unreachable!() };
+        let first = registers.upgrade().unwrap();
+        assert!(matches!(&first.colors, Pigment::Heap(_)));
+    }
+    let mut control = Stroke::new(material(), Tool::Brush, INK, 157);
+    let control_memory = control.track_memory();
+    control.push_batch_into(&[down()], &mut Sheet::new(), &mut Vec::new());
+    assert!(!control_memory.direct_pages());
+}
+
 #[test]
 fn reader_copy_refusal_never_replaces_the_first_display_and_retry_is_exact() {
     let (mut stroke, mut screen) = start(material(), down());

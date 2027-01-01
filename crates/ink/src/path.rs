@@ -272,7 +272,6 @@ impl Stroke {
     /// A late reader may need to sample the original stamp again.
     pub fn enable_opening_replay(&mut self) {
         if self.cursor.point.is_none() && !self.cursor.break_before && self.live_color() {
-            self.raster.release_color_pages();
             self.raster.opening_replay = true;
         }
     }
@@ -306,6 +305,11 @@ impl Stroke {
     pub fn push_batch_into(
         &mut self, points: &[InkPoint], surface: &mut impl Surface, out: &mut Vec<Dab>,
     ) {
+        // Keep the first visible mark on the ordinary heap. Direct
+        // registration costs a system call per block, while the initial
+        // footprint remains small compared with the moving stroke.
+        let first_frame = self.raster.opening_replay && !points.is_empty()
+            && self.cursor.point.is_none() && !self.cursor.break_before;
         if self.raster.opening_replay && (points.len() != 1 || self.cursor.point.is_some()
             || self.cursor.break_before)
         {
@@ -337,6 +341,9 @@ impl Stroke {
         let start = out.len();
         self.trace_packet(points, surface.size(), out);
         self.project_packet(surface, &out[start..], false);
+        if first_frame && !out[start..].is_empty() {
+            self.raster.release_color_pages();
+        }
     }
 
     /// Consume the last uninterrupted run and a real hardware release. The
