@@ -72,7 +72,7 @@ mod tests {
             assert_eq!(alpha, [color[3]; SIDE]);
             let mut scratch = [[23; 4]; SIDE];
             assert_eq!(p.scan(SIDE - 1, &mut scratch), &[color; SIDE]);
-            assert_eq!(p.scan(PIXELS, &mut []), &[]);
+            assert!(p.scan(PIXELS, &mut []).is_empty());
             assert!(p.contiguous_pixels().is_none());
             assert_eq!(p.buffer_bytes(), bytes);
             assert_eq!(p.row(SIDE - 1), &[color; SIDE]);

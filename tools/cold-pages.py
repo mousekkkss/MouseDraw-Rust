@@ -26,7 +26,7 @@ if "--row-plan" in sys.argv:
 
 
 if "--solids" in sys.argv:
-    BASE = "b6a42f4a2467c0ea77156c4e4ccfab5b8b162656"
+    BASE = "1d085326e4bdb4feb08636403c50a85f523715c1"
     os.environ["MD_SOLIDS"] = "1"
 
 
