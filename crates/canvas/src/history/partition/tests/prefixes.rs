@@ -4,6 +4,7 @@
 use super::*;
 
 mod trains;
+mod tint;
 use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
