@@ -220,7 +220,10 @@ def main():
             prior = path / "prior"
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
-            for name in ("memory.rs", "memory/complex.rs", "memory/profile.rs"):
+            files = ["memory.rs", "memory/complex.rs", "memory/profile.rs"]
+            if args.case.startswith("cycle"):
+                files.append("memory/sustain.rs")
+            for name in files:
                 source = Path("crates/studio/src/paint/tests") / name
                 (prior / source.parent).mkdir(parents=True, exist_ok=True)
                 # Keep the workload identical when building pre-compact APIs.
