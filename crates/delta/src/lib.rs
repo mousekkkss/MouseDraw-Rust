@@ -18,7 +18,7 @@ use std::{
 };
 use wire::{Block, Limit};
 
-pub use apply::{conflicts, merge, strict};
+pub use apply::{HistoryPatch, conflicts, merge, strict};
 pub type Digest = [u8; 32];
 type Result<T> = std::result::Result<T, String>;
 const VERSION: u8 = 1;

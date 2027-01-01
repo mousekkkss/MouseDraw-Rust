@@ -204,6 +204,86 @@ fn selection_and_mask_pages_merge_over_implicit_coverage() {
 }
 
 #[test]
+fn changed_defaults_conflict_with_an_offline_page_absent_from_the_patch() {
+    for mask in [true, false] {
+        let mut base = empty();
+        let mut reset = empty();
+        if mask {
+            base.active_mut().mask = Some(Tiles::default());
+            base.active_mut().mask_default = u16::MAX;
+            reset.active_mut().mask = Some(Tiles::default());
+        } else {
+            base.selection = Some(Selection::new(base.dimensions(), u16::MAX));
+            reset.selection = Some(Selection::new(reset.dimensions(), 0));
+        }
+        let mut local = base.clone();
+        if mask {
+            local.active_mut().mask.as_mut().unwrap()
+                .row_mut_with(512, 258, 513, [0, 0, 0, u16::MAX])[0] = [127, 15, 61, 0];
+        } else {
+            local.selection.as_mut().unwrap().row_mut(512, 258)[0] = 31415;
+        }
+        let before = digest(&local).unwrap();
+        let clear = diff(&base, &reset, B).unwrap();
+        assert_eq!(clear.changed_pages(), 0);
+        let bytes = clear.encode(B).unwrap();
+        assert_eq!(bytes, postcard::to_allocvec(&clear).unwrap());
+        let wire = Delta::decode(&bytes, B).unwrap();
+        assert_eq!(digest(&strict(&base, &wire, B).unwrap()).unwrap(), wire.target);
+        assert_eq!(digest(&merge(&reset, &wire, B).unwrap()).unwrap(), wire.target);
+        assert!(!conflicts(&local, &wire, B).unwrap().is_empty());
+        assert!(merge(&local, &wire, B).is_err());
+        let reverse = diff(&base, &local, B).unwrap();
+        assert!(!conflicts(&reset, &reverse, B).unwrap().is_empty());
+        assert!(merge(&reset, &reverse, B).is_err());
+        let saved = HistoryPatch::new(&base, &reset, B).unwrap();
+        assert_eq!(saved.bytes(), bytes.len() + 32);
+        assert!(saved.merge(&local, B).is_err());
+        assert_eq!(digest(&local).unwrap(), before);
+        // An unrelated colour operation is safe with the local coverage
+        // witness. Re-delivery to an already reset plane is also harmless.
+        paint(&mut base, 7, 11, RED);
+        paint(&mut reset, 7, 11, RED);
+        assert_eq!(digest(&saved.merge(&base, B).unwrap()).unwrap(), digest(&reset).unwrap());
+        assert_eq!(digest(&merge(&reset, &wire, B).unwrap()).unwrap(), digest(&reset).unwrap());
+    }
+}
+
+#[test]
+fn mask_retraction_checks_the_new_default_and_missing_old_fill_is_not_guessed() {
+    let mut base = empty();
+    base.active_mut().mask = Some(Tiles::default());
+    base.active_mut().mask_default = u16::MAX;
+    let mut black = base.clone();
+    black.active_mut().mask_default = 0;
+    let mark = |d: &mut Document, x: u32, value| {
+        let fill = [0, 0, 0, d.active_layer().mask_default];
+        d.active_mut().mask.as_mut().unwrap().row_mut_with(x, 0, 513, fill)[0][3] = value;
+    };
+    let mut old = base.clone();
+    mark(&mut old, 3, 0);
+    let mut local = old.clone();
+    mark(&mut local, 7, 7029);
+    let delta = diff(&old, &black, B).unwrap();
+    assert_eq!(delta.changed_pages(), 1);
+    // Treating the removed page as white used to miss the collision at
+    // (7, 0) and resurrect white pixels across the rest of this whole page.
+    assert!(merge(&local, &delta, B).is_err());
+    assert!(!conflicts(&local, &delta, B).unwrap().is_empty());
+    assert!(HistoryPatch::new(&old, &black, B).unwrap().merge(&local, B).is_err());
+    assert_eq!(local.active_layer().mask.as_ref().unwrap().pixel(7, 0)[3], 7029);
+
+    // Both peers adopted black independently, but their original missing
+    // page was white. A v1 message has only a hash of those old settings.
+    let mut peer = black.clone();
+    mark(&mut peer, 3, 9000);
+    mark(&mut black, 7, 8100);
+    let remote = diff(&base, &peer, B).unwrap();
+    assert!(merge(&black, &remote, B).is_err());
+    assert!(merge(&peer, &diff(&base, &black, B).unwrap(), B).is_err());
+}
+
+#[test]
 fn context_ignores_only_local_focus_and_ordinary_color_pages() {
     let a = full();
     let mut b = a.clone();

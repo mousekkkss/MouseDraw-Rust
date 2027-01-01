@@ -9,6 +9,9 @@ use crate::{
 use mousedraw_canvas::{Color, Coord, Document, EDGE, MAX_SIDE, PIXELS, Selection, Tile, Tiles};
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
+mod history;
+pub use history::HistoryPatch;
+
 // Detached destination pages, not yet installed. A compressed non-conflicting
 // page can go directly into its final storage after both witnesses are checked.
 // Keep borrowed raw wire pages and true merges as bytes until the last use.
@@ -53,25 +56,32 @@ impl Outcome {
 
 /// Require an exact base, including the active layer and mask editing state.
 pub fn strict(current: &Document, delta: &Delta, budget: usize) -> Result<Document> {
-    apply(current, delta, budget, false)?.finish()
+    apply(current, delta, budget, false, None)?.finish()
 }
 
 /// Merge a concurrent change against per-field and per-pixel old values.
 /// A repeated change already present in the result is a no-op.
+/// A sparse default change needs an exact base or a local HistoryPatch.
 pub fn merge(current: &Document, delta: &Delta, budget: usize) -> Result<Document> {
-    apply(current, delta, budget, true)?.finish()
+    apply(current, delta, budget, true, None)?.finish()
 }
 
 /// Report up to 32 conflicts. No file or document is modified by this call.
 /// A malformed proof, unavailable merge basis or budget failure is an error.
 pub fn conflicts(current: &Document, delta: &Delta, budget: usize) -> Result<Vec<String>> {
-    Ok(match apply(current, delta, budget, true)? {
+    Ok(match apply(current, delta, budget, true, None)? {
         Outcome::Applied(_) => Vec::new(),
         Outcome::Conflict(items) => items,
     })
 }
 
-fn apply(current: &Document, delta: &Delta, budget: usize, merging: bool) -> Result<Outcome> {
+fn apply(
+    current: &Document,
+    delta: &Delta,
+    budget: usize,
+    merging: bool,
+    history: Option<&HistoryPatch>,
+) -> Result<Outcome> {
     let (mut data, mut expected) = if merging {
         let expected = cells::collect(current, false)?;
         let data = delta.verify(budget, crate::Purpose::Merge(&expected))?;
@@ -118,6 +128,13 @@ fn apply(current: &Document, delta: &Delta, budget: usize, merging: bool) -> Res
                 }
                 continue;
             }
+            // A v1 patch carries no old settings body. When a peer already
+            // has the new settings, they cannot define a missing OLD page.
+            if edit.before.is_none() && history.is_none()
+                && history::ambiguous_blank(current, delta, key)?
+            {
+                return Ok(Outcome::Conflict(vec![key.label()]));
+            }
             let original = data.originals[i].take();
             let before = original.as_deref();
             let after = data.bodies[i].bytes()?;
@@ -148,6 +165,9 @@ fn apply(current: &Document, delta: &Delta, budget: usize, merging: bool) -> Res
         return Ok(Outcome::Conflict(collisions));
     }
     let result = materialize(current, delta, &mut data)?;
+    if concurrent && let Some(key) = history::collision(current, &result, delta, history) {
+        return Ok(Outcome::Conflict(vec![key.label()]));
+    }
     if let Err(error) = result.validate() {
         if concurrent {
             return Ok(Outcome::Conflict(vec![error]));

@@ -171,6 +171,51 @@ fn reconnect_during_offline_paint_keeps_the_existing_copy_and_reconciles_once() 
     assert_eq!(d[0].editor.doc().active_layer().pixels.pixel(44, 48), RED);
     assert!(state(&d[0]).stats.retries > 0);
 }
+
+#[test]
+fn reconnect_keeps_a_new_mask_stroke_safe_from_the_other_devices_clear_undo() {
+    for (depth, owner) in [(Depth::Eight, 0usize), (Depth::Sixteen, 1)] {
+        let other = 1 - owner;
+        let mut editor = Editor::new(Document::new(257, 96, depth).unwrap());
+        editor.add_mask(true).unwrap();
+        let mut ds = connected_with(1, Policy::default(), None, Some(editor.doc().clone()));
+        for d in &mut ds {
+            assert!(d.editor.edit_mask(true));
+        }
+        ds[owner].editor.clear_layer().unwrap();
+        poll(&mut ds, |ds| converged(ds, 1) && state(&ds[owner]).history == [1, 0]);
+        assert!(ds[1].lan.command(Cmd::Break));
+        poll(&mut ds, |ds| ds.iter().all(|d| state(d).connected == 0));
+        ink(&mut ds[other], 27., [u16::MAX; 4]);
+        poll(&mut ds, |ds| converged(ds, 2) && state(&ds[other]).history == [1, 0]);
+        let shared = mousedraw_delta::digest(ds[other].editor.doc()).unwrap();
+
+        // The original clear involved no explicit pages. Its undo must
+        // not leave a black 128-pixel square behind the new white line.
+        ds[owner].undo();
+        poll(&mut ds, |ds| ds[owner].lan.hint.contains("本次未撤销")
+            || state(&ds[owner]).stats.revision > 2);
+        assert!(ds[owner].lan.hint.contains("本次未撤销"));
+        assert!(converged(&ds, 2));
+        for d in &ds {
+            assert_eq!(state(d).history, [1, 0]);
+            assert_eq!(mousedraw_delta::digest(d.editor.doc()).unwrap(), shared);
+            let layer = d.editor.doc().active_layer();
+            assert!(d.editor.doc().edit_mask && layer.pixels.is_empty());
+            assert_eq!(layer.mask_default, 0);
+            assert!(layer.mask.as_ref().unwrap().pixel(79, 27)[3] > 0);
+        }
+        ds[other].undo();
+        poll(&mut ds, |ds| converged(ds, 3));
+        ds[owner].undo();
+        poll(&mut ds, |ds| converged(ds, 4));
+        assert_eq!(ds[other].editor.doc().active_layer().mask_default, u16::MAX);
+        ds[owner].redo();
+        poll(&mut ds, |ds| converged(ds, 5));
+        assert_eq!(ds[other].editor.doc().active_layer().mask_default, 0);
+    }
+}
+
 #[test]
 fn manual_mode_holds_edits_until_requested_and_pc_assist_is_explicit_and_separate() {
     let mut d = connected(
