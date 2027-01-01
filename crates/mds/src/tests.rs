@@ -20,6 +20,7 @@ mod reservation;
 pub(crate) mod save_buffers;
 pub(crate) mod raw_blocks;
 mod shared;
+mod stamp_cost;
 mod styled;
 
 fn scene() -> Document {
