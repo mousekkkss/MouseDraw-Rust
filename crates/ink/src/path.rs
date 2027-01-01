@@ -346,11 +346,10 @@ impl Stroke {
         // partway through. A normal down pays no system call per block.
         let first_frame = self.raster.opening_replay && !points.is_empty()
             && self.cursor.point.is_none() && !self.cursor.break_before;
-        if self.raster.opening_replay && (points.len() != 1 || self.cursor.point.is_some()
-            || self.cursor.break_before)
-        {
-            self.raster.opening_replay = false;
-        }
+        // Several sensor samples can still produce only the down stamp.
+        // Let the coated raster inspect the actual impressions after the
+        // walker has consumed the full packet, including pressure updates.
+        self.raster.opening_replay = first_frame;
         if (points.len() < 3 && !(surface.recover_multiply() && self.live_multiply())
             && !self.raster.shared_material && !(surface.share_coats() && self.live_color()))
             || !self.accepts_packet(surface)

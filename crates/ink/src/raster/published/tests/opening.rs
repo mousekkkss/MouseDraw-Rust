@@ -1,6 +1,7 @@
 use super::*;
 
 mod capacity;
+mod coalesced;
 mod headers;
 mod pressure;
 mod multiply;
