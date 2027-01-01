@@ -969,6 +969,17 @@ impl Paint {
     pub fn busy(&self) -> bool {
         !self.trails.is_empty()
     }
+    // This concerns the *previous* committed step, never a speculative
+    // copy of the live raster. Require the front contact's actual writer,
+    // not the current scheduling hint or a second, still queued contact.
+    pub(crate) fn wide_compact_writer(&self, editor: &Editor) -> bool {
+        self.lane.is_some() && self.trails.front().is_some_and(|t| {
+            t.sent != 0 && t.initial_compact_serial && t.initial_constrained
+                && t.spec.tool == Tool::Brush && t.spec.brush.size >= 4096.
+                && t.history.is_none() && !t.retry
+        }) && editor.doc().depth == mousedraw_canvas::Depth::Sixteen && !editor.doc().edit_mask
+    }
+
     // The storage worker may borrow the before-image only after a real
     // release. Never start a speculative write in front of a queued pen.
     pub(crate) fn large_ending(&self, editor: &Editor) -> bool {

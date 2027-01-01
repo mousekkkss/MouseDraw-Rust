@@ -269,3 +269,62 @@ fn only_large_acknowledged_constrained_releases_can_borrow_an_idle_save_lane() {
     assert!(!f.d.resources.cold.busy() && f.d.resources.cold.archive(id).is_none());
     assert_eq!(f.d.editor.try_snapshot().unwrap().1.current_plane().pixel(0, 0), HIDDEN);
 }
+
+#[test]
+fn the_previous_wide_step_can_park_before_a_second_writer_even_during_an_alarm() {
+    for (free, low) in [(0, true), (256, true), (341, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = Desk::new(dir.path().to_owned(), true, None);
+        let (tx, work) = sync_channel(2);
+        let (_reply, rx) = sync_channel(2);
+        d.paint = Paint::with_lane(Some(Lane { tx, rx, redirect: None }));
+        d.event(budget(free, low));
+        let mut doc = Document::new(32 * EDGE, 24 * EDGE, Depth::Sixteen).unwrap();
+        let (old, _) = region(768, HIDDEN);
+        let held = Arc::downgrade(old.tile([0, 0]).unwrap());
+        doc.active_mut().pixels = old;
+        d.editor = Editor::new(doc);
+        let (new, keys) = region(768, FINAL);
+        d.editor.edit_plane("previous", new, keys).unwrap();
+        d.poll_resources();
+        assert_eq!(d.editor.history_bytes(), 96 << 20);
+        assert!(!d.resources.cold.busy()); // No live writer yet.
+        d.paint.set_workload(false, true, true);
+        assert!(d.paint.start(&mut d.editor, spec(), InkPoint::new(701., 832., 0.6, 10)));
+        assert!(!work.try_recv().unwrap().end);
+        assert!(d.paint.wide_compact_writer(&d.editor));
+        d.paint.trails[0].retry = true;
+        d.poll_resources();
+        assert!(!d.resources.cold.busy());
+        d.paint.trails[0].retry = false;
+        d.poll_resources();
+        assert!(d.resources.cold.busy() && held.strong_count() > 0);
+        let drain = |d: &mut Desk| {
+            let start = Instant::now();
+            while d.resources.cold.busy() {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                d.poll_resources();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(d.resources.warning.is_empty());
+        };
+        drain(&mut d);
+        assert_eq!(held.strong_count(), 0);
+        d.paint.cancel(&mut d.editor);
+        let id = d.editor.waiting_for(false).unwrap();
+        assert_eq!(d.editor.doc().current_plane().pixel(0, 0), FINAL);
+        if free == 0 {
+            d.step_history(false);
+            assert_eq!(d.editor.waiting_for(false), Some(id));
+            assert!(d.message.contains("系统可用内存过低") && !d.resources.cold.busy());
+            d.event(budget(341, false));
+        }
+        d.step_history(false);
+        drain(&mut d);
+        assert_eq!(d.editor.doc().current_plane().pixel(0, 0), HIDDEN);
+        d.step_history(true);
+        drain(&mut d);
+        assert_eq!(d.editor.doc().current_plane().pixel(0, 0), FINAL);
+        assert_eq!(d.editor.history_len(), 1);
+    }
+}
