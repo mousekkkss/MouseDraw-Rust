@@ -1501,18 +1501,18 @@ jobs:
           python3 tools/public_tree.py
           rustc -Vv
           export MD_EXPORT_BASELINE=1
-          cargo test --locked --release -p mousedraw-studio --lib interchange::proof::checks::postframe::paired_rgba -- --exact --ignored --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/post.log"
-          grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/post.log"
-          test "$(grep -c 'output_boundary {' "$RUNNER_TEMP/post.log")" -eq 2
+          cargo test --locked --release -p mousedraw-studio --lib interchange::proof::checks::postframe:: -- --ignored --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/post.log"
+          grep -q 'test result: ok. 2 passed' "$RUNNER_TEMP/post.log"
+          test "$(grep -c 'output_boundary {' "$RUNNER_TEMP/post.log")" -eq 3
       - name: Measure studio bounded secondary requests after the first complete frame
         if: inputs.suite == 'post-proof-safe'
         run: |
           set -euo pipefail
           python3 tools/public_tree.py
           rustc -Vv
-          cargo test --locked --release -p mousedraw-studio --lib interchange::proof::checks::postframe::paired_rgba -- --exact --ignored --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/post.log"
-          grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/post.log"
-          test "$(grep -c 'output_boundary {' "$RUNNER_TEMP/post.log")" -eq 2
+          cargo test --locked --release -p mousedraw-studio --lib interchange::proof::checks::postframe:: -- --ignored --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/post.log"
+          grep -q 'test result: ok. 2 passed' "$RUNNER_TEMP/post.log"
+          test "$(grep -c 'output_boundary {' "$RUNNER_TEMP/post.log")" -eq 3
       - name: Compare 24, 48 and 128 independent layers at full precision
         if: inputs.suite == 'render-pass'
         run: |

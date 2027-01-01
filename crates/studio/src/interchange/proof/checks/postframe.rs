@@ -70,3 +70,20 @@ fn paired_rgba() {
         }, |_| {});
     }
 }
+
+#[test]
+#[ignore = "two 16 MiB egui images fit, but not a third full-size RGBA conversion buffer"]
+fn paired_two_frames() {
+    const SIDE: u32 = 2048;
+    let case = boundary::Case {
+        test: "interchange::proof::checks::postframe::paired_two_frames",
+        name: "rgba_two_frames_tight", request: 4 * (SIDE * SIDE) as usize,
+        file: None, pixels: 2 * (SIDE * SIDE) as usize,
+        icc: 0, headroom: 40 * MIB, allow_refusal: false,
+    };
+    case.run(|| scene(SIDE), |doc| {
+        let shot = work(doc, key(SIDE), 192 * MIB, &Work::standalone()).unwrap();
+        check(shot, SIDE);
+        true
+    }, |_| {});
+}
