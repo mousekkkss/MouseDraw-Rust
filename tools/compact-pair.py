@@ -28,12 +28,17 @@ def benchmark(binary, label, probe, test, count):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("probe", choices=["files", "rows"])
-    probe = parser.parse_args().probe
+    parser.add_argument("--formats", action="store_true")
+    args = parser.parse_args()
+    probe = args.probe
+    if args.formats:
+        assert probe == "files" and os.environ.get("GITHUB_ACTIONS") == "true"
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         old = root / "old"
-        subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
-        subprocess.run(["git", "worktree", "add", "--detach", old, BASE], check=True)
+        revision = "HEAD" if args.formats else BASE
+        subprocess.run(["git", "merge-base", "--is-ancestor", revision, "HEAD"], check=True)
+        subprocess.run(["git", "worktree", "add", "--detach", old, revision], check=True)
         if probe == "files":
             module = Path("crates/gallery/tests/stream_decode.rs")
             test = "streamed_files_preserve_orientation_alpha_colour_and_limits"
@@ -49,6 +54,11 @@ def main():
         (old / module.parent).mkdir(parents=True, exist_ok=True)
         shutil.copyfile(module, old / module)
         prepare(old, root / "prior", **build)
+        if args.formats:
+            # Both arms use one source revision. Only the codec profile
+            # changes, and the temporary configuration is CI-only.
+            from release_probe import configure
+            configure("formats")
         prepare(Path.cwd(), root / "current", **build)
         for label in ("prior", "current", "current", "prior", "current", "prior"):
             benchmark(root / label, label, probe, test, count)
