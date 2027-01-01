@@ -92,6 +92,7 @@ pub struct ColdHistory {
     // One background job can own several batches of expired scratch pages.
     releasing: Option<mpsc::Sender<Vec<FrozenDocument>>>,
     saving: Option<Spill>,
+    trim_after_io: bool,
     pending: Option<std::sync::Arc<park::Pending>>,
     reading: Option<Retrieve>,
     repeat: Option<Repeat>,
@@ -113,6 +114,7 @@ impl ColdHistory {
         self.reading = None;
         self.repeat = None;
         self.take_spill();
+        self.trim_after_io = false;
         self.repetitions = 0;
     }
     pub fn accept(&mut self, editor: &mut Editor, id: HistoryId, archive: FrozenDocument) {
@@ -231,6 +233,14 @@ impl Resources {
             warning: String::new(),
         }
     }
+    pub(crate) fn trim_history_buffers(&mut self) {
+        if let Some((_, disk)) = &self.spool { disk.release_buffers(); }
+        // The first spill may still be constructing its spool. Also cover
+        // an already submitted read whose worker has not borrowed a codec
+        // yet. Retire once at receipt, not on every low-memory frame.
+        self.cold.trim_after_io = self.cold.saving.is_some() || self.cold.reading.is_some();
+    }
+
     // Count traffic against the active atlas. Never infer GPU utilization
     // from device names or include the time spent waiting on the display.
     pub(crate) fn observe_projection(&mut self, stats: Option<mousedraw_composite_gpu::Stats>) {
@@ -542,6 +552,10 @@ impl Desk {
                 }
             }
         }
+        if r.cold.trim_after_io && r.cold.saving.is_none() && r.cold.reading.is_none() {
+            if let Some((_, disk)) = &r.spool { disk.release_buffers(); }
+            r.cold.trim_after_io = false;
+        }
         if let Some((_, disk)) = &r.spool {
             let expired = disk.expire_history(low || r.limits.scratch == 0 || drawing);
             if !expired.is_empty()
@@ -569,12 +583,14 @@ impl Desk {
                 // budget even with abundant physical RAM. Waiting until
                 // the third contact can then discard old, parked steps
                 // before the outstanding write is acknowledged.
-                // A trim may arrive *during* the next down, before
-                // the idle path has a chance to release the previous
-                // step. Only immutable, checked history is eligible.
+                // On the smallest devices the 12 MiB hot target already
+                // covers 1/16 of 192 MiB. During a trim don't raise the
+                // spill threshold to 16–24 MiB based on the last free
+                // memory sample while the next contact is growing.
                 let trimmed_small = low && (1..=512).contains(&total) && free <= 384;
+                let threshold = if trimmed_small { free.min(192) } else { free };
                 resident >= limit / 4 || (!os_low && free != 0 && (free < total / 2 || trimmed_small)
-                    && resident >= free as usize * (MIB / 16))
+                    && resident >= threshold as usize * (MIB / 16))
             });
         // When a trim overlaps a large edit, waiting for the next pen
         // means the first spill competes with that pen's allocations.

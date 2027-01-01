@@ -1,6 +1,7 @@
 use super::*;
 pub(super) mod prune;
 mod repeat;
+mod trim;
 mod wake_cost;
 use std::time::Instant;
 
