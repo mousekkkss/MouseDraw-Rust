@@ -58,7 +58,10 @@ fn paired_levels_match_cold_views_after_masks_reorder_and_undo() {
     let clipped = draw(&doc, near, part);
     assert_eq!(clipped.level, 2);
     assert!((1..16).contains(&clipped.composited_tiles));
-    assert_eq!(draw(&doc, far, full).composited_tiles, 0);
+    let restored = draw(&doc, far, full);
+    assert_eq!(restored.composited_tiles, 0);
+    assert_eq!(restored.atlas_bytes, clipped.atlas_bytes);
+    assert_eq!(restored.atlas_bytes + PAGE_BYTES, first.atlas_bytes);
     assert_eq!(draw(&doc, near, full).composited_tiles, 16 - clipped.composited_tiles);
     for view in [far, near, far, near] {
         let warm = draw(&doc, view, full);
@@ -78,6 +81,7 @@ fn paired_levels_match_cold_views_after_masks_reorder_and_undo() {
     for view in [far, near] {
         let rebuilt = draw(&doc, view, full);
         assert_eq!(rebuilt.composited_tiles, 1);
+        if rebuilt.level == 3 { assert_eq!(rebuilt.atlas_bytes, first.atlas_bytes); }
         assert_eq!(rebuilt.composited_pixels, u64::from(EDGE * EDGE));
     }
     doc.layers.swap(0, 1);

@@ -804,14 +804,18 @@ impl CallbackTrait for Scene {
             frame.display_bind = None;
         }
         let uploaded_lut_bytes=frame.update_proof(device,queue,self.lut.as_ref());
-        frame.bindings(programs, device, overview);
         let side = EDGE >> self.level;
         let capacity = (PAGE / side) * (PAGE / side) * frame.merged.pages;
         let mut update = frame.output_cache.update(self, capacity);
         let visible = self.tiles.len() as u32;
         let dirty = update.dirty.len() as u32;
+        // Admission still reserves an overview target for the worst case.
+        // A warm zoom back after a direct pass has no reduction work and
+        // can reuse the resolved atlas without recreating that target.
+        let staging = overview && (dirty != 0 || frame.scratch.is_some());
+        frame.bindings(programs, device, staging);
         let atlas_bytes =
-            u64::from(frame.sources.pages + frame.merged.pages + u32::from(overview)) * PAGE_BYTES;
+            u64::from(frame.sources.pages + frame.merged.pages + u32::from(staging)) * PAGE_BYTES;
         frame.stats = Stats {
             visible_tiles: visible,
             composited_tiles: dirty,
