@@ -421,13 +421,14 @@ fn png(bytes: Vec<u8>, w: usize, h: usize, ctx: &Context) -> Result<image::RgbaI
         return Err(PAYLOAD.into());
     }
     png_chunks(&bytes, ctx)?;
-    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes.as_slice()), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(w as u32);
     limits.max_image_height = Some(h as u32);
     limits.max_alloc = Some((w * h * 12 + (1 << 20)) as u64);
     reader.limits(limits);
     let decoded = reader.decode().map_err(|_| PAYLOAD)?;
+    drop(bytes);
     if decoded.width() as usize != w || decoded.height() as usize != h {
         return Err(PAYLOAD.into());
     }

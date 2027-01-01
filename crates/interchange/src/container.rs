@@ -14,6 +14,12 @@ const TIFF:&str="TIFF 页目录损坏、重复或超出范围，未导入不完�
 const PAGES:usize=128;
 const PROFILE:usize=mousedraw_filters::icc::MAX_BYTES;
 
+// Share the downstream decoder implementations between files and memory.
+// The trait object sits below the existing buffers, so a scanline/IFD
+// consumer still works with a concrete, buffered reader.
+pub(super) trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
+
 #[derive(Default,Clone,Copy)]
 struct Page{
     first:Option<[u8;4]>,
@@ -245,7 +251,7 @@ fn preserve(
 }
 
 pub(super) fn open(
-    input:&mut (impl Read+Seek),tag:[u8;8],size:u64,mode:Mode,budget:usize,ctx:&Context
+    input:&mut dyn ReadSeek,tag:[u8;8],size:u64,mode:Mode,budget:usize,ctx:&Context
 )->Result<Imported>{
     let mut input=BufReader::new(input);
     let (list,mut animation)=if tag.starts_with(b"II*\0")||tag.starts_with(b"MM\0*"){

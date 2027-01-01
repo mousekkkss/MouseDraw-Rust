@@ -67,6 +67,34 @@ fn classic_tiff_keeps_every_page_independent_and_only_the_first_visible(){
 }
 
 #[test]
+fn short_seekable_reads_keep_independent_page_offsets_and_original_bytes(){
+    // Split the four-byte IFD links across underlying reads. Neither the
+    // decoder's buffered view nor the raw attachment may assume full reads.
+    struct Short<'a>(Cursor<&'a [u8]>);
+    impl Read for Short<'_>{
+        fn read(&mut self, dst:&mut [u8])->io::Result<usize>{
+            let n=dst.len().min(3);
+            self.0.read(&mut dst[..n])
+        }
+    }
+    impl Seek for Short<'_>{
+        fn seek(&mut self,pos:SeekFrom)->io::Result<u64>{ self.0.seek(pos) }
+    }
+    let ctx=Context::standalone();
+    for raw in [tiff(true),tiff(false)] {
+        let mut src=Short(Cursor::new(raw.as_slice()));
+        let tag=signature(&mut src).unwrap();
+        let size=raw.len() as u64;
+        let doc=super::open(&mut src,tag,size,Mode::Layers,CAP,&ctx).unwrap().doc;
+        assert_eq!(doc.depth,Depth::Sixteen);
+        assert_eq!(doc.layers[0].pixels.pixel(1,0),[9*257,3*257,33*257,0]);
+        assert_eq!(doc.layers[1].pixels.pixel(0,1),[99,1089,1107,35754]);
+        assert_eq!(doc.assets[ORIGINAL_KEY].as_ref(),raw.as_slice());
+        assert!(super::open(&mut src,tag,size,Mode::Layers,1024,&ctx).is_err());
+    }
+}
+
+#[test]
 fn malformed_or_excessive_page_chains_do_not_return_a_partial_document(){
     let ctx=Context::standalone();
     for target in [1u32,8,u32::MAX,12]{

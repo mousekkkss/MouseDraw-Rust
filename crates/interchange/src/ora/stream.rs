@@ -127,7 +127,7 @@ impl<R:Read+Seek> Reader<'_,R>{
         let stats=if positioned{
             self.positioned(&data,l,at)?
         }else{
-            let stats=bitmap::decode(Cursor::new(&data),l,at,Some(size),&mut self.free,self.ctx,false)?;
+            let stats=bitmap::decode(Cursor::new(data.as_slice()),l,at,Some(size),&mut self.free,self.ctx,false)?;
             if stats.size!=size{return Err(ORA.into());}
             stats
         };

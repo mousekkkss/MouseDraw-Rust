@@ -1,6 +1,6 @@
 use crate::{BUDGET, Card, Kind, Result, io, studies};
 mod png_rows;
-use image::{DynamicImage, ImageDecoder, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageReader, metadata::Orientation};
 use mousedraw_canvas::{Depth, Document, EDGE, Layer, rgba8};
 use mousedraw_workset::Context;
 use std::{
@@ -37,7 +37,7 @@ fn image<R: BufRead + Seek>(
     budget: usize,
     document: bool,
     ctx: &Context,
-) -> Result<DynamicImage> {
+) -> Result<(DynamicImage, Orientation)> {
     ctx.checkpoint()?;
     let mut reader = ImageReader::new(source).with_guessed_format().map_err(io)?;
     let mut limits = image::Limits::default();
@@ -65,10 +65,14 @@ fn image<R: BufRead + Seek>(
             return Err(BUDGET.into());
         }
     }
-    let rotation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut result = DynamicImage::from_decoder(decoder).map_err(|_| BAD)?;
+    let rotation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let result = DynamicImage::from_decoder(decoder).map_err(|_| BAD)?;
+    Ok((result, rotation))
+}
+
+// Release the compressed source before a rotation can allocate another
+// pixel buffer. The decode itself can then use the shared borrowed readers.
+fn orient((mut result, rotation): (DynamicImage, Orientation), ctx: &Context) -> Result<DynamicImage> {
     ctx.checkpoint()?;
     result.apply_orientation(rotation);
     Ok(result)
@@ -105,7 +109,9 @@ pub(crate) fn layer<F: Fn(usize) -> [u16; 4]>(
 /// Never flatten against paper or discard low bits in 16-bit images.
 pub fn image_document(path: &Path, budget: usize, ctx: &Context) -> Result<Document> {
     let file = File::open(path).map_err(io)?;
-    let image = image(BufReader::new(file), budget, true, ctx)?;
+    let decoded = image(BufReader::new(&file), budget, true, ctx)?;
+    drop(file);
+    let image = orient(decoded, ctx)?;
     let size = [image.width(), image.height()];
     let high = image.color().bits_per_pixel() > 8 * image.color().channel_count() as u16;
     let mut doc = Document::new(
@@ -226,8 +232,38 @@ fn render(doc: Document, edge: u32, ctx: &Context) -> Result<Picture> {
 
 fn cover(bytes: Vec<u8>, info: Info, edge: u32, budget: usize, ctx: &Context) -> Result<Picture> {
     let allowed = budget.checked_sub(bytes.len()).ok_or(BUDGET)?;
-    let img = image(Cursor::new(bytes), allowed, false, ctx)?;
+    let decoded = image(Cursor::new(bytes.as_slice()), allowed, false, ctx)?;
+    drop(bytes);
+    let img = orient(decoded, ctx)?;
     Ok(picture(img, edge, info))
+}
+
+#[test]
+fn borrowed_cover_and_file_readers_honour_the_same_exif_rotation() {
+    let ctx = Context::standalone();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode(&[17, 33, 41, 194, 191, 178], 2, 1, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    // Synthetic APP1 with a single little-endian orientation tag (90°).
+    let exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+    let mut data = jpeg[..2].to_vec();
+    data.extend_from_slice(&[0xff, 0xe1]);
+    data.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+    data.extend_from_slice(exif);
+    data.extend_from_slice(&jpeg[2..]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("synthetic.jpg");
+    std::fs::write(&path, &data).unwrap();
+    let doc = image_document(&path, 4 << 20, &ctx).unwrap();
+    assert_eq!(doc.dimensions(), [1, 2]);
+    assert!(cover(data.clone(), Info::default(), 64, data.len() - 1, &ctx).is_err());
+    let preview = cover(data, Info::default(), 64, 4 << 20, &ctx).unwrap();
+    assert_eq!([preview.width, preview.height], [1, 2]);
+    for y in 0..2 {
+        let expected = rgba8(doc.active_layer().pixels.pixel(0, y));
+        assert_eq!(&preview.rgba[y as usize * 4..][..4], &expected);
+    }
 }
 
 /// Read version headers through the checked file handle only. Keep both
@@ -286,7 +322,7 @@ pub fn thumbnail(
             picture
         } else {
             file.rewind().map_err(io)?;
-            let img = image(BufReader::new(&file), available, false, ctx)?;
+            let img = orient(image(BufReader::new(&file), available, false, ctx)?, ctx)?;
             picture(
                 img,
                 edge,
