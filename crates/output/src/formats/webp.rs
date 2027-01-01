@@ -12,10 +12,10 @@ mod tests;
 
 // Device targets include both steady small machines and transient OS
 // pressure. An address-space limit can be tighter than physical RAM.
-pub(super) fn bounded(ctx: &Context, frame: usize) -> bool {
+pub(super) fn bounded(ctx: &Context, needed: usize) -> bool {
     if ctx.preferred_workspace().is_some() { return true; }
     #[cfg(any(target_os = "android", target_os = "linux"))]
-    if frame >= 256 << 10 {
+    if needed >= 1 << 20 {
         fn value(path: &str, field: &str) -> Option<u64> {
             use std::io::Read;
             let mut buf = [0; 4096];
@@ -26,13 +26,13 @@ pub(super) fn bounded(ctx: &Context, frame: usize) -> bool {
         }
         if let Some(limit) = value("/proc/self/limits", "Max address space") {
             let Some(kib) = value("/proc/self/status", "VmSize:") else { return true; };
-            // One frame is already resident. Apply the remaining four
-            // frames of the normal encoder's charge to available space.
-            return limit.saturating_sub(kib.saturating_mul(1024)) < frame as u64 * 4;
+            // The rendered frame is already resident. Only check the
+            // remaining encoder workspace and any owned profile.
+            return limit.saturating_sub(kib.saturating_mul(1024)) < needed as u64;
         }
     }
     #[cfg(not(any(target_os = "android", target_os = "linux")))]
-    let _ = frame;
+    let _ = needed;
     false
 }
 

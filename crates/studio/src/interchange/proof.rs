@@ -44,8 +44,11 @@ impl Write for Limited{
 impl Seek for Limited{
     fn seek(&mut self,pos:SeekFrom)->io::Result<u64>{self.file.seek(pos)}
 }
-fn image(p:output::Preview)->egui::ColorImage{
-    egui::ColorImage::from_rgba_unmultiplied([p.width as usize,p.height as usize],&p.rgba)
+fn image(doc:&Document,s:&Settings,edge:u32,budget:usize,ctx:&Work)->Result<egui::ColorImage>{
+    let ([w,h],pixels)=output::Preview::mapped(doc,s,edge,budget,ctx,|[r,g,b,a]|{
+        C::from_rgba_unmultiplied(r,g,b,a)
+    })?;
+    Ok(egui::ColorImage{size:[w as usize,h as usize],pixels})
 }
 fn work(doc:Document,key:Key,budget:usize,ctx:&Work)->Result<Shot>{
     let plan=Plan::new(&doc,key.recipe)?;
@@ -54,7 +57,7 @@ fn work(doc:Document,key:Key,budget:usize,ctx:&Work)->Result<Shot>{
     if s.format.layered(){s=Settings::default();}
     let original=if key.pair{
         let q=Settings{source:s.source,paper:s.paper,trim:s.trim,area:s.area,..Default::default()};
-        Some(image(output::preview(&item.doc,&q,key.edge,budget/2,ctx)?))
+        Some(image(&item.doc,&q,key.edge,budget/2,ctx)?)
     }else{None};
     let mut length=None;
     let preview=if key.full&&!item.settings.format.layered(){
@@ -64,11 +67,11 @@ fn work(doc:Document,key:Key,budget:usize,ctx:&Work)->Result<Shot>{
         ctx.checkpoint()?;
         let imported=mousedraw_interchange::from_bytes(data.file.get_ref(),budget/2,ctx)?;
         drop(data);
-        output::preview(&imported.doc,&Settings::default(),key.edge,budget/4,ctx)?
+        image(&imported.doc,&Settings::default(),key.edge,budget/4,ctx)?
     }else{
-        output::preview(&item.doc,&s,key.edge,budget*3/4,ctx)?
+        image(&item.doc,&s,key.edge,budget*3/4,ctx)?
     };
-    Ok(Shot{output:image(preview),original,size:item.size,name:item.variant,bytes:length})
+    Ok(Shot{output:preview,original,size:item.size,name:item.variant,bytes:length})
 }
 #[derive(Default)]
 pub(super) struct Proof{
@@ -119,6 +122,31 @@ impl Proof{
         let limit=area.size()*(self.zoom-1.)*0.5;
         self.shift=delta.clamp(-limit,limit);
     }
+    fn failed(&mut self,reason:String){
+        // A previous proof may have different settings or dimensions.
+        // Release its textures before offering a retry under pressure.
+        self.ready=None;
+        self.error=reason;
+    }
+    fn retry(&mut self,ctx:&Context){
+        self.key=None;
+        ctx.request_repaint();
+    }
+    fn submit(&mut self,d:&Desk,options:Key,snapshot:Option<(u64,Document)>){
+        self.due=None;
+        let Some((_,doc))=snapshot else{
+            self.failed("校样预览内存不足，请直接导出".into());
+            return;
+        };
+        let result=d.resources.queue().and_then(|pool|{
+            let cap=pool.stats().memory_limit.min(if d.android{192*MIB}else{448*MIB});
+            pool.submit(Priority::Background,cap,move|ctx|work(doc,options,cap,ctx))
+        });
+        match result{
+            Ok(task)=>self.task=Some(task),
+            Err(e)=>self.failed(e),
+        }
+    }
     fn refresh(&mut self,d:&Desk,ctx:&Context,key:Key){
         if self.key.as_ref()!=Some(&key){
             self.task=None;
@@ -129,7 +157,7 @@ impl Proof{
         if let Some(result)=self.task.as_mut().and_then(Ticket::try_take){
             self.task=None;
             match result{
-                Err(e)=>self.error=e,
+                Err(e)=>self.failed(e),
                 Ok(shot)=>{
                     let tex=|img|ctx.load_texture("export-preview",img,TextureOptions::LINEAR);
                     self.ready=Some(Ready{output:tex(shot.output),original:shot.original.map(tex),bytes:shot.bytes,name:shot.name,size:shot.size});
@@ -140,16 +168,7 @@ impl Proof{
         if let Some(due)=self.due{
             if let Some(delay)=due.checked_duration_since(Instant::now()){ctx.request_repaint_after(delay);return;}
             let Some(options)=self.key.clone()else{return;};
-            let (_,doc)=d.editor.snapshot();
-            let result=d.resources.queue().and_then(|pool|{
-                let cap=pool.stats().memory_limit.min(if d.android{192*MIB}else{448*MIB});
-                pool.submit(Priority::Background,cap,move|ctx|work(doc,options,cap,ctx))
-            });
-            self.due=None;
-            match result{
-                Ok(task)=>self.task=Some(task),
-                Err(e)=>self.error=e,
-            }
+            self.submit(d,options,d.editor.try_snapshot());
         }
     }
     pub fn show(&mut self,ui:&mut Ui,d:&Desk,recipe:Batch,index:usize,batch:bool){
@@ -226,7 +245,7 @@ impl Proof{
             let mut notice=ui.new_child(egui::UiBuilder::new().id_salt("proof-error").max_rect(area.shrink(8.)));
             egui::Frame::new().fill(c.sheet).inner_margin(7.).show(&mut notice,|ui|{
                 ui.label(&self.error);
-                if ui.button("重试").clicked(){self.key=None;}
+                if ui.button("重试").clicked(){self.retry(ui.ctx());}
             });
         }
         let mut bottom=ui.new_child(egui::UiBuilder::new().id_salt("proof-footer")

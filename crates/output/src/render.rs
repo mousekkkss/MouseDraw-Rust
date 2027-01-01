@@ -147,12 +147,15 @@ impl Axis{
 
 pub(super) fn profile(doc:&Document,s:&Settings)->Result<Vec<u8>>{
     if !s.embed{return Ok(vec![]);}
-    if !s.convert_srgb&&let Some(raw)=doc.assets.get(interchange::ICC_KEY){
-        if raw.len()>8<<20{return Err("RGB 配置超过 8 MiB".into());}
-        return Ok(raw.to_vec());
-    }
     use mousedraw_filters::icc::{Kind,Profile};
-    Ok(Profile::builtin(Kind::Srgb).bytes()?.to_vec())
+    let data=if !s.convert_srgb&&let Some(raw)=doc.assets.get(interchange::ICC_KEY){
+        if raw.len()>8<<20{return Err("RGB 配置超过 8 MiB".into());}
+        raw.clone()
+    }else{Profile::builtin(Kind::Srgb).bytes()?};
+    let mut owned=Vec::new();
+    owned.try_reserve_exact(data.len()).map_err(|_|LIMIT)?;
+    owned.extend_from_slice(&data);
+    Ok(owned)
 }
 type Linear=[f64;4];
 fn horizontal(row:&[Color],axis:&Axis,out:&mut [Linear]){
@@ -272,6 +275,22 @@ pub(super) fn rows(
 
 pub struct Preview{pub width:u32,pub height:u32,pub rgba:Vec<u8>}
 pub fn preview(doc:&Document,s:&Settings,edge:u32,budget:usize,ctx:&Context)->Result<Preview>{
+    let ([width,height],pixels)=preview_into(doc,s,edge,budget,ctx,LIMIT,|p|p)?;
+    Ok(Preview{width,height,rgba:pixels.into_flattened()})
+}
+impl Preview{
+    /// Convert straight RGBA8 directly into the caller's display pixels.
+    /// Both proof panes can stay live without a third full-sized image.
+    pub fn mapped<T:Copy>(
+        doc:&Document,s:&Settings,edge:u32,budget:usize,ctx:&Context,map:impl Fn([u8;4])->T,
+    )->Result<(Coord,Vec<T>)>{
+        preview_into(doc,s,edge,budget,ctx,"校样预览内存不足，请直接导出",map)
+    }
+}
+fn preview_into<T:Copy>(
+    doc:&Document,s:&Settings,edge:u32,budget:usize,ctx:&Context,
+    refused:&str,map:impl Fn([u8;4])->T,
+)->Result<(Coord,Vec<T>)>{
     let dims=dimensions(doc,s,ctx)?;
     let side=dims[0].max(dims[1]);
     let ratio=edge.max(1).min(side) as f64/side as f64;
@@ -281,15 +300,16 @@ pub fn preview(doc:&Document,s:&Settings,edge:u32,budget:usize,ctx:&Context)->Re
     let mut settings=s.clone();
     settings.canvas=Some([width,height]);
     settings.image=Some(s.image.unwrap_or(natural).map(scaled));
-    let bytes=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(4)).ok_or(LIMIT)?;
+    let count=(width as usize).checked_mul(height as usize).ok_or(LIMIT)?;
+    let bytes=count.checked_mul(std::mem::size_of::<T>().max(4)).ok_or(LIMIT)?;
     let cap=budget.checked_sub(bytes).ok_or(LIMIT)?;
-    let mut rgba=Vec::new();
-    rgba.try_reserve_exact(bytes).map_err(|_|LIMIT)?;
+    let mut pixels=Vec::new();
+    pixels.try_reserve_exact(count).map_err(|_|refused)?;
     rows(doc,&settings,cap,ctx,|_,row|{
-        for &v in row{rgba.extend_from_slice(&rgba8(v));}
+        pixels.extend(row.iter().map(|&v|map(rgba8(v))));
         Ok(())
     })?;
-    Ok(Preview{width,height,rgba})
+    Ok(([width,height],pixels))
 }
 /// Fit a composited source into a target canvas. Pixels outside the requested
 /// image remain transparent, the current project itself is never modified.

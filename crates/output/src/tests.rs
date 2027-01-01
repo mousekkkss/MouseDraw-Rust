@@ -141,6 +141,34 @@ fn compressed_and_preview_budget_refusals_leave_room_for_retry_without_publicati
     assert_eq!(ready.rgba[ready.rgba.len()-4..],rgba8([17,333,61512,17361]));
 }
 #[test]
+fn mapped_preview_matches_straight_rgba_and_charges_wide_pixels() {
+    let mut doc=example();
+    let hidden=[0x9876,0xabcd,0x1234,0];
+    doc.active_mut().pixels.row_mut(0,0,135)[0]=hidden;
+    let ctx=Context::standalone();
+    for (edge,settings) in [
+        (135,Settings::default()),
+        (67,Settings{sampler:Sampler::Detail,..Default::default()}),
+        (48,Settings{area:Some([-3,-1,119,16]),alpha:false,..Default::default()}),
+    ]{
+        let raw=preview(&doc,&settings,edge,CAP,&ctx).unwrap();
+        let (size,words)=Preview::mapped(&doc,&settings,edge,CAP,&ctx,u32::from_le_bytes).unwrap();
+        assert_eq!(size,[raw.width,raw.height]);
+        assert_eq!(raw.rgba.len(),words.len()*4);
+        for (bytes,word) in raw.rgba.chunks_exact(4).zip(words){
+            assert_eq!(bytes,word.to_le_bytes());
+        }
+        if edge==135{assert_eq!(&raw.rgba[..4],&rgba8(hidden));}
+    }
+    let big=Document::new(512,512,Depth::Sixteen).unwrap();
+    let s=Settings::default();
+    let cap=(2<<20)-1;
+    assert!(preview(&big,&s,512,cap,&ctx).is_ok());
+    let result=Preview::mapped(&big,&s,512,cap,&ctx,mousedraw_canvas::rgba16);
+    assert_eq!(result.err().as_deref(),Some(LIMIT));
+}
+
+#[test]
 fn dimensions_and_mixed_radix_variants_do_not_mutate_the_snapshot(){
     let mut d=example();
     for id in [2,3,4,5,6]{

@@ -82,10 +82,25 @@ pub(super) fn compressed<W:Write>(sink:W,doc:&Document,s:&Settings,budget:usize,
         Ok(())
     })?;
     ctx.checkpoint()?;
-    if !jpg && webp::bounded(ctx,n){
-        return webp::write(sink,doc,s,[w,h],&mut pixels,ctx);
-    }
-    let profile=render::profile(doc,s)?;
+    let profile=if jpg{
+        render::profile(doc,s)?
+    }else{
+        // The normal encoder owns a copy of an embedded ICC, which may
+        // dwarf even all four remaining frames on a small canvas.
+        let extra=if s.embed&&!s.convert_srgb{
+            doc.assets.get(interchange::ICC_KEY).map_or(0,|p|p.len())
+        }else{0};
+        let needed=(charge-n).saturating_add(extra);
+        if extra>cap||webp::bounded(ctx,needed){
+            return webp::write(sink,doc,s,[w,h],&mut pixels,ctx);
+        }
+        match render::profile(doc,s){
+            // Allocation may still fail after the estimate. No bytes have
+            // been published yet, so the same frame can borrow the profile.
+            Err(e) if extra>0&&e==LIMIT=>return webp::write(sink,doc,s,[w,h],&mut pixels,ctx),
+            result=>result?,
+        }
+    };
     let packet=metadata(s);
     if jpg{
         let mut data=vec![];
