@@ -11,6 +11,11 @@ import tempfile
 TEST = "paint::tests::memory::complex::synthetic_layered_brush"
 # Device report, address-space limit, canvas, layers, bits, size, local texture, full layers.
 CASES = {
+    "head512": [(512, 256, 4096, 48, 16, 2048, 0, 0)],
+    "head1024": [(1024, 464, 8192, 128, 8, 4096, 0, 0)],
+    "head2048": [(2048, 640, 8192, 128, 16, 4096, 0, 0)],
+    "head3072": [(3072, 800, 16384, 128, 8, 4096, 0, 0)],
+    "head4096": [(4096, 960, 16384, 128, 16, 4096, 0, 0)],
     "overlay512": [(512, 320, 2048, 24, 8, 2048, 0, 1)],
     "overlay1024": [(1024, 480, 4096, 48, 8, 2048, 0, 1)],
     "overlay2048": [(2048, 768, 4096, 48, 16, 2048, 0, 1)],
@@ -168,6 +173,7 @@ def main():
     cli.add_argument("case", choices=CASES)
     cli.add_argument("--compare", action="store_true")
     cli.add_argument("--parked", action="store_true")
+    cli.add_argument("--prefixes", action="store_true")
     cli.add_argument("--coefficients", action="store_true")
     cli.add_argument("--texture-base", action="store_true")
     cli.add_argument("--locality", action="store_true")
@@ -221,6 +227,9 @@ def main():
             if args.coefficients:
                 assert args.case.startswith(("cross", "grain")) or args.case in ("h2", "h4")
                 base = "839f5ec132a2066bf78317eaf6ef80e9ad7e0ede"
+            if args.prefixes:
+                assert args.case.startswith(("head","repeat","overlay")) or args.case in ("h2","h4")
+                base = "81d1d7b8766e36c881786adb2a7323ca69730ed9"
             prior = path / "prior"
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
@@ -268,6 +277,11 @@ def main():
             os.environ["MD_TEST_BRUSHES"] = {
                 "overlay512": "grain", "overlay1024": "mono", "overlay2048": "paper",
                 "overlay3072": "multiply", "overlay4096": "color",
+            }[args.case]
+        if args.case.startswith("head"):
+            os.environ["MD_TEST_BRUSHES"] = {
+                "head512": "grain", "head1024": "grain", "head2048": "mono",
+                "head3072": "paper", "head4096": "grain",
             }[args.case]
         if args.case.startswith("grain"):
             os.environ["MD_TEST_BRUSHES"] = ",".join(["grain"] * 10)
