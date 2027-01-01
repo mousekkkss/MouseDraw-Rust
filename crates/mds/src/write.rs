@@ -948,7 +948,7 @@ impl Repack {
     /// Preserve weak COW identities across a successful file replacement.
     pub fn rebind(&mut self, source: &Cache) -> Result<()> {
         let mapped = &self.mapped;
-        let translate = |block: &Block| mapped.get(block).copied().ok_or(crate::INVALID);
+        let translate = |block: &Block| mapped.get(block).copied().ok_or_else(|| crate::INVALID.to_owned());
         let plane = |p: Plane| -> Result<Plane> {
             Ok(Plane {
                 index: p.index.as_ref().map(translate).transpose()?,
