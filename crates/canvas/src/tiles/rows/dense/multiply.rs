@@ -95,8 +95,7 @@ impl Tiles {
         // plane owner or a weak directory token must force a COW detach.
         if let Some(tile) = Arc::get_mut(&mut self.0)
             .and_then(|bands| bands.get_mut(&cy))
-            .and_then(Arc::get_mut)
-            .and_then(|band| band.get_mut(&cx))
+            .and_then(|band| band.unique_page(cx))
             .and_then(Arc::get_mut)
         {
             let Storage::Dense(page) = &mut tile.storage else { return None; };
@@ -152,8 +151,7 @@ impl Tiles {
         // promotion or ordinary edit forces the normal RGBA writer instead.
         let Some(tile) = Arc::get_mut(&mut self.0)
             .and_then(|bands| bands.get_mut(&cy))
-            .and_then(Arc::get_mut)
-            .and_then(|band| band.get_mut(&cx))
+            .and_then(|band| band.unique_page(cx))
             .and_then(Arc::get_mut)
         else { return false; };
         let Storage::Dense(page) = &mut tile.storage else { return false; };

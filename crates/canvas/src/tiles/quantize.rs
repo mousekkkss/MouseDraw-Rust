@@ -21,7 +21,7 @@ impl Tiles {
     ) {
         if dirty.len() < 48 || (cy + 1) * EDGE > size[1] { return; }
         let Some(band) = Arc::make_mut(&mut self.0).get_mut(&cy) else { return; };
-        for (&cx, page) in Arc::make_mut(band).iter_mut() {
+        for (&cx, page) in band.iter_mut() {
             if (cx + 1) * EDGE <= size[0] && dirty.contains(&[cx, cy])
                 && let Some(converted) = page.quantized_prefix()
             {
@@ -60,7 +60,7 @@ impl Tiles {
             // became known. Keep its invalidation, never allocate a missing
             // page. A missing mask reads the layer default, not transparent.
             let Some(band)=bands.get_mut(&cy) else {withdrawn=true;continue;};
-            let Some(tile)=Arc::make_mut(band).get_mut(&cx) else {withdrawn=true;continue;};
+            let Some(tile)=band.get_mut(&cx) else {withdrawn=true;continue;};
             if wide && tile.stored_rgba8() { continue; }
             if COMPACT && w == SIDE && h == SIDE && (wide || Arc::strong_count(tile) > 1)
                 && let Some(converted) = tile.quantized_prefix()

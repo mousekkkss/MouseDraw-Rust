@@ -342,7 +342,7 @@ impl Tiles {
                 scanned += 1;
                 // Previous distinct tree versions and duplicated coordinates
                 // may still own the old buffer. Do not make a second copy.
-                if Arc::strong_count(band) != 1 || Arc::strong_count(tile) != 1 {
+                if band.shared() || Arc::strong_count(tile) != 1 {
                     continue;
                 }
                 if let Storage::Dense(d) = &tile.storage

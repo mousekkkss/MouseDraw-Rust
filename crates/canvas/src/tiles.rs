@@ -60,13 +60,14 @@ impl Tile {
     }
 }
 
-type Band = BTreeMap<u32, Arc<Tile>>;
+mod band;
+use band::Band;
 #[derive(Default, Clone)]
-pub struct Tiles(Arc<BTreeMap<u32, Arc<Band>>>);
+pub struct Tiles(Arc<BTreeMap<u32, Band>>);
 /// A weak cache identity never pins a page or permits pointer-reuse hits.
 /// Arc::make_mut detaches outstanding weak identities even for a sole owner.
 #[derive(Clone, Debug)]
-pub struct TilesToken(std::sync::Weak<BTreeMap<u32, Arc<Band>>>);
+pub struct TilesToken(std::sync::Weak<BTreeMap<u32, Band>>);
 impl TilesToken {
     pub fn matches(&self, tiles: &Tiles) -> bool {
         self.0.as_ptr() == Arc::as_ptr(&tiles.0)
@@ -114,7 +115,7 @@ impl Tiles {
             && self
                 .0
                 .values()
-                .all(|row| row.last_key_value().is_none_or(|(&x, _)| x < columns))
+                .all(|row| row.within(columns))
     }
     pub fn iter(&self) -> impl Iterator<Item = (Coord, &Arc<Tile>)> + '_ {
         self.0
@@ -124,12 +125,13 @@ impl Tiles {
     pub fn set(&mut self, [x, y]: Coord, tile: Option<Arc<Tile>>) {
         let rows = Arc::make_mut(&mut self.0);
         if let Some(t) = tile {
-            Arc::make_mut(rows.entry(y).or_default()).insert(x, t);
-        } else if let Some(b) = rows.get_mut(&y) {
-            Arc::make_mut(b).remove(&x);
-            if b.is_empty() {
-                rows.remove(&y);
+            use std::collections::btree_map::Entry;
+            match rows.entry(y) {
+                Entry::Vacant(row) => { row.insert(Band::One(x, t)); }
+                Entry::Occupied(mut row) => row.get_mut().insert(x, t),
             }
+        } else if rows.get_mut(&y).is_some_and(|b| b.remove(x)) {
+            rows.remove(&y);
         }
     }
     pub fn prune(&mut self, dirty: &BTreeSet<Coord>) {
@@ -173,16 +175,10 @@ impl Tiles {
     }
     pub(crate) fn transient_row(&mut self, x: u32, y: u32, width: u32, blank: Color,
                                 transient: bool) -> Option<&mut [Color]> {
-        use std::collections::btree_map::Entry;
         let [cx, cy] = coord(x, y);
-        let band = Arc::make_mut(&mut self.0).entry(cy).or_default();
-        let tile = match Arc::make_mut(band).entry(cx) {
-            Entry::Occupied(p) => p.into_mut(),
-            Entry::Vacant(p) => {
-                let data = RawPage::blank(blank, transient)?;
-                p.insert(Arc::new(Tile::new(Storage::Raw(data))))
-            }
-        };
+        let tile = self.page_or_new(cx, cy, || {
+            Some(Arc::new(Tile::new(Storage::Raw(RawPage::blank(blank, transient)?))))
+        })?;
         let i = offset(x, y);
         Some(&mut Tile::working_copy(tile, transient)?[i..i + span(x, width)])
     }
@@ -191,10 +187,9 @@ impl Tiles {
         let n = span(x, width);
         let i = offset(x, y);
         let [cx, cy] = coord(x, y);
-        let band = Arc::make_mut(&mut self.0).entry(cy).or_default();
-        let tile = Arc::make_mut(band).entry(cx).or_insert_with(|| {
-            Arc::new(Tile::new(Storage::Raw(vec![blank; PIXELS].into_boxed_slice().into())))
-        });
+        let tile = self.page_or_new(cx, cy, || {
+            Some(Arc::new(Tile::new(Storage::Raw(vec![blank; PIXELS].into_boxed_slice().into()))))
+        }).expect("unconditional blank page");
         &mut Arc::make_mut(tile).writable()[i..i + n]
     }
     pub fn iter_rect(

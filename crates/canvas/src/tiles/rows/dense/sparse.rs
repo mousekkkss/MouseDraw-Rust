@@ -39,9 +39,9 @@ impl Tiles {
         if cy >= height / EDGE { return; }
         let Some(band) = Arc::get_mut(&mut self.0)
             .and_then(|rows| rows.get_mut(&cy))
-            .and_then(Arc::get_mut)
+            .and_then(|band| band.unique_before(width / EDGE))
         else { return; };
-        for (&cx, page) in band.range_mut(..width / EDGE) {
+        for (&cx, page) in band {
             if !dirty.contains(&[cx, cy]) { continue; }
             let Some(tile) = Arc::get_mut(page) else { continue; };
             let Storage::Raw(raw) = &tile.storage else { continue; };

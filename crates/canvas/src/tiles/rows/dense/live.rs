@@ -85,13 +85,7 @@ impl Tiles {
             if !visible { return Some(false); }
             Some(Arc::new(Dense::new_ink(rgb, None, transient)?))
         };
-        let band = Arc::make_mut(&mut self.0).entry(cy).or_default();
-        let pages = Arc::make_mut(band);
-        let tile = if let Some(fresh) = fresh {
-            pages.entry(cx).or_insert(fresh)
-        } else {
-            pages.get_mut(&cx)?
-        };
+        let tile = self.page_or_new(cx, cy, || fresh)?;
         if Arc::strong_count(tile) > 1 {
             let Storage::Dense(page) = &tile.storage else { return None; };
             *tile = Arc::new(page.fork(rgb, transient)?);
@@ -113,21 +107,15 @@ impl Tiles {
     }
 
     pub(crate) fn deposit_pigment(&mut self, x: u32, y: u32, rgb: [u16; 3], src: &[Color], transient: bool) -> bool {
-        use std::collections::btree_map::Entry;
         let [cx, cy] = coord(x, y);
         let start = offset(x, y);
         assert!(src.len() <= SIDE - start % SIDE);
-        let band = Arc::make_mut(&mut self.0).entry(cy).or_default();
-        let pages = Arc::make_mut(band);
         let exact = compatible(rgb, src);
-        let tile = match pages.entry(cx) {
-            Entry::Occupied(p) => p.into_mut(),
-            Entry::Vacant(p) => {
-                let Some(fresh) = (if exact { Dense::new_ink(rgb, None, transient) }
-                    else { Tile::blank_ink(CLEAR, transient) }) else { return false; };
-                p.insert(Arc::new(fresh))
-            }
-        };
+        let Some(tile) = self.page_or_new(cx, cy, || {
+            let fresh = if exact { Dense::new_ink(rgb, None, transient) }
+                else { Tile::blank_ink(CLEAR, transient) }?;
+            Some(Arc::new(fresh))
+        }) else { return false; };
         if exact && Arc::strong_count(tile) > 1
             && let Storage::Dense(page) = &tile.storage
             && let Some(next) = page.fork(rgb, transient)
