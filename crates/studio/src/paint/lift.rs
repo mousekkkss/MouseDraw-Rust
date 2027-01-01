@@ -5,6 +5,9 @@
 use super::{Batch, InkPoint, PreviewSampler, Tool, Trail, pacing::Work};
 use std::{sync::{Arc, Mutex}, time::Instant};
 
+#[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+mod trace;
+
 // The ordinary first motion prefix matches Paint::point's four moves,
 // including those already queued. Never bury it under a whole stroke.
 const MAX_POINTS: usize = 4;
@@ -98,6 +101,8 @@ impl Offer {
         } else {
             Window::Short
         };
+        #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+        trace::queued(t, constrained_rgb16, window);
         if t.points.len() - t.sent > window.lift_limit() { return None; }
         Some(Self(Arc::new(Mutex::new(State::Queued(t.sent))), window))
     }
@@ -145,6 +150,8 @@ impl Offer {
     // Never wait on the worker. If ink has already started, memory is
     // tight, or a pen resumed after a lifted interval, use normal dispatch.
     pub(super) fn seal(t: &mut Trail, up: InkPoint, compact_serial: bool) -> bool {
+        #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+        let _release = trace::release(t, compact_serial);
         let Some(offer) = t.offer.take() else { return false; };
         if !compact_serial || t.in_flight == 0 || t.seal_sent || t.retry || !t.gaps.is_empty() { return false; }
         let start = {
@@ -195,6 +202,8 @@ impl Offer {
     }
 
     pub(super) fn take(batch: &mut Batch, moved: bool) -> Work {
+        #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+        let took = trace::start(batch);
         #[cfg(feature = "diagnostics")]
         let mut lift_suffix = None;
         let payload = batch.offer.take().map(|offer| {
@@ -230,6 +239,10 @@ impl Offer {
             if std::env::var_os("MD_TEST_RECOVERY_COUNTS").is_some() {
                 eprintln!("{}", if batch.end { "contact_joined_lift" } else { "contact_joined_motion" });
             }
+        }
+        #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+        if let Some((through, ns)) = took {
+            trace::finish(batch, through, ns, moved);
         }
         Work {
             submitted: batch.submitted,
