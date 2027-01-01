@@ -152,6 +152,15 @@ impl Tiles {
             return true;
         }
         let Some(target) = Tile::working_span(tile, transient, start, src.len()) else {
+            if let Some(next) = tile.patch_live_ink(start, src, rgb, exact) {
+                *tile = Arc::new(next);
+                #[cfg(feature = "heap-trace")]
+                {
+                    use std::io::Write;
+                    let _ = writeln!(std::io::stderr().lock(), "lean_step ink_span_recovered");
+                }
+                return true;
+            }
             #[cfg(feature = "heap-trace")]
             multiply::trace::failed("working_span", Some(tile));
             return false;

@@ -97,6 +97,30 @@ impl Tile {
         }
     }
 
+    // A held display may still be exact in a smaller layout after both
+    // the full RGBA reservation and the fragmented writer have declined.
+    // Patch an independent page. Do not change the published coat or its
+    // reader count on any of the failure paths.
+    #[cold]
+    pub(in crate::tiles::rows::dense) fn patch_live_ink(
+        &self, at: usize, src: &[Color], rgb: [u16; 3], exact: bool,
+    ) -> Option<Self> {
+        let base = self.inspect_coat(|coat| coat.base.clone())?;
+        let mut data = self.fit_ink(base.as_deref(), rgb)?;
+        let span = at..at + src.len();
+        match &mut data {
+            Samples::Alpha(t, words) if exact && t.rgb == rgb && t.clear_zero => {
+                for (a, p) in words[span].iter_mut().zip(src) { *a = p[3]; }
+            }
+            Samples::Pair(order, fixed, words) if order.accepts(*fixed, src) => {
+                let lane = order.channel()?;
+                for (pair, p) in words[span].iter_mut().zip(src) { *pair = [p[lane], p[3]]; }
+            }
+            _ => return None,
+        }
+        Some(Tile::new(Storage::Dense(Dense::pigment(data, None)?)))
+    }
+
     pub(super) fn seal_ink_coat(&self, ink: [u16; 3]) -> bool {
         let Some(Storage::Dense(page)) = self.storage() else { return false; };
         // Do not nest base metadata inspection under the coat lock.
