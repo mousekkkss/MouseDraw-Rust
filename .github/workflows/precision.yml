@@ -14,7 +14,7 @@ on:
       repeat_tight:
         type: boolean
         default: false
-        description: Repeat each ordinary shallow case six times without changing the process limits
+        description: Run each shallow case six times with an independent serial reference, also in trace mode
 permissions:
   contents: read
 jobs:
@@ -55,7 +55,7 @@ jobs:
           opts=()
           if [[ "$SUITE" == cycle-latest ]]; then opts+=(--compare --hour-baseline); fi
           if [[ "$SUITE" == repeat-proof ]]; then opts+=(--proof); fi
-          if [[ "$SUITE" == shallow && "${{ inputs.repeat_tight }}" == true ]]; then opts+=(--proof); fi
+          if [[ "$SUITE" == shallow* && "${{ inputs.repeat_tight }}" == true ]]; then opts+=(--proof); fi
           if [[ "$SUITE" == shallow-trace ]]; then
             if ! command -v gdb >/dev/null; then
               sudo apt-get update -qq

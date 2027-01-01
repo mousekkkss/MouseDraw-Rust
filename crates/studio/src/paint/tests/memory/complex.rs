@@ -134,11 +134,19 @@ fn settle_history(desk: &mut crate::desk::Desk) -> u128 {
 // Address-space pressure can come from executable mappings and reserved
 // heap arenas even when the pixel payload would easily fit. These are
 // Linux diagnostics only. Never emit file names or address mappings.
+fn counters<const N: usize>(keys: [&str; N]) -> [usize; N] {
+    // Avoid growing a String just as an allocation reaches the process cap.
+    use std::io::Read;
+    let mut bytes = [0; 4096];
+    let len = std::fs::File::open("/proc/self/status")
+        .and_then(|mut file| file.read(&mut bytes)).unwrap_or(0);
+    let status = std::str::from_utf8(&bytes[..len]).unwrap_or_default();
+    keys.map(|key| status.lines().find_map(|line| line.strip_prefix(key)?
+        .split_whitespace().next()?.parse::<usize>().ok()).unwrap_or(0))
+}
+
 fn trace_space(doc: &Document, stage: &str) {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let counters = ["VmSize:", "VmData:", "VmExe:", "VmLib:", "VmStk:", "VmPeak:", "Threads:"]
-        .map(|key| status.lines().find_map(|line| line.strip_prefix(key)?
-            .split_whitespace().next()?.parse::<usize>().ok()).unwrap_or(0));
+    let counters = counters(["VmSize:", "VmData:", "VmExe:", "VmLib:", "VmStk:", "VmPeak:", "Threads:"]);
     let payload = doc.layers.iter()
         .flat_map(|l| std::iter::once(&l.pixels).chain(l.mask.iter()))
         .flat_map(|plane| plane.iter()).map(|(_, p)| p.buffer_bytes()).sum::<usize>();
@@ -148,10 +156,7 @@ fn trace_space(doc: &Document, stage: &str) {
 
 // Linux only. The seed runs in a separate process.
 pub(super) fn rss() -> [u64; 2] {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    ["VmRSS:", "VmHWM:"].map(|key| status.lines()
-        .find_map(|line| line.strip_prefix(key)?.split_whitespace().next()?.parse().ok())
-        .unwrap_or(0))
+    counters(["VmRSS:", "VmHWM:"]).map(|v| v as u64)
 }
 
 #[test]
@@ -423,6 +428,7 @@ fn synthetic_layered_brush() {
         let start = Instant::now();
         let parked = desk.editor.waiting_for(redo).is_some();
         if trace_shallow {
+            trace_space(desk.editor.doc(), if redo { "redo" } else { "undo" });
             eprintln!("lean_step history redo={redo} to={i} parked={parked} used={} resident={:?}",
                       desk.editor.history_bytes(), rss());
         }
@@ -440,6 +446,7 @@ fn synthetic_layered_brush() {
             }
         }
         let switched_us = start.elapsed().as_micros();
+        if trace_shallow { trace_space(desk.editor.doc(), "switched"); }
         assert_eq!(desk.editor.history_cursor(), i, "{}", desk.message);
         sample(desk);
         let drained_us = if cold { settle_history(desk) } else { 0 };
