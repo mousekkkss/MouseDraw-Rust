@@ -186,6 +186,7 @@ def main():
     cli.add_argument("--census", action="store_true")
     cli.add_argument("--mapping", action="store_true")
     cli.add_argument("--duet", action="store_true")
+    cli.add_argument("--expiry", action="store_true")
     cli.add_argument("--coefficients", action="store_true")
     cli.add_argument("--texture-base", action="store_true")
     cli.add_argument("--locality", action="store_true")
@@ -287,6 +288,9 @@ def main():
             os.environ["MD_TEST_HISTORY_TRACE"] = "1"
         if args.census:
             os.environ["MD_TEST_CENSUS"] = "1"
+        if args.expiry:
+            assert not args.compare and (args.case.startswith("repeat") or args.case in ("h2", "h4"))
+            os.environ["MD_TEST_RELEASE_IDLE"] = "1"
         if args.repark or args.duet:
             os.environ["MD_TEST_HISTORY_TRACE"] = "1"
         if args.case in ("idle8", "idle16"):

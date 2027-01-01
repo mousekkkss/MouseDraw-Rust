@@ -40,6 +40,13 @@ impl Prior<'_> {
 #[derive(Default)]
 pub(super) struct Recent(Mutex<Vec<Restored>>);
 impl Recent {
+    #[cfg(test)]
+    pub(super) fn age_for_test(&self) {
+        for entry in lock(&self.0).iter_mut() {
+            entry.at -= LIFETIME;
+        }
+    }
+
     pub(super) fn release(&self) {
         // Closing a segment can acquire the quota lock. Never do it
         // under the cache or account lock.

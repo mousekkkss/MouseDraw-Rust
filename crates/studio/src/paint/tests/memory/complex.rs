@@ -388,6 +388,30 @@ fn synthetic_layered_brush() {
     let restore_us = restore.elapsed().as_micros();
     let scratch = desk.resources.spool.as_ref().map_or(0, |(_, disk)| disk.used_bytes());
     if trace { eprintln!("trace_final {scratch}"); }
+    let mut after_idle = None;
+    if arg("MD_TEST_RELEASE_IDLE", 0) != 0 {
+        let count = desk.editor.parked().count();
+        let pool = desk.resources.queue().unwrap();
+        // Wait out the actual four-second eligibility window without
+        // spinning a fake display loop or advancing the system clock.
+        std::thread::sleep(std::time::Duration::from_millis(4100));
+        desk.now += 4.1;
+        let at = Instant::now();
+        desk.poll_resources();
+        let notify = at.elapsed().as_micros();
+        loop {
+            let stats = pool.stats();
+            if stats.queued == 0 && stats.running == 0 { break; }
+            assert!(at.elapsed().as_secs() < 12, "expiry did not drain");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let released = at.elapsed().as_micros();
+        let bytes = desk.resources.spool.as_ref().map_or(0, |(_, disk)| disk.used_bytes());
+        assert_eq!(desk.editor.history_cursor(), samples.len());
+        assert_eq!(desk.editor.parked().count(), count);
+        assert!(bytes <= scratch, "idle scratch grew {scratch}->{bytes}");
+        after_idle = Some((bytes, notify, released, count, rss()));
+    }
     memory.push(rss());
     assert_eq!(fingerprint(desk.editor.doc()).0, painted);
     let start = Instant::now();
@@ -431,7 +455,7 @@ fn synthetic_layered_brush() {
     eprintln!(
         "layered_brush {}",
         serde_json::json!({
-            "scratch":scratch,"edge": edge,"layers": layers, "total_mib":total_mib,"dense":dense,"size":size,
+            "after_idle":after_idle,"scratch":scratch,"edge": edge,"layers": layers, "total_mib":total_mib,"dense":dense,"size":size,
             "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
             "rss_hwm_kib":memory,"churn":churn,"retaining":retaining,"pages_open":pages_open,"pages_finish":pages_finish,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,

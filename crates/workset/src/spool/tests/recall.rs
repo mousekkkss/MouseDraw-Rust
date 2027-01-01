@@ -78,6 +78,31 @@ fn quota_reclaims_recalled_segments_without_pinning_pixels_or_losing_history() {
 }
 
 #[test]
+fn expiry_releases_discretionary_handles_without_evicting_the_undo_owner() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 16 << 20).unwrap();
+    let (old, saved) = round_trip(&spool, 12);
+    let keep = spool.used_bytes();
+    drop(old);
+    drop(round_trip(&spool, 71));
+    let both = spool.used_bytes();
+    assert!(both > keep);
+    assert!(spool.expire_history(false).is_empty());
+    spool.recent.age_for_test();
+    assert_eq!(spool.history_expiry(), Some(std::time::Duration::ZERO));
+    let retired = spool.expire_history(false);
+    assert_eq!(retired.len(), 2);
+    assert!(spool.history_expiry().is_none());
+    assert_eq!(spool.used_bytes(), both);
+    drop(retired);
+    assert_eq!(spool.used_bytes(), keep);
+    let ctx = Context::standalone();
+    assert_eq!(saved.thaw(&ctx).unwrap().current_plane().pixel(0, 0)[0], 12);
+    drop(saved);
+    assert_eq!(spool.used_bytes(), 0);
+}
+
+#[test]
 fn recall_is_short_and_cannot_be_used_on_another_spool() {
     let dir = tempdir().unwrap();
     let spool = Spool::new(dir.path(), 16 << 20).unwrap();
