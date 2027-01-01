@@ -472,8 +472,9 @@ impl Lane {
                     if trace {
                         mousedraw_ink::CoatBlock::trace_writer_packet();
                         let [blocks, capacity, bytes, shared, direct] = editor.live_blocks();
-                        eprintln!("lean_step writer_packet id={id} offset={} through={ack} end={} retry={} refused={} dabs={} blocks={blocks} capacity={capacity} bytes={bytes} readers={shared} direct={direct}",
-                            batch.offset, batch.end, batch.retry, editor.stroke_refused(), dabs.len());
+                        eprintln!("lean_step writer_packet id={id} offset={} through={ack} end={} retry={} refused={} dabs={} blocks={blocks} capacity={capacity} bytes={bytes} readers={shared} direct={direct} clock_us={}",
+                            batch.offset, batch.end, batch.retry, editor.stroke_refused(), dabs.len(),
+                            mousedraw_workset::Spool::writer_clock_us());
                         tests::memory::complex::trace_heap("packet");
                     }
                     let packet = if editor.stroke_refused() {
@@ -1040,7 +1041,11 @@ impl Paint {
             if t.retry { eprintln!("contact_replay_refused"); }
             else { eprintln!("contact_replay_start"); }
             if std::env::var_os("MD_TEST_SHALLOW_TRACE").is_some() {
-                eprintln!("lean_step replay id={} retry={} ack={} sent={} seal={} waiting={} park={} used={}",
+                #[cfg(feature = "heap-trace")]
+                let clock = mousedraw_workset::Spool::writer_clock_us();
+                #[cfg(not(feature = "heap-trace"))]
+                let clock = 0;
+                eprintln!("lean_step replay id={} retry={} ack={} sent={} seal={} waiting={} park={} used={} clock_us={clock}",
                     t.id, t.retry, t.ack, t.sent, t.seal_sent, t.in_flight,
                     editor.parked().count(), editor.history_bytes());
             }

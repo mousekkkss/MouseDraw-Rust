@@ -360,6 +360,11 @@ fn synthetic_layered_brush() {
         if trace_shallow && name == "multiply" { mousedraw_canvas::Tiles::trace_multiply(); }
         let (spec, point) = contact(name, size, edge, i);
         let first_mark = paced.as_ref().map(|_| paced::prepare(&mut desk, &spec, &point));
+        #[cfg(feature = "heap-trace")]
+        if trace_shallow {
+            eprintln!("lean_step pen_clock id={} clock_us={}", i + 1,
+                mousedraw_workset::Spool::writer_clock_us());
+        }
         let start = Instant::now();
         assert!(desk.paint.start(&mut desk.editor, spec, point(0)));
         dispatch.push(start.elapsed().as_micros());

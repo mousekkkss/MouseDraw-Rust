@@ -7,7 +7,7 @@ publish = false
 [features]
 open-probe = []
 peer-trial = []
-heap-trace = ["dep:libc", "mousedraw-ink/heap-trace", "mousedraw-canvas/heap-trace"]
+heap-trace = ["dep:libc", "mousedraw-ink/heap-trace", "mousedraw-canvas/heap-trace", "mousedraw-workset/heap-trace"]
 device-trial = ["diagnostics"]
 diagnostics = ["mousedraw-preview/diagnostics", "mousedraw-coop/diagnostics", "dep:windows-sys", "dep:libc"]
 

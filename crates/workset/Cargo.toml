@@ -6,6 +6,7 @@ publish = false
 
 [features]
 diagnostics = []
+heap-trace = []
 
 [dependencies]
 blake3 = "1"

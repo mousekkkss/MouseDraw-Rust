@@ -25,6 +25,8 @@ mod decode_trace;
 mod ownership;
 mod records;
 mod pending;
+#[cfg(feature = "heap-trace")]
+pub(crate) mod spill_time;
 use pending::Pending;
 mod recall;
 use ownership::Account;
@@ -46,6 +48,16 @@ macro_rules! writer_note {
 }
 
 mod snapshot;
+
+// Item timings are nested inside the wall-clock phases, not added to
+// them. The ordinary build evaluates only the original expression.
+macro_rules! spill_item {
+    ($kind:ident, $op:expr) => {{
+        #[cfg(feature = "heap-trace")]
+        let _item = spill_time::item(spill_time::Item::$kind);
+        $op
+    }};
+}
 
 // Observe the existing Result before '?' converts it. In particular a
 // scratch allocation can be refused even when the restore charge fits.
@@ -304,6 +316,8 @@ impl Stored {
     }
 
     fn load(&self, codec: &mut Codec) -> Result<(), String> {
+        #[cfg(feature = "heap-trace")]
+        let _item = spill_time::item(spill_time::Item::Prior);
         self.read(codec)?;
         codec.decode(self.header)
     }
@@ -312,6 +326,8 @@ impl Stored {
     // decoded the original. Never use an encoded proof to construct pixels
     // or to deduplicate different inputs with equal CRC keys.
     fn verify(&self, codec: &mut Codec) -> Result<(), String> {
+        #[cfg(feature = "heap-trace")]
+        let _item = spill_time::item(spill_time::Item::Prior);
         self.read(codec)?;
         match &self.identity.proof {
             Some(proof) => codec.verify_live(self.header, proof),
@@ -604,7 +620,8 @@ impl<'a> Writer<'a> {
                 return Ok(block);
             }
         }
-        let mut header = writer_result!(self, "compress", self.codec.compress(key, self.compact_writes))?;
+        let mut header = writer_result!(self, "compress",
+            spill_item!(Compress, self.codec.compress(key, self.compact_writes)))?;
         if self.created.files.last()
             .is_none_or(|run| run.segment.size() + header.bytes() > SEGMENT_BYTES)
         {
@@ -612,14 +629,16 @@ impl<'a> Writer<'a> {
             // operation can itself move the store out of the fast tier.
             if !self.compact_writes && self.disk.compact_writes() {
                 self.compact_writes = true;
-                header = writer_result!(self, "recompress", self.codec.compress(key, true))?;
+                header = writer_result!(self, "recompress", spill_item!(Compress, self.codec.compress(key, true)))?;
             }
             writer_result!(self, "segments", WriteIndex::slot(&mut self.index, &mut self.created.files))?;
             let segment = writer_result!(self, "segment_open", Segment::open(self.disk))?;
             self.created.open(segment);
         }
         let segment = Arc::clone(&self.created.files.last().ok_or(WRITE)?.segment);
-        let offset = writer_result!(self, "append", segment.append(header, &self.codec))?;
+        let offset = writer_result!(self, "append", spill_item!(Append, segment.append(header, &self.codec)))?;
+        #[cfg(feature = "heap-trace")]
+        spill_time::wrote(header.bytes());
         let slot = self.created.next_slot();
         let _retained = writer_result!(self, "record_slot", segment.records.insert_with_retry(slot, Record {
             offset,
@@ -769,7 +788,7 @@ impl<'a> Writer<'a> {
                 old.clone()
             } else {
                 let key = writer_result!(self, "scratch_pixels",
-                    self.capture("pixels_retry", |codec| codec.pixels(tile)))?;
+                    self.capture("pixels_retry", |codec| spill_item!(Pixels, codec.pixels(tile))))?;
                 self.stage(key, Resident::Rgba(Arc::downgrade(tile)))?
             };
             let slot = [self.directory.planes.len() as u32, plane.len() as u32];
@@ -830,17 +849,23 @@ impl<'a> Writer<'a> {
     fn finish(mut self) -> Result<Archive, String> {
         let scanned = self.index.is_none();
         self.index = None;
+        #[cfg(feature = "heap-trace")]
+        spill_time::phase(spill_time::Phase::Sync);
         for run in &self.created.files {
             self.step()?;
             writer_result!(self, "sync", run.segment.sync())?;
         }
+        #[cfg(feature = "heap-trace")]
+        spill_time::phase(spill_time::Phase::Readback);
         self.codec.begin_validation();
         for (segment, slot) in self.created.locations() {
             self.step()?;
             let record = segment.records.get(slot).ok_or(BAD)?;
-            writer_result!(self, "readback", record.read_at(segment, &mut self.codec)
-                .and_then(|()| self.codec.decode(record.header)))?;
+            writer_result!(self, "readback", spill_item!(Read, record.read_at(segment, &mut self.codec))
+                .and_then(|()| spill_item!(Expand, self.codec.decode(record.header))))?;
         }
+        #[cfg(feature = "heap-trace")]
+        spill_time::phase(spill_time::Phase::Publish);
         self.context.checkpoint()?;
         self.disk.publish(&self.created);
         if scanned { self.disk.index_fallbacks.fetch_add(1, Ordering::Relaxed); }
@@ -873,7 +898,14 @@ impl Spool {
     pub fn trace_writer(_enabled: bool) {
         #[cfg(feature = "diagnostics")]
         TRACE_WRITER.store(_enabled, Ordering::Relaxed);
+        #[cfg(feature = "heap-trace")]
+        spill_time::enable(_enabled);
     }
+
+    /// Microseconds from the synthetic writer probe's monotonic origin.
+    #[cfg(feature = "heap-trace")]
+    #[doc(hidden)]
+    pub fn writer_clock_us() -> u64 { spill_time::clock_us() }
 
     pub fn new(root: impl AsRef<Path>, limit_bytes: u64) -> Result<Self, String> {
         let root = root.as_ref();
@@ -1133,6 +1165,8 @@ impl Spool {
             return Err("暂存图层数量超出上限".into());
         }
         let write = |prior: Option<Prior<'_>>| -> Result<Archive, String> {
+            #[cfg(feature = "heap-trace")]
+            spill_time::phase(spill_time::Phase::Encode);
             let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
             let mut writer = Writer::new(&self.disk, context, pool, planes).with_selection(selection);
             writer.history = charge.is_some();
@@ -1171,6 +1205,8 @@ impl Spool {
         } else { write(normal)? };
         let (restore, references, tokens) = charge
             .unwrap_or_else(|| (pages.raw_bytes(), pages.raw_bytes(), Vec::new()));
+        #[cfg(feature = "heap-trace")]
+        spill_time::verified(pages.page_count());
         Ok(FrozenDocument(Arc::new(Frozen {
             hints,
             tokens,

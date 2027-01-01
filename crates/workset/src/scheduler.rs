@@ -607,11 +607,15 @@ impl Context {
             return Err(SHUTDOWN.into());
         }
         let delay = state.checkpoint_delay(self.priority);
+        #[cfg(feature = "heap-trace")]
+        let observed = crate::spool::spill_time::checkpoint(self.priority, state.drawing, delay);
         if delay != 0 {
             let (state, _) = shared
                 .wake
                 .wait_timeout(state, Duration::from_millis(delay))
                 .unwrap_or_else(|e| e.into_inner());
+            #[cfg(feature = "heap-trace")]
+            if let Some(wait) = observed { wait.finish(); }
             if state.closed {
                 return Err(SHUTDOWN.into());
             }

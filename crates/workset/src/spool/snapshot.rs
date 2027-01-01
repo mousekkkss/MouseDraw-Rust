@@ -25,6 +25,8 @@ impl Spool {
     pub fn freeze_snapshot(&self, snapshot: ColdSnapshot, prior: Option<&FrozenDocument>,
         limit: usize, context: &Context) -> Result<FrozenDocument, String>
     {
+        #[cfg(feature = "heap-trace")]
+        let _timing = spill_time::start(&snapshot);
         context.checkpoint()?;
         let source = snapshot.plane_parts().map_or_else(Weak::new, |(base, _)| Arc::downgrade(base));
         if let Some((base, active)) = snapshot.plane_parts()
