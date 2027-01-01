@@ -2,6 +2,8 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use crate::tiles::{PIXELS, EDGE};
 
+mod ordered;
+
 thread_local! {
     static RESERVATIONS: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
 }

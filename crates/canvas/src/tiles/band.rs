@@ -4,6 +4,7 @@
 use super::{Arc, Tile, Tiles};
 use std::ops::{Bound, RangeBounds};
 
+mod load;
 #[cfg(test)]
 mod tests;
 
@@ -511,8 +512,7 @@ impl Tiles {
     /// independent COW bands and grow them as verified pages arrive.
     pub fn for_load(count: usize) -> Option<Self> {
         if count == 0 || count > SMALL { return Some(Self::default()); }
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(count).ok()?;
+        let rows = reserved(count)?;
         Some(Self(Arc::new(Directory { rows, right: 0, flat: true })))
     }
 

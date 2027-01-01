@@ -1002,8 +1002,9 @@ impl Archive {
                 out.push(live.clone());
                 continue;
             }
-            let mut tiles = Tiles::for_load(plane.len()).ok_or(NO_MEMORY)?;
-            for (coord, block) in plane.iter() {
+            trace_decode!(trace.stage = "directory");
+            context.checkpoint()?;
+            let tiles = Tiles::try_load_pages(plane.as_slice(), |block| -> Result<Arc<Tile>, String> {
                 trace_decode!(trace.stage = "checkpoint");
                 context.checkpoint()?;
                 trace_decode!(trace.stage = "kind");
@@ -1033,8 +1034,8 @@ impl Archive {
                     tile
                 };
                 trace_decode!(trace.tiles += 1);
-                tiles.set(*coord, Some(tile));
-            }
+                Ok(tile)
+            })?.ok_or(NO_MEMORY)?;
             out.push(tiles);
         }
         trace_decode!(trace.stage = "checkpoint");
