@@ -975,16 +975,53 @@ impl Spool {
         limit: usize, context: &Context) -> Result<Vec<FrozenDocument>, String>
     {
         if !(1..=4).contains(&docs.len()) { return Err(TOO_LARGE.into()); }
-        let mut ready = Vec::with_capacity(docs.len());
+        let mut ready = Vec::new();
+        ready.try_reserve_exact(docs.len()).map_err(|_| NO_MEMORY)?;
         for doc in docs {
-            let prev = ready.last();
-            let saved = self.freeze_one(Cow::Borrowed(doc), Previous {
-                frozen: prev.or(prior), recent: None, sibling: prev.is_some(),
-            }, limit, context)?;
+            let saved = self.freeze_neighbour(Cow::Borrowed(doc), ready.last(), prior, limit, context)?;
             ready.push(saved);
         }
         context.checkpoint()?;
         Ok(ready)
+    }
+
+    /// Materialize at most one additional layer directory at a time. Only
+    /// neighbours verified in this very call qualify for the sibling path.
+    /// Keep identities paired with their receipts even on a queue of redo
+    /// entries. An interrupted or incomplete run drops every pending receipt.
+    pub fn freeze_owned_run<K>(
+        &self,
+        mut docs: impl ExactSizeIterator<Item = Result<(K, Document), String>>,
+        prior: Option<&FrozenDocument>,
+        limit: usize,
+        context: &Context,
+    ) -> Result<Vec<(K, FrozenDocument)>, String> {
+        let count = docs.len();
+        if !(1..=4).contains(&count) { return Err(TOO_LARGE.into()); }
+        let mut ready = Vec::<(K, FrozenDocument)>::new();
+        ready.try_reserve_exact(count).map_err(|_| NO_MEMORY)?;
+        for _ in 0..count {
+            context.checkpoint()?;
+            let (key, doc) = docs.next().ok_or(TOO_LARGE)??;
+            let saved = if count == 1 {
+                self.freeze_owned_history(doc, prior, limit, context)?
+            } else {
+                let sibling = ready.last().map(|(_, saved)| saved);
+                self.freeze_neighbour(Cow::Owned(doc), sibling, prior, limit, context)?
+            };
+            ready.push((key, saved));
+        }
+        context.checkpoint()?;
+        Ok(ready)
+    }
+
+    fn freeze_neighbour(&self, doc: Cow<'_, Document>, sibling: Option<&FrozenDocument>,
+        prior: Option<&FrozenDocument>, limit: usize, context: &Context)
+        -> Result<FrozenDocument, String>
+    {
+        self.freeze_one(doc, Previous {
+            frozen: sibling.or(prior), recent: None, sibling: sibling.is_some(),
+        }, limit, context)
     }
 
     fn freeze_one(&self, source: Cow<'_, Document>, previous: Previous<'_>,

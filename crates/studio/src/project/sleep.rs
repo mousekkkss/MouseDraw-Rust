@@ -1,13 +1,15 @@
 //! Inactive projects keep independent undo stacks and views. Refuse to
 //! evict any active data until a verified archive is available.
 use super::*;
-use mousedraw_canvas::{HistoryId, Suspended};
+use mousedraw_canvas::{HistoryId, Suspended, history::ColdSnapshot};
 use mousedraw_workset::{FrozenDocument, Spool};
 use std::mem;
 #[cfg(test)]
 mod thermal;
 #[cfg(test)]
 mod wait;
+#[cfg(test)]
+mod snapshots;
 
 pub(super) enum Body {
     Live(Box<Editor>),
@@ -22,8 +24,23 @@ impl Body {
         }
     }
 }
+enum Source<Versions> {
+    Active(u64, Document),
+    History(Versions),
+}
+
+fn source(editor: &Editor, snapshot: fn(&Editor) -> Option<(u64, Document)>)
+    -> Result<Source<impl ExactSizeIterator<Item = (HistoryId, ColdSnapshot)> + use<>>, String>
+{
+    if let Some(versions) = editor.hibernation_snapshots() {
+        return Ok(Source::History(versions));
+    }
+    let (revision, doc) = snapshot(editor).ok_or("休眠工作内存不足，已保留画稿")?;
+    Ok(Source::Active(revision, doc))
+}
+
 enum SavedVersions {
-    Active(FrozenDocument),
+    Active(u64, FrozenDocument),
     History(Vec<(HistoryId, FrozenDocument)>),
 }
 struct Freeze {
@@ -131,11 +148,7 @@ impl Tab {
         let Some(editor) = self.body.editor_mut() else {
             return Ok(());
         };
-        let neighbours = editor.hibernation_run();
-        let single = neighbours.is_none().then(|| match editor.cold_candidate(0) {
-            Some((key, doc)) => (Some(key), doc),
-            None => (None, editor.snapshot().1),
-        });
+        let pending = source(editor, Editor::try_snapshot)?;
         let path = root.clone();
         let restore_limit = pool.stats().memory_limit;
         let prior = self.cold.older.values().next().cloned();
@@ -152,18 +165,20 @@ impl Tab {
                     None => Spool::new(path, limit)?,
                 };
                 let budget = restore_limit.saturating_sub(1 << 20);
-                let saved = if let Some(versions) = neighbours {
-                    let (ids, docs): (Vec<_>, Vec<_>) = versions.unzip();
-                    for doc in &docs { ColdHistory::check_restore(doc, restore_limit)?; }
-                    let run = spool.freeze_run(&docs, prior.as_ref(), budget, ctx)?;
-                    SavedVersions::History(ids.into_iter().zip(run).collect())
-                } else {
-                    let (id, doc) = single.expect("one history snapshot or the active document");
-                    ColdHistory::check_restore(&doc, restore_limit)?;
-                    let snap = spool.freeze_history(&doc, prior.as_ref(), budget, ctx)?;
-                    match id {
-                        Some(id) => SavedVersions::History(vec![(id, snap)]),
-                        None => SavedVersions::Active(snap),
+                let saved = match pending {
+                    Source::History(versions) => {
+                        let docs = versions.map(|(key, snapshot)| {
+                            let doc = snapshot.try_into_document()
+                                .ok_or("暂存工作内存不足，已保留原有历史记录")?;
+                            ColdHistory::check_restore(&doc, restore_limit)?;
+                            Ok((key, doc))
+                        });
+                        SavedVersions::History(spool.freeze_owned_run(docs, prior.as_ref(), budget, ctx)?)
+                    }
+                    Source::Active(revision, doc) => {
+                        ColdHistory::check_restore(&doc, restore_limit)?;
+                        let snap = spool.freeze_owned_history(doc, prior.as_ref(), budget, ctx)?;
+                        SavedVersions::Active(revision, snap)
                     }
                 };
                 Ok((spool, saved))
@@ -183,7 +198,7 @@ impl Tab {
         let (spool, saved) = result?;
         let fits = |s: &FrozenDocument| s.restore_bytes().saturating_add(1 << 20) <= restore_limit;
         let budget_ok = match &saved {
-            SavedVersions::Active(s) => fits(s),
+            SavedVersions::Active(_, s) => fits(s),
             SavedVersions::History(rows) => rows.iter().all(|(_, s)| fits(s)),
         };
         if !budget_ok {
@@ -192,13 +207,19 @@ impl Tab {
         match saved {
             SavedVersions::History(rows) => {
                 if let Some(editor) = self.body.editor_mut() {
+                    // park() drops the resident copy. Reserve the whole batch
+                    // before releasing even the first still-matching entry.
+                    self.cold.older.try_reserve(rows.len())
+                        .map_err(|_| "休眠工作内存不足，已保留原有历史记录")?;
                     for (id, snapshot) in rows {
                         self.cold.accept(editor, id, snapshot);
                     }
                 }
             }
-            SavedVersions::Active(snapshot) => {
-                if self.body.editor_mut().is_some_and(|e| e.suspendable() && !e.unsaved())
+            SavedVersions::Active(revision, snapshot) => {
+                if self.body.editor_mut().is_some_and(|e| {
+                    e.revision() == revision && e.suspendable() && !e.unsaved()
+                })
                     && let Body::Live(editor) = mem::replace(&mut self.body, Body::Moving)
                 {
                     self.body = match editor.suspend() {

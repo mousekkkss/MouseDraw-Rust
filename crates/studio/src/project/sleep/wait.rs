@@ -63,6 +63,7 @@ fn dormant_tab_wake_cost() {
                 let pixel = [17, 29, 3002, 0];
                 doc.active_mut().pixels.row_mut(8018, 22, 8192)[0] = pixel;
                 let mut tab = Tab::background(file, Editor::new(doc.clone()), 0.);
+                let revision = tab.body.editor_mut().unwrap().revision();
                 tab.view.mirror = true;
                 let root = d.resources.limits.root(&d.data).unwrap();
                 let spool = Spool::new(&root, 64 << 20).unwrap();
@@ -72,7 +73,7 @@ fn dormant_tab_wake_cost() {
                     thread::sleep(Duration::from_millis(315));
                     let snap = spool.freeze_history(&doc, None, cap - (1 << 20), ctx)?;
                     tx.send(Instant::now()).unwrap();
-                    Ok((spool, SavedVersions::Active(snap)))
+                    Ok((spool, SavedVersions::Active(revision, snap)))
                 }).unwrap();
                 tab.pending = Some(Freeze { root, task, idle: false });
                 d.projects.tabs.push(tab);
