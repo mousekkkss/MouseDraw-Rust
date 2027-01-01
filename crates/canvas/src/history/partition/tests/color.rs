@@ -1,0 +1,130 @@
+//! Compare every visible compact RGB prefix with ordinary ordered input.
+use super::*;
+use mousedraw_ink::{Contact, Paper};
+
+fn same(a: &Tiles, b: &Tiles) {
+    assert_eq!(a.len(), b.len());
+    for (k, p) in a.iter() {
+        assert!(p.same_pixels(b.tile(k).unwrap()), "changed tile {k:?}");
+    }
+}
+
+fn run(depth: Depth, size: f32, fine: bool, way: u8) {
+    let mut doc = Document::new(263, 153, depth).unwrap();
+    for y in 0..153u32 {
+        for x in (0..263u32).step_by(128) {
+            for (i, px) in doc.active_mut().pixels.row_mut(x, y, 263).iter_mut().enumerate() {
+                let n = (x + i as u32 + 317 * y) as u16;
+                *px = [!n, n.rotate_right(4), n, if i % 11 == 0 { 0 } else { n.wrapping_mul(411) }];
+            }
+        }
+    }
+    let spec = &mut wide();
+    spec.brush.size = size;
+    spec.brush.stabilization = 0.;
+    spec.brush.angle = 0.43;
+    spec.brush.ratio = 0.82;
+    spec.brush.spacing = 0.073;
+    spec.brush.pressure_opacity = way % 2 == 0;
+    if fine { spec.brush.contact = Contact::Fine; }
+    if way % 3 != 0 {
+        spec.brush.texture = Texture::new(19, 13, (0..247u16)
+            .map(|i| i.wrapping_mul(3833)).collect());
+        spec.brush.texture_angle = 0.39;
+        spec.brush.texture_scale = 1.31;
+        spec.brush.texture_strength = 0.81;
+        spec.brush.paper = Some(Paper { depth: 0.71, stretch: 1.25 });
+    }
+    let point = |i: u64| InkPoint::new(
+        28. + ((i * 173) % 237) as f32, 44. + (i % 6) as f32 * 11.,
+        0.45 + (i % 7) as f32 * 0.079, i * 4167,
+    );
+    let mut ed = Editor::new(doc.clone());
+    let mut plain = Editor::new(doc.clone());
+    assert!(ed.begin(spec.clone()) && plain.begin(spec.clone()));
+    ed.pack_large_on_release();
+    assert!(ed.live.as_ref().unwrap().stroke.has_color_opening());
+    let mut dabs = Vec::new();
+    let mut snapshots = Vec::new();
+    let first = point(0);
+    plain.push(first);
+    assert!(ed.try_push_batch_into(&[first], &mut dabs));
+    assert!(ed.live.as_ref().unwrap().stroke.has_color_opening());
+    assert!(!dabs.is_empty());
+    same(ed.doc().current_plane(), plain.doc().current_plane());
+    snapshots.push((ed.doc().current_plane().clone(), plain.doc().current_plane().clone()));
+    if way == 4 {
+        ed.cancel();
+        same(ed.doc().current_plane(), doc.current_plane());
+        assert!(!ed.can_undo());
+        return;
+    }
+    let mut next = 1;
+    if way == 2 {
+        ed.start_segment();
+        plain.start_segment();
+    }
+    if way == 0 || way == 2 || way == 5 {
+        let mut p = point(next);
+        if way == 2 { p.pressure = 0.; }
+        plain.push(p);
+        dabs.clear();
+        assert!(ed.try_push_batch_into(&[p], &mut dabs));
+        same(ed.doc().current_plane(), plain.doc().current_plane());
+        snapshots.push((ed.doc().current_plane().clone(), plain.doc().current_plane().clone()));
+        next += 1;
+    }
+    if way == 3 {
+        // Direct fallback must rebuild pigment even with a held prefix.
+        ed.push(point(next));
+        plain.push(point(next));
+        assert!(!ed.live.as_ref().unwrap().stroke.has_color_opening());
+        same(ed.doc().current_plane(), plain.doc().current_plane());
+        next += 1;
+    }
+    let changed = if way == 1 {
+        assert!(plain.end());
+        ed.end()
+    } else {
+        let through = if way == 5 { next + 100 } else { next + 4 };
+        let tail: Vec<_> = (next..through).map(point).collect();
+        let mut up = point(through);
+        up.pressure = 0.;
+        for &p in &tail { plain.push(p); }
+        assert!(plain.end_at(up));
+        dabs.clear();
+        ed.try_end_batch_at(&tail, up, &mut dabs).unwrap()
+    };
+    assert!(changed && !ed.stroke_refused());
+    same(ed.doc().current_plane(), plain.doc().current_plane());
+    assert!(ed.undo() && !ed.can_undo());
+    same(ed.doc().current_plane(), doc.current_plane());
+    assert!(ed.redo() && !ed.can_redo());
+    same(ed.doc().current_plane(), plain.doc().current_plane());
+    for (a,b) in snapshots { same(&a, &b); }
+}
+
+#[test]
+fn deferred_rgb_handles_first_mark_gaps_fallbacks_cancel_and_full_tail() {
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        for way in 0..=5 {
+            run(depth, if way % 2 == 0 { 1024. } else { 2048. }, way % 2 == 1, way);
+        }
+        run(depth, 4096., true, 0);
+    }
+}
+
+#[test]
+fn only_large_eligible_serial_image_brushes_can_remember_marks() {
+    for mode in 0..4 {
+        let mut spec = wide();
+        let mut doc = Document::new(128, 129, Depth::Sixteen).unwrap();
+        if mode != 0 { spec.brush.size = 1024.; }
+        if mode == 1 { spec.brush.scatter = 0.2; }
+        if mode == 2 { doc.active_mut().alpha_lock = true; }
+        let mut ed = Editor::new(doc);
+        assert!(ed.begin(spec));
+        if mode == 3 { ed.pack_on_release(); } else { ed.pack_large_on_release(); }
+        assert!(!ed.live.as_ref().unwrap().stroke.has_color_opening());
+    }
+}

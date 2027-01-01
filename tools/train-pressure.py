@@ -66,6 +66,12 @@ if "--direct-weight" in sys.argv:
     BASE = "cd36914650d0f5b524004790f7379dedfe990172"
 
 
+OPENING = "--rgb-opening" in sys.argv
+if OPENING:
+    assert LOW_PEAK and not LIVE
+    BASE = "0c2e87fa56c1d02efa959ae254b2c130d529c6e2"
+
+
 def run(binary, rev, seq, params, reference):
     with tempfile.TemporaryFile() as fp:
         with subprocess.Popen([binary, "trains::independent_footprint", "--ignored", "--nocapture",
@@ -124,6 +130,8 @@ def main():
             types = [f"{kind}_lift{n}" for kind in ("blend", "rgb", "paper") for n in (0, 2)]
         if LIVE:
             types = [f"blend_lift{n}" for n in (0, 1, 2, 3)]
+        if OPENING:
+            types = [f"rgb_lift{n}" for n in (0, 1, 2, 3)]
         for seq, rev in enumerate(order):
             for bits, size, kind in product([8, 16], sizes, types):
                 run(folder / rev, rev, seq, f"{bits} {size} {kind}", reference)

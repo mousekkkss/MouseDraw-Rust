@@ -676,7 +676,8 @@ impl Editor {
         let Some(live) = self.live.as_ref() else { return false; };
         if points.len() < 3 && !(release && live.pack_stroke && live.stroke.large_tail())
             && !(!release && !points.is_empty() && live.compact_multiply
-                && self.doc.depth == Depth::Sixteen && live.stroke.live_multiply())
+                && (live.stroke.has_color_opening()
+                    || self.doc.depth == Depth::Sixteen && live.stroke.live_multiply()))
         {
             return false;
         }

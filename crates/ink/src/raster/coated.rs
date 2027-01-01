@@ -7,7 +7,7 @@ use crate::{
     dynamics::Mark, head::{CircleRow, ImageRow}, symmetry::Arm,
 };
 
-const CHUNK: usize = 48;
+pub(super) const CHUNK: usize = 48;
 const WIDTH: usize = 128;
 
 impl Brush {
@@ -179,8 +179,9 @@ impl Raster {
         !self.scalar && !self.capture && self.epochs.is_empty() && b.supports_coated_packets(ink)
     }
 
-    pub(crate) fn coated_packet(&mut self, surface: &mut impl Surface, b: &Brush, ink: Color,
-                                seed: u64, dabs: &[Dab], terminal: bool) {
+    pub(super) fn coat(&mut self, surface: &mut impl Surface, b: &Brush, ink: Color,
+                       seed: u64, dabs: &[Dab], terminal: bool, brief: bool) {
+        debug_assert!(!brief || (!terminal && dabs.len() <= CHUNK && self.pages.is_empty()));
         let [w, h] = surface.size();
         let cap = mul(unit(b.opacity), ink[3]);
         let peak = b.dynamic_ceiling();
@@ -199,7 +200,7 @@ impl Raster {
             let mut runs = Vec::new();
             let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
             let mut visits = 0_u64;
-            let minimum = if recover || (last && b.size >= 256.) { 1 } else { 2 };
+            let minimum = if brief || recover || (last && b.size >= 256.) { 1 } else { 2 };
             let can_group = group.len() >= minimum && super::packet::scratch(&mut heads, group.len());
             let eligible = can_group && group.iter().all(|dab| {
                 if dab.color != ink || dab.texture != group[0].texture || dab.depth != 0. {
@@ -297,7 +298,7 @@ impl Raster {
                     #[cfg(test)]
                     crate::tests::measurement::COATED.with(|v| v.set(v.get() + n));
                     line.apply(&runs, x, n, material, sheet.is_some() && !material, fine, peak, color);
-                    if !last {
+                    if !last && !brief {
                         parts(x, y, n, |key, at, range| {
                             if !line.touched[range.clone()].contains(&true) { return; }
                             let Some(page) = Page::prepare(&mut self.pages, key, &self.memory,

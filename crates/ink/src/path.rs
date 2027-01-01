@@ -247,6 +247,21 @@ impl Stroke {
             && self.raster.can_coat(&self.brush, self.color))
     }
 
+    /// For a constrained serial layer writer with an immutable baseline.
+    /// Only before the first sample of an eligible dry RGB image contact.
+    pub fn compact_color_opening(&mut self) {
+        if self.cursor.point.is_none() && !self.cursor.break_before
+            && self.tool == Tool::Brush && self.brush.size >= 1024.
+            && self.closed.is_none() && self.ribbon.is_none() && self.pull.is_none()
+            && self.brush.tip.as_ref().is_some_and(|tip| tip.rgb().is_some())
+            && self.raster.can_coat(&self.brush, self.color)
+        {
+            self.raster.defer_color_opening();
+        }
+    }
+
+    pub fn has_color_opening(&self) -> bool { self.raster.has_opening() }
+
     /// A pressure writer may store exact weights from the very first
     /// packet. The coated raster rechecks every span, including its RGB.
     pub fn live_multiply(&self) -> bool {
@@ -285,7 +300,7 @@ impl Stroke {
     pub fn push_batch_into(
         &mut self, points: &[InkPoint], surface: &mut impl Surface, out: &mut Vec<Dab>,
     ) {
-        if (points.len() < 3 && !(surface.recover_multiply() && self.live_multiply()))
+        if (points.len() < 3 && !self.has_color_opening() && !(surface.recover_multiply() && self.live_multiply()))
             || !self.accepts_packet(surface)
         {
             for &point in points { self.push_into(point, surface, out); }
@@ -370,6 +385,9 @@ impl Stroke {
         };
         if self.motion.duplicate(&self.brush, point) {
             return;
+        }
+        if self.has_color_opening() {
+            self.raster.materialize_opening(surface, &self.brush, self.color, self.seed);
         }
         let filtered = self
             .motion
@@ -562,6 +580,9 @@ impl Stroke {
         let (Some(end), Some(at)) = (self.motion.latest, self.cursor.point) else {
             return None;
         };
+        if self.has_color_opening() {
+            self.raster.materialize_opening(surface, &self.brush, self.color, self.seed);
+        }
         if self.closed.is_some() {
             if at != end {
                 self.accept(end, surface, out);
