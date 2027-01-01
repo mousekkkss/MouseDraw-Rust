@@ -256,6 +256,16 @@ impl Stroke {
             && self.can_batch_layer()
     }
 
+    /// Limit the projected display path to dry, ordinary RGB material.
+    /// It shares the exact pressure and color registers, including the
+    /// first mark of a one-event packet.
+    pub fn live_color(&self) -> bool {
+        self.brush.size >= 1024.
+            && self.brush.paint_mode == crate::PaintMode::default()
+            && self.brush.tip.as_ref().is_some_and(|t| t.rgb().is_some())
+            && self.raster.partition.is_none() && self.can_batch_layer()
+    }
+
     /// A large, already started contact may finish without another
     /// full group. Do not change isolated taps or the start of a gap.
     pub fn large_tail(&self) -> bool {
@@ -285,7 +295,8 @@ impl Stroke {
     pub fn push_batch_into(
         &mut self, points: &[InkPoint], surface: &mut impl Surface, out: &mut Vec<Dab>,
     ) {
-        if (points.len() < 3 && !(surface.recover_multiply() && self.live_multiply()))
+        if (points.len() < 3 && !(surface.recover_multiply() && self.live_multiply())
+            && !(surface.share_coats() && self.live_color()))
             || !self.accepts_packet(surface)
         {
             for &point in points { self.push_into(point, surface, out); }

@@ -87,6 +87,7 @@ impl Dense {
         if self.opaque.is_some() { return false; }
         let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
         match &*guard {
+            Some(Samples::Coat(v)) => v.all(|c| *c == CLEAR),
             Some(Samples::Strips(parts)) => parts.all(|c| *c == CLEAR),
             None => self.full.get().unwrap().iter().all(|p| *p == CLEAR),
             _ => false,
@@ -123,7 +124,9 @@ impl Tile {
         Some(parts)
     }
 
-    fn prepare_strips(tile: &mut Arc<Self>, prepare: impl FnOnce(&mut Strips) -> Option<()>) -> Option<()> {
+    pub(in crate::tiles::rows::dense) fn prepare_strips(
+        tile: &mut Arc<Self>, prepare: impl FnOnce(&mut Strips) -> Option<()>,
+    ) -> Option<()> {
         if let Some(current) = Arc::get_mut(tile) && let Some(parts) = current.editable_strips() {
             prepare(parts)?;
             current.opaque.take();

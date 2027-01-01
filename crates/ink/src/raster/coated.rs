@@ -190,6 +190,9 @@ impl Raster {
         let recover = !color && custom && surface.recover_multiply()
             && b.ink_mode() == PaintMode::Color(crate::blend::Blend::Multiply)
             && b.pigment_strength() == 1.;
+        use super::published::EDGE;
+        let publish = color && !custom && b.size >= 1024. && self.partition.is_none()
+            && surface.share_coats() && surface.immutable_pickup() && surface.unmasked_layer();
         let mut line = Line {
             paint: [[0;4]; WIDTH], peak: [0; WIDTH], touched: [false; WIDTH], sheet: [1.; WIDTH],
         };
@@ -199,7 +202,7 @@ impl Raster {
             let mut runs = Vec::new();
             let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
             let mut visits = 0_u64;
-            let minimum = if recover || (last && b.size >= 256.) { 1 } else { 2 };
+            let minimum = if publish || recover || (last && b.size >= 256.) { 1 } else { 2 };
             let can_group = group.len() >= minimum && super::packet::scratch(&mut heads, group.len());
             let eligible = can_group && group.iter().all(|dab| {
                 if dab.color != ink || dab.texture != group[0].texture || dab.depth != 0. {
@@ -239,6 +242,10 @@ impl Raster {
             } else {
                 None
             };
+            // A group spans at most 8192 pixels plus one partial tile.
+            // Complete one horizontal band before opening the next.
+            let mut changed = [false; 8192 / EDGE as usize + 1];
+            let share = publish && !last;
             let material = sheet.is_some_and(|p| p.material());
             let mut current_scan = crate::EMPTY_SCAN;
             let mut prior_scan = crate::EMPTY_SCAN;
@@ -267,6 +274,7 @@ impl Raster {
                         end = end.min((cell + 1).saturating_mul(edge));
                         if (((cell ^ (y / edge)) & 1) != 0) != odd { x = end; continue; }
                     }
+                    if share { end = end.min(x.saturating_add(EDGE - x % EDGE)); }
                     let n = surface.coated_span(x, y).unwrap_or_else(|| {
                         let before = surface.scan_baseline(x, y, &mut prior_scan).expect("immutable deposit");
                         let current = surface.scan(x, y, &mut current_scan);
@@ -279,14 +287,15 @@ impl Raster {
                     parts(x, y, n, |key, at, range| {
                         if let Some(page) = self.pages.get(&key) {
                             let span = at..at + range.len();
+                            let (colors, ceilings) = page.channels();
                             if let Some(mono) = &page.mono {
                                 for (dst, i) in line.paint[range.clone()].iter_mut().zip(span.clone()) {
                                     *dst = mono.color(i);
                                 }
                             } else {
-                                line.paint[range.clone()].copy_from_slice(&page.pigment[span.clone()]);
+                                line.paint[range.clone()].copy_from_slice(&colors[span.clone()]);
                             }
-                            if let Some(v) = &page.peaks {
+                            if let Some(v) = ceilings {
                                 line.peak[range].copy_from_slice(&v[span]);
                             }
                         }
@@ -319,6 +328,26 @@ impl Raster {
                                 v[dst].copy_from_slice(&line.peak[range]);
                             }
                         });
+                    }
+                    if share {
+                        if self.memory.refused() { return; }
+                        // Once any pixel differs the immutable block table
+                        // supplies the exact projection for the whole tile.
+                        // No temporary output copy is needed.
+                        let slot = (x / EDGE - left / EDGE) as usize;
+                        debug_assert!(x % EDGE + n as u32 <= EDGE);
+                        if !changed[slot] {
+                            let before = surface.scan_baseline(x, y, &mut prior_scan).expect("immutable deposit");
+                            let current = surface.scan(x, y, &mut current_scan);
+                            changed[slot] = (0..n).any(|i| {
+                                if !line.touched[i] { return false; }
+                                let p = line.paint[i];
+                                let a = if peak { mul(cap, line.peak[i]) } else { cap };
+                                over_span(before[i], p, mul(p[3], a)) != current[i]
+                            });
+                        }
+                        x += n as u32;
+                        continue;
                     }
                     // The entire coverage row is already available. A compatible
                     // writer can patch it after finding one real pixel change,
@@ -376,6 +405,14 @@ impl Raster {
                     }
                     self.flush(surface, x, y, first, limit);
                     x += n as u32;
+                }
+                if share && (y + 1 == bottom || (y + 1).is_multiple_of(EDGE)) {
+                    for (i, slot) in changed.iter_mut().enumerate() {
+                        if std::mem::take(slot) && !self.publish(surface, left / EDGE + i as u32, y / EDGE, cap) {
+                            self.memory.refuse();
+                            return;
+                        }
+                    }
                 }
                 if let Some(rows) = &tail {
                     rows.finish(&mut self.pages, y);

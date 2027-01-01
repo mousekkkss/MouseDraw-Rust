@@ -1,0 +1,141 @@
+//! A live colour pass already owns its 32x32 colour/coverage blocks.
+//! Reference those immutable blocks until release, then resolve each
+//! dirty page separately and drop its references before the next one.
+use super::*;
+use mousedraw_ink::CoatBlock;
+
+const BLOCK: usize = 32;
+const ACROSS: usize = SIDE / BLOCK;
+const COUNT: usize = ACROSS * ACROSS;
+const _: () = assert!(SIDE == 4 * BLOCK);
+
+pub(super) struct Coat {
+    base: Option<Arc<Tile>>,
+    blocks: Box<[Option<CoatBlock>; COUNT]>,
+}
+
+impl Coat {
+    pub(super) fn bytes(&self) -> usize {
+        // The base may also have an undo owner. Charge it here in full
+        // so dropping that owner cannot hide retained pixel memory.
+        let base = self.base.as_ref().map_or(0, |p| p.buffer_bytes());
+        base + std::mem::size_of_val(&*self.blocks)
+            + self.blocks.iter().flatten().map(CoatBlock::bytes).sum::<usize>()
+    }
+
+    #[inline]
+    fn address(at: usize) -> (usize, usize) {
+        let (x, y) = (at % SIDE, at / SIDE);
+        (y / BLOCK * ACROSS + x / BLOCK, y % BLOCK * BLOCK + x % BLOCK)
+    }
+
+    #[inline]
+    pub(super) fn pixel(&self, at: usize) -> Color {
+        let base = self.base.as_ref().map_or(CLEAR, |p| p.pixel(at));
+        let (slot, local) = Self::address(at);
+        self.blocks[slot].as_ref().map_or(base, |b| b.pixel(local, base))
+    }
+
+    fn original(&self, mut at: usize, mut out: &mut [Color]) {
+        match self.base.as_deref().map(|p| &p.storage) {
+            None => out.fill(CLEAR),
+            Some(Storage::Solid(p)) => out.fill(p.value),
+            Some(Storage::Raw(raw)) => out.copy_from_slice(&raw[at..at + out.len()]),
+            Some(Storage::Dense(page)) => page.copy(at, out),
+            Some(Storage::Ramp(p)) => p.copy(at, out),
+            Some(Storage::Rows(rows)) => {
+                while !out.is_empty() {
+                    let x = at % SIDE;
+                    let n = out.len().min(SIDE - x);
+                    out[..n].copy_from_slice(&rows.row(at / SIDE)[x..x + n]);
+                    at += n;
+                    out = &mut out[n..];
+                }
+            }
+        }
+    }
+
+    pub(super) fn fill(&self, mut at: usize, mut out: &mut [Color]) {
+        assert!(at <= PIXELS && out.len() <= PIXELS - at);
+        if out.len() == 1 { out[0] = self.pixel(at); return; }
+        self.original(at, out);
+        while !out.is_empty() {
+            let n = out.len().min(BLOCK - at % BLOCK);
+            let (slot, local) = Self::address(at);
+            if let Some(block) = &self.blocks[slot] {
+                block.compose(local, &mut out[..n]);
+            }
+            at += n;
+            out = &mut out[n..];
+        }
+    }
+
+    pub(super) fn alpha(&self, mut at: usize, out: &mut [u16]) {
+        let mut row = [CLEAR; SIDE];
+        for dst in out.chunks_mut(SIDE) {
+            self.fill(at, &mut row[..dst.len()]);
+            for (a, p) in dst.iter_mut().zip(&row) { *a = p[3]; }
+            at += dst.len();
+        }
+    }
+
+    pub(super) fn all(&self, mut test: impl FnMut(&Color) -> bool) -> bool {
+        let mut row = [CLEAR; SIDE];
+        (0..SIDE).all(|y| {
+            self.fill(y * SIDE, &mut row);
+            row.iter().all(&mut test)
+        })
+    }
+}
+
+impl Tile {
+    fn has_coat(&self) -> bool {
+        let Storage::Dense(page) = &self.storage else { return false; };
+        page.opaque.is_none() && matches!(
+            &*page.encoded.read().unwrap_or_else(|e| e.into_inner()), Some(Samples::Coat(_)))
+    }
+}
+
+impl Tiles {
+    /// A complete block table supersedes the preceding preview for this
+    /// key. Missing blocks always come from the pre-stroke baseline.
+    pub(crate) fn publish_coat(
+        &mut self, baseline: &Self, key: Coord, blocks: [Option<CoatBlock>; COUNT],
+    ) -> bool {
+        let base = baseline.tile(key);
+        // No page may reference a chain of previous coats. A promoted
+        // page has already dropped its dependencies and can be reused.
+        if base.is_some_and(|p| p.has_coat()) || blocks.iter().all(Option::is_none) {
+            return false;
+        }
+        let mut table = Vec::new();
+        if table.try_reserve_exact(COUNT).is_err() { return false; }
+        table.extend(blocks);
+        let Ok(blocks) = table.into_boxed_slice().try_into() else { return false; };
+        let data = Coat { base: base.cloned(), blocks };
+        let page = Dense::pigment(Samples::Coat(data), None);
+        let mut replacement = Some(Arc::new(Tile::new(Storage::Dense(page))));
+        let Some(slot) = self.page_or_new(key[0], key[1], || replacement.take()) else {
+            return false;
+        };
+        if let Some(next) = replacement { *slot = next; }
+        true
+    }
+
+    /// Keep any display snapshot alive. A failed decode leaves that
+    /// page untouched; the stroke transaction can revert the entire
+    /// plane before publishing history. Earlier pages are pixel-identical.
+    pub(crate) fn resolve_coats(&mut self, dirty: &BTreeSet<Coord>) -> bool {
+        for &key in dirty {
+            if !self.tile(key).is_some_and(|page| page.has_coat()) { continue; }
+            let Some(page) = self.page_or_new(key[0], key[1], || None) else { return false; };
+            if !Tile::prepare_raw(page, true) && Tile::prepare_strips(page, |_| Some(())).is_none() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

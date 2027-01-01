@@ -51,6 +51,7 @@ impl Tile {
         match &*guard {
             Some(Samples::Palette(v)) => grid.copy(|i| v.pixel(i)),
             Some(Samples::Pair(order, fixed, src)) => grid.copy(|i| order.pixel(*fixed, src[i])),
+            Some(Samples::Coat(v)) => grid.copy(|i| v.pixel(i)),
             Some(Samples::Strips(v)) => grid.copy(|i| v.pixel(i)),
             Some(Samples::Ranges(v)) => grid.copy(|i| v.pixel(i)),
             Some(Samples::Multiply(v)) => grid.copy(|i| v.pixel(i)),

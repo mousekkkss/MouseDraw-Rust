@@ -36,6 +36,7 @@ impl Dense {
         if let Some(opaque) = self.opaque { return opaque; }
         let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
         match &*guard {
+            Some(Samples::Coat(v)) => v.all(|p| p[3] == u16::MAX),
             Some(Samples::Strips(v)) => v.all(|p| p[3] == u16::MAX),
             Some(Samples::Multiply(v)) => (0..PIXELS).all(|i| v.pixel(i)[3] == u16::MAX),
             Some(Samples::Alpha(_, src)) => src.iter().all(|&a| a == u16::MAX),

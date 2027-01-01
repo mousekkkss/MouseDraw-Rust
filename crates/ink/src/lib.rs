@@ -45,6 +45,7 @@ pub use allocation::StrokeMemory;
 mod path;
 mod program;
 mod raster;
+pub use raster::CoatBlock;
 mod ribbon;
 pub use ribbon::Ribbon;
 mod pull;
@@ -99,6 +100,13 @@ pub trait Surface {
     /// pixel. False leaves the normal RGBA write intact.
     #[inline]
     fn recover_multiply(&self) -> bool { false }
+
+    /// Accept complete, immutable 128 by 128 display tiles backed by the
+    /// current RGB stroke's original 32 by 32 pigment blocks. Only for a
+    /// single writer with a recoverable transaction and a fixed baseline.
+    fn share_coats(&self) -> bool { false }
+    fn publish_coat(&mut self, _tile: [u32; 2], _blocks: [Option<CoatBlock>; 16]) -> bool { false }
+
     #[inline]
     fn write_multiply(&mut self, _x: u32, _y: u32, _rgb: [u16; 3], _weights: &[u16]) -> bool { false }
 

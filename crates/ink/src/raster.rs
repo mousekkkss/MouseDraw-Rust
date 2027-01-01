@@ -9,6 +9,8 @@ mod pull;
 mod round;
 mod packet;
 mod coated;
+mod published;
+pub use published::CoatBlock;
 mod dual;
 mod solid;
 mod coverage;
@@ -29,6 +31,7 @@ pub(crate) struct Deposit {
 #[derive(Clone)]
 struct Page {
     data: Box<[Deposit]>,
+    frozen: Option<CoatBlock>,
     pigment: Box<[Color]>,
     mono: Option<Mono>,
     peaks: Option<Box<[u16]>>,
@@ -65,6 +68,7 @@ impl Page {
         }
         Some(Self {
             data: copy(&self.data)?,
+            frozen: self.frozen.clone(),
             pigment: copy(&self.pigment)?,
             mono: match &self.mono {
                 Some(v) => Some(Mono { tint: v.tint, alpha: copy(&v.alpha)? }),
@@ -94,6 +98,7 @@ impl Page {
             None => None,
         };
         Some(Self {
+            frozen: None,
             data: if shared { Box::default() } else { mem.words(Deposit::default(), n)? },
             pigment: if shared && mono.is_none() {
                 mem.words([0; 4], n)?
@@ -110,7 +115,11 @@ impl Page {
         use std::collections::hash_map::Entry;
         if !mem.room(pages) { return None; }
         match pages.entry(key) {
-            Entry::Occupied(slot) => Some(slot.into_mut()),
+            Entry::Occupied(slot) => {
+                let page = slot.into_mut();
+                if page.frozen.is_some() { page.thaw(mem)?; }
+                Some(page)
+            }
             Entry::Vacant(slot) => Some(slot.insert(Self::allocate(dynamic, shared, ink, mem)?)),
         }
     }
@@ -153,6 +162,7 @@ impl Page {
 
     fn bytes(&self) -> usize {
         std::mem::size_of_val(&self.data[..])
+            + self.frozen.as_ref().map_or(0, CoatBlock::bytes)
             + std::mem::size_of_val(&self.pigment[..])
             + self.mono.as_ref().map_or(0, |m| std::mem::size_of_val(&m.alpha[..]))
             + self.peaks.as_deref().map_or(0, std::mem::size_of_val)

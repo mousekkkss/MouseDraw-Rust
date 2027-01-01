@@ -1,0 +1,165 @@
+use super::*;
+use crate::{rgba8, rgba16};
+
+type Table = [Option<CoatBlock>; COUNT];
+const KEY: Coord = [0, 0];
+fn page(image: &Tiles) -> &Arc<Tile> { image.tile(KEY).unwrap() }
+
+fn table(ids: &[usize]) -> Table {
+    std::array::from_fn(|n| {
+        if !ids.contains(&n) { return None; }
+        let colors: Vec<Color> = (0..BLOCK * BLOCK).map(|i| {
+            let p = (i * COUNT + n) as u16;
+            [p, !p, p.rotate_left(7), if i % 7 == 0 { 0 } else { 2001 + p }]
+        }).collect();
+        let peaks = (n % 2 == 0).then(|| vec![65535; BLOCK * BLOCK].into_boxed_slice());
+        Some(CoatBlock::new(colors.into_boxed_slice(), peaks, 53001).unwrap())
+    })
+}
+
+fn expected(base: &[Color], blocks: &Table) -> Vec<Color> {
+    let mut data = base.to_vec();
+    for (i, part) in blocks.iter().enumerate() {
+        let Some(block) = part else { continue; };
+        for y in 0..32 {
+            for x in 0..32 {
+                let at = (i / 4 * 32 + y) * SIDE + i % 4 * 32 + x;
+                data[at] = block.pixel(y * 32 + x, base[at]);
+            }
+        }
+    }
+    data
+}
+
+fn verify(p: &Tile, pixels: &[Color]) {
+    assert_eq!(p.is_opaque(), pixels.iter().all(|c| c[3] == 65535));
+    assert_eq!(p.is_empty(), pixels.iter().all(|c| *c == CLEAR));
+    assert!(p.matches_pixels(pixels));
+    let mut buf = vec![CLEAR; PIXELS];
+    p.copy_pixels(&mut buf);
+    assert_eq!(buf, pixels);
+    assert!(p.same_pixels(&Tile::from_pixels(buf).unwrap()));
+    let xs = [97, 0, 127, 31, 64, 32, 31];
+    let ys = [127, 31, 32, 0, 62, 98];
+    let mut dst = [CLEAR; 54];
+    p.copy_grid(&xs, &ys, 9, &mut dst);
+    for (r, &y) in ys.iter().enumerate() {
+        let mut row = [CLEAR; SIDE];
+        let fetch = p.sample_row(y as usize, &xs, &mut row);
+        let mut alpha = [0; SIDE];
+        p.copy_alpha_span(y as usize * SIDE, &mut alpha);
+        for (c, &x) in xs.iter().enumerate() {
+            let i = y as usize * SIDE + x as usize;
+            assert_eq!(dst[r * 9 + c], pixels[i]);
+            assert_eq!(p.pixel(i), pixels[i]);
+            assert_eq!(fetch(c), pixels[i]);
+            assert_eq!(alpha[x as usize], pixels[i][3]);
+        }
+        assert_eq!(dst[r * 9 + 7], CLEAR);
+    }
+    assert_eq!(p.read_rows(30..36).as_ref(), &pixels[30 * SIDE..36 * SIDE]);
+}
+
+#[test]
+fn supersedes_previous_table_and_preserves_cold_baseline_snapshots_and_usage() {
+    let pixels: Vec<Color> = (0..PIXELS).map(|i| {
+        let v = (i % (3 * SIDE)) as u16;
+        [v, v.rotate_left(5), !v, if v % 4 == 0 { 0 } else { 65535 }]
+    }).collect();
+    let mut base = Tiles::default();
+    let packed = Tile::from_pixels(pixels.clone()).unwrap().compact_rows().unwrap();
+    base.set(KEY, Some(Arc::new(packed)));
+    let mut live = base.clone();
+    let a = table(&[0, 3, 5, 6, 7, 12, 15]);
+    let first = expected(&pixels, &a);
+    let bytes = page(&base).buffer_bytes() + size_of::<Dense>() + size_of::<Table>()
+        + a.iter().flatten().map(CoatBlock::bytes).sum::<usize>();
+    assert!(live.publish_coat(&base, KEY, a));
+    let held = live.clone();
+    assert_eq!(page(&held).buffer_bytes(), bytes);
+    verify(page(&held), &first);
+    let token = Arc::downgrade(page(&held));
+    assert!(!live.publish_coat(&held, KEY, table(&[3])));
+    assert!(page(&live).matches_storage(&token));
+    let b = table(&[1, 8, 9, 14]);
+    let second = expected(&pixels, &b);
+    assert!(live.publish_coat(&base, KEY, b));
+    assert!(!page(&live).matches_storage(&token));
+    verify(page(&live), &second);
+    assert!(page(&live).contiguous_pixels().is_none());
+    assert_eq!(page(&live).pixel(1), pixels[1]);
+    assert!(live.resolve_coats(&BTreeSet::from([[7, 9]])));
+    assert!(page(&live).has_coat());
+    assert!(live.resolve_coats(&BTreeSet::from([KEY])));
+    assert!(!page(&live).has_coat());
+    verify(page(&live), &second);
+    verify(page(&held), &first);
+    assert!(page(&base).matches_pixels(&pixels));
+    assert!(page(&held).contiguous_pixels().is_none());
+    assert!(page(&base).contiguous_pixels().is_none());
+}
+
+#[test]
+fn blank_and_opaque_pages_support_detached_writes_and_concurrent_promotion() {
+    for color in [CLEAR, [1517, 14, 33001, 65535]] {
+        let pixels = vec![color; PIXELS];
+        let mut base = Tiles::default();
+        if color != CLEAR {
+            base.set(KEY, Some(Arc::new(Tile::compact_samples(&pixels, true).unwrap())));
+        }
+        let table = table(&[0, 1, 4, 5, 9, 15]);
+        let values = expected(&pixels, &table);
+        let mut live = base.clone();
+        assert!(live.publish_coat(&base, KEY, table));
+        let held = live.clone();
+        let p = page(&held);
+        verify(p, &values);
+        let mut cloned = p.as_ref().clone();
+        cloned.writable()[30] = [17; 4];
+        assert_eq!(p.pixel(30), values[30]);
+        live.transient_row(33, 4, EDGE, CLEAR, true).unwrap()[0] = [9; 4];
+        assert_eq!(live.pixel(33, 4), [9; 4]);
+        assert!(!page(&live).has_coat() && p.has_coat());
+        std::thread::scope(|s| {
+            s.spawn(|| assert_eq!(p.pixels(), values.as_slice()));
+            s.spawn(|| verify(p, &values));
+            s.spawn(|| assert_eq!(p.row(7), &values[7 * SIDE..8 * SIDE]));
+        });
+        let mut finalized = held.clone();
+        assert!(finalized.resolve_coats(&BTreeSet::from([KEY])));
+        assert!(!p.has_coat() && Arc::ptr_eq(p, page(&finalized)));
+        assert_eq!(p.buffer_bytes(), size_of::<Dense>() + BYTES);
+        verify(p, &values);
+    }
+}
+
+#[test]
+fn fragmented_finish_retries_each_allocation_without_mutating_held_previews() {
+    let pixels: Vec<Color> = (0..PIXELS).map(|i| {
+        let v = i as u16;
+        [v, !v, v.rotate_left(3), if i % 11 == 0 { 0 } else { 39001 }]
+    }).collect();
+    let mut base = Tiles::default();
+    base.set(KEY, Some(Arc::new(Tile::from_pixels(pixels.clone()).unwrap())));
+    let blocks = table(&[1, 6, 11, 13]);
+    let values = expected(&pixels, &blocks);
+    let dirty = BTreeSet::from([KEY]);
+    let mut image = base.clone();
+    assert!(image.publish_coat(&base, KEY, blocks));
+    let frozen = image.clone();
+    for fail in 0..=32 {
+        Tile::with_fragmented_ink(fail, || assert!(!image.resolve_coats(&dirty)));
+        assert!(Arc::ptr_eq(page(&frozen), page(&image)));
+        assert!(page(&image).matches_pixels(&values));
+    }
+    Tile::with_fragmented_ink(usize::MAX, || assert!(image.resolve_coats(&dirty)));
+    assert!(page(&image).has_ink_strips() && !page(&image).has_coat());
+    verify(page(&image), &values);
+    assert_eq!(image.quantize_visible::<true>([105, 88], &dirty), Some(false));
+    let rounded: Vec<_> = values.iter().enumerate().map(|(i, &p)| {
+        if i % SIDE < 105 && i / SIDE < 88 { rgba16(rgba8(p)) } else { p }
+    }).collect();
+    verify(page(&image), &rounded);
+    verify(page(&frozen), &values);
+    assert!(page(&base).matches_pixels(&pixels));
+}

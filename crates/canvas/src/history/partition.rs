@@ -19,13 +19,12 @@ impl Editor {
         }
     }
 
-    /// A low-memory writer may share a raw baseline on the first lift.
-    /// Restrict this hint to wide strokes. Only the rasterizer can
-    /// authorize disjoint final, constant-RGB, full-strength multiply
-    /// spans. All live prefixes keep their ordinary allocation policy.
+    /// Only a wide low-memory writer can opt into sharing RGB pigment
+    /// with its preview or using exact constant-color multiply weights.
+    /// The raster checks the actual tip, blend and projection before use.
     pub fn pack_large_on_release(&mut self) {
         self.pack_on_release();
-        if let Some(live) = &mut self.live { live.compact_multiply = live.wide; }
+        if let Some(live) = &mut self.live { live.compact_wide = live.wide; }
     }
 
     /// A complete replay after a failed allocation. This hint cannot turn
@@ -240,7 +239,7 @@ mod tests {
             let mut ed = Editor::new(doc.clone());
             assert!(ed.begin(spec.clone()));
             ed.pack_large_on_release();
-            assert!(ed.live.as_ref().is_some_and(|live| !live.retry && live.compact_multiply));
+            assert!(ed.live.as_ref().is_some_and(|live| !live.retry && live.compact_wide));
             if prefix { ed.push(point(0)); }
             let visible = ed.doc().current_plane().clone();
             let first = visible.pixel(51, 101);

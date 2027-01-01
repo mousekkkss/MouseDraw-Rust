@@ -91,7 +91,7 @@ struct Live {
     discarded: Box<[Color; tiles::SIDE]>,
     pack_stroke: bool,
     retry: bool,
-    compact_multiply: bool,
+    compact_wide: bool,
     wide: bool,
     pigment: Option<[u16; 3]>,
     mask_row: Option<Box<[Color; tiles::SIDE]>>,
@@ -177,6 +177,7 @@ struct Target<'a> {
     // Only the terminal packet can defer completed bands until it is wide enough.
     seal_band: Option<(Depth, Option<u32>)>,
     retry_multiply: bool,
+    share_coats: bool,
     transient: bool,
     memory: &'a mousedraw_ink::StrokeMemory,
     discarded: &'a mut [Color; tiles::SIDE],
@@ -193,6 +194,19 @@ struct Target<'a> {
 }
 impl Surface for Target<'_> {
     fn recover_multiply(&self) -> bool { self.retry_multiply }
+
+    fn share_coats(&self) -> bool { self.share_coats }
+
+    fn publish_coat(&mut self, key: Coord, blocks: [Option<mousedraw_ink::CoatBlock>; 16]) -> bool {
+        if !self.share_coats || self.memory.refused() ||
+            !self.pixels.publish_coat(self.baseline, key, blocks)
+        {
+            return false;
+        }
+        self.change.mark(key);
+        self.dirty.insert(key);
+        true
+    }
 
     fn coated_span(&self, x: u32, _: u32) -> Option<usize> {
         Some(tiles::span(x, self.size[0]))
@@ -666,7 +680,7 @@ impl Editor {
             before: self.capture_plane(),
             pack_stroke: false,
             retry: false,
-            compact_multiply: false,
+            compact_wide: false,
             wide,
             pigment: None,
             mask_row: mask.then(|| Box::new([[0, 0, 0, mask_default]; tiles::SIDE])),
@@ -692,8 +706,9 @@ impl Editor {
         if self.doc.edit_mask { return false; }
         let Some(live) = self.live.as_ref() else { return false; };
         if points.len() < 3 && !(release && live.pack_stroke && live.stroke.large_tail())
-            && !(!release && !points.is_empty() && live.compact_multiply
-                && self.doc.depth == Depth::Sixteen && live.stroke.live_multiply())
+            && !(!release && !points.is_empty() && live.compact_wide
+                && (live.stroke.live_color() ||
+                    self.doc.depth == Depth::Sixteen && live.stroke.live_multiply()))
         {
             return false;
         }
@@ -720,7 +735,8 @@ impl Editor {
         let mut target = Target {
             transient: live.pack_stroke && live.wide,
             seal_band: None,
-            retry_multiply: live.compact_multiply && self.doc.depth == Depth::Sixteen,
+            retry_multiply: live.compact_wide && self.doc.depth == Depth::Sixteen,
+            share_coats: live.compact_wide && live.stroke.live_color(),
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels: self.doc.active_mut().plane_mut(false),
@@ -750,6 +766,7 @@ impl Editor {
             transient: live.pack_stroke && live.wide,
             seal_band: None,
             retry_multiply: false,
+            share_coats: false,
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels,
@@ -814,10 +831,11 @@ impl Editor {
             // Use raw capacity as a cheap upper bound, never decode a page
             // just to choose an allocator. No cutoff applies to a replay.
             transient: live.pack_stroke && live.wide && (live.retry || live.dirty.is_empty()
-                || live.compact_multiply && live.before.pixels.len() >= (64 << 20) / tiles::BYTES),
+                || live.compact_wide && live.before.pixels.len() >= (64 << 20) / tiles::BYTES),
             seal_band: (live.pack_stroke && pending.is_some() && !mask && (eight || live.wide))
                 .then_some((depth, None)),
-            retry_multiply: (live.retry || live.compact_multiply) && !eight && pending.is_some() && !mask && !lock
+            share_coats: pending.is_some() && live.compact_wide && live.stroke.live_color(),
+            retry_multiply: (live.retry || live.compact_wide) && !eight && pending.is_some() && !mask && !lock
                 && live.before.base.selection.is_none() && live.lower.is_none() && live.restore.is_none(),
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
@@ -831,6 +849,7 @@ impl Editor {
             change: &mut self.change,
             dirty: &mut live.dirty,
         };
+        let resolve_coats = live.compact_wide && live.stroke.live_color();
         let label=restore::label(live.restore.as_deref());
         if let Some(restore)=&mut live.restore{
             restore.end(live.stroke,raw,&mut target);
@@ -843,7 +862,11 @@ impl Editor {
         } else {
             live.stroke.finish(&mut target);
         }
-        let withdrawn = if self.memory.refused() {
+        // The raster has been consumed. Resolve remaining display-only
+        // prefixes one tile at a time before history or depth conversion.
+        let withdrawn = if self.memory.refused()
+            || resolve_coats && !pixels.resolve_coats(&live.dirty)
+        {
             None
         } else if !eight {
             Some(false)
