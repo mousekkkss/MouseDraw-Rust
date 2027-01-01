@@ -118,3 +118,6 @@ pub(crate) fn paint_mask(mut dst: Color, ink: Color, weight: u16, erase: bool) -
     dst[3] = ((luminance * weight as u64 + kept + scale / 2) / scale) as u16;
     dst
 }
+
+#[cfg(test)]
+mod measure;
