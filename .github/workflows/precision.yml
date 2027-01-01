@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [cycle-lean, cycle-hour, overlay-base, overlay-pair, cross-base, cross-pair, cycle-sleep, hibernate-base, hibernate-pair, dryspan-base, dryspan-pair, grain-trace, grain-pair, palette-base, palette-pair, single-base, single-pair, interior-base, interior-pair, delta-base, delta-pair, io-resume, io-resume-base, io-write, io-write-base, pages-base, pages-pair, io-pressure-base, io-pressure, contacts-pair, locality, wash-base, wash-pair, churn-isolate, quota, quota-two, tone-base, tone-pair, render-pass, churn, churn-pair, contacts, contacts-wide, fixed-input, end-input, dual-lanes, disk-base, disk-pair, disk-predict, disk-decode, disk-spare, long-input, dense-pair, dense-unique, dense-all, dense-four, view-grid, dense-pages, edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
+        options: [preview-pair, cycle-lean, cycle-hour, overlay-base, overlay-pair, cross-base, cross-pair, cycle-sleep, hibernate-base, hibernate-pair, dryspan-base, dryspan-pair, grain-trace, grain-pair, palette-base, palette-pair, single-base, single-pair, interior-base, interior-pair, delta-base, delta-pair, io-resume, io-resume-base, io-write, io-write-base, pages-base, pages-pair, io-pressure-base, io-pressure, contacts-pair, locality, wash-base, wash-pair, churn-isolate, quota, quota-two, tone-base, tone-pair, render-pass, churn, churn-pair, contacts, contacts-wide, fixed-input, end-input, dual-lanes, disk-base, disk-pair, disk-predict, disk-decode, disk-spare, long-input, dense-pair, dense-unique, dense-all, dense-four, view-grid, dense-pages, edit-base, edit-pair, png-parts, ora-pair, adjacent-base, adjacent-pair, export-base, export-pair, png-stream, coat-base, coat-pair, restore-live, restore-pace, cycle-check, cycle-pair, cycle-long, reclaim-pair, restore-base, restore-pair, idle-pair, scratch-base, scratch-pair, tower, idle-pages, layer-math, io-exchange, io-low-base, io-low4, io-low8, io-low16, view, io-sample, io-base, io-pair, cadence, image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid, baseline, paired, layer-smoke, history, history-pair, burst, constrained]
         default: image
 permissions:
   contents: read
@@ -173,6 +173,7 @@ jobs:
           set -euo pipefail
           features=()
           case "$CASE" in
+            preview-pair) bash tools/runner-packages.sh frames; python3 -u tools/preview-pressure.py; exit 0 ;;
             ora-pair) python3 -u tools/ora-pressure.py; exit 0 ;;
             export-base) python3 -u tools/export-pressure.py; exit 0 ;;
             export-pair) python3 -u tools/export-pressure.py --compare; exit 0 ;;

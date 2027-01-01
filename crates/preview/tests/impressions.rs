@@ -73,6 +73,7 @@ impl TestGpu {
     }
 
     fn draw(&mut self, paint: impl Fn(&Painter)) -> Vec<[u8; 4]> {
+        let start = std::time::Instant::now();
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_max(VIEW[0], VIEW[2])),
             ..Default::default()
@@ -139,6 +140,13 @@ impl TestGpu {
         self.device.poll(wgpu::Maintain::Wait);
         rx.recv().unwrap().unwrap();
         let bytes = buffer.slice(..).get_mapped_range();
+        let elapsed = start.elapsed();
+        if let Some(path) = std::env::var_os("MD_TEST_FRAMES") {
+            use std::io::Write;
+            let mut dump = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+            dump.write_all(&bytes).unwrap();
+            eprintln!("readback_us {}", elapsed.as_micros());
+        }
         bytemuck::cast_slice(&bytes[..]).to_vec()
     }
 }

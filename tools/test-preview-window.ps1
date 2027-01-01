@@ -339,6 +339,9 @@ function Wait-Sheet([string]$Stage,[bool]$Ink,[bool]$Pasted=$false) {
             $detail = $stats | ConvertTo-Json -Compress
             if ($stats.Turns -and ($stats.Turns.Marked -ne 23 -or $stats.Turns.Joined -ne 0)) { continue }
             $span = $stats.End - $stats.Start
+            # An intermediate prefix is visible during a long upload. Only
+            # the complete line is a valid baseline for undo and reopen.
+            if ($stats.Turns -and $Ink -and $stats.Painted -ne $span) { continue }
             if (($Ink -and $stats.Painted -ge 0.64*$span) -or
                 (!$Ink -and $stats.Painted -lt 0.035*$span)) {
                 Write-Host "$Stage $detail"

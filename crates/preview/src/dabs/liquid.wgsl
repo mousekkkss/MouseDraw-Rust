@@ -243,9 +243,10 @@ fn project_cell(index:vec2i,block:i32)->Contact {
     let high=low+vec2i(params.crop.zw)*stride-vec2i(1);
     // Outside the crop the overlay is identically zero. Repeat the outer
     // unchanged colour in that halo, never an edge of the live deposit.
-    let start=clamp(origin,low,high);
     let stop=min(last,high);
-    if block<=stride {return contact_at(min(start,stop));}
+    // block is always >= stride. At equality the loop reads exactly
+    // one tap with unit weight. Avoid duplicating the full blend shader
+    // in a second fast path (the DX12 software renderer can fail in it).
     var base=vec3f(0.0);
     var change=vec3f(0.0);
     for(var y=0;y<block;y+=stride) {
@@ -268,12 +269,17 @@ fn project_contact(doc:vec2f)->Contact {
     let uv=doc/f32(block)-vec2f(0.5);
     let p=vec2i(floor(uv));
     let t=fract(uv);
-    let a=project_cell(p,block);
-    if all(t==vec2f(0.0)){return a;}
-    let b=project_cell(p+vec2i(1,0),block);
-    let c=project_cell(p+vec2i(0,1),block);
-    let d=project_cell(p+vec2i(1,1),block);
-    return between(between(a,b,t.x),between(c,d,t.x),t.y);
+    // Keep a single call site for projection. Each site includes the full
+    // blend program after shader translation. Tap order and interpolation
+    // stay identical, including the one-sample shortcut at a texel centre.
+    let count=select(4,1,all(t==vec2f(0.0)));
+    var taps:array<Contact,4>;
+    for(var i=0;i<count;i++) {
+        let offset=vec2i(i & 1,i >> 1u);
+        taps[i]=project_cell(p+offset,block);
+    }
+    if count==1 {return taps[0];}
+    return between(between(taps[0],taps[1],t.x),between(taps[2],taps[3],t.x),t.y);
 }
 
 @fragment
