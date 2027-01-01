@@ -155,10 +155,16 @@ impl Block {
         self, input: &mut (impl Read + Seek), origin: u64, raw: &mut [u8],
         packed: &mut Vec<u8>,
     ) -> Result<()> {
+        #[cfg(test)]
+        let mut timing = crate::tests::load_profile::Clock::start();
         self.check(self.kind, u64::MAX)?;
         if raw.len() != self.raw as usize { return Err(INVALID.into()); }
         let position = self.at.checked_sub(origin).ok_or(INVALID)?;
         input.seek(SeekFrom::Start(position)).map_err(io)?;
+        #[cfg(test)]
+        let seek = timing.lap();
+        #[cfg(test)]
+        let mut read_ns = 0;
         let mut read = |dst: &mut [u8]| input.read_exact(dst).map_err(|_| DAMAGED.to_string());
         match self.codec {
             0 => read(raw)?,
@@ -167,6 +173,8 @@ impl Block {
                 if packed.len() < stored { crate::prepare_buffer(packed, stored, 0)?; }
                 let encoded = &mut packed[..stored];
                 read(encoded)?;
+                #[cfg(test)]
+                { read_ns = timing.lap(); }
                 if snap::raw::decompress_len(encoded).map_err(|_| DAMAGED)? != raw.len() {
                     return Err(DAMAGED.into());
                 }
@@ -179,13 +187,19 @@ impl Block {
                 let unit = self.stored as usize;
                 let (value, tail) = raw.split_at_mut(unit);
                 read(value)?;
+                #[cfg(test)]
+                { read_ns = timing.lap(); }
                 for pixel in tail.chunks_exact_mut(unit) { pixel.copy_from_slice(value); }
             }
             _ => return Err(INVALID.into()),
         }
+        #[cfg(test)]
+        let body = timing.lap();
         if digest(self.kind, raw) != self.digest {
             return Err(DAMAGED.into());
         }
+        #[cfg(test)]
+        timing.verified(self, seek, read_ns, body);
         Ok(())
     }
 }

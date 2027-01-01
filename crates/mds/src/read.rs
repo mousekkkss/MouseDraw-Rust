@@ -644,6 +644,8 @@ impl<R: Read + Seek> Reader<R> {
     pub(crate) fn materialize_checked(
         &mut self, budget: usize, repair: bool, ctx: &Context, local: bool,
     ) -> Result<(Document, Cache, Vec<String>)> {
+        #[cfg(test)]
+        let mut timing = crate::tests::load_profile::Clock::start();
         ctx.checkpoint()?;
         self.last_index = None;
         let mut estimate=self.body.required(self.head.root);
@@ -662,6 +664,8 @@ impl<R: Read + Seek> Reader<R> {
         if local && !repair && loader.compact {
             loader.cold_batch = Some(Default::default());
         }
+        #[cfg(test)]
+        let admission = timing.lap();
         let mut doc = self.body.shell();
         if let Some(thumb) = self.body.preview {
             let checked = loader
@@ -672,9 +676,13 @@ impl<R: Read + Seek> Reader<R> {
                 loader.warn(format!("封面无法读取，重新保存时会重建。{e}"))?;
             }
         }
+        #[cfg(test)]
+        let preview = timing.lap();
         for (layer, info) in doc.layers.iter_mut().zip(&self.body.layers) {
             *layer = loader.layer(info)?;
         }
+        #[cfg(test)]
+        let layers = timing.lap();
         loader.restore_fields(&self.body.fields,&mut doc)?;
         let mut damaged_extras=HashSet::new();
         for (name, &plane) in &self.body.planes {
@@ -723,6 +731,8 @@ impl<R: Read + Seek> Reader<R> {
             let at=loader.warnings.len().min(1);
             loader.warnings.insert(at,format!("修复副本中有 {} 个图层的蒙版不完整，已暂时隐藏并保留图层像素。请核对遮挡范围后再显示。",loader.hidden));
         }
+        #[cfg(test)]
+        timing.loaded(admission, preview, layers, loader.compact, loader.retained_left.is_some());
         Ok((doc, loader.cache, loader.warnings))
     }
 }
@@ -840,7 +850,11 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         Ok(data)
     }
     fn page(&mut self, block: Block, cold: bool) -> Result<Arc<Tile>> {
+        #[cfg(test)]
+        let mut timing = crate::tests::load_profile::Clock::start();
         if let Some(tile) = self.seen.get(&block) {
+            #[cfg(test)]
+            timing.reused(block);
             return Ok(tile.clone());
         }
         if self.damaged.contains(&block){return Err(DAMAGED.into());}
@@ -851,6 +865,8 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         block.check(RGBA, u64::MAX)?;
         self.seen.try_reserve(1).map_err(|_| BUDGET)?;
         crate::prepare_buffer(&mut self.samples, mousedraw_canvas::PIXELS, [0; 4])?;
+        #[cfg(test)]
+        let prepare = timing.lap();
         if let Err(error) = block.read_into(self.input, 0, bytemuck::cast_slice_mut(&mut self.samples),
             &mut self.compressed)
         {
@@ -860,14 +876,20 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             }
             return Err(error);
         }
+        #[cfg(test)]
+        let read = timing.lap();
         self.remember(block);
         #[cfg(target_endian = "big")]
         for v in self.samples.iter_mut().flatten() { *v = u16::from_le(*v); }
+        #[cfg(test)]
+        let ledger = timing.lap();
         // Avoid reserving a group for a tiny document or when only
         // the last few KiB remain available to the layout.
         let compressed = if self.seen.len() >= 32 && self.retained_left.is_none_or(|v| v >= 4096)
             && let Some(batch) = &mut self.cold_batch
         {
+            #[cfg(test)]
+            { timing.batch = true; }
             batch.compact(&self.samples, self.compact)
         } else if self.compact || cold {
             Tile::compact_samples(&self.samples, self.compact).map(|page| {
@@ -875,11 +897,15 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
                 (page, bytes)
             })
         } else { None };
+        #[cfg(test)]
+        let packed = compressed.is_some();
         let (page, charge) = match compressed {
             Some(record) => record,
             None => (Tile::from_pixels(std::mem::take(&mut self.samples)).ok_or(DAMAGED)?,
                 mousedraw_canvas::tiles::BYTES),
         };
+        #[cfg(test)]
+        let convert = timing.lap();
         if let Some(remaining) = &mut self.retained_left {
             // The index reserves the decode workspace and reference maps.
             // Charge a verified representation before retaining any page.
@@ -889,6 +915,8 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         }
         let tile = Arc::new(page);
         self.seen.insert(block, tile.clone());
+        #[cfg(test)]
+        timing.page(block, [prepare, read, ledger, convert], cold || self.compact, packed, charge);
         Ok(tile)
     }
     fn field(&mut self,field:&fields::Field)->Result<Arc<str>>{

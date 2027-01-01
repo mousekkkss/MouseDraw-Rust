@@ -11,6 +11,7 @@ use tempfile::tempdir;
 mod extended;
 mod listing;
 mod layered;
+pub(crate) mod load_profile;
 mod io_pressure;
 mod protection;
 mod incomplete;
