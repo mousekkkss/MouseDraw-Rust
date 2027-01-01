@@ -1,6 +1,7 @@
 use crate::{Color, Coord, Depth, Document, Layer, LayerId, Tiles, rgba8, rgba16, tiles};
 use mousedraw_ink::{Brush, Dab, InkPoint, Stroke, Surface, Tool};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, VecDeque};
 
 mod timeline;
@@ -94,12 +95,13 @@ struct Entry {
     state: u64,
     change: Change,
     cost: usize,
-    label: String,
+    label: Cow<'static, str>,
 }
 struct Live {
     before: Plane,
     discarded: Box<[Color; tiles::SIDE]>,
     pack_stroke: bool,
+    raster_only: bool,
     retry: bool,
     compact_wide: bool,
     wide: bool,
@@ -170,7 +172,7 @@ pub struct Editor {
     spillable: bool,
     steps: usize,
     used: usize,
-    first_label: String,
+    first_label: Cow<'static, str>,
     nonlinear: bool,
 }
 /// History and saved-revision identity preserved while a document is on disk.
@@ -521,7 +523,7 @@ impl Editor {
         !self.redo.is_empty()
     }
     pub fn history(&self) -> impl DoubleEndedIterator<Item = &str> {
-        self.undo.iter().map(|entry| entry.label.as_str())
+        self.undo.iter().map(|entry| entry.label.as_ref())
     }
     pub fn history_bytes(&self) -> usize {
         self.used
@@ -705,6 +707,7 @@ impl Editor {
             discarded: Box::new([tiles::CLEAR; tiles::SIDE]),
             before: self.capture_plane(),
             pack_stroke: false,
+            raster_only: false,
             retry: false,
             compact_wide: false,
             wide,
@@ -740,6 +743,12 @@ impl Editor {
         }
         live.restore.is_none() && live.lower.is_none() && live.before.base.selection.is_none()
             && live.stroke.can_batch_layer() && !self.doc.active_layer().alpha_lock
+    }
+
+    /// Only for a disposable worker whose owner commits via raster_update.
+    /// Applies to this contact alone. Keep all rollback data until sealing.
+    pub fn publish_raster_only(&mut self) {
+        if let Some(live) = &mut self.live { live.raster_only = true; }
     }
 
     /// Seal the final worker run together with a supplied hardware release.
@@ -944,6 +953,12 @@ impl Editor {
         if live.pack_stroke {
             pixels.pack_stroke(&live.dirty);
         }
+        if live.raster_only {
+            // The parent owns the undo transaction. This worker is dropped
+            // immediately after returning the last region and pixel roots.
+            if eight { self.change.merge(Change::Tiles(live.dirty)); }
+            return (true, compatible);
+        }
         let cost = live.dirty.len() * tiles::BYTES;
         if eight {
             self.change.include(&live.dirty);
@@ -982,7 +997,7 @@ impl Editor {
             }
         }
     }
-    fn commit(&mut self, doc: Resident, change: Change, cost: usize, label: String) {
+    fn commit(&mut self, doc: Resident, change: Change, cost: usize, label: Cow<'static, str>) {
         if self.nonlinear&&!self.redo.is_empty(){
             self.branch_commit(doc,cost,label);
             return;
@@ -1024,7 +1039,7 @@ impl Editor {
         let cost=dirty.len()*tiles::BYTES;
         self.change.include(&dirty);
         let change=Change::Tiles(dirty);
-        self.commit(Resident::Plane(old),change,cost,label.into());
+        self.commit(Resident::Plane(old),change,cost,Cow::Owned(label.to_owned()));
         Ok(())
     }
     /// Atomic metadata or tool edit. A failed edit leaves document and history unchanged.
@@ -1087,7 +1102,7 @@ impl Editor {
         }
         self.change = Change::All;
         self.plane_base = Default::default();
-        self.commit(Resident::full(old), Change::All, cost, label.into());
+        self.commit(Resident::full(old), Change::All, cost, Cow::Owned(label.to_owned()));
         Ok(())
     }
     pub fn add_layer(&mut self) -> Result<(), String> {
@@ -1257,6 +1272,61 @@ mod tests {
             e.push(InkPoint::new(116. + i as f32, 127., 1., i * 1000));
         }
     }
+    #[test]
+    fn only_the_editor_receiving_the_raster_owns_a_history_transaction() {
+        for depth in [Depth::Eight, Depth::Sixteen] {
+            let baseline = Document::new(257, 183, depth).unwrap();
+            let mut owner = Editor::new(baseline.clone());
+            let mut worker = Editor::new(baseline.clone());
+            let mut direct = Editor::new(baseline);
+            let spec = StrokeSpec {
+                brush: Brush { size: 83., opacity: 0.79, spacing: 0.17, ..Default::default() },
+                tool: Tool::Brush, color: [317, 60000, 65530, 55555], seed: 311,
+            };
+            let moves: Vec<_> = (0..21).map(|i|
+                InkPoint::new(17. + i as f32 * 9., 132., 0.57 + (i % 4) as f32 * 0.1, i * 4800)
+            ).collect();
+            let up = InkPoint::new(221., 102., 0., 102000);
+            let mut scratch = Vec::new();
+            for editor in [&mut owner, &mut worker, &mut direct] {
+                editor.take_change();
+                assert!(editor.begin(spec.clone()));
+            }
+            let worker_rev = worker.revision();
+            worker.publish_raster_only();
+            for &p in &moves { direct.push(p); }
+            assert!(direct.end_at(up));
+            for &p in &moves[..9] { worker.push(p); }
+            owner.raster_update(worker.doc().current_plane().clone(), worker.take_change(), None);
+            let rest = &moves[9..];
+            let done = worker.try_end_batch_at(rest, up, &mut scratch).unwrap_or_else(|| {
+                for &p in rest { worker.push(p); }
+                worker.end_at(up)
+            });
+            assert!(done && !worker.can_undo() && !worker.drawing());
+            assert_eq!(worker.revision(), worker_rev);
+            assert_eq!(worker.undo.capacity(), 0);
+            owner.raster_update(worker.doc().current_plane().clone(), worker.take_change(), Some(done));
+            assert_eq!(owner.undo.len(), 1);
+            assert!(matches!(owner.undo[0].label, Cow::Borrowed("笔迹")));
+            assert!(owner.undo() && !owner.can_undo());
+            assert_eq!(owner.doc().stored_tiles(), 0);
+            assert!(owner.redo() && !owner.can_redo());
+            for y in 0..183 {
+                for x in 0..257 {
+                    assert_eq!(owner.doc().current_plane().pixel(x, y), direct.doc().current_plane().pixel(x, y));
+                }
+            }
+            // A cancelled delivery must not affect the next local contact.
+            assert!(worker.begin(spec));
+            worker.publish_raster_only();
+            worker.push(moves[0]);
+            worker.cancel();
+            draw(&mut worker);
+            assert!(worker.end() && worker.can_undo());
+        }
+    }
+
     #[test]
     fn a_dry_packet_keeps_one_undo_and_the_original_depth_boundary() {
         for depth in [Depth::Eight, Depth::Sixteen] {

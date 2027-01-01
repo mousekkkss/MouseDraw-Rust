@@ -32,7 +32,8 @@ struct Half {
 }
 
 impl Half {
-    fn new(editor: Editor) -> Box<Self> {
+    fn new(mut editor: Editor) -> Box<Self> {
+        editor.publish_raster_only();
         Box::new(Self {
             editor,
             out: Vec::new(),

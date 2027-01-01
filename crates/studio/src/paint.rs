@@ -376,6 +376,7 @@ impl Lane {
                             if !begin(&mut editor,spec,history) {
                                 break;
                             }
+                            editor.publish_raster_only();
                             if batch.retry { editor.recover_on_release(); }
                             else if batch.compact && !batch.parallel { editor.pack_large_on_release(); }
                             else if batch.compact { editor.pack_on_release(); }

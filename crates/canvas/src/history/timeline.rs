@@ -27,7 +27,7 @@ impl Editor{
     /// visible lines in a long virtualized list.
     pub fn history_point(&self,index:usize)->Option<HistoryPoint<'_>>{
         if index>=self.history_len(){return None;}
-        let label=if index==0{self.first_label.as_str()}
+        let label:&str=if index==0{self.first_label.as_ref()}
             else if index<=self.undo.len(){&self.undo[index-1].label}
             else{&self.redo[self.history_len()-index-1].label};
         let entry=self.point_entry(index);
@@ -68,7 +68,7 @@ impl Editor{
         self.plane_base=Default::default();
         let old=Resident::full(std::mem::replace(&mut self.doc,replacement));
         let mut carry=Entry{key:HistoryId::fresh(),doc:Some(old),state:self.state,
-            change:Change::All,cost:0,label:String::new()};
+            change:Change::All,cost:0,label:"".into()};
         while let Some(mut entry)=from.pop_back(){
             carry.label=std::mem::take(&mut entry.label);
             carry.change=std::mem::take(&mut entry.change);
@@ -107,9 +107,9 @@ impl Editor{
     }
     /// With nonlinear history enabled, append new work after the old future
     /// instead of erasing it. The previous branch tip can be a cold entry.
-    pub(super) fn branch_commit(&mut self,doc:Resident,cost:usize,label:String){
+    pub(super) fn branch_commit(&mut self,doc:Resident,cost:usize,label:std::borrow::Cow<'static,str>){
         let mut carry=Entry{key:HistoryId::fresh(),doc:Some(doc),state:self.state,
-            change:Change::All,cost:0,label:String::new()};
+            change:Change::All,cost:0,label:"".into()};
         let mut boundary=cost;
         while let Some(mut future)=self.redo.pop_back(){
             boundary=boundary.saturating_add(future.cost);
