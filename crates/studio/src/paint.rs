@@ -364,6 +364,7 @@ impl Lane {
                                 break;
                             }
                             if batch.retry { editor.recover_on_release(); }
+                            else if batch.compact && !batch.parallel { editor.pack_large_on_release(); }
                             else if batch.compact { editor.pack_on_release(); }
                             active = Some((batch.id, editor));
                         }

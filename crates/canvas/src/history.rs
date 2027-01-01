@@ -77,6 +77,7 @@ struct Live {
     discarded: Box<[Color; tiles::SIDE]>,
     pack_stroke: bool,
     retry: bool,
+    compact_multiply: bool,
     wide: bool,
     pigment: Option<[u16; 3]>,
     mask_row: Option<Box<[Color; tiles::SIDE]>>,
@@ -599,6 +600,7 @@ impl Editor {
             before: self.capture_plane(),
             pack_stroke: false,
             retry: false,
+            compact_multiply: false,
             wide,
             pigment: None,
             mask_row: mask.then(|| Box::new([[0, 0, 0, mask_default]; tiles::SIDE])),
@@ -743,7 +745,7 @@ impl Editor {
             transient: live.pack_stroke && live.wide && (live.retry || live.dirty.is_empty()),
             seal_band: (live.pack_stroke && pending.is_some() && !mask && (eight || live.wide))
                 .then_some(depth),
-            retry_multiply: live.retry && !eight && pending.is_some() && !mask && !lock
+            retry_multiply: (live.retry || live.compact_multiply) && !eight && pending.is_some() && !mask && !lock
                 && live.before.base.selection.is_none() && live.lower.is_none() && live.restore.is_none(),
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,

@@ -19,6 +19,15 @@ impl Editor {
         }
     }
 
+    /// A low-memory writer may share a raw baseline on the first lift.
+    /// Restrict this hint to wide strokes. Only the rasterizer can
+    /// authorize disjoint final, constant-RGB, full-strength multiply
+    /// spans. All live prefixes keep their ordinary allocation policy.
+    pub fn pack_large_on_release(&mut self) {
+        self.pack_on_release();
+        if let Some(live) = &mut self.live { live.compact_multiply = live.wide; }
+    }
+
     /// A complete replay after a failed allocation. This hint cannot turn
     /// an incomplete preview into a final stroke or suppress any samples.
     pub fn recover_on_release(&mut self) {
@@ -141,6 +150,52 @@ mod tests {
         }).collect());
         assert!(brush.tip.is_some());
         StrokeSpec { brush, tool: Tool::Brush, color: [65535, 2, 23123, 65283], seed: 9123 }
+    }
+
+    #[test]
+    fn pressure_lift_uses_the_original_multiply_without_replaying_the_contact() {
+        use mousedraw_ink::{PaintMode, blend::Blend};
+        let mut doc = Document::new(384, 256, Depth::Sixteen).unwrap();
+        for y in 0..256 {
+            for x in (0..384).step_by(128) {
+                for (j, p) in doc.active_mut().pixels.row_mut(x, y, 384).iter_mut().enumerate() {
+                    let n = (x + j as u32 + 389 * y) as u16;
+                    *p = [!n, n.rotate_left(5), 47, if n % 11 == 0 { 0 } else { n.wrapping_mul(931) }];
+                }
+            }
+        }
+        let mut spec = wide();
+        spec.brush.paint_mode = PaintMode::Color(Blend::Multiply);
+        spec.brush.size = 1024.;
+        spec.brush.tip = Texture::new(33, 39, (0..33*39)
+            .map(|v| (v as u16).wrapping_mul(18713)).collect());
+        spec.brush.stabilization = 0.;
+        let point = |i: u64| InkPoint::new(52. + 54. * i as f32, 95., 0.76, i*4167);
+        let mut expected = Editor::new(doc.clone());
+        assert!(expected.begin(spec.clone()));
+        for i in 0..5 { expected.push(point(i)); }
+        assert!(expected.end_at(point(5)));
+        let compare = |a: &Tiles, b: &Tiles| {
+            assert_eq!(a.len(), b.len());
+            for (key, page) in a.iter() { assert!(page.same_pixels(b.tile(key).unwrap())); }
+        };
+        for prefix in [false, true] {
+            let mut ed = Editor::new(doc.clone());
+            assert!(ed.begin(spec.clone()));
+            ed.pack_large_on_release();
+            assert!(ed.live.as_ref().is_some_and(|live| !live.retry && live.compact_multiply));
+            if prefix { ed.push(point(0)); }
+            let visible = ed.doc().current_plane().clone();
+            let first = visible.pixel(51, 101);
+            let rest: Vec<_> = (u64::from(prefix)..5).map(point).collect();
+            assert_eq!(ed.try_end_batch_at(&rest, point(5), &mut Vec::new()), Some(true));
+            compare(ed.doc().current_plane(), expected.doc().current_plane());
+            assert!(ed.undo());
+            compare(ed.doc().current_plane(), doc.current_plane());
+            assert!(ed.redo());
+            compare(ed.doc().current_plane(), expected.doc().current_plane());
+            assert_eq!(visible.pixel(51, 101), first);
+        }
     }
 
     #[test]
