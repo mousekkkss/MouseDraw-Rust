@@ -297,6 +297,9 @@ struct Writer<'a> {
     // History can have thousands of tiles. Throttle by a bounded working
     // unit, while still checking cancellation before every block.
     history: bool,
+    // True only for the immediately preceding sibling of a bounded,
+    // synchronous freeze_run. Never set for an external snapshot.
+    sibling: bool,
     compact_writes: bool,
     work: std::cell::Cell<std::time::Instant>,
     codec: Codec,
@@ -315,6 +318,7 @@ impl<'a> Writer<'a> {
             disk,
             context,
             history: false,
+            sibling: false,
             compact_writes: disk.compact_writes(),
             work: std::cell::Cell::new(std::time::Instant::now()),
             codec: Codec::new(),
@@ -441,7 +445,7 @@ impl<'a> Writer<'a> {
                 }
                 prev.next_if(|(p, _)| *p == coord)
             } && Arc::ptr_eq(&old.segment.charge.disk, self.disk)
-                && old.matches(tile) && old.verify(&mut self.codec).is_ok()
+                && old.matches(tile) && (self.sibling || old.verify(&mut self.codec).is_ok())
             {
                 self.aliases.insert(id, Arc::clone(old));
                 Arc::clone(old)
@@ -464,10 +468,11 @@ impl<'a> Writer<'a> {
     fn unchanged(&mut self, stored: &Arc<Plane>) -> Result<bool, String> {
         for (_, block) in stored.iter() {
             self.step()?;
-            // A block already counted for this immutable archive was
-            // verified in this operation. Never reuse that fact next time.
+            // Validate a shared block once per bounded operation. Siblings
+            // only reference the immutable, validated directory directly
+            // preceding them in the same call. No trust crosses calls.
             if !Arc::ptr_eq(&block.segment.charge.disk, self.disk)
-                || (!self.counted.contains(&(Arc::as_ptr(block) as usize))
+                || (!self.sibling && !self.counted.contains(&(Arc::as_ptr(block) as usize))
                     && block.verify(&mut self.codec).is_err())
             {
                 return Ok(false);
@@ -588,7 +593,7 @@ impl Spool {
     /// Freeze the sparse pixel, layer mask and A16 selection planes. Only
     /// lightweight document metadata and page descriptors are retained in RAM.
     pub fn freeze(&self, doc: &Document, context: &Context) -> Result<FrozenDocument, String> {
-        self.freeze_inner(doc, None, None, context)
+        self.freeze_inner(doc, None, None, false, context)
     }
 
     /// Sum deterministic in-memory representations, never compressed file
@@ -613,6 +618,29 @@ impl Spool {
     pub fn freeze_history(&self, doc: &Document, prior: Option<&FrozenDocument>,
         limit: usize, context: &Context) -> Result<FrozenDocument, String>
     {
+        self.freeze_one(doc, prior, limit, false, context)
+    }
+
+    /// Park up to four immutable neighbours as one operation. A sibling
+    /// is never supplied by the caller. Each new or changed block still
+    /// passes through sync and read-back. No output escapes on failure.
+    pub fn freeze_run(&self, docs: &[Document], prior: Option<&FrozenDocument>,
+        limit: usize, context: &Context) -> Result<Vec<FrozenDocument>, String>
+    {
+        if !(1..=4).contains(&docs.len()) { return Err(TOO_LARGE.into()); }
+        let mut ready = Vec::with_capacity(docs.len());
+        for doc in docs {
+            let prev = ready.last();
+            let saved = self.freeze_one(doc, prev.or(prior), limit, prev.is_some(), context)?;
+            ready.push(saved);
+        }
+        context.checkpoint()?;
+        Ok(ready)
+    }
+
+    fn freeze_one(&self, doc: &Document, prior: Option<&FrozenDocument>,
+        limit: usize, sibling: bool, context: &Context) -> Result<FrozenDocument, String>
+    {
         context.checkpoint()?;
         let mut charge = doc.selection.as_ref().map_or(0, Selection::bytes);
         let mut tokens = Vec::new();
@@ -624,11 +652,11 @@ impl Spool {
         let restore = if charge > limit {
             alias_charge(doc, limit).ok_or(NO_MEMORY)?
         } else { charge };
-        self.freeze_inner(doc, prior, Some((restore, charge, tokens)), context)
+        self.freeze_inner(doc, prior, Some((restore, charge, tokens)), sibling, context)
     }
 
     fn freeze_inner(&self, doc: &Document, prior: Option<&FrozenDocument>,
-        charge: Option<(usize, usize, PlaneCharges)>, context: &Context) -> Result<FrozenDocument, String>
+        charge: Option<(usize, usize, PlaneCharges)>, sibling: bool, context: &Context) -> Result<FrozenDocument, String>
     {
         context.checkpoint()?;
         doc.validate()?;
@@ -649,6 +677,7 @@ impl Spool {
         }
         let mut writer = Writer::new(&self.disk, context);
         writer.history = charge.is_some();
+        writer.sibling = sibling;
         let aliases = charge.as_ref().is_some_and(|(n, full, _)| n < full);
         for (i, plane) in planes.iter().enumerate() {
             writer.step()?;

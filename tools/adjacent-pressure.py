@@ -11,15 +11,16 @@ BASE = "c5cb8d734cee4a2def3ecd4778c24157bd60c1bf"
 def main(paired):
     hibernate = "--hibernate" in sys.argv
     case = "hibernation_cost" if hibernate else "adjacent_history_cost"
-    if hibernate and paired:
-        raise ValueError("Run the sequential benchmark before comparing implementations")
+    # The paired revision contains the identical 13-version test with
+    # a serial freeze_history loop. Both sides restore all pixels.
+    base = "8f73e8e3526d834780dd485bf6b0f99717eb6b61" if hibernate else BASE
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         old = folder / "prior"
         order = ["current"]
         if paired:
-            subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
-            subprocess.run(["git", "worktree", "add", "--detach", old, BASE], check=True)
+            subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
+            subprocess.run(["git", "worktree", "add", "--detach", old, base], check=True)
             if not hibernate:
                 test = Path("crates/workset/src/spool/tests/adjacent.rs")
                 (old / test).parent.mkdir(parents=True, exist_ok=True)

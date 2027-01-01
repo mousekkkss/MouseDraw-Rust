@@ -15,14 +15,39 @@ fn checksum(doc: &Document) -> u32 {
     sum.finalize()
 }
 
-fn serial(disk: &Spool, group: &[Document], prior: &FrozenDocument, limit: usize,
-          ctx: &Context) -> Result<Vec<FrozenDocument>, String> {
-    let mut stored = Vec::new();
-    for doc in group {
-        let before = stored.last().unwrap_or(prior);
-        stored.push(disk.freeze_history(doc, Some(before), limit, ctx)?);
+#[test]
+fn adjacent_run_rechecks_incoming_pages_and_never_publishes_a_partial_result() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 3 << 20).unwrap();
+    let ctx = Context::standalone();
+    let mut doc = Document::new(512, 512, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels = solid(17);
+    let before = spool.freeze_history(&doc, None, BYTES, &ctx).unwrap();
+    let block = &before.0.pages.0.planes[0][0].1;
+    lock(&block.segment.file).set_len(block.offset + 2).unwrap();
+    assert!(before.thaw(&ctx).is_err());
+
+    let mut update = doc.clone();
+    update.active_mut().pixels.row_mut(163, 0, 164)[0] = [79, 2, 100, 0];
+    let pair = [doc, update];
+    let used = spool.used_bytes();
+    assert!(spool.freeze_run(&pair, Some(&before), BYTES, &ctx).is_err());
+    assert_eq!(spool.used_bytes(), used);
+    let saved = spool.freeze_run(&pair, Some(&before), 2 * BYTES, &ctx).unwrap();
+    assert_eq!(saved.len(), 2);
+    let shared = &saved[0].0.pages.0.planes[0][0].1;
+    assert!(!Arc::ptr_eq(block, shared));
+    assert!(Arc::ptr_eq(shared, &saved[1].0.pages.0.planes[0][0].1));
+    assert_eq!(saved[1].thaw(&ctx).unwrap().current_plane().pixel(163, 0), [79, 2, 100, 0]);
+    assert_eq!(saved[0].thaw(&ctx).unwrap().current_plane().pixel(0, 0)[0], 17);
+    // Even the identical directory in a later call must be revalidated.
+    lock(&shared.segment.file).set_len(shared.offset + 2).unwrap();
+    assert!(saved[1].thaw(&ctx).is_err());
+    let repaired = spool.freeze_run(&pair, saved.first(), 2 * BYTES, &ctx).unwrap();
+    drop(pair);
+    for doc in &repaired {
+        assert_eq!(doc.thaw(&ctx).unwrap().current_plane().pixel(0,0)[0], 17);
     }
-    Ok(stored)
 }
 
 #[test]
@@ -72,7 +97,7 @@ fn hibernation_cost() {
             }
             let before = archive.last().unwrap();
             let start = Instant::now();
-            let saved = serial(&spool, &group, before, CAP, &ctx).unwrap();
+            let saved = spool.freeze_run(&group, Some(before), CAP, &ctx).unwrap();
             let us = start.elapsed().as_micros();
             assert_eq!(saved.len(), group.len());
             elapsed += us;
