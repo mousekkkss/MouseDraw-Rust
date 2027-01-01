@@ -548,7 +548,7 @@ impl Desk {
     pub fn resource_wake(&self, ctx: &egui::Context) {
         self.resources.standby.wake(ctx, self.now);
         if let Some((_, disk)) = &self.resources.spool
-            && let Some(delay) = disk.history_expiry()
+            && let Some(delay) = disk.history_expiry().into_iter().chain(disk.buffer_expiry()).min()
         {
             ctx.request_repaint_after(delay.max(Duration::from_millis(50)));
         }

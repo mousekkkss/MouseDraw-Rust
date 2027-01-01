@@ -16,6 +16,7 @@ use std::{
     },
 };
 
+mod buffers;
 mod ownership;
 mod recall;
 use ownership::Account;
@@ -289,6 +290,7 @@ type Plane = Vec<(Coord, Arc<Block>)>;
 
 #[derive(Default)]
 struct Directory {
+    pool: Weak<buffers::Pool>,
     planes: Vec<Arc<Plane>>,
     selection: Plane,
     pages: usize,
@@ -308,7 +310,7 @@ struct Writer<'a> {
     sibling: bool,
     compact_writes: bool,
     work: std::cell::Cell<std::time::Instant>,
-    codec: Codec,
+    codec: buffers::Workspace,
     files: Vec<Arc<Segment>>,
     created: Vec<Arc<Block>>,
     local: HashMap<Key, Arc<Block>>,
@@ -319,7 +321,7 @@ struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
-    fn new(disk: &'a Arc<Disk>, context: &'a Context) -> Self {
+    fn new(disk: &'a Arc<Disk>, context: &'a Context, pool: Weak<buffers::Pool>) -> Self {
         Self {
             disk,
             context,
@@ -327,13 +329,13 @@ impl<'a> Writer<'a> {
             sibling: false,
             compact_writes: disk.compact_writes(),
             work: std::cell::Cell::new(std::time::Instant::now()),
-            codec: Codec::new(),
+            codec: buffers::Workspace::take(pool.clone()),
             files: Vec::new(),
             created: Vec::new(),
             local: HashMap::new(),
             aliases: HashMap::new(),
             counted: HashSet::new(),
-            directory: Directory::default(),
+            directory: Directory { pool, ..Directory::default() },
         }
     }
 
@@ -531,6 +533,7 @@ impl<'a> Writer<'a> {
 /// limit to that total. Opening a spool never scans or deletes existing files.
 #[derive(Clone)]
 pub struct Spool {
+    buffers: Arc<buffers::Pool>,
     disk: Arc<Disk>,
     recent: Arc<Recent>,
 }
@@ -546,6 +549,7 @@ impl Spool {
         let account = Account::open(root, limit_bytes)?;
         let recent = Arc::new(Recent::default());
         Ok(Self {
+            buffers: Arc::default(),
             disk: Arc::new(Disk {
                 account,
                 recent: Arc::downgrade(&recent),
@@ -572,6 +576,7 @@ impl Spool {
     /// Reclaim dead directory entries. File space is released automatically
     /// with the last archive or reader, even if this method is never called.
     pub fn collect(&self) {
+        self.release_buffers();
         self.recent.release();
         let mut blocks = lock(&self.disk.blocks);
         self.disk.stale.store(0, Ordering::Relaxed);
@@ -595,7 +600,7 @@ impl Spool {
         if planes.len() > MAX_LAYERS * 2 {
             return Err("暂存图层数量超出上限".into());
         }
-        let mut writer = Writer::new(&self.disk, context);
+        let mut writer = Writer::new(&self.disk, context, Weak::new());
         for tiles in planes {
             writer.plane(tiles, None)?;
         }
@@ -696,7 +701,8 @@ impl Spool {
         if planes.len() > MAX_LAYERS * 2 {
             return Err("暂存图层数量超出上限".into());
         }
-        let mut writer = Writer::new(&self.disk, context);
+        let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
+        let mut writer = Writer::new(&self.disk, context, pool);
         writer.history = charge.is_some();
         writer.sibling = sibling;
         let aliases = charge.as_ref().is_some_and(|(n, full, _)| n < full);
@@ -769,7 +775,7 @@ impl Archive {
 
     fn decode(&self, context: &Context, compact: bool, shared: &[Option<Tiles>]) -> Result<Vec<Tiles>, String> {
         context.checkpoint()?;
-        let mut codec = Codec::new();
+        let mut codec = buffers::Workspace::take(self.0.pool.clone());
         let mut decoded = HashMap::<usize, Arc<Tile>>::new();
         // Addresses are unique while the whole directory is borrowed.
         // An overflow only costs extra reads. Never carry a successful
@@ -959,7 +965,7 @@ impl FrozenDocument {
         }
         if let Some(base) = self.0.selection {
             let mut selection = Selection::new(doc.dimensions(), base);
-            let mut codec = Codec::new();
+            let mut codec = buffers::Workspace::take(self.0.pages.0.pool.clone());
             for (coord, block) in &self.0.pages.0.selection {
                 context.checkpoint()?;
                 if block.header.key.kind != Kind::Selection {

@@ -103,6 +103,25 @@ fn resize(buffer: &mut Vec<u8>, n: usize) -> Result<(), String> {
 }
 
 impl Codec {
+    pub(super) fn reserved(&self) -> usize {
+        self.source.capacity() + self.packed.capacity() + self.restored.capacity()
+    }
+
+    /// No logical payload or validity marker survives a checkout. The
+    /// output side may need Snappy's slightly larger worst-case buffer.
+    pub(super) fn reset_buffers(&mut self) -> usize {
+        self.source.clear();
+        self.packed.clear();
+        self.restored.clear();
+        if self.packed.capacity() < self.restored.capacity() {
+            std::mem::swap(&mut self.packed, &mut self.restored);
+        }
+        if self.packed.capacity() < self.source.capacity() {
+            std::mem::swap(&mut self.packed, &mut self.source);
+        }
+        self.reserved()
+    }
+
     /// Validation only reads the files just synced. Reuse the source
     /// buffer for the decoded comparison instead of retaining three.
     pub(super) fn begin_validation(&mut self) {
@@ -124,6 +143,9 @@ impl Codec {
     }
 
     pub(super) fn pixels(&mut self, tile: &Tile) -> Result<Key, String> {
+        if self.source.capacity() < BYTES && self.restored.capacity() >= BYTES {
+            std::mem::swap(&mut self.source, &mut self.restored);
+        }
         resize(&mut self.source, BYTES)?;
         // On little-endian targets the scratch layout is RGBA16 native.
         // Refuse unaligned casts and retain the portable fallback.
@@ -185,7 +207,6 @@ impl Codec {
             && matches!(encoding, Encoding::Raw | Encoding::Snappy | Encoding::Rgb16)
             && let Some(n) = predict::pack(&self.source, &mut self.restored, length)
         {
-            std::mem::swap(&mut self.packed, &mut self.restored);
             (Encoding::Predict, n)
         } else { (encoding, length) };
         let mut header = Header {
@@ -205,6 +226,7 @@ impl Codec {
     pub(super) fn payload(&self, header: Header) -> &[u8] {
         match header.encoding {
             Encoding::Raw | Encoding::Solid => &self.source[..header.length],
+            Encoding::Predict => &self.restored[..header.length],
             _ => &self.packed[..header.length],
         }
     }

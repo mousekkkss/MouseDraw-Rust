@@ -384,6 +384,7 @@ impl Desk {
                 }
             }
             Event::MemoryPressure => {
+                if let Some((_, disk)) = &self.resources.spool { disk.release_buffers(); }
                 mousedraw_canvas::trim_layer_caches();
                 self.ai.pressure();
                 self.projects.tabs_ui.release_textures();

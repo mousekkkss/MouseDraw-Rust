@@ -108,6 +108,7 @@ impl Spool {
     /// Return directory handles to drop on the application's release
     /// worker. Only the last owner of an individual segment closes it.
     pub fn expire_history(&self, pressure: bool) -> Vec<Archive> {
+        self.expire_buffers();
         let Ok(mut slots) = self.recent.0.try_lock() else { return Vec::new(); };
         if slots.is_empty()
             || (!pressure && slots.last().is_some_and(|s| s.at.elapsed() < LIFETIME))
