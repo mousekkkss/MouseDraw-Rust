@@ -21,6 +21,7 @@ pub use block::MAGIC;
 pub use read::{AttachmentProbe,ATTACHMENT_PREFIX,probe_attachment};
 pub use read::{Reader, Summary, decode, decode_with_limit,tile_charge,plane_charge,document_charge};
 pub use store::journal::JournalCache;
+pub use thumbnail::sample_flat_preview;
 pub use store::{
     checkpoint, checkpoint_log, checkpoint_log_with_limit, compact, compact_with_limit, history, load, load_for_editing, load_version,
     load_version_for_editing, load_version_with_limit, load_with_limit,

@@ -2,7 +2,7 @@ use super::*;
 use egui::{ColorImage,TextureHandle,TextureOptions};
 use mousedraw_canvas::{Document,EDGE,SIDE,rgba8,sample_span};
 use mousedraw_composite_gpu::Lut;
-use mousedraw_workset::{Priority,Ticket};
+use mousedraw_workset::{Context as Work,Priority,Ticket};
 
 #[derive(Default)]
 pub(super) struct Navigator{
@@ -50,23 +50,35 @@ fn sections(columns:&[u32])->Vec<Section>{
     }
     plan
 }
-fn preview(doc:&Document,lut:Option<&Lut>,checkpoint:impl Fn()->Result<(),String>)->Result<ColorImage,String>{
+fn preview(doc:&Document,lut:Option<&Lut>,work:&Work)->Result<ColorImage,String>{
+    work.checkpoint()?;
     let factor=(288./doc.width as f64).min(196./doc.height as f64).min(1.);
     let w=(doc.width as f64*factor).round().max(1.)as usize;
     let h=(doc.height as f64*factor).round().max(1.)as usize;
-    let mut out=ColorImage::new([w,h],C::TRANSPARENT);
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(w * h).map_err(|_| "工作内存不足，暂时无法更新导航图")?;
+    let convert = |color| {
+        let [r,g,b,a]=rgba8(crate::display::in_proof(color,lut));
+        C::from_rgba_unmultiplied(r,g,b,a)
+    };
+    if mousedraw_mds::sample_flat_preview(doc, [w as u32, h as u32], work, |p| pixels.push(convert(p)))? {
+        work.checkpoint()?;
+        debug_assert_eq!(pixels.len(), w*h);
+        return Ok(ColorImage { size:[w,h], pixels });
+    }
+    pixels.resize(w * h, C::TRANSPARENT);
+    let mut out = ColorImage { size:[w,h], pixels };
     let columns=centers(doc.width,w);
     let plan=sections(&columns);
     let mut row=[[0u16;4];SIDE];
     for (y,sy) in centers(doc.height,h).into_iter().enumerate(){
-        checkpoint()?;
+        work.checkpoint()?;
         for (i,section) in plan.iter().enumerate(){
-            if i>0&&i.is_multiple_of(64){checkpoint()?;}
+            if i>0&&i.is_multiple_of(64){work.checkpoint()?;}
             sample_span(doc,section.origin,sy,true,&mut row[..section.count]);
             for x in section.texels.clone(){
                 let offset=(columns[x]-section.origin)as usize;
-                let [r,g,b,a]=rgba8(crate::display::in_proof(row[offset],lut));
-                out.pixels[y*w+x]=C::from_rgba_unmultiplied(r,g,b,a);
+                out.pixels[y*w+x]=convert(row[offset]);
             }
         }
     }
@@ -127,10 +139,10 @@ impl Desk{
             return
         }
         nav.due=self.now+0.28;
-        let snapshot=self.editor.doc().clone();
-        let queued=self.resources.queue().and_then(|q|q.submit(Priority::Background,2<<20,move|work|{
-            preview(&snapshot,lut.as_ref(),||work.checkpoint())
-        }));
+        let queued=self.resources.queue().and_then(|q| {
+            let snapshot = self.editor.doc().try_history_copy().ok_or("工作内存不足，未更新导航图")?;
+            q.submit(Priority::Background,2<<20,move|work| preview(&snapshot,lut.as_ref(),work))
+        });
         match queued{
             Ok(ticket)=>nav.pending=Some((wanted,ticket)),
             Err(e)=>{nav.error=Some(e);nav.state=Some(wanted);}
@@ -193,7 +205,7 @@ impl Desk{
     #[cfg(test)]
     pub(super) fn navigator_fixture(&mut self){
         let key=(self.projects.current.key,self.editor.revision());
-        if let Ok(image)=preview(self.editor.doc(),None,||Ok(())){
+        if let Ok(image)=preview(self.editor.doc(),None,&Work::standalone()){
             let nav=&mut self.creative.navigator;
             nav.texture=Some(self.context.load_texture("creative-fixture",image,TextureOptions::LINEAR));
             nav.state=Some(key);
@@ -239,7 +251,7 @@ mod tests{
                 d.active_mut().pixels.row_mut(x,y,width).fill([(x*27)as u16,(y*1031)as u16,21436,35001]);
             }
         }
-        let image=preview(&d,None,||Ok(())).unwrap();
+        let image=preview(&d,None,&Work::standalone()).unwrap();
         let [w,h]=image.size;
         let mut row=vec![[0;4];d.width as usize];
         for y in 0..h{

@@ -73,15 +73,40 @@ fn work(doc: &Document, parent: Option<u64>) -> u64 {
 
 fn source(p:u32,out:u32,side:u32)->u32{(2*p+1)*side/(2*out)}
 
-fn coverage(n:u32,out:u32)->Vec<std::ops::Range<u32>>{
-    let mut runs=vec![0..0;n.div_ceil(EDGE)as usize];
+fn coverage(n:u32,out:u32)->Result<Vec<std::ops::Range<u32>>>{
+    let mut runs = Vec::new();
+    crate::prepare_buffer(&mut runs, n.div_ceil(EDGE) as usize, 0..0)
+        .map_err(|_| crate::write::LOW_MEMORY)?;
     for i in 0..out{
         let coord=source(i,out,n)/EDGE;
         let r=&mut runs[coord as usize];
         if r.start==r.end{r.start=i;}
         r.end=i+1;
     }
-    runs
+    Ok(runs)
+}
+
+/// Stream the same straight 16-bit point samples used by the flat cover
+/// compositor. False leaves the destination untouched and the caller can
+/// use its general row compositor. Never approximate a neighbourhood.
+pub fn sample_flat_preview(
+    doc: &Document, size: [u32; 2], ctx: &Context, emit: impl FnMut(mousedraw_canvas::Color),
+) -> Result<bool> {
+    ctx.checkpoint()?;
+    if doc.width > mousedraw_canvas::MAX_SIDE || doc.height > mousedraw_canvas::MAX_SIDE
+        || size.into_iter().zip(doc.dimensions()).any(|(n, span)| n == 0 || n > 384 || n > span)
+        || !flat::supports(doc) || style::present(doc)
+        || doc.layers.iter().any(|l| (l.visible && l.opacity != 0 && l.mask_halo() > 0)
+            || incomplete_mask(l.id, &l.metadata, &doc.planes))
+    {
+        return Ok(false);
+    }
+    // The complete band workspace is allocated before the first pixel.
+    // Only a capacity refusal can request the lower-memory row fallback.
+    match flat::visit(doc, size, ctx, emit) {
+        Err(e) if e == crate::write::LOW_MEMORY => Ok(false),
+        result => result.map(|()| true),
+    }
 }
 
 /// Style kernels operate on neighbourhoods. Group samples by source tile,
@@ -93,8 +118,8 @@ fn styled(doc:&Document,[w,h]:[u32;2],ctx:&Context)->Result<Vec<u8>>{
         let c=rgba8(paper);
         for dst in out.chunks_exact_mut(4){dst.copy_from_slice(&c);}
     }
-    let xs=coverage(doc.width,w);
-    let ys=coverage(doc.height,h);
+    let xs=coverage(doc.width,w)?;
+    let ys=coverage(doc.height,h)?;
     let mut slice = CoverSlice::new(ctx);
     let radius=doc.style_reach().0;
     for (cy,yr) in ys.iter().enumerate(){

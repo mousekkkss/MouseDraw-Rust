@@ -14,25 +14,46 @@ pub(super) fn supports(doc: &Document) -> bool {
 }
 
 pub(super) fn render(doc: &Document, size: [u32; 2], ctx: &Context) -> Result<Vec<u8>> {
+    let mut pixels = super::stored::pixels(size[0], size[1])?;
+    visit(doc, size, ctx, |color| pixels.extend(rgba8(color)))?;
+    Ok(pixels)
+}
+
+pub(super) fn visit(
+    doc: &Document, size: [u32; 2], ctx: &Context, emit: impl FnMut(mousedraw_canvas::Color),
+) -> Result<()> {
     if doc.layers.iter().any(|l| l.clip || effect::compiled(l).is_some()
         || vector_mask::for_layer(doc, l).is_some()) {
-        bands::<true>(doc, size, ctx)
+        bands::<true>(doc, size, ctx, emit)
     } else {
-        bands::<false>(doc, size, ctx)
+        bands::<false>(doc, size, ctx, emit)
     }
 }
 
-fn bands<const STACK: bool>(doc: &Document, [w, h]: [u32; 2], ctx: &Context) -> Result<Vec<u8>> {
-    let columns = coverage(doc.width, w);
-    let rows = coverage(doc.height, h);
-    let sx: Vec<_> = (0..w).map(|x| source(x, w, doc.width)).collect();
-    let local_x: Vec<_> = sx.iter().map(|&x| (x % EDGE) as u8).collect();
-    let mut pixels = super::stored::pixels(w, h)?;
+#[cfg(test)]
+thread_local! {
+    static REFUSE_BAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn bands<const STACK: bool>(
+    doc: &Document, [w, h]: [u32; 2], ctx: &Context, mut emit: impl FnMut(mousedraw_canvas::Color),
+) -> Result<()> {
+    let columns = coverage(doc.width, w)?;
+    let rows = coverage(doc.height, h)?;
+    let mut sx = [0; 384];
+    let mut local_x = [0; 384];
+    for i in 0..w as usize {
+        sx[i] = source(i as u32, w, doc.width);
+        local_x[i] = (sx[i] % EDGE) as u8;
+    }
     // Downsampling never visits a source pixel twice. Working storage is
     // at most 384 x EDGE colours, including on very large canvases.
     let lines = rows.iter().map(|r| r.len()).max().unwrap_or(0);
     let mut band = Vec::new();
-    band.try_reserve_exact(w as usize*lines).map_err(|_|crate::write::LOW_MEMORY)?;
+    let slots = w as usize * lines;
+    #[cfg(test)]
+    let slots = if REFUSE_BAND.replace(false) { usize::MAX } else { slots };
+    band.try_reserve_exact(slots).map_err(|_|crate::write::LOW_MEMORY)?;
     let mut base = Vec::new();
     if STACK {
         crate::prepare_buffer(&mut base, w as usize*lines, 0u16).map_err(|_|crate::write::LOW_MEMORY)?;
@@ -124,10 +145,10 @@ fn bands<const STACK: bool>(doc: &Document, [w, h]: [u32; 2], ctx: &Context) -> 
             let color = doc
                 .paper
                 .map_or(pixel, |paper| blend(paper, pixel, u16::MAX, Blend::Normal));
-            pixels.extend(rgba8(color));
+            emit(color);
         }
     }
-    Ok(pixels)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -140,10 +161,14 @@ mod tests {
         let [w, h] = size;
         let pixels = render(doc, size, &Context::standalone()).unwrap();
         assert_eq!(pixels.len(), (w * h * 4) as usize);
+        let mut raw = Vec::new();
+        assert!(crate::sample_flat_preview(doc, size, &Context::standalone(), |c| raw.push(c)).unwrap());
+        assert_eq!(raw.len(), (w * h) as usize);
         for y in 0..h {
             for x in 0..w {
                 let i = 4 * (w * y + x) as usize;
                 let pixel = sample(doc, source(x, w, doc.width), source(y, h, doc.height), true);
+                assert_eq!(raw[i / 4], pixel, "before colour proof at {x}, {y}");
                 assert_eq!(&pixels[i..i + 4], &rgba8(pixel), "at {x}, {y}");
             }
         }
@@ -279,6 +304,27 @@ mod tests {
         }
         compare(&d, [1, 1]);
         compare(&d, [384, 268]);
+    }
+
+    #[test]
+    fn memory_refusal_or_unsupported_preview_never_emits_a_partial_band() {
+        use std::sync::atomic::AtomicBool;
+        let mut d = Document::new(8192, 256, Depth::Sixteen).unwrap();
+        let ctx = Context::standalone();
+        let no_output = |_| panic!("preview should have declined before its first pixel");
+        for invalid in [[0, 1], [1, 0], [385, 1], [192, 257]] {
+            assert!(!crate::sample_flat_preview(&d, invalid, &ctx, no_output).unwrap());
+        }
+        let stopped = Context::from_stop(Arc::new(AtomicBool::new(true)));
+        assert!(crate::sample_flat_preview(&d, [288,9], &stopped, no_output).is_err());
+        REFUSE_BAND.set(true);
+        assert!(!crate::sample_flat_preview(&d, [288,9], &ctx, no_output).unwrap());
+        assert!(!REFUSE_BAND.get());
+        let mut count = 0;
+        assert!(crate::sample_flat_preview(&d, [288,9], &ctx, |_| count += 1).unwrap());
+        assert_eq!(count, 288 * 9);
+        d.active_mut().group = true;
+        assert!(!crate::sample_flat_preview(&d, [288,9], &ctx, no_output).unwrap());
     }
 
     #[test]

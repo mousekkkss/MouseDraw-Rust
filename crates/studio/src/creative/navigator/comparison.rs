@@ -45,9 +45,23 @@ fn miniature_preserves_masked_and_clipped_proof_colours() {
     let doc = fixture(512, 10, 1);
     for lut in [None, Some(table())] {
         let old = reference(&doc,lut.as_ref());
-        let image = preview(&doc,lut.as_ref(),||Ok(())).unwrap();
+        let image = preview(&doc,lut.as_ref(),&Work::standalone()).unwrap();
         assert!(old.size == image.size && old.pixels == image.pixels);
     }
+}
+
+#[test]
+fn group_and_cancellation_keep_the_existing_row_path() {
+    let mut doc = fixture(512, 10, 1);
+    doc.layers[0].group = true;
+    doc.layers[0].pixels = Default::default();
+    doc.layers[0].visible = true;
+    doc.layers[1].parent = Some(doc.layers[0].id);
+    let old = reference(&doc, None);
+    let next = preview(&doc, None, &Work::standalone()).unwrap();
+    assert!(old.size == next.size && old.pixels == next.pixels);
+    let cancelled = Work::from_stop(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    assert!(preview(&doc, None, &cancelled).is_err());
 }
 
 #[test]
@@ -57,13 +71,14 @@ fn navigator_footprint() {
         (2048,24,0), (4096,48,0), (4096,48,1), (8192,128,0), (16384,256,0)
     ] {
         let doc = fixture(edge, layers, full);
+        let work = Work::standalone();
         let mut t = [[0u128;7]; 2];
         for rep in 0..8 {
             let mut images = [None, None];
             for i in [rep % 2, (rep + 1) % 2] {
                 let at = Instant::now();
                 let img = if i == 0 { reference(black_box(&doc), None) }
-                    else { preview(black_box(&doc),None,||Ok(())).unwrap() };
+                    else { preview(black_box(&doc),None,&work).unwrap() };
                 let us = at.elapsed().as_micros();
                 if rep > 0 { t[i][rep-1] = us; }
                 images[i] = Some(img);
