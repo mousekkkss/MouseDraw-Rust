@@ -116,6 +116,8 @@ if ADJACENT:
         BASE = "78a6c136027e52c2789bd1e83c1857db6675a510"
     if "--anchor-phase" in sys.argv:
         BASE = "6d9c2ddd2d2293ccdb19e5f21fe2bd4c9966e5c9"
+    if "--fixed-peak" in sys.argv:
+        BASE = "febddf0f525f7266b9263d6400a1fe582cd37c8e"
     if "--quad-paint" in sys.argv:
         BASE = "04f15dee3332b32c46ce5130d7fd2de3c091bdd5"
 

@@ -2,6 +2,7 @@ use super::*;
 
 mod capacity;
 mod coalesced;
+mod peaks;
 mod headers;
 mod pressure;
 mod multiply;
