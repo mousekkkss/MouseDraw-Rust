@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [park-replay, export-strips, export-pick, late-lift, open-limits, proof-check, save-retry, retirement, heat-begin, gpu-spans, gpu-sparse, cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [park-replay, export-strips, export-pick, late-lift, open-limits, proof-check, save-retry, retirement, heat-begin, gpu-spans, gpu-sparse, cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-trim, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -224,15 +224,20 @@ jobs:
                 fi
               done
               ;;
-            gpu-motion)
+            gpu-motion|gpu-trim)
+              test_fn=layered_motion_frames
+              if [[ "$GROUP" == gpu-trim ]]; then test_fn=layered_trim_frames; fi
               bash tools/runner-packages.sh projection &
               setup=$!
               export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
               cargo test --locked --release -p mousedraw-composite-gpu --lib --no-run
               wait "$setup"
-              cargo test --locked --release -p mousedraw-composite-gpu --lib layered_motion_frames -- --ignored --nocapture --test-threads=1 2>&1 |
+              cargo test --locked --release -p mousedraw-composite-gpu --lib "$test_fn" -- --ignored --nocapture --test-threads=1 2>&1 |
                 tee "$RUNNER_TEMP/motion.log"
               grep -q '1 passed' "$RUNNER_TEMP/motion.log"
+              if [[ "$GROUP" == gpu-trim ]]; then
+                [[ $(grep -c 'gpu_trim case=' "$RUNNER_TEMP/motion.log") == 27 ]]
+              fi
               ;;
             gpu-navigation|gpu-zoom|gpu-columns)
               test_fn=sparse_navigation_frames

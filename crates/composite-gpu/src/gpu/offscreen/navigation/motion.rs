@@ -6,6 +6,8 @@ use mousedraw_canvas::{Brush, Editor, InkPoint, StrokeSpec, Tool};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hasher};
 
+mod pressure;
+
 fn specimen() -> StrokeSpec {
     let alpha = |seed: u32| {
         mousedraw_ink::Texture::new(37, 41, (0..37 * 41u32).map(|i| {
