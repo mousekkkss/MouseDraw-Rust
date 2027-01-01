@@ -53,8 +53,9 @@ jobs:
               git merge-base --is-ancestor "$probe" HEAD
               git worktree add --detach "$RUNNER_TEMP/before" "$base"
               git show "$probe:$file" > "$RUNNER_TEMP/before/$file"
-              export CARGO_TARGET_DIR="$PWD/target"
-              if (cd "$RUNNER_TEMP/before" && cargo test --locked -p mousedraw-studio --lib "$name" -- --exact --nocapture) 2>&1 | tee previous.log; then
+              # Identical package versions in worktrees can reuse the same
+              # Cargo fingerprint. Keep outputs and test binaries separate.
+              if (cd "$RUNNER_TEMP/before" && cargo test --target-dir "$RUNNER_TEMP/historical-target" --locked -p mousedraw-studio --lib "$name" -- --exact --nocapture) 2>&1 | tee previous.log; then
                 echo "Unexpected success in the historical control"
                 exit 1
               fi
