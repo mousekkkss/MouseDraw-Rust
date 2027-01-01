@@ -20,6 +20,8 @@ struct Region<'a> {
 }
 impl Region<'_> {
     fn render(&self, out: &mut [Color], parent: Option<LayerId>, depth: u16, cache: &mut Coverage) {
+        #[cfg(test)]
+        if out.len() == PIXELS { clip_replay::record(parent); }
         self.stack(out, parent, depth, cache, self.doc.layers.iter());
     }
 
@@ -77,7 +79,8 @@ impl Region<'_> {
         let width = out.len();
         #[cfg(test)]
         let width = if pressure::individual_reads() { 0 } else { width };
-        for l in layers.filter(|l| l.parent == parent) {
+        let mut siblings = layers.filter(|l| l.parent == parent).peekable();
+        while let Some(l) = siblings.next() {
             let alpha = mul(l.opacity, l.fill_opacity);
             if alpha == 0 || !l.visible {
                 if !l.clip {
@@ -118,7 +121,18 @@ impl Region<'_> {
             let local;
             let mut isolated_alpha = None;
             let source = if l.group {
-                if pass && alpha == u16::MAX && l.mask.is_none() && vector.is_none() && base.is_empty() {
+                // Only a following clipped sibling can consume this group's
+                // isolated alpha. Even a hidden or empty non-clipped sibling
+                // replaces the base, so never look past it.
+                #[cfg(test)]
+                let legacy = clip_replay::legacy();
+                #[cfg(not(test))]
+                let legacy = false;
+                let replay = pass && !l.clip && !base.is_empty()
+                    && (legacy || siblings.peek().is_some_and(|next| next.clip));
+                if pass && !l.clip && !replay && alpha == u16::MAX
+                    && l.mask.is_none() && vector.is_none()
+                {
                     self.render(out, Some(l.id), depth + 1, cache);
                     continue;
                 }
@@ -128,7 +142,7 @@ impl Region<'_> {
                     vec![CLEAR; out.len()]
                 };
                 self.render(&mut buf, Some(l.id), depth + 1, cache);
-                if pass && !l.clip && !base.is_empty() {
+                if replay {
                     if !cache.contains_key(&l.id) {
                         let mut coverage = vec![CLEAR; out.len()];
                         self.render(&mut coverage, Some(l.id), depth + 1, cache);
@@ -316,6 +330,9 @@ pub fn flatten_tile(doc: &Document, key: Coord, with_paper: bool) -> Vec<Color> 
 
 #[cfg(test)]
 mod pressure;
+
+#[cfg(test)]
+mod clip_replay;
 
 #[cfg(test)]
 mod tests {
