@@ -21,6 +21,32 @@ impl Solid {
             + usize::from(self.full.get().is_some()) * BYTES
     }
 
+    // A thumbnail can sample a constant page using one borrowed color.
+    // Redirect valid columns to that color once, leaving the hot accessor
+    // and its bounds checks identical for all other page representations.
+    #[inline]
+    pub(super) fn samples<'a>(
+        &'a self, columns: &mut &'a [u8], scratch: &'a mut [Color; SIDE],
+    ) -> &'a [Color] {
+        static ORIGIN: [u8; SIDE] = [0; SIDE];
+        if let Some(zeros) = ORIGIN.get(..columns.len()) {
+            // Test eight local offsets at a time, including unaligned lists.
+            let (blocks, tail) = columns.as_chunks::<8>();
+            let bits = blocks.iter().fold(0u64, |bits, &block| bits | u64::from_ne_bytes(block));
+            let outside = u64::from_ne_bytes([!((SIDE - 1) as u8); 8]);
+            if bits & outside == 0 && tail.iter().all(|&x| usize::from(x) < SIDE) {
+                *columns = zeros;
+                return std::slice::from_ref(&self.value);
+            }
+        }
+        // Overlong lists may legally contain duplicates. For a nonlocal
+        // column preserve the original panic only if the caller reads it.
+        if let Some(row) = self.row.get() { return &row[..]; }
+        if let Some(all) = self.full.get() { return &all[..SIDE]; }
+        scratch.fill(self.value);
+        scratch
+    }
+
     pub(super) fn span(&self, start: usize, n: usize) -> &[Color] {
         assert!(start <= PIXELS && n <= PIXELS - start);
         if n == 0 { return &[]; }
@@ -49,6 +75,75 @@ impl Solid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constant_sampling_needs_no_row_copy_or_cached_view() {
+        let columns: Vec<_> = (0..SIDE + 12).map(|i| [17u8, 127, 0, 4, 127, 8, 79][i % 7]).collect();
+        for color in [CLEAR, [65299, 137, 9, 0], [1, 29, 71, 4789], [17, 96, 41, 65535]] {
+            let tile = Tile::compact_samples(&vec![color; PIXELS], true).unwrap();
+            let cold = tile.buffer_bytes();
+            for state in 0..3 {
+                if state == 1 { assert_eq!(tile.row(7)[0], color); }
+                if state == 2 { assert_eq!(tile.pixels()[PIXELS - 1], color); }
+                let before = tile.buffer_bytes();
+                for n in [0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 127, SIDE, SIDE + 11] {
+                    let mut scratch = [[349; 4]; SIDE];
+                    for y in [0, SIDE - 1] {
+                        let read = tile.sample_row(y, &columns[1..1 + n], &mut scratch);
+                        for i in (0..n).rev() { assert_eq!(read(i), color); }
+                    }
+                    if n <= SIDE || state > 0 {
+                        assert_eq!(scratch, [[349; 4]; SIDE]);
+                    }
+                }
+                assert_eq!(tile.buffer_bytes(), before);
+                if state == 0 { assert_eq!(before, cold); }
+                assert_eq!(tile.contiguous_pixels().is_some(), state == 2);
+            }
+        }
+    }
+
+    #[test]
+    fn constant_sampling_keeps_invalid_offsets_out_of_bounds_in_every_lane() {
+        let page = Solid::new([7, 51, 311, 0]);
+        let mut scratch = [CLEAR; SIDE];
+        for i in 0..17 {
+            let mut xs = [127; 17];
+            xs[i] = if i % 2 == 0 { SIDE as u8 } else { u8::MAX };
+            let mut columns = &xs[..];
+            let pixels = page.samples(&mut columns, &mut scratch);
+            assert_eq!(columns.len(), xs.len());
+            assert!(pixels.get(usize::from(columns[i])).is_none());
+            assert_eq!(pixels[usize::from(columns[(i + 1) % xs.len()])], page.value);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn constant_sampling_rejects_nonlocal_columns_when_read() {
+        let page = Tile::compact_samples(&vec![CLEAR; PIXELS], true).unwrap();
+        let mut scratch = [CLEAR; SIDE];
+        let read = page.sample_row(0, &[127, 128, 0], &mut scratch);
+        assert_eq!(read(2), CLEAR);
+        let _ = read(1);
+    }
+
+    #[test]
+    #[should_panic]
+    fn constant_sampling_does_not_extend_the_callers_column_list() {
+        let page = Tile::compact_samples(&vec![CLEAR; PIXELS], true).unwrap();
+        let mut scratch = [CLEAR; SIDE];
+        let read = page.sample_row(0, &[127, 0], &mut scratch);
+        let _ = read(2);
+    }
+
+    #[test]
+    #[should_panic]
+    fn constant_sampling_checks_row_even_for_no_columns() {
+        let page = Tile::compact_samples(&vec![CLEAR; PIXELS], true).unwrap();
+        let mut scratch = [CLEAR; SIDE];
+        let _read = page.sample_row(SIDE, &[], &mut scratch);
+    }
 
     #[test]
     fn solid_pages_keep_hidden_words_and_do_not_pin_transient_views() {

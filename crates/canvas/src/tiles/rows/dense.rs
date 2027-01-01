@@ -461,11 +461,13 @@ impl Tile {
     /// and out-of-order samples. No lock is held across another tile.
     #[inline]
     pub fn sample_row<'a>(
-        &'a self, y: usize, columns: &'a [u8], scratch: &'a mut [Color; SIDE],
+        &'a self, y: usize, mut columns: &'a [u8], scratch: &'a mut [Color; SIDE],
     ) -> impl Fn(usize) -> Color + 'a {
         assert!(y < SIDE);
         let at = y * SIDE;
-        let values = if columns.len() <= SIDE / 4
+        let values = if let Storage::Solid(p) = &self.storage {
+            p.samples(&mut columns, scratch)
+        } else if columns.len() <= SIDE / 4
             && let Storage::Ramp(p) = &self.storage && p.full.get().is_none()
         {
             p.lines.sample_row(y, columns, scratch);
