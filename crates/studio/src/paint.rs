@@ -275,6 +275,7 @@ struct Batch {
     parallel: bool,
     compact: bool,
     shared_opening: bool,
+    return_partitions: bool,
     submitted: Instant,
     id: u64,
     ticket: std::sync::Weak<()>,
@@ -327,6 +328,7 @@ impl Lane {
             parallel: false,
             compact: false,
             shared_opening: false,
+            return_partitions: false,
             submitted: Instant::now(),
             id: 0, ticket: std::sync::Weak::new(), redirect: None,
             init: None, offset: 0, points: vec![], gaps: vec![], end: false, up: None,
@@ -375,7 +377,7 @@ impl Lane {
                         active = None;
                         if batch.parallel && history.is_none() && split.begin(&doc, &spec) {
                             split_id = batch.id;
-                            if batch.compact { split.pack_on_release(); }
+                            if batch.compact { split.pack_on_release(batch.return_partitions); }
                         } else {
                             let mut editor = Editor::new(doc);
                             editor.take_change();
@@ -922,6 +924,7 @@ impl Paint {
             parallel: self.parallel && !t.retry,
             compact: self.compact || t.retry,
             shared_opening: self.shared_opening && compact_serial && init.is_some() && !end,
+            return_partitions: constrained && self.parallel && t.spec.brush.size >= 2048.,
             id: t.id,
             ticket: std::sync::Arc::downgrade(&t.ticket),
             redirect: lane.redirect.take(),

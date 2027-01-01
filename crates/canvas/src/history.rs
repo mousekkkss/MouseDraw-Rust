@@ -883,8 +883,8 @@ impl Editor {
             // same threshold as a large cold read. The writer and recall
             // worker can have separate heaps even on a single-core device.
             transient: live.pack_stroke && live.wide && (live.retry || live.dirty.is_empty()
-                || live.compact_wide && (live.constrained_return
-                    || live.before.pixels.len() >= (64 << 20) / tiles::BYTES)),
+                || live.constrained_return
+                || live.compact_wide && live.before.pixels.len() >= (64 << 20) / tiles::BYTES),
             seal_band: (live.pack_stroke && pending.is_some() && !mask && (eight || live.wide))
                 .then_some((depth, None)),
             tail: tiles::CoatTail::default(),

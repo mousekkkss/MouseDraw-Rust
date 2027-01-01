@@ -27,6 +27,19 @@ impl Editor {
         if let Some(live) = &mut self.live { live.compact_wide = live.wide; }
     }
 
+    /// Let the final reader release the plane built by either compact
+    /// worker. A hot thread's freed heap may not be usable by its peer,
+    /// the history reader or a later single writer. Do not enable RGB
+    /// or multiply preview sharing on a partition.
+    pub fn return_partition_pages(&mut self) {
+        if self.doc.depth == crate::Depth::Sixteen
+            && let Some(live) = &mut self.live
+            && live.wide && live.pack_stroke && !live.retry
+        {
+            live.constrained_return = true;
+        }
+    }
+
     /// A constrained, single raster worker can share the first dry
     /// bitmap footprint with a delayed reader. Never change a retry or a
     /// contact already in flight. The raster verifies material and geometry.
@@ -115,6 +128,28 @@ mod tests {
     mod prefixes;
     #[cfg(target_os = "linux")]
     mod pressure;
+
+    #[test]
+    fn partition_release_is_only_an_allocation_hint_and_expires_at_cancel() {
+        for (depth, size, pack, expected) in [
+            (Depth::Sixteen, 4096., true, true), (Depth::Eight, 4096., true, false),
+            (Depth::Sixteen, 512., true, false), (Depth::Sixteen, 2048., false, false),
+        ] {
+            let mut editor = Editor::new(Document::new(258, 149, depth).unwrap());
+            let mut spec = wide();
+            spec.brush.size = size;
+            assert!(editor.begin(spec.clone()));
+            if pack { editor.pack_on_release(); }
+            editor.return_partition_pages();
+            let live = editor.live.as_ref().unwrap();
+            assert_eq!(live.constrained_return, expected);
+            assert!(!live.compact_wide && !live.retry);
+            editor.cancel();
+            assert!(editor.begin(spec));
+            assert!(!editor.live.as_ref().unwrap().constrained_return);
+            editor.cancel();
+        }
+    }
 
     #[test]
     fn independent_release_requires_a_large_prior_plane_and_a_tight_sixteen_bit_writer() {
