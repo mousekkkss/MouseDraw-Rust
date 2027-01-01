@@ -212,8 +212,9 @@ impl Writes {
         }else{None}
     }
     pub(super) fn next_wake(&self, now: f64, delay: u32, controlled: bool) -> f64 {
-        if self.embedded{return (delay as f64*0.001).clamp(0.25,2.);}
-        if self.last_seen.is_none() {
+        let wait = if self.embedded {
+            (delay as f64 * 0.001).clamp(0.25, 2.)
+        } else if self.last_seen.is_none() {
             0.01
         } else if self.failed.is_some() {
             1.
@@ -223,7 +224,13 @@ impl Writes {
             self.first + FORCE_AFTER - now
         } else {
             (self.last + delay as f64 * 0.001).min(self.first + FORCE_AFTER) - now
-        }
+        };
+        // A failed recovery capture can be retried during a contact even
+        // before the full project is due. Never rely on a quiet-period
+        // poll to service that independent deadline.
+        [Some(self.log_retry), self.auto_retry].into_iter().flatten()
+            .filter(|at| *at > now)
+            .fold(wait, |dt, at| dt.min(at - now))
     }
     pub fn warning(&self) -> Option<&str> {
         self.failed.as_deref().or(self.log_warning.as_deref())
@@ -397,6 +404,23 @@ impl Writes {
         Ok(())
     }
 }
+#[test]
+fn recovery_and_allocation_retry_deadlines_survive_a_deferred_quiet_save() {
+    let mut io = Writes::new(PathBuf::new());
+    io.last_seen = Some(2);
+    io.first = 1.;
+    io.last = 2.;
+    io.log_retry = 2. + RETRY_SECONDS;
+    assert_eq!(io.next_wake(6.75, 650, true), 0.25);
+    assert!(io.next_wake(6.75, 650, false) <= 0.);
+    // A stale backoff cannot turn into a hot polling loop.
+    assert_eq!(io.next_wake(7.25, 650, true), 2.75);
+    io.failed = Some(SNAPSHOT_MEMORY.into());
+    io.auto_retry = Some(3. + RETRY_SECONDS);
+    assert_eq!(io.next_wake(7.875, 650, true), 0.125);
+    assert_eq!(io.next_wake(7.875, 650, false), 0.125);
+}
+
 // A name collision chooses a sibling without overwriting the original. The
 // codec's create-only commit still protects the result against a late race.
 fn available(dir: &Path, title: &str) -> Result<PathBuf, String> {
