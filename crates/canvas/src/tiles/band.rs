@@ -2,7 +2,7 @@
 //! slots. A valid 65536 px plane is at most 512 columns, and all window
 //! scans borrow contiguous slots without a branch for every visited page.
 use super::{Arc, Tile, Tiles};
-use std::{collections::btree_map::Entry, ops::{Bound, RangeBounds}};
+use std::ops::{Bound, RangeBounds};
 
 #[cfg(test)]
 mod tests;
@@ -19,7 +19,7 @@ pub(super) enum Band {
 // In a filled run (including runs starting at a nonzero origin) the
 // distance from the first entry is the exact slot. Holes remain sparse.
 #[inline]
-fn lower(pages: &[Slot], x: u32) -> usize {
+fn lower<T>(pages: &[(u32,T)], x: u32) -> usize {
     let Some((first, _)) = pages.first() else { return 0; };
     if x <= *first { return 0; }
     let last = pages.last().unwrap().0;
@@ -29,9 +29,25 @@ fn lower(pages: &[Slot], x: u32) -> usize {
 }
 
 #[inline]
-fn position(pages: &[Slot], x: u32) -> Result<usize, usize> {
+fn position<T>(pages: &[(u32,T)], x: u32) -> Result<usize, usize> {
     let i = lower(pages, x);
     if pages.get(i).is_some_and(|p| p.0 == x) { Ok(i) } else { Err(i) }
+}
+
+#[inline]
+fn bounded<T>(slots: &[(u32, T)], r: impl RangeBounds<u32>) -> &[(u32, T)] {
+    let after = |x: u32| x.checked_add(1).map_or(slots.len(), |v| lower(slots, v));
+    let start = match r.start_bound() {
+        Bound::Unbounded => 0,
+        Bound::Included(x) => lower(slots, *x),
+        Bound::Excluded(x) => after(*x),
+    };
+    let end = match r.end_bound() {
+        Bound::Unbounded => slots.len(),
+        Bound::Included(x) => after(*x),
+        Bound::Excluded(x) => lower(slots, *x),
+    };
+    &slots[start..end.max(start)]
 }
 
 impl Band {
@@ -86,19 +102,7 @@ impl Band {
 
     #[inline]
     pub(super) fn range(&self, r: impl RangeBounds<u32>) -> impl Iterator<Item = (&u32, &Arc<Tile>)> {
-        let slots = self.slots();
-        let after = |x: u32| x.checked_add(1).map_or(slots.len(), |v| lower(slots, v));
-        let start = match r.start_bound() {
-            Bound::Unbounded => 0,
-            Bound::Included(x) => lower(slots, *x),
-            Bound::Excluded(x) => after(*x),
-        };
-        let end = match r.end_bound() {
-            Bound::Unbounded => slots.len(),
-            Bound::Included(x) => after(*x),
-            Bound::Excluded(x) => lower(slots, *x),
-        };
-        slots[start..end.max(start)].iter().map(|(x, p)| (x, p))
+        bounded(self.slots(), r).iter().map(|(x, p)| (x, p))
     }
 
     #[inline]
@@ -181,15 +185,66 @@ impl Band {
     }
 }
 
+// The row axis has the same sorted, bounded keys as each column axis.
+// Keeping it in one allocation avoids cloning a B-tree on a snapshot edit.
+#[derive(Clone, Default)]
+pub(super) struct Directory(Vec<(u32, Band)>);
+
+impl Directory {
+    #[inline]
+    pub(super) fn get(&self, y: &u32) -> Option<&Band> {
+        Some(&self.0[position(&self.0, *y).ok()?].1)
+    }
+
+    #[inline]
+    pub(super) fn get_mut(&mut self, y: &u32) -> Option<&mut Band> {
+        let i = position(&self.0, *y).ok()?;
+        Some(&mut self.0[i].1)
+    }
+
+    pub(super) fn is_empty(&self) -> bool { self.0.is_empty() }
+
+    pub(super) fn within(&self, columns: u32, rows: u32) -> bool {
+        self.0.last().is_none_or(|p| p.0 < rows) && self.0.iter().all(|p| p.1.within(columns))
+    }
+
+    pub(super) fn len(&self) -> usize { self.0.iter().map(|p| p.1.len()).sum() }
+
+    #[inline]
+    pub(super) fn range(&self, r: impl RangeBounds<u32>) -> impl Iterator<Item = (&u32, &Band)> {
+        bounded(&self.0, r).iter().map(|(y, row)| (y, row))
+    }
+
+    pub(super) fn set(&mut self, x: u32, y: u32, page: Option<Arc<Tile>>) {
+        match position(&self.0, y) {
+            Ok(i) => {
+                let row = &mut self.0[i].1;
+                if let Some(value) = page { row.insert(x, value); }
+                else if row.remove(x) {
+                    self.0.remove(i);
+                    if self.0.is_empty() { self.0 = Vec::new(); }
+                }
+            }
+            Err(i) => {
+                if let Some(value) = page { self.0.insert(i, (y, Band::One((x, value)))); }
+            }
+        }
+    }
+}
+
 impl Tiles {
     #[inline]
     pub(super) fn page_or_new(&mut self, x: u32, y: u32, make: impl FnOnce() -> Option<Arc<Tile>>)
         -> Option<&mut Arc<Tile>>
     {
-        match Arc::make_mut(&mut self.0).entry(y) {
-            Entry::Occupied(row) => row.into_mut().add(x, make),
-            Entry::Vacant(row) => {
-                let Band::One((_, p)) = row.insert(Band::One((x, make()?))) else { unreachable!() };
+        let rows = &mut Arc::make_mut(&mut self.0).0;
+        match position(rows, y) {
+            Ok(i) => rows[i].1.add(x, make),
+            Err(i) => {
+                let fresh = make()?;
+                rows.try_reserve(1).ok()?;
+                rows.insert(i, (y, Band::One((x, fresh))));
+                let Band::One((_, p)) = &mut rows[i].1 else { unreachable!() };
                 Some(p)
             }
         }

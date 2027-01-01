@@ -2,7 +2,7 @@
 //! No map lookups are needed within a raster span.
 use crate::{Color, Coord};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::Arc,
 };
 
@@ -61,13 +61,13 @@ impl Tile {
 }
 
 mod band;
-use band::Band;
+use band::Directory;
 #[derive(Default, Clone)]
-pub struct Tiles(Arc<BTreeMap<u32, Band>>);
+pub struct Tiles(Arc<Directory>);
 /// A weak cache identity never pins a page or permits pointer-reuse hits.
 /// Arc::make_mut detaches outstanding weak identities even for a sole owner.
 #[derive(Clone, Debug)]
-pub struct TilesToken(std::sync::Weak<BTreeMap<u32, Band>>);
+pub struct TilesToken(std::sync::Weak<Directory>);
 impl TilesToken {
     pub fn matches(&self, tiles: &Tiles) -> bool {
         self.0.as_ptr() == Arc::as_ptr(&tiles.0)
@@ -86,7 +86,7 @@ impl Tiles {
         TilesToken(Arc::downgrade(&self.0))
     }
     pub fn len(&self) -> usize {
-        self.0.values().map(|b| b.len()).sum()
+        self.0.len()
     }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -104,35 +104,22 @@ impl Tiles {
         [x0, y0]: Coord,
         [x1, y1]: Coord,
     ) -> impl Iterator<Item = (Coord, &Arc<Tile>)> + '_ {
-        self.0.range(y0..=y1.max(y0)).flat_map(move |(&y, row)| {
-            row.range(x0..=x1.max(x0))
-                .filter(move |_| x1 >= x0 && y1 >= y0)
-                .map(move |(&x, t)| ([x, y], t))
+        use std::ops::Bound::{Excluded, Included};
+        let end = if x1 >= x0 && y1 >= y0 { Included(y1) } else { Excluded(y0) };
+        self.0.range((Included(y0), end)).flat_map(move |(&y, row)| {
+            row.range(x0..=x1).map(move |(&x, t)| ([x, y], t))
         })
     }
     pub fn within(&self, columns: u32, rows: u32) -> bool {
-        self.0.last_key_value().is_none_or(|(&y, _)| y < rows)
-            && self
-                .0
-                .values()
-                .all(|row| row.within(columns))
+        self.0.within(columns)
     }
     pub fn iter(&self) -> impl Iterator<Item = (Coord, &Arc<Tile>)> + '_ {
         self.0
-            .iter()
+            .range(..)
             .flat_map(|(&y, row)| row.iter().map(move |(&x, p)| ([x, y], p)))
     }
     pub fn set(&mut self, [x, y]: Coord, tile: Option<Arc<Tile>>) {
-        let rows = Arc::make_mut(&mut self.0);
-        if let Some(t) = tile {
-            use std::collections::btree_map::Entry;
-            match rows.entry(y) {
-                Entry::Vacant(row) => { row.insert(Band::One((x, t))); }
-                Entry::Occupied(mut row) => row.get_mut().insert(x, t),
-            }
-        } else if rows.get_mut(&y).is_some_and(|b| b.remove(x)) {
-            rows.remove(&y);
-        }
+        Arc::make_mut(&mut self.0).set(x, y, tile);
     }
     pub fn prune(&mut self, dirty: &BTreeSet<Coord>) {
         for &key in dirty {

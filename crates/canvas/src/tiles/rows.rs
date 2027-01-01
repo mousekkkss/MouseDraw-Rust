@@ -340,7 +340,7 @@ impl Tiles {
                     checkpoint()?;
                 }
                 scanned += 1;
-                // Previous distinct tree versions and duplicated coordinates
+                // Previous directory versions and duplicated coordinates
                 // may still own the old buffer. Do not make a second copy.
                 if band.shared() || Arc::strong_count(tile) != 1 {
                     continue;

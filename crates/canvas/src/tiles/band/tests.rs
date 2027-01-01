@@ -93,3 +93,22 @@ fn shifted_dense_runs_holes_and_max_column_use_the_same_ordered_bounds() {
     assert_eq!(t.window([u32::MAX, 8], [u32::MAX, 8]).count(), 1);
     assert_eq!(t.iter_rect([u32::MAX, 8], [u32::MAX, 9]).count(), 0);
 }
+
+#[test]
+fn window_limits_work_at_the_far_row_and_empty_intervals() {
+    let mut t = Tiles::default();
+    let common = page(773);
+    for (x, y) in [(17, u32::MAX - 2), (1, u32::MAX), (2, u32::MAX), (0, 4)] {
+        t.set([x, y], Some(common.clone()));
+    }
+    let snapshot = t.clone();
+    let last = u32::MAX;
+    assert_eq!(t.window([1, last], [2, last]).count(), 2);
+    assert_eq!(t.window([2, last], [1, last]).count(), 0);
+    assert_eq!(t.window([0, last], [20, last - 2]).count(), 0);
+    assert_eq!(t.iter_rect([0, 0], [18, last]).count(), 2);
+    for (key, _) in snapshot.iter() { t.set(key, None); }
+    assert!(t.is_empty() && t.within(0, 0));
+    assert_eq!(snapshot.len(), 4);
+    assert!(!snapshot.within(18, last));
+}
