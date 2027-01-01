@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
+mod reuse;
+pub(super) use reuse::{ReadTag, denied, detached, old_read};
+
 pub(super) struct Counts {
     name: &'static str,
     yes: AtomicUsize,
@@ -95,6 +98,7 @@ fn drain(reason: &str, failed_page: Option<&Tile>) {
         let _ = write!(log, " {}_ok={ok} {}_none={miss}", stage.name, stage.name);
     }
     let _ = writeln!(log);
+    reuse::drain(&mut log, reason);
     // Only first installations count as pages. A rejected baseline may be
     // examined repeatedly for unchanged spans and again by the final writer.
     for base in BASES {

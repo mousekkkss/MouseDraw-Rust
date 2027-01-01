@@ -221,6 +221,23 @@ impl Target<'_> {
         let tint = self.pigment.filter(|_| self.share_coats).map(|rgb| (self.baseline, rgb));
         self.pixels.seal_finished_bands(deferred, end, self.size, self.dirty, tint);
     }
+
+    #[inline(always)]
+    fn apply_multiply(&mut self, x: u32, y: u32, rgb: [u16; 3], weights: &[u16], touched: &[bool],
+                      #[cfg(feature = "heap-trace")] probe: Option<&mousedraw_ink::MaskProbe<'_>>) -> bool {
+        if !self.retry_multiply || self.memory.refused() { return false; }
+        match self.pixels.apply_multiply(self.baseline, x, y, rgb, weights, touched,
+                                         #[cfg(feature = "heap-trace")] probe) {
+            None => false,
+            Some(false) => true,
+            Some(true) => {
+                let key = tiles::coord(x, y);
+                self.change.mark(key);
+                self.dirty.insert(key);
+                true
+            }
+        }
+    }
 }
 
 impl Surface for Target<'_> {
@@ -271,17 +288,13 @@ impl Surface for Target<'_> {
 
     fn update_multiply(&mut self, x: u32, y: u32, rgb: [u16; 3],
                        weights: &[u16], touched: &[bool]) -> bool {
-        if !self.retry_multiply || self.memory.refused() { return false; }
-        match self.pixels.update_multiply(self.baseline, x, y, rgb, weights, touched) {
-            None => false,
-            Some(false) => true,
-            Some(true) => {
-                let key = tiles::coord(x, y);
-                self.change.mark(key);
-                self.dirty.insert(key);
-                true
-            }
-        }
+        self.apply_multiply(x, y, rgb, weights, touched, #[cfg(feature = "heap-trace")] None)
+    }
+
+    #[cfg(feature = "heap-trace")]
+    fn trace_terminal_multiply(&mut self, x: u32, y: u32, rgb: [u16; 3],
+                               weights: &[u16], touched: &[bool], probe: &mousedraw_ink::MaskProbe<'_>) -> bool {
+        self.apply_multiply(x, y, rgb, weights, touched, Some(probe))
     }
 
     fn finish_scanline(&mut self, y: u32) {

@@ -506,6 +506,26 @@ impl Raster {
                             weights[i] == 0 || line.paint[i][..3] == ink[..3]
                         });
                         let rgb = [ink[0], ink[1], ink[2]];
+                        #[cfg(feature = "heap-trace")]
+                        if last && solid {
+                            // The lookup runs only on an observed COW detach.
+                            // Never clone a page or keep the opening past TailRows.
+                            let probe = |tile, row: &mut dyn FnMut(&[u16; 128])| {
+                                if b.size < 3072. || peak || !fine { return None; }
+                                let source = self.pages.values().find_map(|p| match &p.frozen {
+                                    Some(super::published::Stored::Stamp { source, .. })
+                                        if source.mask_tint().is_some_and(|c| c[..3] == rgb) => Some(source),
+                                    _ => None,
+                                })?;
+                                source.trace_projected(tile, row)
+                            };
+                            if surface.trace_terminal_multiply(x, y, rgb, &weights[..n], &line.touched[..n], &probe) {
+                                x += n as u32;
+                                continue;
+                            }
+                        }
+                        #[cfg(feature = "heap-trace")]
+                        let solid = solid && !last;
                         if solid && surface.update_multiply(x, y, rgb, &weights[..n], &line.touched[..n]) {
                             x += n as u32;
                             continue;

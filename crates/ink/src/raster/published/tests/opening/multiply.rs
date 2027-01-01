@@ -42,6 +42,39 @@ fn apply(r: &mut Raster, sheet: &mut Mask, b: &Brush, d: &[Dab], last: bool) {
     r.coated_packet(sheet, b, INK, 157, d, last);
 }
 
+#[cfg(feature = "heap-trace")]
+#[test]
+fn traced_first_mask_projects_exact_words_without_pinning_the_opening() {
+    use crate::color::{mul, unit};
+    let mut b = brush();
+    b.opacity = 0.001;
+    let first = Dab { x: -1081.7, y: -297.88, ..mark(&b) };
+    let mut ordinary = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
+    let mut compact = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
+    ordinary.coated_packet(&mut Mask(Sheet::new()), &b, INK, 157, &[first], false);
+    apply(&mut compact, &mut Mask(Sheet::new()), &b, &[first], false);
+    let Some(Stored::Stamp { source, .. }) = &compact.pages.values().next().unwrap().frozen
+        else { panic!("missing mask"); };
+    let owners = || (Arc::strong_count(source), Arc::weak_count(source));
+    let before = owners();
+    let cap = mul(unit(b.opacity), INK[3]);
+    let mut y = 0;
+    let bytes = source.trace_projected([0, 0], &mut |row| {
+        for (x, &word) in row.iter().enumerate() {
+            let key = ((x / SIDE) as u32, (y / SIDE) as u32);
+            let raw = ordinary.pages.get(&key).map_or(0, |p| {
+                p.read_mono().unwrap().alpha[(y % SIDE) * SIDE + x % SIDE]
+            });
+            assert_eq!(word, mul(raw, cap));
+        }
+        y += 1;
+    });
+    assert_eq!(bytes, Some(source.bytes()));
+    assert_eq!(y, W);
+    assert_eq!(owners(), before);
+    assert_eq!(source.trace_projected([u32::MAX, 0], &mut |_| panic!()), None);
+}
+
 #[test]
 fn clipped_multiply_keeps_a16_after_rounded_projection_and_subsequent_marks() {
     for (i, x) in [71.23, -1081.7, -413., 962.57, 115.39].into_iter().enumerate() {

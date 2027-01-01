@@ -21,8 +21,14 @@ macro_rules! observed {
 pub(super) struct Multiply {
     base: Arc<Tile>,
     rgb: [u16; 3],
+    // Diagnostic builds use one byte of the RGB alignment padding only.
+    #[cfg(feature = "heap-trace")]
+    old_reads: trace::ReadTag,
     weights: RawPage<u16>,
 }
+
+#[cfg(feature = "heap-trace")]
+const _: () = assert!(size_of::<Multiply>() == size_of::<(Arc<Tile>, [u16; 3], RawPage<u16>)>());
 
 // A checked, one-pointer allocation just like Handle. Failure after
 // reserving the weight page must still allow a normal RGBA fallback.
@@ -143,6 +149,8 @@ impl Multiply {
 
     #[inline]
     pub(super) fn pixel(&self, i: usize) -> Color {
+        #[cfg(feature = "heap-trace")]
+        trace::old_read(self, 1, false);
         Self::apply(self.rgb, self.base.pixel(i), self.weights[i])
     }
 
@@ -190,12 +198,16 @@ impl Multiply {
 
     pub(super) fn fill(&self, at: usize, out: &mut [Color]) {
         if let [pixel] = out { *pixel = self.pixel(at); return; }
+        #[cfg(feature = "heap-trace")]
+        trace::old_read(self, out.len(), false);
         Tile::copy_region_or_clear(Some(self.base.as_ref()), at, out);
         let solid = out.len() > SIDE && self.base.packed_solid().is_some();
         Self::compose(self.rgb, &self.weights[at..at + out.len()], out, solid);
     }
 
     pub(super) fn alpha(&self, at: usize, out: &mut [u16]) {
+        #[cfg(feature = "heap-trace")]
+        trace::old_read(self, out.len(), true);
         if let Some(Storage::Dense(page)) = self.base.storage() {
             page.copy_alpha(at, out);
         } else {
@@ -252,19 +264,27 @@ impl Tile {
             if weights.is_none() { weights = Some(RawPage::<u16>::zeroed(true)?); }
             weights.as_mut()?[at..at + SIDE].copy_from_slice(&strip);
         }
-        let values = Multiply { base: base.clone(), rgb, weights: weights? };
+        let values = Multiply { base: base.clone(), rgb, weights: weights?,
+            #[cfg(feature = "heap-trace")] old_reads: Default::default() };
         Some(Self::new(Storage::Dense(values.encode()?)))
     }
 }
 
 impl Tiles {
+    #[cfg(test)]
+    fn update_multiply(&mut self, baseline: &Tiles, x: u32, y: u32, rgb: [u16; 3],
+                       weights: &[u16], touched: &[bool]) -> Option<bool> {
+        self.apply_multiply(baseline, x, y, rgb, weights, touched, #[cfg(feature = "heap-trace")] None)
+    }
+
     /// A complete coverage packet can replace weights at touched pixels
     /// of its own immutable baseline. Stop comparing once any actual
     /// change is proven on this tile. Rounding can make differing
     /// weights indistinguishable, so comparing only weights is unsound.
     /// None declines without side effects. Some(false) is a true no-op.
-    pub(crate) fn update_multiply(&mut self, baseline: &Tiles, x: u32, y: u32,
-                                 rgb: [u16; 3], weights: &[u16], touched: &[bool]) -> Option<bool> {
+    pub(crate) fn apply_multiply(&mut self, baseline: &Tiles, x: u32, y: u32,
+                                rgb: [u16; 3], weights: &[u16], touched: &[bool],
+                                #[cfg(feature = "heap-trace")] probe: Option<&mousedraw_ink::MaskProbe<'_>>) -> Option<bool> {
         let key @ [cx, cy] = coord(x, y);
         let base = observed!(UPDATE, baseline.tile(key))?;
         #[cfg(test)]
@@ -332,17 +352,28 @@ impl Tiles {
             let source = page.encoded.read().unwrap_or_else(|e| e.into_inner());
             let Some(Samples::Multiply(values)) = source.as_ref() else { return None; };
             if !differs(values)? { return Some(false); }
-            let mut data = observed!(DETACH, RawPage::<u16>::zeroed(true))?;
+            let allocation = observed!(DETACH, RawPage::<u16>::zeroed(true));
+            #[cfg(feature = "heap-trace")]
+            if allocation.is_none() && let Some(probe) = probe {
+                trace::denied(key, values, probe);
+            }
+            let mut data = allocation?;
             data.copy_from_slice(&values.weights);
             data
         };
+        // Compare the still-unpatched copy outside the old page's read lock.
+        #[cfg(feature = "heap-trace")]
+        if let Some(probe) = probe {
+            trace::detached(self, key, base, rgb, &data, probe);
+        }
         patch(&mut data);
         self.install_multiply(key, base.clone(), rgb, data)?;
         Some(true)
     }
 
     fn install_multiply(&mut self, key: [u32; 2], base: Arc<Tile>, rgb: [u16; 3], weights: RawPage<u16>) -> Option<()> {
-        let values = Multiply { base, rgb, weights };
+        let values = Multiply { base, rgb, weights,
+            #[cfg(feature = "heap-trace")] old_reads: Default::default() };
         let next = Arc::new(Tile::new(Storage::Dense(observed!(HANDLE, values.encode())?)));
         *observed!(DIRECTORY, self.page_or_new(key[0], key[1], || None))? = next;
         Some(())
@@ -455,7 +486,8 @@ mod tests {
                 data.push([n.rotate_left(7), !n, n.wrapping_mul(1831), a]);
             }
             let base = Arc::new(Tile::from_pixels(data).unwrap());
-            let mut page = Multiply { base, weights, rgb: [0; 3] };
+            let mut page = Multiply { base, weights, rgb: [0; 3],
+                #[cfg(feature = "heap-trace")] old_reads: Default::default() };
             for rgb in [[0, 65535, 1], [65201, 1037, 32059]] {
                 page.rgb = rgb;
                 page.fill(0, &mut pixels);
@@ -487,7 +519,8 @@ mod tests {
             }
             weights[start + 4 * SIDE - 1] = 31;
             weights[PIXELS - 1] = 941;
-            let page = Multiply { base, rgb, weights };
+            let page = Multiply { base, rgb, weights,
+                #[cfg(feature = "heap-trace")] old_reads: Default::default() };
             for (at, n) in [
                 (start, SIDE * 6 + 7), (start + SIDE, SIDE * 2), (start + 3, 1),
                 (PIXELS - SIDE - 1, SIDE + 1), (PIXELS - 1, 1), (PIXELS, 0),

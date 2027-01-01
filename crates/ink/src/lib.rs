@@ -76,6 +76,12 @@ pub type Color = [u16; 4];
 pub type Scanline = [Color; 128];
 pub(crate) const EMPTY_SCAN: Scanline = [[0; 4]; 128];
 
+/// A synchronous, borrowed diagnostic. Stream a first impression's projected
+/// rows, if still recoverable, and return its shared recipe cost once.
+#[cfg(feature = "heap-trace")]
+#[doc(hidden)]
+pub type MaskProbe<'a> = dyn Fn([u32; 2], &mut dyn FnMut(&[u16; 128])) -> Option<usize> + 'a;
+
 /// Rows may end at the next tile boundary. Every returned slice starts at
 /// (x, y), contains at least one pixel, and ends no later than the right edge.
 /// Coordinates supplied by the renderer are within size(). Missing tiles can
@@ -135,6 +141,13 @@ pub trait Surface {
     #[inline]
     fn update_multiply(&mut self, _x: u32, _y: u32, _rgb: [u16; 3],
                        _weights: &[u16], _touched: &[bool]) -> bool { false }
+
+    #[cfg(feature = "heap-trace")]
+    #[doc(hidden)]
+    fn trace_terminal_multiply(&mut self, x: u32, y: u32, rgb: [u16; 3],
+                               weights: &[u16], touched: &[bool], _probe: &MaskProbe<'_>) -> bool {
+        self.update_multiply(x, y, rgb, weights, touched)
+    }
 
     /// Commit a non-empty portion of the next row. A surface can use a
     /// lossless representation without lending a full mutable pixel page.

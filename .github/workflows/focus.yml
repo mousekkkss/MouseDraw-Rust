@@ -111,6 +111,9 @@ jobs:
               done
               ;;
             diagnostics)
+              cargo test --locked -p mousedraw-ink -p mousedraw-canvas --features heap-trace --lib -- traced_first_mask --nocapture --test-threads=1 2>&1 |
+                tee "$RUNNER_TEMP/reuse.log"
+              test "$(grep -cE 'traced_first_mask.* \.\.\. ok' "$RUNNER_TEMP/reuse.log")" -eq 2
               cargo test --locked -p mousedraw-studio -p mousedraw-preview -p mousedraw-coop --features diagnostics --lib -- diagnostics paint::tests::lift
               ;;
             rust-workspace)

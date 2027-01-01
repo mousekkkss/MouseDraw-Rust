@@ -75,6 +75,30 @@ impl Opening {
         });
     }
 
+    // Match the projected Multiply writer, not the unscaled union used to
+    // seed the next dab. Include clipped margins and transparent holes.
+    #[cfg(feature = "heap-trace")]
+    pub(in crate::raster) fn trace_projected(
+        &self, tile: [u32; 2], row: &mut dyn FnMut(&[u16; 128]),
+    ) -> Option<usize> {
+        if !self.head.is_mask() || self.previous.is_some() { return None; }
+        const N: usize = 128 / SIDE;
+        let [x, y] = tile;
+        let left = u16::try_from(x.checked_mul(N as u32)?).ok()?;
+        let top = u16::try_from(y.checked_mul(N as u32)?).ok()?;
+        for i in 0..128 {
+            let mut projected = [0; 128];
+            for (j, dst) in projected.chunks_exact_mut(SIDE).enumerate() {
+                let key = [left + j as u16, top + (i / SIDE) as u16];
+                self.visit(key, (i % SIDE) * SIDE, SIDE, |at, src, _| {
+                    for (w, p) in dst[at..].iter_mut().zip(src) { *w = mul(p[3], self.cap); }
+                });
+            }
+            row(&projected);
+        }
+        Some(self.bytes())
+    }
+
     /// Reconstruct a single, disjoint block directly in a clean
     /// register row. Keep its coverage and peak, never its dirty bits.
     /// Those describe only the new packet, including at transparent
