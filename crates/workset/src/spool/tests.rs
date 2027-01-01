@@ -27,6 +27,37 @@ fn noise() -> Tiles {
 }
 
 #[test]
+fn returning_anonymous_planes_to_disk_never_changes_the_restore_charge() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 24 << 20).unwrap();
+    let ctx = Context::standalone();
+    let mut doc = Document::new(2048, 1024, Depth::Sixteen).unwrap();
+    for n in 0..128u32 {
+        let words: Vec<_> = (0..PIXELS).map(|i| {
+            let a = (i as u16).wrapping_mul(2717);
+            [n as u16, 321, if n%2 == 0 { a.rotate_left(6) } else { 721 }, a]
+        }).collect();
+        let tile = Tile::compact_samples(&words, true).unwrap();
+        doc.active_mut().pixels.set([n%16, n/16], Some(Arc::new(tile)));
+    }
+    let cost = Spool::restore_charge(&doc);
+    let stored = spool.freeze_history(&doc, None, cost, &ctx).unwrap();
+    drop(doc);
+    let pool = Scheduler::new(1, 2, 24 << 20).unwrap();
+    pool.set_parallel_limits(Some((12 << 20, 1)));
+    let next = pool.submit(Priority::Interactive, cost, move |c| {
+        assert!(c.prefer_compact_tiles());
+        stored.thaw_with_limit(c, cost)
+    }).unwrap().join().unwrap();
+    assert_eq!(next.current_plane().pixel(15*128+1,7*128), [127,321,721,2717]);
+    assert_eq!(Spool::restore_charge(&next), cost);
+    assert!(spool.freeze_history(&next, None, cost - 1, &ctx).is_err());
+    let second = spool.freeze_history(&next, None, cost, &ctx).unwrap();
+    assert_eq!(second.restore_bytes(), cost);
+    assert!(second.thaw_with_limit(&ctx, cost - 1).is_err());
+}
+
+#[test]
 fn adjacent_history_steps_share_reloaded_pages_after_the_original_expires() {
     let dir = tempdir().unwrap();
     let spool = Spool::new(dir.path(), 4 << 20).unwrap();

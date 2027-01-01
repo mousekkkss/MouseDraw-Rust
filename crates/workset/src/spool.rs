@@ -839,7 +839,7 @@ fn planes(doc: &Document) -> impl Iterator<Item = &Tiles> {
 }
 
 fn page_charge(page: &Tile) -> usize {
-    page.buffer_bytes().saturating_add(512).min(mousedraw_canvas::tiles::BYTES)
+    page.restore_payload_bytes().saturating_add(512).min(mousedraw_canvas::tiles::BYTES)
 }
 
 fn alias_charge(doc: &Document, limit: usize) -> Option<usize> {

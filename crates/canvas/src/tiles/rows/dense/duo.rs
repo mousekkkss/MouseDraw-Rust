@@ -62,7 +62,7 @@ impl Order {
         order.accepts(fixed, src).then_some((order, fixed))
     }
 
-    pub(super) fn pack(src: &[Color]) -> Option<Samples> {
+    pub(super) fn pack(src: &[Color], transient: bool) -> Option<Samples> {
         // Select a pair from the first two differences. A third
         // difference can only rule out compression, even at the last
         // pixel. Validate the chosen constants over the complete page.
@@ -76,23 +76,23 @@ impl Order {
             if varying.count_ones() >= 2 { break; }
         }
         match varying {
-            1..=3 => Self::Rg.store::<0,1,2,3>(src),
-            4 | 5 => Self::Rb.store::<0,2,1,3>(src),
-            8 | 9 => Self::Ra.store::<0,3,1,2>(src),
-            6 => Self::Gb.store::<1,2,0,3>(src),
-            10 => Self::Ga.store::<1,3,0,2>(src),
-            12 => Self::Ba.store::<2,3,0,1>(src),
+            1..=3 => Self::Rg.store::<0,1,2,3>(src, transient),
+            4 | 5 => Self::Rb.store::<0,2,1,3>(src, transient),
+            8 | 9 => Self::Ra.store::<0,3,1,2>(src, transient),
+            6 => Self::Gb.store::<1,2,0,3>(src, transient),
+            10 => Self::Ga.store::<1,3,0,2>(src, transient),
+            12 => Self::Ba.store::<2,3,0,1>(src, transient),
             _ => None,
         }
     }
 
     fn store<const X: usize, const Y: usize, const U: usize, const V: usize>(
-        self, src: &[Color],
+        self, src: &[Color], transient: bool,
     ) -> Option<Samples> {
         let fixed = [src[0][U], src[0][V]];
         if !src.iter().all(|p| [p[U], p[V]] == fixed) { return None; }
-        let words = packed_words(src, |p| [p[X], p[Y]])?;
-        Some(Samples::Pair(self, fixed, words.into()))
+        let words = packed_plane(src, transient, |p| [p[X], p[Y]])?;
+        Some(Samples::Pair(self, fixed, words))
     }
 
     #[inline]
@@ -148,6 +148,48 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn transient_planes_keep_hidden_words_and_account_for_their_handles() {
+        fn metadata(tile: &Tile) -> usize {
+            let Storage::Dense(page) = &tile.storage else { panic!("expected dense page") };
+            let samples = page.encoded.read().unwrap();
+            match samples.as_ref().unwrap() {
+                Samples::Alpha(_, words) => words.metadata_bytes(),
+                Samples::Pair(_, _, words) => words.metadata_bytes(),
+                _ => panic!("expected an A16 or two-channel plane"),
+            }
+        }
+        for kind in 0..4 {
+            let values: Vec<Color> = (0..PIXELS).map(|i| {
+                let a = (i as u16).wrapping_mul(2717);
+                let b = (i as u16).wrapping_mul(3911);
+                match kind {
+                    0 => [71, 11, 13, a],
+                    1 => [71, 11, b, a],
+                    2 if a == 0 => CLEAR,
+                    2 => [71, 11, b, a],
+                    _ => [a, b, 13, 0],
+                }
+            }).collect();
+            let ordinary = Tile::compact_samples(&values, true).unwrap();
+            let restored = Tile::compact_transient_samples(&values).unwrap();
+            let payload = PIXELS * if kind == 0 { 2 } else { 4 };
+            assert_eq!(metadata(&ordinary), 0);
+            assert_eq!(ordinary.buffer_bytes(), size_of::<Dense>() + payload);
+            assert_eq!(restored.buffer_bytes(), ordinary.buffer_bytes() + metadata(&restored));
+            assert!(restored.buffer_bytes() <= ordinary.buffer_bytes() + 512);
+            assert!(restored.matches_pixels(&values));
+            assert!(restored.contiguous_pixels().is_none());
+            let mut view = Tiles::default();
+            let original = Arc::new(restored);
+            view.set([0, 0], Some(original.clone()));
+            view.row_mut(0, 0, EDGE)[0] = [5; 4];
+            assert_eq!(view.pixel(0, 0), [5; 4]);
+            assert!(original.matches_pixels(&values));
+        }
+        assert!(Tile::compact_transient_samples(&[CLEAR]).is_none());
+    }
+
+    #[test]
     fn varying_lanes_round_trip_in_views_and_detach_on_edit() {
         for (a, b) in [(0,1),(0,2),(0,3),(1,2),(1,3),(2,3)] {
             let mut data: Vec<Color> = (0..PIXELS).map(|i| {
@@ -185,7 +227,7 @@ mod tests {
             assert_eq!(view.pixel(127,127), [367, 6021, 56842, 0]);
             let c = (0..4).find(|&i| i != a && i != b).unwrap();
             data[PIXELS - 1][c] ^= 1;
-            assert!(Order::pack(&data).is_none());
+            assert!(Order::pack(&data, false).is_none());
         }
     }
 }

@@ -331,8 +331,10 @@ impl Codec {
         // tile. Compact pages must not keep a reference to this codec.
         #[cfg(target_endian = "little")]
         if let Ok(source) = bytemuck::try_cast_slice(&self.restored) {
-            if compact && let Some(page) = Tile::compact_samples(source, true) {
-                return Ok(page);
+            if compact {
+                let page = if transient { Tile::compact_transient_samples(source) }
+                    else { Tile::compact_samples(source, true) };
+                if let Some(page) = page { return Ok(page); }
             }
             if transient && let Some(page) = Tile::transient_copy(source) {
                 return Ok(page);
@@ -366,6 +368,32 @@ impl Codec {
                 .map(|p| u16::from_le_bytes([p[0], p[1]])),
         );
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn transient_cold_tiles_remain_exact_after_the_codec_reuses_its_buffers() {
+    let mut codec = Codec::new();
+    for pair in [false, true] {
+        let words: Vec<_> = (0..PIXELS).map(|i| {
+            let a = (i as u16).wrapping_mul(3191);
+            [53, 871, if pair { a.rotate_left(5) } else { 927 }, a]
+        }).collect();
+        let src = Tile::from_pixels(words.clone()).unwrap();
+        let key = codec.pixels(&src).unwrap();
+        let header = codec.compress(key, true).unwrap();
+        let payload = codec.payload(header).to_vec();
+        codec.packed = payload;
+        codec.decode(header).unwrap();
+        let ordinary = codec.tile(true, false).unwrap();
+        let restored = codec.tile(true, true).unwrap();
+        codec.restored.fill(0);
+        codec.reset_buffers();
+        assert!(ordinary.matches_pixels(&words));
+        assert!(restored.matches_pixels(&words));
+        assert!(restored.contiguous_pixels().is_none());
+        assert!(restored.buffer_bytes() <= ordinary.buffer_bytes() + 512);
     }
 }
 

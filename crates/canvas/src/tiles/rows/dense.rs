@@ -123,14 +123,26 @@ fn packed_words<T>(src: &[Color], map: impl FnMut(&Color) -> T) -> Option<Box<[T
     Some(words.into_boxed_slice())
 }
 
+// A large cold read can hand these planes to another thread for release.
+// Fill the anonymous allocation directly. Ordinary packing keeps its
+// single pass into an uninitialized Vec, including for small histories.
+fn packed_plane<T: bytemuck::Pod>(
+    src: &[Color], transient: bool, mut map: impl FnMut(&Color) -> T,
+) -> Option<RawPage<T>> {
+    if !transient { return packed_words(src, map).map(Into::into); }
+    let mut words = RawPage::<T>::zeroed(true)?;
+    for (dst, pixel) in words.iter_mut().zip(src) { *dst = map(pixel); }
+    Some(words)
+}
+
 impl Samples {
-    fn encode(src: &[Color]) -> Option<Self> {
+    fn encode(src: &[Color], transient: bool) -> Option<Self> {
         if let Some(tint) = Tint::detect(src) {
             if src.iter().all(|p| p[3] as u8 == (p[3] >> 8) as u8) {
                 return Some(Self::Alpha8(tint, packed_words(src, |p| p[3] as u8)?));
             }
             if let Some(page) = Sparse::pack(src, PIXELS*2, false) { return Some(Self::Sparse(page)); }
-            return Some(Self::Alpha(tint, packed_words(src, |p| p[3])?.into()));
+            return Some(Self::Alpha(tint, packed_plane(src, transient, |p| p[3])?));
         }
         let alpha = src[0][3];
         if src.iter().all(|p| p[3] == alpha) {
@@ -141,7 +153,7 @@ impl Samples {
             }
             if alpha == 0 && let Some(page) = Sparse::pack(src, PIXELS*6, false) { return Some(Self::Sparse(page)); }
             if let Some(page) = Palette::pack::<true>(src) { return Some(Self::Palette(page)); }
-            if let Some(pair) = duo::Order::pack(src) { return Some(pair); }
+            if let Some(pair) = duo::Order::pack(src, transient) { return Some(pair); }
             if let Some(shared) = channels::Channels::pack(src) {
                 return Some(Self::SharedBytes(alpha, shared));
             }
@@ -159,10 +171,10 @@ impl Samples {
             .or_else(|| {
                 if let Some((order, fixed)) = glaze {
                     let lane = order.channel()?;
-                    let pairs = packed_words(src, |p| [p[lane], p[3]])?;
-                    return Some(Self::Pair(order, fixed, pairs.into()));
+                    let pairs = packed_plane(src, transient, |p| [p[lane], p[3]])?;
+                    return Some(Self::Pair(order, fixed, pairs));
                 }
-                duo::Order::pack(src)
+                duo::Order::pack(src, transient)
             })
     }
 
@@ -238,8 +250,8 @@ pub(in crate::tiles) struct Dense {
 }
 
 impl Dense {
-    pub(super) fn pack(src: &[Color]) -> Option<Box<Self>> {
-        let samples = Samples::encode(src)?;
+    pub(super) fn pack(src: &[Color], transient: bool) -> Option<Box<Self>> {
+        let samples = Samples::encode(src, transient)?;
         Some(Box::new(Self {
             encoded: RwLock::new(Some(samples)),
             full: OnceLock::new(),
@@ -248,11 +260,17 @@ impl Dense {
         }))
     }
 
-    pub(super) fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize { self.allocation(true) }
+
+    fn allocation(&self, include_mapping: bool) -> usize {
         let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
-        size_of::<Self>() + guard.as_ref().map_or_else(|| {
-            BYTES + self.full.get().map_or(0, RawPage::metadata_bytes)
-        }, Samples::bytes)
+        size_of::<Self>() + match &*guard {
+            Some(Samples::Alpha(_, v)) if !include_mapping => std::mem::size_of_val(&**v),
+            Some(Samples::Pair(_, _, v)) if !include_mapping => std::mem::size_of_val(&**v),
+            Some(samples) => samples.bytes(),
+            None if !include_mapping => BYTES,
+            None => BYTES + self.full.get().map_or(0, RawPage::metadata_bytes),
+        }
     }
 
     pub(super) fn read(&self, range: std::ops::Range<usize>) -> Cow<'_, [Color]> {
@@ -337,6 +355,27 @@ impl Tile {
     /// Try to store a verified, decoded tile without taking ownership of
     /// its reusable input buffer. A raw tile can instead take that buffer.
     pub fn compact_samples(src: &[Color], dense: bool) -> Option<Self> {
+        Self::pack_samples(src, dense, false)
+    }
+
+    /// Charge one mapping handle to the existing per-page descriptor
+    /// allowance, independently of the heap used by the last reader.
+    /// A subsequent freeze must fit the same limit after a mapped thaw.
+    /// Actual live memory estimates still include the mapping handle.
+    pub fn restore_payload_bytes(&self) -> usize {
+        match &self.storage {
+            Storage::Dense(page) => page.allocation(false),
+            _ => self.buffer_bytes(),
+        }
+    }
+
+    /// Use the usual lossless encodings, but let large history reads
+    /// release A16 and two-channel planes independently of the worker heap.
+    pub fn compact_transient_samples(src: &[Color]) -> Option<Self> {
+        Self::pack_samples(src, true, true)
+    }
+
+    fn pack_samples(src: &[Color], dense: bool, transient: bool) -> Option<Self> {
         if src.len() != PIXELS { return None; }
         if let Some(rows) = Rows::pack(src) {
             if dense && let Some(lines) = runs::Ramps::pack(&rows) {
@@ -351,7 +390,7 @@ impl Tile {
             return Some(Self::new(Storage::Rows(rows)));
         }
         if !dense { return None; }
-        Dense::pack(src).map(|d| Self::new(Storage::Dense(d)))
+        Dense::pack(src, transient).map(|d| Self::new(Storage::Dense(d)))
     }
 
     /// Borrow an addressable strip or unpack just this strip into caller
