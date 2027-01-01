@@ -7,6 +7,7 @@ use std::sync::mpsc;
 
 mod failures;
 mod journal;
+mod paused;
 mod retry;
 
 thread_local! {
