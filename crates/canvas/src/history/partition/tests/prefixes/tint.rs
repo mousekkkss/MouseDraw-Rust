@@ -255,11 +255,19 @@ fn read(plane: &Tiles, scratch: &mut Vec<Color>) -> (u64, u64) {
 fn held_prefix_cost() {
     let case = std::env::var("MD_TINT_CASE").unwrap();
     let (kind, base) = case.split_once(' ').unwrap();
-    let doc = scene(base, [1667, 1219]);
+    let size: u32 = std::env::var("MD_TINT_WIDTH").map_or(1024, |n| n.parse().unwrap());
+    let mut brush = material(kind);
+    brush.brush.size = size as f32;
+    let doc = scene(base, match size {
+        1024 => [1667, 1219],
+        2048 => [2741, 1953],
+        4096 => [4227, 3603],
+        _ => panic!("invalid benchmark tip"),
+    });
     let (points, up) = path(doc.dimensions());
     let runs = [&points[..1], &points[1..5], &points[5..9], &points[9..]];
     let mut ed = Editor::new(doc.clone());
-    start(&mut ed, material(kind));
+    start(&mut ed, brush.clone());
     let mut dabs = Vec::new();
     let mut scratch = Vec::with_capacity(PIXELS);
     let mut frames = Vec::with_capacity(4);
@@ -307,7 +315,7 @@ fn held_prefix_cost() {
     // Exclude the independent point-by-point oracle from the peak and
     // timings. Compare all words, including hidden RGB, after redo.
     let mut ordinary = Editor::new(doc.clone());
-    assert!(ordinary.begin(material(kind)));
+    assert!(ordinary.begin(brush));
     for (i, run) in runs.into_iter().enumerate() {
         for &p in run { ordinary.push(p); }
         if i == 3 { assert!(ordinary.end_at(up)); }
@@ -319,7 +327,7 @@ fn held_prefix_cost() {
     assert!(old.iter().all(|w| w.upgrade().is_none()));
     let released = memory().0;
     println!("\ntint_profile {}", serde_json::json!({
-        "kind": kind, "base": base, "depth": 16, "size": 1024,
+        "kind": kind, "base": base, "depth": 16, "size": size,
         "arch": std::env::consts::ARCH, "batched_down": batched_down,
         "digest": hashes.map(|v| format!("{v:016x}")),
         "write_ns": writes, "read_ns": reads, "held_ns": delayed,
