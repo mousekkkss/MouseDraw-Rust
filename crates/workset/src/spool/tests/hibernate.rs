@@ -36,8 +36,8 @@ fn adjacent_run_rechecks_incoming_pages_and_never_publishes_a_partial_result() {
     let saved = spool.freeze_run(&pair, Some(&before), 2 * BYTES, &ctx).unwrap();
     assert_eq!(saved.len(), 2);
     let shared = &saved[0].0.pages.0.planes[0][0].1;
-    assert!(!Arc::ptr_eq(block, shared));
-    assert!(Arc::ptr_eq(shared, &saved[1].0.pages.0.planes[0][0].1));
+    assert!(!Arc::ptr_eq(&block.record, &shared.record));
+    assert!(Arc::ptr_eq(&shared.record, &saved[1].0.pages.0.planes[0][0].1.record));
     assert_eq!(saved[1].thaw(&ctx).unwrap().current_plane().pixel(163, 0), [79, 2, 100, 0]);
     assert_eq!(saved[0].thaw(&ctx).unwrap().current_plane().pixel(0, 0)[0], 17);
     // Even the identical directory in a later call must be revalidated.

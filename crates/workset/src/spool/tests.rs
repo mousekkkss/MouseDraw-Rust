@@ -579,15 +579,20 @@ fn expired_version_reclaims_only_verified_bytes_already_charged_to_a_sibling() {
     let first = spool.store(&[solid(19), solid(37)], &ctx).unwrap();
     let used = spool.used_bytes();
     let entry = &first.0.planes[1][0].1;
-    let gone = Arc::downgrade(entry);
+    let gone = Arc::downgrade(&first.0.planes[1]);
+    let record = Arc::downgrade(&entry.record);
     let offset = entry.offset;
     let sibling = spool.store(&[solid(19)], &ctx).unwrap();
     drop(first);
     assert!(gone.upgrade().is_none());
+    // The owning directory is gone. Only the index holds this record,
+    // while the sibling independently keeps the segment readable.
+    assert_eq!(record.strong_count(), 1);
     spool.collect();
     spool.set_limit(used);
     for _ in 0..5 {
         let back = spool.store(&[solid(37)], &ctx).unwrap();
+        assert!(Arc::ptr_eq(&record.upgrade().unwrap(), &back.0.planes[0][0].1.record));
         assert_eq!(back.restore(&ctx).unwrap()[0].pixel(0, 0)[0], 37);
         assert_eq!(spool.used_bytes(), used);
     }
@@ -601,6 +606,7 @@ fn expired_version_reclaims_only_verified_bytes_already_charged_to_a_sibling() {
     assert_eq!(sibling.restore(&ctx).unwrap()[0].pixel(0, 0)[0], 19);
     spool.set_limit(1 << 20);
     let fresh = spool.store(&[solid(37)], &ctx).unwrap();
+    assert!(record.upgrade().is_none());
     assert_eq!(fresh.restore(&ctx).unwrap()[0].pixel(0, 0)[0], 37);
     assert!(spool.used_bytes() > used);
     drop((sibling, fresh));
@@ -609,4 +615,5 @@ fn expired_version_reclaims_only_verified_bytes_already_charged_to_a_sibling() {
     assert!(lock(&spool.disk.blocks).is_empty());
 }
 mod pair_frames;
+mod records;
 pub(super) mod write_index;

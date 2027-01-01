@@ -19,7 +19,7 @@ fn a_live_proof_never_bypasses_corruption_or_uses_detached_pixels() {
     assert!(block.identity.proof.is_some());
     doc.active_mut().pixels.row_mut(128,0,256)[0] = [2,3,4,0];
     let next = save(&doc,Some(&old));
-    assert!(Arc::ptr_eq(block,&next.0.pages.0.planes[0][2].1));
+    assert!(Arc::ptr_eq(&block.record, &next.0.pages.0.planes[0][2].1.record));
     let first = next.history_read(&doc).thaw_with_limit(&ctx,0).unwrap();
     assert_eq!(first.current_plane().pixel(128,0),[2,3,4,0]);
     {
@@ -32,7 +32,7 @@ fn a_live_proof_never_bypasses_corruption_or_uses_detached_pixels() {
     assert!(old.thaw_with_limit(&ctx,8 << 20).is_err());
     assert_eq!(first.current_plane().pixel(257,0),[197,1,21,0]);
     let fixed = save(&doc,Some(&next));
-    assert!(!Arc::ptr_eq(block,&fixed.0.pages.0.planes[0][2].1));
+    assert!(!Arc::ptr_eq(&block.record, &fixed.0.pages.0.planes[0][2].1.record));
     doc.active_mut().pixels.row_mut(256,0,512)[1] = [737,0,0,0];
     let branch = save(&doc,Some(&fixed));
     drop(first);
@@ -51,14 +51,17 @@ fn shared_segment_only_trusts_a_still_live_page_after_rechecking_disk() {
     let sibling = spool.store(&[solid(13)], &ctx).unwrap();
     let stored = &first.0.planes[1][0].1;
     let offset = stored.offset;
-    let prior = Arc::downgrade(&stored.identity);
+    let prior = Arc::downgrade(&stored.record);
+    let original_witness = std::ptr::from_ref(&stored.identity);
     let segment = Arc::clone(&stored.segment);
     let used = spool.used_bytes();
     drop(first);
     spool.set_limit(used);
     let back = spool.store(std::slice::from_ref(&tiles), &ctx).unwrap();
-    let witness = &back.0.planes[0][0].1.identity;
-    assert!(Arc::ptr_eq(&prior.upgrade().unwrap(), witness));
+    let record = &back.0.planes[0][0].1.record;
+    assert!(Arc::ptr_eq(&prior.upgrade().unwrap(), record));
+    let witness = &record.identity;
+    assert!(std::ptr::eq(original_witness, witness));
     let page = tiles.iter().next().unwrap().1;
     let same = Resident::Rgba(Arc::downgrade(page));
     assert!(same.same_live(&lock(&witness.resident)));
