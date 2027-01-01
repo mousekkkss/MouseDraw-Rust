@@ -86,17 +86,22 @@ impl Samples {
 
     #[inline]
     fn rows(
-        self, block:Block, page:&Tile, pixels:&mut [Color],
-        mut visit:impl FnMut(usize,u32,&[Color],&mut[Color],usize),
+        self, block: Block, pixels: &mut [Color],
+        mut visit: impl FnMut(&[u8], u32, &mut [Color], usize),
     ) {
-        let run=block.x;
-        let width=(run.end-run.start) as usize;
-        let extent=(self.x.at(run.end-1)-run.pixel+1) as usize;
+        // Retain document positions, including the truncated final cell.
+        // Only the sampled columns are needed from a compressed tile.
+        let run = block.x;
+        let width = (run.end - run.start) as usize;
+        let mut columns = [0; tiles::SIDE];
+        let xs = &mut columns[..width];
+        for (i, col) in xs.iter_mut().enumerate() {
+            *col = (self.x.at(run.start + i as u32) % EDGE) as u8;
+        }
         for row in block.y.start..block.y.end {
-            let y=self.y.at(row);
-            let start=tiles::offset(run.pixel,y);
-            let offset=(row*self.x.count+run.start) as usize;
-            visit(start,y,page.span(start,extent),&mut pixels[offset..offset+width],offset);
+            let y = self.y.at(row);
+            let offset = (row * self.x.count + run.start) as usize;
+            visit(xs, y, &mut pixels[offset..offset + width], offset);
         }
     }
 
@@ -115,11 +120,12 @@ impl Samples {
             return pixels;
         }
         let mut pixels=vec![[0;4];self.len()];
-        let stride=self.x.step as usize;
-        self.blocks(plane,|block,page| {
-            self.rows(block,page,&mut pixels,|_,_,source,out,_|{
-                for (i,dst) in out.iter_mut().enumerate() {
-                    *dst=source[(i*stride).min(source.len()-1)];
+        let mut line = [[0; 4]; tiles::SIDE];
+        self.blocks(plane, |block, page| {
+            self.rows(block, &mut pixels, |xs, y, out, _| {
+                let read = page.sample_row((y % EDGE) as usize, xs, &mut line);
+                for (i, dst) in out.iter_mut().enumerate() {
+                    *dst = read(i);
                 }
             });
         });
@@ -137,7 +143,9 @@ impl Samples {
         if !layer.visible || gain==0 {return;}
         let mask=layer.mask.as_ref().filter(|_|layer.mask_enabled && layer.mask_density!=0);
         let vector=vector_mask::for_layer(doc,layer);
-        let stride=self.x.step as usize;
+        let mut line = [[0; 4]; tiles::SIDE];
+        let mut raster_line = [[0; 4]; tiles::SIDE];
+        let mut shape_line = [[0; 4]; tiles::SIDE];
         self.blocks(&layer.pixels,|block,page|{
             let raster=mask.and_then(|m|m.tile(block.key));
             let shape=vector.and_then(|(v,_)|v.tile(block.key));
@@ -146,15 +154,16 @@ impl Samples {
             }else{gain};
             let fade=if shape.is_none(){vector.map_or(65535,|(_,a)|a)}else{65535};
             if gain==0 || fade==0 {return;}
-            self.rows(block,page,target,|start,y,source,out,offset|{
-                let raster=raster.map(|m|m.span(start,source.len()));
-                let shape=shape.map(|m|m.span(start,source.len()));
+            self.rows(block, target, |xs, y, out, offset| {
+                let local = (y % EDGE) as usize;
+                let source = page.sample_row(local, xs, &mut line);
+                let matte = raster.map(|m| m.sample_row(local, xs, &mut raster_line));
+                let cover = shape.map(|m| m.sample_row(local, xs, &mut shape_line));
                 for (i,dst) in out.iter_mut().enumerate() {
-                    let k=(i*stride).min(source.len()-1);
-                    let src=source[k];
+                    let src = source(i);
                     if src[3]==0 {continue;}
-                    let gain=raster.map_or(gain,|m|mul(gain,layer.mask_strength(m[k][3])));
-                    let a=shape.map_or(fade,|m|m[k][3]);
+                    let gain = matte.as_ref().map_or(gain, |m| mul(gain,layer.mask_strength(m(i)[3])));
+                    let a = cover.as_ref().map_or(fade, |m| m(i)[3]);
                     let mut gain=if a==65535 {gain}else{mul(gain,a)};
                     if TRACK {
                         if layer.clip {
@@ -164,7 +173,8 @@ impl Samples {
                             base[offset+i]=mul(src[3],gain);
                         }
                     }
-                    *dst=blend_at(*dst,src,gain,layer.blend,block.x.pixel+k as u32,y);
+                    let x = block.key[0] * EDGE + u32::from(xs[i]);
+                    *dst=blend_at(*dst,src,gain,layer.blend,x,y);
                 }
             });
         });

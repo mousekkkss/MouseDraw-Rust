@@ -86,3 +86,10 @@ fn read_cold_preview_pages() {
         profile(step, (2048 / step).min(249), 15);
     }
 }
+#[test]
+fn clipped_masked_and_active_preview_pages_never_expand() {
+    for step in [1, 2, 7, 16, 128] {
+        let [cold, used] = profile(step, (768 / step).clamp(8, 95), 1);
+        assert_eq!(used, cold, "retained extra memory at stride {step}");
+    }
+}

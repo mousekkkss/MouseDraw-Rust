@@ -380,22 +380,16 @@ fn read_rows(
     tiles: &Tiles,
 ) -> Vec<Color> {
     let [w, h] = size;
-    if tiles.is_empty() {
+    if tiles.is_empty() || w == 0 || h == 0 {
         return vec![[0; 4]; (w * h) as usize];
     }
     if step>1 {
         return backdrop::Samples::new(origin,size,step,doc).plane(tiles);
     }
-    let mut pixels = Vec::with_capacity((w * h) as usize);
-    for row in 0..h {
-        let y = (origin[1] + row).min(doc.height - 1);
-        let end = origin[0] + w;
-        let mut x = origin[0];
-        while x < end {
-            let span = tiles.row(x, y, end);
-            pixels.extend_from_slice(span);
-            x += span.len() as u32;
-        }
+    let mut pixels = vec![[0; 4]; (w * h) as usize];
+    for (row, out) in pixels.chunks_mut(w as usize).enumerate() {
+        let y = (origin[1] + row as u32).min(doc.height - 1);
+        tiles.copy_row_into(origin[0], y, out);
     }
     pixels
 }
