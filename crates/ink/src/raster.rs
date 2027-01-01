@@ -353,6 +353,7 @@ pub(crate) struct Raster {
     pub capture: bool,
     pub scalar: bool,
     pub(crate) opening_replay: bool,
+    opening_live: bool,
     settled: Option<Settled>,
     other_settled: Vec<Option<Settled>>,
     pages: HashMap<Key, Page>,

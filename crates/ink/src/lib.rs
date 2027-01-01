@@ -109,6 +109,11 @@ pub trait Surface {
     /// old display again before republishing this entire tile.
     fn retire_coat(&mut self, _tile: [u32; 2]) {}
     fn publish_coat(&mut self, _tile: [u32; 2], _blocks: [Option<CoatBlock>; 16]) -> bool { false }
+    /// A single published stamp is now final. The writer still owns
+    /// its registers. A surface can call CoatBlock::hold_opening on
+    /// the current display before resolving it into ordinary pixels.
+    /// Ignoring this hint keeps the exact delayed display available.
+    fn finish_opening(&mut self) {}
 
     /// The final ordered pass will replace this entire span with the
     /// projection of all its pigment, including untouched prefix pixels.

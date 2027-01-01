@@ -214,6 +214,10 @@ impl Surface for Target<'_> {
         self.pixels.retire_private_coat(key);
     }
 
+    fn finish_opening(&mut self) {
+        if !self.memory.refused() { self.pixels.hold_opening(self.dirty); }
+    }
+
     fn publish_coat(&mut self, key: Coord, blocks: [Option<mousedraw_ink::CoatBlock>; 16]) -> bool {
         if !self.share_coats || self.memory.refused() ||
             !self.pixels.publish_coat(self.baseline, key, blocks)

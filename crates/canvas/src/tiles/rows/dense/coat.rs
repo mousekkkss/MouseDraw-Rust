@@ -106,6 +106,23 @@ impl Tile {
 }
 
 impl Tiles {
+    /// A tap has no later deposition that could reuse these buffers.
+    /// Transfer the writer's existing references into the current table
+    /// before it disappears. A retained snapshot of this tile benefits
+    /// too. A concurrent promotion either sees the same colors or has
+    /// already replaced the table with its exact plain pixel page.
+    pub(crate) fn hold_opening(&self, dirty: &BTreeSet<Coord>) {
+        for &key in dirty {
+            let Some(Storage::Dense(page)) = self.tile(key).and_then(|tile| tile.storage())
+                else { continue; };
+            if page.opaque.is_some() || page.full.get().is_some() { continue; }
+            let mut data = page.encoded.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(Samples::Coat(coat)) = &mut *data {
+                for block in coat.blocks.iter_mut().flatten() { block.hold_opening(); }
+            }
+        }
+    }
+
     /// Once a replacement is certain, release only the display's
     /// private block references. The raster still owns every register.
     /// A retained frame, undo token or concurrent reader keeps its

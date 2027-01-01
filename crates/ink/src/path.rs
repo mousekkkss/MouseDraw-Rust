@@ -364,6 +364,7 @@ impl Stroke {
                 .trace(end);
         }
         self.project_packet(surface, &out[start..], true);
+        self.raster.finish_opening(surface);
         self.cursor.point
     }
 
@@ -643,6 +644,7 @@ impl Stroke {
         if synthetic || self.tool == Tool::Smudge {
             self.walk(end, surface, out, Step::Cap);
         }
+        self.raster.finish_opening(surface);
         self.cursor.point
     }
 

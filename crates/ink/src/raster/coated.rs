@@ -198,6 +198,7 @@ impl Raster {
             && surface.share_coats() && surface.immutable_pickup() && surface.unmasked_layer();
         let replay = std::mem::take(&mut self.opening_replay) && publish && !terminal
             && dabs.len() == 1 && self.pages.is_empty() && b.size >= 2048. && peak && fine;
+        if !dabs.is_empty() { self.opening_live = false; }
         let mut line = Line {
             paint: [[0;4]; WIDTH], peak: [0; WIDTH], touched: [false; WIDTH], sheet: [1.; WIDTH],
         };
@@ -255,6 +256,7 @@ impl Raster {
             let opening = if replay && material {
                 Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
             } else { None };
+            if opening.is_some() { self.opening_live = true; }
             let mut current_scan = crate::EMPTY_SCAN;
             let mut prior_scan = crate::EMPTY_SCAN;
             for y in top..bottom {

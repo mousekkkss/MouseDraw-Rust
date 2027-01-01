@@ -27,6 +27,7 @@ struct Sheet {
     original: Vec<Color>,
     pixels: Vec<Color>,
     table: Table,
+    handovers: usize,
 }
 
 fn render(base: &[Color], table: &Table) -> Vec<Color> {
@@ -48,7 +49,7 @@ impl Sheet {
             let v = i as u16;
             [!v, v.rotate_left(4), 313, [0, 1, 23711, 65535][i % 4]]
         }).collect::<Vec<_>>();
-        Self { pixels: original.clone(), original, table: Default::default() }
+        Self { pixels: original.clone(), original, table: Default::default(), handovers: 0 }
     }
 }
 
@@ -76,6 +77,10 @@ impl Surface for Sheet {
         self.pixels = render(&self.original, &blocks);
         self.table = blocks;
         true
+    }
+    fn finish_opening(&mut self) {
+        self.handovers += 1;
+        for block in self.table.iter_mut().flatten() { block.hold_opening(); }
     }
 }
 
@@ -139,6 +144,7 @@ fn retained_first_view_needs_no_register_copies_on_motion() {
     assert!(screen.pixels == truth.pixels);
     let up = InkPoint::new(850.25, 20.75, 0., 16668);
     stroke.finish_batch_at_into(&[], up, &mut screen, &mut Vec::new()).unwrap();
+    assert_eq!(screen.handovers, 0);
     scalar.finish_at(up, &mut truth);
     assert!(screen.pixels == truth.pixels);
     assert_eq!(CoatBlock::table_bytes(&old), held);
@@ -163,14 +169,61 @@ fn stationary_up_cancel_and_clipped_fringe_keep_hidden_words() {
         if cancel {
             drop(stroke);
             screen.reset_to_baseline();
+            assert_eq!(screen.handovers, 0);
         } else {
             let up = InkPoint { time_us: 4167, pressure: 0., ..point };
             let mut dabs = Vec::new();
             stroke.finish_batch_at_into(&[], up, &mut screen, &mut dabs).unwrap();
             assert!(dabs.is_empty());
             assert!(screen.pixels == expected);
+            assert_eq!(screen.handovers, 1);
+            verify_handoff(&screen, &old, &expected);
+            screen.table = Default::default();
         }
         stale(&old, &screen.original, &expected);
+    }
+}
+
+fn verify_handoff(screen: &Sheet, old: &Table, expected: &[Color]) {
+    let mut held = 0;
+    for (live, prior) in screen.table.iter().zip(old) {
+        let Some(prior) = prior else { assert!(live.is_none()); continue; };
+        let DisplayBlock::First { registers, .. } = &prior.0 else { unreachable!() };
+        let DisplayBlock::Strong(frozen) = &live.as_ref().unwrap().0 else { panic!("not adopted") };
+        assert!(Arc::ptr_eq(&registers.upgrade().unwrap(), &frozen.0));
+        held += CHANNEL_BYTES + 10 * N + SHARED_BYTES;
+    }
+    assert_eq!(CoatBlock::table_bytes(&screen.table), held);
+    assert!(render(&screen.original, &screen.table) == expected);
+    assert!(render(&screen.original, old) == expected);
+}
+
+#[test]
+fn unbatched_lift_and_motion_shorter_than_spacing_adopt_the_same_opening() {
+    for batch in [false, true] {
+        let (mut stroke, mut screen) = start(material(), down());
+        let old = screen.table.clone();
+        let expected = screen.pixels.clone();
+        let mut dabs = Vec::new();
+        let short = InkPoint::new(57., 64., 0.44, 4167);
+        stroke.push_batch_into(&[short], &mut screen, &mut dabs);
+        assert!(dabs.is_empty());
+        let up = InkPoint { pressure: 0., time_us: 8334, ..short };
+        let count = copies(0, || {
+            if batch {
+                stroke.finish_batch_at_into(&[], up, &mut screen, &mut dabs).unwrap();
+            } else {
+                stroke.finish_at_into(up, &mut screen, &mut dabs).unwrap();
+            }
+        });
+        assert_eq!(count, [0, 0]);
+        assert!(dabs.is_empty());
+        assert_eq!(screen.handovers, 1);
+        verify_handoff(&screen, &old, &expected);
+        screen.table = Default::default();
+        let mut late = old.clone();
+        for block in late.iter_mut().flatten() { block.hold_opening(); }
+        stale(&late, &screen.original, &expected);
     }
 }
 

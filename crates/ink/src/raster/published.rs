@@ -157,6 +157,18 @@ impl CoatBlock {
         Self(DisplayBlock::Strong(block))
     }
 
+    /// Adopt the exact existing immutable registers at the end of a tap.
+    /// Calling this on a retired or already owned block is a no-op.
+    /// No pigment buffer is allocated. A separate stale clone still has
+    /// its original recipe and does not depend on this block's lifetime.
+    pub fn hold_opening(&mut self) {
+        if let DisplayBlock::First { registers, .. } = &self.0
+            && let Some(block) = registers.upgrade()
+        {
+            self.0 = DisplayBlock::Strong(Frozen(block));
+        }
+    }
+
     pub fn bytes(&self) -> usize {
         match &self.0 {
             DisplayBlock::Strong(v) => v.bytes(),
@@ -298,6 +310,10 @@ impl Page {
 }
 
 impl Raster {
+    pub(crate) fn finish_opening(&self, surface: &mut impl Surface) {
+        if self.opening_live && !self.memory.refused() { surface.finish_opening(); }
+    }
+
     // A tile must always be complete, even if a prior read promoted it
     // to ordinary pixels or its last edit was a one-dab fallback.
     pub(super) fn publish(&mut self, surface: &mut impl Surface, tx: u32, ty: u32, cap: u16,
