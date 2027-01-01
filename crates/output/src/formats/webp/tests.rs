@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_os = "linux")]
+mod external;
 use mousedraw_canvas::rgba16;
 use mousedraw_workset::{Priority, Scheduler};
 use std::{
