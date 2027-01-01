@@ -1,5 +1,5 @@
 use super::{Context, Kind, Material, Result, dimensions, guard};
-use image::{DynamicImage, ImageBuffer, Rgba, RgbaImage};
+use image::{DynamicImage, ImageBuffer, Pixel, Rgba, RgbaImage};
 use mousedraw_canvas::{
     Brush, Depth, Document, EDGE, Editor, InkPoint, SIDE, StrokeSpec, Tool, flatten_tile, mul,
     rgba8,
@@ -217,13 +217,14 @@ pub fn capture(
 fn brightness([r, g, b, _]: [u16; 4]) -> u16 {
     ((u32::from(r) * 2126 + u32::from(g) * 7152 + u32::from(b) * 722 + 5000) / 10_000) as u16
 }
-fn automatic(image: &ImageBuffer<Rgba<u16>, Vec<u16>>, paper: bool) -> Tone {
-    let (w, h) = image.dimensions();
+fn automatic(
+    (w, h): (u32, u32), pixels: impl Iterator<Item = (u32, u32, [u16; 4])>, paper: bool,
+) -> Tone {
     let mut sum = [0f64; 5];
     let mut edge_weight = 0.;
-    for (x, y, c) in image.enumerate_pixels() {
+    for (x, y, c) in pixels {
         let alpha = f64::from(c[3]) / 65535.;
-        let l = f64::from(brightness(c.0)) / 65535.;
+        let l = f64::from(brightness(c)) / 65535.;
         sum[0] += alpha;
         sum[1] += alpha * l;
         sum[2] += alpha * l * l;
@@ -246,6 +247,61 @@ fn automatic(image: &ImageBuffer<Rgba<u16>, Vec<u16>>, paper: bool) -> Tone {
         Tone::Dark
     }
 }
+
+fn texture_pixels<P: Pixel>(
+    pixels: &ImageBuffer<P, Vec<P::Subpixel>>,
+    scale: u16,
+    tone: Tone,
+    invert: bool,
+    paper: bool,
+) -> Result<Texture>
+where P::Subpixel: Into<u16> {
+    let (w, h) = pixels.dimensions();
+    let rgba = |p: &P| p.to_rgba().0.map(|v| {
+        let word: u16 = v.into();
+        word * scale
+    });
+    let tone = if tone == Tone::Auto {
+        automatic((w, h), pixels.enumerate_pixels().map(|(x, y, p)| (x, y, rgba(p))), paper)
+    } else {
+        tone
+    };
+    let alpha = |v: u16| if invert { !v } else { v };
+    let input = pixels.pixels().map(rgba);
+    const MEMORY: &str = "没有足够内存创建笔尖或纹理";
+    let texture = if tone == Tone::Color {
+        Texture::colored_from_iter(w, h, input.map(|[r, g, b, a]| [r, g, b, alpha(a)]))
+    } else {
+        let mut mask = Vec::new();
+        mask.try_reserve_exact(dimensions(w, h)?).map_err(|_| MEMORY)?;
+        mask.extend(input.map(|c| match tone {
+            Tone::Light => mul(alpha(brightness(c)), c[3]),
+            Tone::Dark => mul(alpha(!brightness(c)), c[3]),
+            _ => alpha(c[3]),
+        }));
+        Texture::new(w, h, mask)
+    }.ok_or(MEMORY)?;
+    if !texture.coverage().iter().any(|&a| a != 0) {
+        return Err("取样结果完全透明，请换用其他通道".into());
+    }
+    Ok(texture)
+}
+
+fn sample_image(image: DynamicImage, tone: Tone, invert: bool, paper: bool) -> Result<Texture> {
+    // Only expand the current pixel. Release the decoded image before mip preparation.
+    match image {
+        DynamicImage::ImageLuma8(v) => texture_pixels(&v, 257, tone, invert, paper),
+        DynamicImage::ImageLumaA8(v) => texture_pixels(&v, 257, tone, invert, paper),
+        DynamicImage::ImageRgb8(v) => texture_pixels(&v, 257, tone, invert, paper),
+        DynamicImage::ImageRgba8(v) => texture_pixels(&v, 257, tone, invert, paper),
+        DynamicImage::ImageLuma16(v) => texture_pixels(&v, 1, tone, invert, paper),
+        DynamicImage::ImageLumaA16(v) => texture_pixels(&v, 1, tone, invert, paper),
+        DynamicImage::ImageRgb16(v) => texture_pixels(&v, 1, tone, invert, paper),
+        DynamicImage::ImageRgba16(v) => texture_pixels(&v, 1, tone, invert, paper),
+        other => texture_pixels(&other.into_rgba16(), 1, tone, invert, paper),
+    }
+}
+
 impl Material {
     pub fn texture(&self, tone: Tone, invert: bool, paper: bool, budget: usize) -> Result<Texture> {
         let mut image = self.image(budget)?;
@@ -253,46 +309,7 @@ impl Material {
         if image.width().max(image.height()) > limit {
             image = image.thumbnail(limit, limit);
         }
-        let pixels = image.into_rgba16();
-        let (w, h) = pixels.dimensions();
-        let tone = if tone == Tone::Auto {
-            automatic(&pixels, paper)
-        } else {
-            tone
-        };
-        let mut visible = false;
-        let mut colors = Vec::new();
-        let mut mask = Vec::new();
-        for p in pixels.pixels() {
-            let mut c = p.0;
-            let mut value = match tone {
-                Tone::Light => brightness(c),
-                Tone::Dark => u16::MAX - brightness(c),
-                _ => c[3],
-            };
-            if invert {
-                value = u16::MAX - value;
-            }
-            if matches!(tone, Tone::Dark | Tone::Light) {
-                value = mul(value, c[3]);
-            }
-            visible |= value != 0;
-            if tone == Tone::Color {
-                c[3] = value;
-                colors.push(c);
-            } else {
-                mask.push(value);
-            }
-        }
-        if !visible {
-            return Err("取样结果完全透明，请换用其他通道".into());
-        }
-        let result = if tone == Tone::Color {
-            Texture::colored(w, h, colors)
-        } else {
-            Texture::new(w, h, mask)
-        };
-        let result = result.ok_or("笔尖或纹理尺寸不受支持")?;
+        let result = sample_image(image, tone, invert, paper)?;
         result.prepare();
         Ok(result)
     }
@@ -303,5 +320,54 @@ impl Material {
             if paper { Kind::Texture } else { Kind::Tip },
             texture_image(texture),
         )
+    }
+}
+
+#[test]
+fn native_material_sampling_matches_full_rgba16_tones_and_inversion() {
+    let source = DynamicImage::ImageRgba16(ImageBuffer::from_fn(5, 3, |x, y| {
+        let c = ((5 * y + x) as u16).wrapping_mul(7919);
+        Rgba([c, !c, c.rotate_left(7), if x == 0 { 0 } else { !c }])
+    }));
+    for image in [
+        DynamicImage::ImageLuma8(source.to_luma8()),
+        DynamicImage::ImageLumaA8(source.to_luma_alpha8()),
+        DynamicImage::ImageRgb8(source.to_rgb8()),
+        DynamicImage::ImageRgba8(source.to_rgba8()),
+        DynamicImage::ImageLuma16(source.to_luma16()),
+        DynamicImage::ImageLumaA16(source.to_luma_alpha16()),
+        DynamicImage::ImageRgb16(source.to_rgb16()),
+        source,
+    ] {
+        let base = image.to_rgba16();
+        for (paper, invert) in [(false, false), (false, true), (true, false), (true, true)] {
+            for mode in [Tone::Color, Tone::Alpha, Tone::Light, Tone::Dark, Tone::Auto] {
+                let actual = sample_image(image.clone(), mode, invert, paper);
+                let tone = if mode == Tone::Auto {
+                    automatic(base.dimensions(), base.enumerate_pixels().map(|(x, y, p)| (x, y, p.0)), paper)
+                } else { mode };
+                let expected: Vec<_> = base.pixels().map(|p| {
+                    let [r, g, b, a] = p.0;
+                    let mut value = match tone {
+                        Tone::Light => brightness(p.0),
+                        Tone::Dark => u16::MAX - brightness(p.0),
+                        _ => a,
+                    };
+                    if invert { value = u16::MAX - value; }
+                    if matches!(tone, Tone::Light | Tone::Dark) { value = mul(value, a); }
+                    [r, g, b, value]
+                }).collect();
+                if expected.iter().all(|p| p[3] == 0) {
+                    assert!(actual.is_err());
+                    continue;
+                }
+                let tex = actual.unwrap();
+                assert_eq!(tex.rgb().is_some(), mode == Tone::Color);
+                for (i, [r, g, b, a]) in expected.into_iter().enumerate() {
+                    assert_eq!(tex.coverage()[i], a);
+                    if let Some(rgb) = tex.rgb() { assert_eq!(rgb[i], [r, g, b]); }
+                }
+            }
+        }
     }
 }

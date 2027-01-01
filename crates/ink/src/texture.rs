@@ -10,6 +10,8 @@ pub(crate) use repeat::Repeat;
 mod row_projection;
 #[cfg(test)]
 mod plane_bench;
+#[cfg(test)]
+mod plane_tests;
 mod reduction;
 
 const EDGE_LIMIT: u32 = 4096;
@@ -23,9 +25,11 @@ const PROFILE_CACHE_LIMIT: usize = 512 * 512;
 pub struct Texture {
     width: u32,
     height: u32,
-    coverage: Arc<[u16]>,
+    // Share the Vec header so an exact-sized input transfers its allocation
+    // intact. Converting a Vec to an Arc slice copies every sample.
+    coverage: Arc<Vec<u16>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    rgb: Option<Arc<[[u16; 3]]>>,
+    rgb: Option<Arc<Vec<[u16; 3]>>>,
     #[serde(skip)]
     prepared: Arc<Prepared>,
     // Only a temporary brush selects this response. Serialization and
@@ -52,6 +56,23 @@ struct WireTexture {
 #[serde(transparent)]
 struct WireRgb(#[serde(deserialize_with = "read_texels")] Vec<[u16; 3]>);
 
+fn reserve<T>(data: &mut Vec<T>, extra: usize) -> Option<()> {
+    #[cfg(test)]
+    let extra = plane_tests::reservation::<T>(extra);
+    data.try_reserve_exact(extra).ok()
+}
+
+fn shared_plane<T: Copy>(data: Vec<T>) -> Option<Arc<Vec<T>>> {
+    if data.len() == data.capacity() { return Some(Arc::new(data)); }
+    // A wire sequence with an unknown length, or an oversized caller buffer,
+    // must not pin unused capacity for the lifetime of the brush. A fallible
+    // copy also avoids a potentially infallible realloc on shrink.
+    let mut exact = Vec::new();
+    reserve(&mut exact, data.len())?;
+    exact.extend_from_slice(&data);
+    Some(Arc::new(exact))
+}
+
 fn read_texels<'de, D: de::Deserializer<'de>, T: Deserialize<'de>>(
     decoder: D,
 ) -> Result<Vec<T>, D::Error> {
@@ -68,10 +89,19 @@ fn read_texels<'de, D: de::Deserializer<'de>, T: Deserialize<'de>>(
             if hint > TEXEL_LIMIT {
                 return Err(de::Error::custom("oversized texture"));
             }
-            let mut data = Vec::with_capacity(hint.min(65536));
+            let mut data = Vec::new();
+            if hint != 0 {
+                reserve(&mut data, hint.min(65536))
+                    .ok_or_else(|| <S::Error as de::Error>::custom("insufficient texture memory"))?;
+            }
             while let Some(v) = seq.next_element::<T>()? {
                 if data.len() == TEXEL_LIMIT {
                     return Err(de::Error::custom("oversized texture"));
+                }
+                if data.len() == data.capacity() {
+                    let extra = data.len().max(8).min(TEXEL_LIMIT - data.len());
+                    reserve(&mut data, extra)
+                        .ok_or_else(|| <S::Error as de::Error>::custom("insufficient texture memory"))?;
                 }
                 data.push(v);
             }
@@ -85,13 +115,16 @@ impl TryFrom<WireTexture> for Texture {
     type Error = &'static str;
 
     fn try_from(value: WireTexture) -> Result<Self, Self::Error> {
+        if Texture::count(value.width, value.height) != Some(value.coverage.len()) {
+            return Err("invalid brush texture dimensions");
+        }
         let mut texture = Self::new(value.width, value.height, value.coverage)
-            .ok_or("invalid brush texture dimensions")?;
+            .ok_or("insufficient texture memory")?;
         if let Some(WireRgb(rgb)) = value.rgb {
             if rgb.len() != texture.coverage.len() {
                 return Err("invalid brush RGB length");
             }
-            texture.rgb = Some(rgb.into());
+            texture.rgb = Some(shared_plane(rgb).ok_or("insufficient texture memory")?);
         }
         Ok(texture)
     }
@@ -188,9 +221,10 @@ impl Response {
     fn native(&self) -> impl FnMut(u16) -> u16 {
         // Evaluate only occupied ordinates and distinguish a zero result
         // from an absent entry. Never retain the table on the texture.
-        let mut table = vec![0_u32; 65536];
+        let mut table = Vec::new();
+        if reserve(&mut table, 65536).is_some() { table.resize(65536, 0_u32); }
         move |word: u16| {
-            let cell = &mut table[usize::from(word)];
+            let Some(cell) = table.get_mut(usize::from(word)) else { return self.convert(word); };
             if *cell == 0 { *cell = u32::from(self.convert(word)) + 1; }
             (*cell - 1) as u16
         }
@@ -296,17 +330,19 @@ fn reduce(
 }
 
 impl Texture {
-    pub fn new(width: u32, height: u32, coverage: Vec<u16>) -> Option<Self> {
-        if !(1..=EDGE_LIMIT).contains(&width)
-            || !(1..=EDGE_LIMIT).contains(&height)
-            || coverage.len() != (width * height) as usize
-        {
+    fn count(width: u32, height: u32) -> Option<usize> {
+        if !(1..=EDGE_LIMIT).contains(&width) || !(1..=EDGE_LIMIT).contains(&height) {
             return None;
         }
+        Some((width * height) as usize)
+    }
+
+    pub fn new(width: u32, height: u32, coverage: Vec<u16>) -> Option<Self> {
+        if coverage.len() != Self::count(width, height)? { return None; }
         Some(Self {
             width,
             height,
-            coverage: coverage.into(),
+            coverage: shared_plane(coverage)?,
             rgb: None,
             prepared: Arc::default(),
             response: None,
@@ -340,7 +376,7 @@ impl Texture {
         }
     }
 
-    /// Pin only the small owner allocation, never the unsized pixel Arcs.
+    /// Pin only the small owner allocation, never the pixel planes.
     /// Its address cannot be recycled while a stale GPU key still exists.
     /// Dropping the last texture frees the owner contents and their mips.
     pub fn preview_owner(&self) -> Weak<dyn Send + Sync> {
@@ -451,20 +487,36 @@ impl Texture {
 
     /// Original, unassociated RGBA. Zero-alpha texels carry no visible color.
     pub fn colored(width: u32, height: u32, pixels: Vec<crate::Color>) -> Option<Self> {
-        if !(1..=EDGE_LIMIT).contains(&width)
-            || !(1..=EDGE_LIMIT).contains(&height)
-            || pixels.len() != (width * height) as usize
-        {
-            return None;
+        Self::colored_from_iter(width, height, pixels)
+    }
+
+    /// Split decoded RGBA directly into the two immutable source planes.
+    /// Preserve RGB even at zero alpha. Reserve both before consuming pixels.
+    pub fn colored_from_iter(
+        width: u32, height: u32, pixels: impl IntoIterator<Item = crate::Color>,
+    ) -> Option<Self> {
+        let count = Self::count(width, height)?;
+        let mut pixels = pixels.into_iter();
+        let (min, max) = pixels.size_hint();
+        if min > count || max.is_some_and(|n| n < count) { return None; }
+        let mut coverage = Vec::new();
+        let mut rgb = Vec::new();
+        reserve(&mut coverage, count)?;
+        reserve(&mut rgb, count)?;
+        for _ in 0..count {
+            let [r, g, b, a] = pixels.next()?;
+            coverage.push(a);
+            rgb.push([r, g, b]);
         }
-        let coverage = pixels.iter().map(|v| v[3]).collect();
+        if pixels.next().is_some() { return None; }
+        drop(pixels);
         let mut texture = Self::new(width, height, coverage)?;
-        texture.rgb = Some(pixels.into_iter().map(|[r, g, b, _]| [r, g, b]).collect());
+        texture.rgb = Some(shared_plane(rgb)?);
         Some(texture)
     }
 
     pub fn rgb(&self) -> Option<&[[u16; 3]]> {
-        self.rgb.as_deref()
+        self.rgb.as_deref().map(Vec::as_slice)
     }
 
     /// Nonblocking preview lookup. Unprepared and out-of-range requests use
@@ -876,7 +928,7 @@ fn large_reduced_profiles_match_eager_planes_without_allocating_full_resolution(
                     raw.rgb = Some((0..count).map(|i| {
                         let x = i as u16;
                         [x, x.rotate_left(7), !x]
-                    }).collect());
+                    }).collect::<Vec<_>>().into());
                     eager.rgb = raw.rgb.clone();
                 }
                 let deferred = raw.with_profile(&curve, false).unwrap();

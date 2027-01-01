@@ -1,0 +1,149 @@
+use super::{Arc, Response, Texture, TEXEL_LIMIT};
+use std::cell::Cell;
+
+thread_local! {
+    static REJECT_SIZE: Cell<usize> = const { Cell::new(0) };
+}
+
+// Exercise the actual try_reserve_exact error path without a large allocation.
+pub(super) fn reservation<T>(extra: usize) -> usize {
+    if REJECT_SIZE.get() == size_of::<T>() { usize::MAX } else { extra }
+}
+
+fn deny<T>(run: impl FnOnce()) {
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) { REJECT_SIZE.set(self.0); }
+    }
+    let _restore = Restore(REJECT_SIZE.replace(size_of::<T>()));
+    run();
+}
+
+#[test]
+fn exact_source_moves_once_and_spare_capacity_is_not_pinned() {
+    let data: Vec<u16> = (0..4096).collect();
+    let pixels = data.as_ptr();
+    let tex = Texture::new(4096, 1, data).unwrap();
+    assert_eq!(tex.coverage().as_ptr(), pixels);
+    let copy = tex.clone();
+    assert!(Arc::ptr_eq(&tex.coverage, &copy.coverage));
+    assert_eq!(tex.preview_key(), copy.preview_key());
+    assert!(tex.preview_owner().ptr_eq(&copy.preview_owner()));
+    let mut extra = Vec::with_capacity(4096);
+    extra.extend([7, 9, 11]);
+    let tiny = Texture::new(1, 3, extra).unwrap();
+    assert_eq!(tiny.coverage(), [7, 9, 11]);
+    assert_eq!(tiny.coverage.capacity(), 3);
+}
+
+#[test]
+fn streamed_rgba_preserves_every_word_and_matches_owned_source_and_mips() {
+    for (w, h) in [(97, 89), (32, 64), (4096, 1), (1, 4096)] {
+        let samples = || (0..w*h).map(|i| {
+            let c = (i as u16).wrapping_mul(39_173);
+            [!c, c.rotate_left(3), c, if i % 7 == 0 { 0 } else { c.rotate_left(13) }]
+        });
+        let tex = Texture::colored_from_iter(w, h, samples()).unwrap();
+        let clone = tex.clone();
+        assert!(Arc::ptr_eq(tex.rgb.as_ref().unwrap(), clone.rgb.as_ref().unwrap()));
+        assert_eq!(tex.rgb.as_ref().unwrap().capacity(), (w*h) as usize);
+        assert_eq!(tex.coverage.capacity(), (w*h) as usize);
+        for (i, [r, g, b, a]) in samples().enumerate() {
+            assert_eq!(tex.coverage()[i], a);
+            assert_eq!(tex.rgb().unwrap()[i], [r, g, b]);
+        }
+        let owned = Texture::colored(w, h, samples().collect()).unwrap();
+        assert_eq!(tex, owned);
+        assert_eq!(tex.source_id(), owned.source_id());
+        tex.prepare();
+        owned.prepare();
+        for level in 0..=12 { assert_eq!(tex.mip(level), owned.mip(level)); }
+    }
+}
+
+#[test]
+fn wire_format_and_identity_keep_unassociated_transparent_rgb() {
+    let mono = r#"{"width":2,"height":1,"coverage":[0,32769]}"#;
+    let color = r#"{"width":2,"height":1,"coverage":[0,32769],"rgb":[[1,2,65535],[44,55,66]]}"#;
+    let original = Texture::colored_from_iter(2, 1, [[1, 2, 65535, 0], [44, 55, 66, 32769]]).unwrap();
+    for (wire, expected) in [
+        (mono, Texture::new(2, 1, vec![0, 32769]).unwrap()),
+        (color, original.clone()),
+    ] {
+        let decoded = serde_json::from_str::<Texture>(wire).unwrap();
+        assert_eq!(decoded, expected);
+        assert_eq!(decoded.source_id(), expected.source_id());
+        decoded.prepare();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), wire);
+    }
+    let changed = Texture::colored_from_iter(2, 1, [[1, 2, 65534, 0], [44, 55, 66, 32769]]).unwrap();
+    assert_ne!(changed.source_id(), original.source_id());
+    for bad in [
+        r#"{"width":1,"height":2,"coverage":[3]}"#,
+        r#"{"width":1,"height":1,"coverage":[3],"rgb":[]}"#,
+        r#"{"width":1,"height":1,"coverage":[3],"rgb":[[1,2,3],[4,5,6]]}"#,
+        r#"{"width":1,"height":1,"coverage":[65536]}"#,
+    ] {
+        assert!(serde_json::from_str::<Texture>(bad).is_err());
+    }
+}
+
+#[test]
+fn streaming_checks_dimensions_and_both_ends_of_untrusted_streams() {
+    assert_eq!(Texture::count(4096, 4096), Some(TEXEL_LIMIT));
+    for (w, h) in [(0, 1), (1, 0), (4097, 1), (1, 4097), (u32::MAX, u32::MAX)] {
+        let input = std::iter::from_fn(|| -> Option<crate::Color> {
+            panic!("invalid dimensions must not read input")
+        });
+        assert!(Texture::colored_from_iter(w, h, input).is_none());
+        assert!(Texture::new(w, h, Vec::new()).is_none());
+    }
+    for n in 0..=5 {
+        let mut raw = (0..n).map(|_| [7; 4]);
+        let stream = std::iter::from_fn(|| raw.next());
+        assert_eq!(Texture::colored_from_iter(2, 2, stream).is_some(), n == 4);
+        assert_eq!(Texture::colored(2, 2, vec![[7; 4]; n]).is_some(), n == 4);
+    }
+    let mut read = 0;
+    let infinite = std::iter::from_fn(|| { read += 1; Some([7; 4]) });
+    assert!(Texture::colored_from_iter(2, 2, infinite).is_none());
+    assert_eq!(read, 5);
+}
+
+#[test]
+fn denied_plane_does_not_consume_input_or_publish_a_partial_texture() {
+    let wire = r#"{"width":1,"height":1,"coverage":[4],"rgb":[[1,2,3]]}"#;
+    let reject = || {
+        let input = std::iter::from_fn(|| -> Option<crate::Color> {
+            panic!("both planes must be reserved first")
+        });
+        assert!(Texture::colored_from_iter(1, 1, input).is_none());
+        assert!(Texture::colored(1, 1, vec![[1, 2, 3, 4]]).is_none());
+        let error = serde_json::from_str::<Texture>(wire).unwrap_err();
+        assert!(error.to_string().contains("insufficient texture memory"));
+    };
+    deny::<u16>(reject);
+    deny::<[u16; 3]>(reject);
+    deny::<u16>(|| {
+        let mut oversized = Vec::with_capacity(256);
+        oversized.push(5);
+        assert!(Texture::new(1, 1, oversized).is_none());
+        // Exact ownership transfer needs no second sample allocation.
+        assert!(Texture::new(1, 1, vec![5]).is_some());
+    });
+    assert_eq!(Texture::colored(1, 1, vec![[1, 2, 3, 4]]).unwrap(),
+        serde_json::from_str::<Texture>(wire).unwrap());
+}
+
+#[test]
+fn denied_response_table_computes_identical_values_including_zero() {
+    let response = Response::new(&crate::Curve(vec![[0., 0.2], [0.375, 0.6], [1., 0.9]]));
+    let mut cached = response.native();
+    deny::<u32>(|| {
+        let mut uncached = response.native();
+        for word in 0..=u16::MAX {
+            assert_eq!(cached(word), uncached(word));
+            assert_eq!(response.convert(word), uncached(word));
+        }
+    });
+}
