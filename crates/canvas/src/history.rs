@@ -688,6 +688,12 @@ impl Editor {
     /// unchanged stroke and invalidates both halves of a parallel render.
     pub fn stroke_refused(&self) -> bool { self.memory.refused() }
 
+    #[cfg(feature = "heap-trace")]
+    #[doc(hidden)]
+    pub fn live_blocks(&self) -> [usize; 5] {
+        self.live.as_ref().map_or([0; 5], |v| v.stroke.live_blocks())
+    }
+
     pub fn begin(&mut self, spec: StrokeSpec) -> bool {
         let layer = self.doc.active_layer();
         let mask = self.doc.edit_mask;

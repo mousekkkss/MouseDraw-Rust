@@ -180,6 +180,7 @@ def run(binary, label, case, seq, seed, single):
             print("pressure_counts", label, case, seq, result.count("contact_replay_start"),
                   result.count("contact_replay_refused"), flush=True)
             print("joined_lifts", label, case, seq, result.count("contact_joined_lift"), flush=True)
+            print("joined_moves", label, case, seq, result.count("contact_joined_motion"), flush=True)
         if tracing:
             for line in result.splitlines():
                 if "lean_step " in line:

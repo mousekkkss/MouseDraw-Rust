@@ -10,7 +10,7 @@ use mousedraw_workset::{Context, Priority};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-mod complex;
+pub(in crate::paint) mod complex;
 mod profile;
 mod sustain;
 

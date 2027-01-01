@@ -57,7 +57,8 @@ impl StrokeMemory {
                 let caller = std::panic::Location::caller();
                 let site = match caller.file().rsplit(['/', '\\']).next() {
                     Some("history.rs") => "target",
-                    Some("raster.rs") | Some("pigment.rs") => "pigment",
+                    Some("raster.rs") => "deposit",
+                    Some("pigment.rs") => "pigment",
                     Some("coated.rs") => "material",
                     Some("published.rs") => "published",
                     Some("coverage.rs") => "coverage",

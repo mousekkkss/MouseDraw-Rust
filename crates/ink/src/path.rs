@@ -154,6 +154,10 @@ impl Stroke {
         self.seed
     }
 
+    #[cfg(feature = "heap-trace")]
+    #[doc(hidden)]
+    pub fn live_blocks(&self) -> [usize; 5] { self.raster.live_blocks() }
+
     #[cfg(test)]
     pub(crate) fn retained_points(&self) -> usize {
         self.recorded.len()

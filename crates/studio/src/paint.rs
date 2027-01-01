@@ -354,6 +354,8 @@ impl Lane {
                 let mut split = crate::dry::Pair::default();
                 #[cfg(test)]
                 if let Some(force) = _split { split.switch(force); }
+                #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+                let trace = std::env::var_os("MD_TEST_SHALLOW_TRACE").is_some();
                 let mut split_id = 0;
                 let mut dabs = Vec::new();
                 'receive: while let Ok(mut batch) = inbox.recv() {
@@ -454,6 +456,13 @@ impl Lane {
                     let sealed = sealed.or_else(|| {
                         (batch.end && !editor.stroke_refused()).then(|| commit(editor, batch.up))
                     });
+                    #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+                    if trace {
+                        let [blocks, capacity, bytes, shared, direct] = editor.live_blocks();
+                        eprintln!("lean_step writer_packet id={id} offset={} through={ack} end={} retry={} refused={} dabs={} blocks={blocks} capacity={capacity} bytes={bytes} readers={shared} direct={direct}",
+                            batch.offset, batch.end, batch.retry, editor.stroke_refused(), dabs.len());
+                        tests::memory::complex::trace_heap("packet");
+                    }
                     let packet = if editor.stroke_refused() {
                         Self::refused(&mut active, ack, work)
                     } else {

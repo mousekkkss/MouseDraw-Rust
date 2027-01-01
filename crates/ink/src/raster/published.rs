@@ -335,6 +335,24 @@ impl Page {
 }
 
 impl Raster {
+    // Aggregate only. No image data, coordinates or allocator addresses.
+    #[cfg(feature = "heap-trace")]
+    pub(crate) fn live_blocks(&self) -> [usize; 5] {
+        let mut total = [self.pages.len(), self.pages.capacity(), 0, 0, 0];
+        for p in self.pages.values() {
+            total[2] += p.bytes();
+            if let Some(f) = &p.frozen {
+                total[3] += usize::from(Arc::strong_count(&f.0) > 1);
+            }
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let pigment = p.frozen.as_ref().map_or(&p.pigment, |f| &f.0.colors);
+                total[4] += usize::from(matches!(pigment, Pigment::Direct(_)));
+            }
+        }
+        total
+    }
+
     pub(crate) fn finish_opening(&self, surface: &mut impl Surface) {
         if self.opening_live && !self.memory.refused() { surface.finish_opening(); }
     }

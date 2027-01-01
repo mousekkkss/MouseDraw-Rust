@@ -171,7 +171,7 @@ fn heap_kib() -> usize {
 // Only built in the opt-in Linux diagnostic harness. Inspect counts
 // already maintained by the allocator. Do not walk or retain a second
 // copy of the application graph, record addresses or change any settings.
-fn trace_heap(stage: &str) {
+pub(in crate::paint) fn trace_heap(stage: &str) {
     #[cfg(all(target_os = "linux", target_env = "gnu", feature = "heap-trace"))]
     {
         // SAFETY. glibc mallinfo2 has no pointer arguments. Its counters

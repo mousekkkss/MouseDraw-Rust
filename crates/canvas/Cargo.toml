@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [features]
-heap-trace = []
+heap-trace = ["mousedraw-ink/heap-trace"]
 
 [dependencies]
 bytemuck = "1"
