@@ -1002,7 +1002,7 @@ impl Archive {
                 out.push(live.clone());
                 continue;
             }
-            let mut tiles = Tiles::default();
+            let mut tiles = Tiles::for_load(plane.len()).ok_or(NO_MEMORY)?;
             for (coord, block) in plane.iter() {
                 trace_decode!(trace.stage = "checkpoint");
                 context.checkpoint()?;

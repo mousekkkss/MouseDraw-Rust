@@ -95,7 +95,7 @@ impl Tiles {
         Arc::ptr_eq(&self.0, &other.0)
     }
     pub fn tile(&self, [x, y]: Coord) -> Option<&Arc<Tile>> {
-        self.0.get(&y)?.get(&x)
+        self.0.page(x, y)
     }
     /// Inclusive, sparse rectangular query. Empty rows and off-screen
     /// columns do not require a probe for each possible coordinate.

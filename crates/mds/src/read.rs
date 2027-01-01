@@ -948,7 +948,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         let faults=self.faults;
         let entries = self.entries(plane, RGBA, &label)?;
         let mut pages = crate::PageIndex::new(entries.len(), BUDGET)?;
-        let mut tiles = Tiles::default();
+        let mut tiles = Tiles::for_load(entries.len()).ok_or(BUDGET)?;
         for ([x, y], block) in entries {
             self.pulse()?;
             match self.page(block, cold) {
