@@ -569,7 +569,11 @@ impl Desk {
                 // budget even with abundant physical RAM. Waiting until
                 // the third contact can then discard old, parked steps
                 // before the outstanding write is acknowledged.
-                resident >= limit / 4 || (!os_low && free != 0 && free < total / 2
+                // A trim may arrive *during* the next down, before
+                // the idle path has a chance to release the previous
+                // step. Only immutable, checked history is eligible.
+                let trimmed_small = low && (1..=512).contains(&total) && free <= 384;
+                resident >= limit / 4 || (!os_low && free != 0 && (free < total / 2 || trimmed_small)
                     && resident >= free as usize * (MIB / 16))
             });
         // When a trim overlaps a large edit, waiting for the next pen

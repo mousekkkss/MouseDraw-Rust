@@ -660,6 +660,44 @@ fn repeated_cold_reads_can_outlast_the_trim_clock() {
 }
 
 #[test]
+fn a_trim_during_a_new_contact_can_park_the_previous_large_step_with_headroom() {
+    use mousedraw_canvas::{Brush, Depth, StrokeSpec, Tile, Tiles, Tool, tiles::{EDGE, PIXELS}};
+    use std::{collections::BTreeSet, sync::Arc};
+    for (total_mib, available_mib, trim, allow) in [
+        (512, 352, true, true), (512, 352, false, false),
+        (512, 400, true, false), (2048, 1536, true, false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut d = Desk::new(temp.path().to_owned(), true, None);
+        d.event(crate::Event::MemoryBudget { total_mib, available_mib, low: false });
+        d.editor = Editor::new(Document::new(32 * EDGE, 16 * EDGE, Depth::Sixteen).unwrap());
+        let keys: BTreeSet<_> = (0..512).map(|p| [p % 32, p / 32]).collect();
+        let color = [81, 191, 2077, 12554];
+        let page = Arc::new(Tile::from_pixels(vec![color; PIXELS]).unwrap().compact_rows().unwrap());
+        let mut plane = Tiles::default();
+        for &key in &keys { plane.set(key, Some(page.clone())); }
+        d.editor.edit_plane("previous", plane, keys).unwrap();
+        assert!(d.editor.begin(StrokeSpec {
+            brush: Brush::studio_default(Tool::Brush), tool: Tool::Brush,
+            seed: 13, color: [29, 117, 413, 62155],
+        }));
+        if trim { d.event(crate::Event::MemoryPressure); }
+        d.poll_resources();
+        drain(&mut d);
+        assert!(d.editor.drawing());
+        assert_eq!(d.editor.parked().count(), usize::from(allow));
+        d.editor.cancel();
+        d.step_history(false);
+        drain(&mut d);
+        assert!(d.editor.doc().current_plane().is_empty());
+        d.step_history(true);
+        drain(&mut d);
+        assert_eq!(d.editor.doc().current_plane().pixel(12, 3), color);
+        assert!(d.resources.warning.is_empty());
+    }
+}
+
+#[test]
 fn even_a_majority_free_on_small_devices_can_need_both_history_directions_on_disk() {
     use mousedraw_canvas::{Depth, Tile, Tiles, tiles::{EDGE, PIXELS}};
     use std::{collections::BTreeSet, sync::Arc};
