@@ -148,6 +148,7 @@ impl Raster {
     pub(crate) fn packet(&mut self, surface: &mut impl Surface, b: &Brush, ink: Color,
         seed: u64, dabs: &[Dab], terminal: bool)
     {
+        if !dabs.is_empty() { self.opening_live = None; }
         let [w,h] = surface.size();
         let make = |dab| Mark::fixed(dab, seed);
         let prepare = |dab| Head::new(b, make(dab), false, Arm::Original, [w,h]);

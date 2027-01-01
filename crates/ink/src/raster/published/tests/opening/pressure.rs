@@ -14,11 +14,15 @@ fn raster() -> Raster {
 }
 
 fn extend(raster: &mut Raster, sheet: &mut Sheet, dab: Dab) {
+    extend_with(raster, sheet, &material(), dab);
+}
+
+fn extend_with(raster: &mut Raster, sheet: &mut Sheet, b: &Brush, dab: Dab) {
     struct Clear;
     impl Drop for Clear { fn drop(&mut self) { DEFER_MOTION.set(false); } }
     let _reset = Clear;
     DEFER_MOTION.set(true);
-    raster.coated_packet(sheet, &material(), INK, 157, &[dab], false);
+    raster.coated_packet(sheet, b, INK, 157, &[dab], false);
 }
 
 fn implicit(page: &Page) -> bool {
@@ -37,7 +41,7 @@ fn pressure_keeps_the_new_footprint_exact_through_cow_terminal_rows_and_a_stale_
             let b0 = material();
             a.coated_packet(&mut gold, &b0, INK, 157, &[down], false);
             b.coated_packet(&mut screen, &b0, INK, 157, &[down], false);
-            assert!(b.opening_live && !b.pages.is_empty() && b.pages.len() < 16);
+            assert!(b.opening_live.is_some() && !b.pages.is_empty() && b.pages.len() < 16);
             let n = b.pages.len();
             let ink = Dab { x: 73.625, angle: -0.75, mirror: [true, false],
                 flow, ceiling: 0.94, ..down };
@@ -82,6 +86,79 @@ fn no_recipe_for_a_lifted_return_or_an_unqualified_tip() {
         writer.coated_packet(&mut screen, &material(), INK, 157, &[down], false);
         extend(&mut writer, &mut screen, dab);
         assert!(writer.pages.len() == 16 && !writer.pages.values().any(implicit));
+        assert!(render(&screen.original, &screen.table) == screen.pixels);
+    }
+}
+
+#[test]
+fn expired_two_dab_view_does_not_pin_the_previous_footprint_or_double_composite_it() {
+    let down = stamp();
+    let mut b = material();
+    b.size = 4096.;
+    for (x, flow, ceiling, terminal) in [
+        (73.625, 0.73, 0.28, true), (-945.375, 0.51, 0.99, false),
+        (1112.25, 0.64, 0.91, true), (65.875, 0.000001, 0.97, false),
+    ] {
+        let mut a = raster();
+        let mut t = raster();
+        let mut gold = Sheet::new();
+        let mut seen = Sheet::new();
+        let sec = Dab { x, y: 70.375, angle: -0.04, mirror: [true, false], flow, ceiling, ..down };
+        a.coated_packet(&mut gold, &b, INK, 157, &[down], false);
+        t.coated_packet(&mut seen, &b, INK, 157, &[down], false);
+        let first = seen.table.clone();
+        let first_pixels = gold.pixels.clone();
+        a.coated_packet(&mut gold, &b, INK, 157, &[sec], false);
+        extend_with(&mut t, &mut seen, &b, sec);
+        assert!(seen.pixels == gold.pixels);
+        assert!(seen.handovers == 0 && !t.memory.refused() && t.opening_live.is_none());
+        let covered = seen.table.iter().flatten().filter(|v| v.lease_opening().is_some()).count();
+        assert!(covered > 0);
+        assert!(seen.table.iter().flatten().all(|c| matches!(c.0, DisplayBlock::First { .. })));
+        let old = seen.table.clone();
+        let pixels = gold.pixels.clone();
+        let third = Dab { x: 107.5, flow: 0.49, angle: 0.77, ..down };
+        a.coated_packet(&mut gold, &b, INK, 157, &[third], terminal);
+        t.coated_packet(&mut seen, &b, INK, 157, &[third], terminal);
+        assert!(gold.pixels == seen.pixels && !t.memory.refused());
+        drop((seen.table, t));
+        assert!(old.iter().flatten().all(CoatBlock::expired_opening));
+        assert!(render(&seen.original, &first) == first_pixels);
+        assert!(render(&seen.original, &old) == pixels);
+        for (i, slot) in old.iter().enumerate() {
+            let Some(block) = slot else { continue; };
+            let index = |p: usize| (i / 4 * SIDE + p / SIDE) * W + i % 4 * SIDE + p % SIDE;
+            let mut mixed: Vec<_> = (7..SIDE*SIDE-3).map(|p| seen.original[index(p)]).collect();
+            block.compose(7, &mut mixed);
+            for (j, color) in mixed.into_iter().enumerate() {
+                let p = j + 7;
+                let k = index(p);
+                assert_eq!(color, pixels[k]);
+                if p % 11 == 0 { assert_eq!(block.pixel(p, seen.original[k]), pixels[k]); }
+            }
+        }
+    }
+}
+
+#[test]
+fn no_two_mark_recipe_after_intermediate_draw_or_invalid_extension() {
+    let mut b = material();
+    b.size = 4096.;
+    let down = stamp();
+    for lift in [false, true] {
+        let mut t = raster();
+        let mut screen = Sheet::new();
+        t.coated_packet(&mut screen, &b, INK, 157, &[down], false);
+        if !lift {
+            t.draw_at(&mut screen, Tool::Brush, &b, crate::symmetry::Projection {
+                mark: crate::dynamics::Mark::fixed(Dab { x: 20., ..down }, 157), prior: None,
+                arm: crate::symmetry::Arm::Original, index: 0, overlaps: 0, all: &[], crop: None,
+            }, [0.; 2]);
+            assert!(t.opening_live.is_none());
+        }
+        extend_with(&mut t, &mut screen, &b, Dab { x: 57., break_before: lift, ..down });
+        assert!(screen.table.iter().flatten().any(|v| matches!(v.0, DisplayBlock::Strong(_))));
+        drop(t);
         assert!(render(&screen.original, &screen.table) == screen.pixels);
     }
 }

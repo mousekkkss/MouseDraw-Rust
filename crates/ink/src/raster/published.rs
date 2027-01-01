@@ -370,7 +370,7 @@ impl Raster {
     }
 
     pub(crate) fn finish_opening(&self, surface: &mut impl Surface) {
-        if self.opening_live && !self.memory.refused() { surface.finish_opening(); }
+        if self.opening_live.is_some() && !self.memory.refused() { surface.finish_opening(); }
     }
 
     // A tile must always be complete, even if a prior read promoted it

@@ -14,6 +14,8 @@ pub(in crate::raster) struct Opening {
     bounds: [u32; 4],
     clip: Option<Rectangle>,
     cap: u16,
+    // Display only, never persisted as the source of a new raster page.
+    previous: Option<Arc<Self>>,
 }
 
 impl Drop for Opening {
@@ -23,14 +25,17 @@ impl Drop for Opening {
 impl Opening {
     pub(in crate::raster) fn active() -> bool { ACTIVE.load(Ordering::Relaxed) != 0 }
 
-    pub(super) fn capture(b: &Brush, head: &Head<'_>, dab: Dab, bounds: [u32; 4], cap: u16)
-        -> Option<Arc<Self>>
+    pub(super) fn capture(b: &Brush, head: &Head<'_>, dab: Dab, bounds: [u32; 4],
+                          cap: u16, previous: Option<Arc<Self>>) -> Option<Arc<Self>>
     {
         if dab.break_before || dab.radius < 512. || b.dual.is_some() || b.sequence.is_some() {
             return None;
         }
+        if previous.as_ref().is_some_and(|p| p.previous.is_some() || p.cap != cap) {
+            return None;
+        }
         let opening = Self {
-            head: OpeningHead::capture(b, head)?, dab, bounds, clip: head.rectangle(), cap,
+            head: OpeningHead::capture(b, head)?, dab, bounds, clip: head.rectangle(), cap, previous,
         };
         ACTIVE.fetch_add(1, Ordering::Relaxed);
         Some(Arc::new(opening))
@@ -38,16 +43,62 @@ impl Opening {
 
     pub(in crate::raster) fn bytes(&self) -> usize {
         size_of::<Self>() + 2 * size_of::<usize>() + self.head.bytes()
+            + self.previous.as_ref().map_or(0, |p| p.bytes())
     }
 
     pub(in crate::raster) fn compose(
         &self, key: [u16; 2], at: usize, dst: &mut [Color],
     ) {
+        if let Some(first) = &self.previous {
+            self.compose_pair(first, key, at, dst);
+            return;
+        }
         self.visit(key, at, dst.len(), |offset, paint, peaks| {
             for ((base, &p), &peak) in dst[offset..].iter_mut().zip(paint).zip(peaks) {
                 *base = over_span(*base, p, mul(p[3], mul(self.cap, peak)));
             }
         });
+    }
+
+    /// Rebuild an expired two-dab preview from straight 16-bit pigment,
+    /// including the earlier ceiling under holes and sub-word deposits.
+    /// A live view still leases its original registers. Never composite
+    /// the two projections over each other or read the mutable writer.
+    fn compose_pair(&self, first: &Self, key: [u16; 2], mut at: usize, mut dst: &mut [Color]) {
+        assert!(at <= SIDE * SIDE && dst.len() <= SIDE * SIDE - at);
+        let [ox, oy] = key.map(|v| u32::from(v) * SIDE as u32);
+        let head = self.head.bind();
+        let sheet = head.texture().expect("fixed material");
+        let [l, top, r, bottom] = self.bounds;
+        while !dst.is_empty() {
+            let count = dst.len().min(SIDE - at % SIDE);
+            let x = ox + (at % SIDE) as u32;
+            let y = oy + (at / SIDE) as u32;
+            let mut line = Line {
+                paint: [[0; 4]; SIDE], peak: [0; SIDE],
+                touched: [false; SIDE], sheet: [1.; SIDE],
+            };
+            first.registers(key, at, &mut line.paint[..count], &mut line.peak[..count]);
+            if top <= y && y < bottom {
+                let (a, b) = self.clip.as_ref().map_or((l, r), |v| v.clip(y, l, r));
+                let left = x.max(a);
+                let right = (x + count as u32).min(b);
+                if left < right {
+                    for col in left..right {
+                        line.sheet[(col - x) as usize] = sheet.factor(col as f32 + 0.5, y as f32 + 0.5);
+                    }
+                    let row = head.image_row(y).expect("captured rectangular head");
+                    let run = Run { stamp: Stamp::Image(row), dab: &self.dab, left, right };
+                    line.merge::<true, true, true>(&[run], x, count, true, false);
+                }
+            }
+            for (i, base) in dst[..count].iter_mut().enumerate() {
+                let p = line.paint[i];
+                *base = over_span(*base, p, mul(p[3], mul(self.cap, line.peak[i])));
+            }
+            at += count;
+            dst = &mut dst[count..];
+        }
     }
 
     /// Both output slices start at zero, including a full block's
@@ -56,6 +107,7 @@ impl Opening {
     pub(in crate::raster) fn registers(
         &self, key: [u16; 2], at: usize, paint: &mut [Color], peaks: &mut [u16],
     ) {
+        debug_assert!(self.previous.is_none());
         debug_assert_eq!(paint.len(), peaks.len());
         self.visit(key, at, paint.len(), |offset, src, ceiling| {
             let to = offset..offset + src.len();

@@ -355,7 +355,8 @@ pub(crate) struct Raster {
     pub capture: bool,
     pub scalar: bool,
     pub(crate) opening_replay: bool,
-    opening_live: bool,
+    // Valid only until another dab mutates the unprojected registers.
+    opening_live: Option<std::sync::Arc<coated::Opening>>,
     settled: Option<Settled>,
     other_settled: Vec<Option<Settled>>,
     pages: HashMap<Key, Page>,
@@ -437,6 +438,7 @@ impl Raster {
             self.originals.restore(surface);
         }
         self.pages.clear();
+        self.opening_live = None;
         self.coverage.clear();
     }
 
@@ -481,6 +483,7 @@ impl Raster {
         tilt: [f32; 2],
     ) {
         if self.memory.refused() { return; }
+        self.opening_live = None;
         let Projection {
             mark,
             prior,

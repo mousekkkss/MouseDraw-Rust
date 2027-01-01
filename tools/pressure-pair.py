@@ -22,6 +22,10 @@ def main(experiment):
         base = "976703f91a0f615ae23f0e9b5746981dc0ce7a23"
         cases = [CASES["shallow-rgb4"][0], CASES["shallow-huge"][0],
                  (4096, 1536, 8192, 128, 16, 4096, 0, 0)]
+    elif experiment == "lease":
+        base = "263f1f029523a73f9d00897257ef2e7066a3ad9a"
+        cases = [CASES["shallow-rgb4"][0], CASES["shallow-huge"][0],
+                 CASES["shallow-giant"][0]]
     elif experiment == "motion":
         base = "0c68917643875ddde4255d6c81a8a2e96fa250c7"
         cases = [CASES["shallow512"][2], CASES["shallow-budget"][0],

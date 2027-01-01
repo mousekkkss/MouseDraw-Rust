@@ -237,9 +237,9 @@ impl Raster {
         // Just one new motion dab after a recoverable down. If the
         // address space is tight, its untouched blocks may be replayed
         // independently. Keep the normal deposit for all overlaps.
-        let extend = self.opening_live && publish && !terminal && !replay
+        let extend = self.opening_live.is_some() && publish && !terminal && !replay
             && dabs.len() == 1 && peak && fine && self.tight_motion();
-        if !dabs.is_empty() { self.opening_live = false; }
+        let prior = if !dabs.is_empty() { self.opening_live.take() } else { None };
         let mut line = Line {
             paint: [[0;4]; WIDTH], peak: [0; WIDTH], touched: [false; WIDTH], sheet: [1.; WIDTH],
         };
@@ -294,12 +294,17 @@ impl Raster {
             let mut changed = [false; 8192 / EDGE as usize + 1];
             let share = publish && !last;
             let material = sheet.is_some_and(|p| p.material());
-            let opening = if replay && material {
-                Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
-            } else { None };
-            if opening.is_some() { self.opening_live = true; }
-            let extension = if extend && material {
-                Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
+            let capture = |previous| {
+                Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap, previous)
+            };
+            let opening = if replay && material { capture(None) } else { None };
+            if opening.is_some() { self.opening_live = opening.clone(); }
+            let extension = if extend && material { capture(None) } else { None };
+            // The previous display must not pin the entire opening during
+            // a large seal. Only an exact two-dab prefix can use this path.
+            // Newly covered pages still use the cheaper single stamp above.
+            let pair = if extension.is_some() && b.size >= 4096. {
+                prior.as_ref().and_then(|old| capture(Some(old.clone())))
             } else { None };
             let mut current_scan = crate::EMPTY_SCAN;
             let mut prior_scan = crate::EMPTY_SCAN;
@@ -501,7 +506,7 @@ impl Raster {
                 if share && (y + 1 == bottom || (y + 1).is_multiple_of(EDGE)) {
                     for (i, slot) in changed.iter_mut().enumerate() {
                         if std::mem::take(slot) && !self.publish(surface, left / EDGE + i as u32,
-                            y / EDGE, cap, opening.as_ref())
+                            y / EDGE, cap, opening.as_ref().or(pair.as_ref()))
                         {
                             self.memory.refuse();
                             return;
