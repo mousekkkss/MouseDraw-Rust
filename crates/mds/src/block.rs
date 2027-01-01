@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, SeekFrom, Write};
 
+#[cfg(test)]
+mod solid;
+
 pub const MAGIC: &[u8; 8] = b"MDS\x1a0002";
 pub(crate) const STRIDE: u64 = 4096;
 pub(crate) const START: u64 = 2 * STRIDE;
@@ -49,6 +52,16 @@ fn u32_at(b: &[u8]) -> u32 {
 }
 fn u64_at(b: &[u8]) -> u64 {
     u64::from_le_bytes(b[..8].try_into().unwrap())
+}
+
+// Fixed-width byte arrays preserve the wire order and need no alignment.
+// Expand straight into the checked page, including RGB under zero alpha.
+fn repeat_pixel<const N: usize>(tail: &mut [u8], value: &[u8]) -> Result<()> {
+    let pixel: [u8; N] = value.try_into().map_err(|_| INVALID)?;
+    let (pixels, remainder) = tail.as_chunks_mut::<N>();
+    if !remainder.is_empty() { return Err(INVALID.into()); }
+    pixels.fill(pixel);
+    Ok(())
 }
 
 impl Block {
@@ -189,7 +202,11 @@ impl Block {
                 read(value)?;
                 #[cfg(test)]
                 { read_ns = timing.lap(); }
-                for pixel in tail.chunks_exact_mut(unit) { pixel.copy_from_slice(value); }
+                match self.kind {
+                    RGBA => repeat_pixel::<8>(tail, value)?,
+                    ALPHA => repeat_pixel::<2>(tail, value)?,
+                    _ => return Err(INVALID.into()),
+                }
             }
             _ => return Err(INVALID.into()),
         }
