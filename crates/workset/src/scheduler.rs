@@ -110,6 +110,7 @@ impl Flag {
 
 type Finish = Box<dyn FnOnce() + Send>;
 type Run = Box<dyn FnOnce(&Context) -> Finish + Send>;
+type Completion = Arc<dyn Fn() + Send + Sync>;
 
 struct Job {
     flag: Arc<Flag>,
@@ -349,7 +350,7 @@ impl Queue {
 }
 
 struct Shared {
-    completion: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
+    completion: std::sync::OnceLock<Completion>,
     queue: Mutex<Queue>,
     wake: Condvar,
 }
@@ -371,6 +372,61 @@ impl Shared {
         if let Some(id) = extra && self.start_worker(id).is_err() {
             self.lock().started -= 1;
         }
+    }
+
+    // Run already erases the closure and result types. Keep one copy of
+    // queue policy, lock cleanup and worker startup across all submitters.
+    #[inline(never)]
+    fn admit(self: &Arc<Self>, mut job: Job, speculative: bool) -> Result<(), String> {
+        let extra = {
+            let mut state = self.lock();
+            if job.bytes > state.hard_limit {
+                state.rejected += 1;
+                return Err(OVER_BUDGET.into());
+            }
+            if !state.admits(job.priority) {
+                state.rejected += 1;
+                return Err(FULL.into());
+            }
+            // Check admission as Idle first. Decide under the queue lock so
+            // two parallel requesters cannot both claim the same spare lane.
+            if speculative
+                && state.load.strain() == 0
+                && state.active.iter().sum::<usize>() + 1 < state.workers
+                && state.active[Priority::Interactive as usize] == 0
+                && state.jobs[Priority::Interactive as usize].is_empty()
+                && state.jobs[Priority::Save as usize].is_empty()
+                && job.bytes <= state.parallel_limit().saturating_sub(state.running_bytes) / 2
+            {
+                job.priority = Priority::Interactive;
+            }
+            state.jobs[job.priority as usize].push_back(job);
+            state.reserve_worker()
+        };
+        self.wake.notify_all();
+        self.expand(extra);
+        Ok(())
+    }
+
+    // Also reached when an admission error drops an unpublished ticket.
+    // Keep the queue search and the out-of-lock destructor independent of T.
+    #[inline(never)]
+    fn cancel_queued(&self, flag: &Arc<Flag>) {
+        let removed = {
+            let mut state = self.lock();
+            state.notify_cancelled();
+            let removed = state.jobs.iter_mut().find_map(|queue| {
+                let pos = queue.iter().position(|job| Arc::ptr_eq(&job.flag, flag))?;
+                queue.remove(pos)
+            });
+            if removed.is_some() {
+                state.cancelled += 1;
+                flag.finish();
+            }
+            removed
+        };
+        self.wake.notify_all();
+        drop(removed);
     }
 
     fn poll(&self) -> Option<Job> {
@@ -553,6 +609,40 @@ pub struct Ticket<T> {
     shared: Weak<Shared>,
 }
 
+// The one-shot channel and delivery closure depend only on the result,
+// even when many unrelated tasks return that type. Keep the callback
+// snapshot taken at submission and the existing single completion box.
+struct Reply<T> {
+    sender: mpsc::SyncSender<Result<T, String>>,
+    callback: Option<Completion>,
+}
+
+impl<T: Send + 'static> Reply<T> {
+    #[inline(never)]
+    fn open(shared: &Arc<Shared>) -> (Ticket<T>, Self) {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let callback = shared.completion.get().cloned();
+        let ticket = Ticket {
+            result: Some(receiver),
+            flag: Arc::new(Flag::default()),
+            shared: Arc::downgrade(shared),
+        };
+        (ticket, Self { sender, callback })
+    }
+
+    // Let a large result move directly into the return closure.
+    #[inline(always)]
+    fn finish(self, result: Result<T, String>) -> Finish {
+        Box::new(move || {
+            if self.sender.send(result).is_ok()
+                && let Some(wake) = self.callback
+            {
+                let _ = catch_unwind(AssertUnwindSafe(|| wake()));
+            }
+        })
+    }
+}
+
 impl<T> Ticket<T> {
     /// Let an already admitted disk write make progress when a long
     /// foreground operation pauses ordinary work. Never submit a second
@@ -586,23 +676,7 @@ impl<T> Ticket<T> {
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
-        let removed = {
-            let mut state = shared.lock();
-            state.notify_cancelled();
-            let removed = state.jobs.iter_mut().find_map(|queue| {
-                let pos = queue
-                    .iter()
-                    .position(|job| Arc::ptr_eq(&job.flag, &self.flag))?;
-                queue.remove(pos)
-            });
-            if removed.is_some() {
-                state.cancelled += 1;
-                self.flag.finish();
-            }
-            removed
-        };
-        shared.wake.notify_all();
-        drop(removed);
+        shared.cancel_queued(&self.flag);
     }
 
     pub fn is_finished(&self) -> bool {
@@ -831,16 +905,9 @@ impl Scheduler {
         F: FnOnce(&Context) -> Result<T, String> + Send + 'static,
     {
         let shared = self.shared();
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let callback = shared.completion.get().cloned();
-        let flag = Arc::new(Flag::default());
-        let ticket = Ticket {
-            result: Some(receiver),
-            flag: Arc::clone(&flag),
-            shared: Arc::downgrade(shared),
-        };
-        let mut job = Job {
-            flag,
+        let (ticket, reply) = Reply::open(shared);
+        let job = Job {
+            flag: Arc::clone(&ticket.flag),
             bytes,
             priority,
             run: Box::new(move |context| {
@@ -849,42 +916,10 @@ impl Scheduler {
                     task(context)
                 }))
                 .unwrap_or_else(|_| Err("后台任务异常退出，已保留原始数据".to_owned()));
-                Box::new(move || {
-                    if sender.send(result).is_ok()
-                        && let Some(wake) = callback
-                    {
-                        let _ = catch_unwind(AssertUnwindSafe(|| wake()));
-                    }
-                })
+                reply.finish(result)
             }),
         };
-        let extra = {
-            let mut state = shared.lock();
-            if bytes > state.hard_limit {
-                state.rejected += 1;
-                return Err(OVER_BUDGET.into());
-            }
-            if !state.admits(priority) {
-                state.rejected += 1;
-                return Err(FULL.into());
-            }
-            // Check admission as Idle first. Decide under the queue lock so
-            // two parallel requesters cannot both claim the same spare lane.
-            if speculative
-                && state.load.strain() == 0
-                && state.active.iter().sum::<usize>() + 1 < state.workers
-                && state.active[Priority::Interactive as usize] == 0
-                && state.jobs[Priority::Interactive as usize].is_empty()
-                && state.jobs[Priority::Save as usize].is_empty()
-                && bytes <= state.parallel_limit().saturating_sub(state.running_bytes) / 2
-            {
-                job.priority = Priority::Interactive;
-            }
-            state.jobs[job.priority as usize].push_back(job);
-            state.reserve_worker()
-        };
-        shared.wake.notify_all();
-        shared.expand(extra);
+        shared.admit(job, speculative)?;
         Ok(ticket)
     }
 }

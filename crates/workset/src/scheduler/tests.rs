@@ -4,6 +4,85 @@ use std::sync::mpsc::channel;
 const LIMIT: Duration = Duration::from_secs(5);
 
 #[test]
+fn admission_rejects_in_order_and_drops_captures_outside_the_queue_lock() {
+    struct Capture(Arc<Shared>, mpsc::Sender<Option<u64>>);
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            let rejected = self.0.queue.try_lock().ok().map(|q| q.rejected);
+            let _ = self.1.send(rejected);
+        }
+    }
+
+    // Hold the only worker outside the mutex for a deterministic try_lock.
+    let pool = Scheduler::new(1, 1, 8).unwrap();
+    let (ready, running) = channel();
+    let (release, gate) = channel();
+    let active = pool.submit(Priority::Interactive, 8, move |_| {
+        ready.send(()).unwrap();
+        gate.recv_timeout(LIMIT).map_err(|_| "gate timeout".to_owned())
+    }).unwrap();
+    running.recv_timeout(LIMIT).unwrap();
+    let pending = pool.submit(Priority::Idle, 1, |_| Ok(37u64)).unwrap();
+    let (notice, dropped) = channel();
+    for (cost, reason, rejected) in [(9, OVER_BUDGET, 1), (1, FULL, 2)] {
+        let capture = Capture(Arc::clone(pool.shared()), notice.clone());
+        let result = pool.submit(Priority::Idle, cost, move |_| {
+            drop(capture);
+            Ok(99u64)
+        });
+        assert_eq!(result.err().unwrap(), reason);
+        assert_eq!(dropped.recv_timeout(LIMIT).unwrap(), Some(rejected));
+    }
+    let s = pool.stats();
+    assert_eq!((s.running_bytes, s.queued, s.rejected, s.cancelled), (8, 1, 2, 0));
+    release.send(()).unwrap();
+    active.join().unwrap();
+    assert_eq!(pending.join().unwrap(), 37);
+    assert_eq!(pool.stats().completed, 2);
+}
+
+#[test]
+fn typed_replies_preserve_ticket_identity_and_signal_only_published_results() {
+    let pool = Scheduler::new(1, 5, 32).unwrap();
+    let (ready, running) = channel();
+    let (release, gate) = channel();
+    let first = pool.submit(Priority::Interactive, 32, move |_| {
+        ready.send(()).unwrap();
+        gate.recv_timeout(LIMIT).map_err(|_| "gate timeout".to_owned())
+    }).unwrap();
+    running.recv_timeout(LIMIT).unwrap();
+
+    // The running job predates registration. Its result, a detached
+    // receiver and a queued cancellation must never wake this listener.
+    let (notify, events) = channel();
+    let shared = Arc::downgrade(pool.shared());
+    pool.on_completion(Arc::new(move || {
+        let shared = shared.upgrade().unwrap();
+        let stats = shared.queue.try_lock().ok().map(|q| q.stats());
+        let _ = notify.send(stats);
+    }));
+    pool.submit(Priority::Interactive, 8, |_| Ok(1u32)).unwrap().detach();
+    let cancelled = pool.submit(Priority::Interactive, 8, |_| Ok(2u32)).unwrap();
+    let mut live = pool.submit(Priority::Interactive, 9, |ctx| {
+        Ok((ctx.priority, Arc::clone(&ctx.flag)))
+    }).unwrap();
+    let mut last = pool.submit(Priority::Save, 12, |_| Err::<u32, _>("expected".into())).unwrap();
+    cancelled.cancel();
+    assert_eq!(cancelled.join().unwrap_err(), CANCELLED);
+    release.send(()).unwrap();
+    first.join().unwrap();
+    let s = events.recv_timeout(LIMIT).unwrap().unwrap();
+    assert_eq!((s.completed, s.cancelled, s.running_bytes, s.queued), (3, 1, 0, 1));
+    let (priority, flag) = live.try_take().unwrap().unwrap();
+    assert_eq!(priority, Priority::Interactive);
+    assert!(Arc::ptr_eq(&flag, &live.flag));
+    let s = events.recv_timeout(LIMIT).unwrap().unwrap();
+    assert_eq!((s.completed, s.cancelled, s.running_bytes, s.queued), (4, 1, 0, 0));
+    assert_eq!(last.try_take().unwrap().unwrap_err(), "expected");
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
 fn queued_read_only_requests_yields_when_it_can_use_them() {
     let mut q = Queue::new(2, 8, 100);
     q.jobs[0].push_back(Job {
