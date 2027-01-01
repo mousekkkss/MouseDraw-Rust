@@ -286,6 +286,9 @@ impl Raster {
                     }
                     if publish { end = end.min(x.saturating_add(EDGE - x % EDGE)); }
                     let n = surface.coated_span(x, y).unwrap_or_else(|| {
+                        // A confirmed replacement needs no more display reads.
+                        // The interval is already clipped to this tile above.
+                        if share && changed[(x / EDGE - left / EDGE) as usize] { return WIDTH; }
                         let before = surface.scan_baseline(x, y, &mut prior_scan).expect("immutable deposit");
                         let current = surface.scan(x, y, &mut current_scan);
                         before.len().min(current.len())
@@ -316,6 +319,27 @@ impl Raster {
                     #[cfg(test)]
                     crate::tests::measurement::COATED.with(|v| v.set(v.get() + n));
                     line.apply(&runs, x, n, material, sheet.is_some() && !material, fine, peak, color);
+                    if share {
+                        let slot = (x / EDGE - left / EDGE) as usize;
+                        debug_assert!(x % EDGE + n as u32 <= EDGE);
+                        if !changed[slot] {
+                            if self.memory.refused() { return; }
+                            let before = surface.scan_baseline(x, y, &mut prior_scan).expect("immutable deposit");
+                            let current = surface.scan(x, y, &mut current_scan);
+                            changed[slot] = (0..n).any(|i| {
+                                if !line.touched[i] { return false; }
+                                let p = line.paint[i];
+                                let a = if peak { mul(cap, line.peak[i]) } else { cap };
+                                over_span(before[i], p, mul(p[3], a)) != current[i]
+                            });
+                            // The line and all remaining registers belong to
+                            // the raster. Release a private display before
+                            // thawing even the first changed block of this tile.
+                            if changed[slot] {
+                                surface.retire_coat([x / EDGE, y / EDGE]);
+                            }
+                        }
+                    }
                     if !last {
                         parts(x, y, n, |key, at, range| {
                             if !line.touched[range.clone()].contains(&true) { return; }
@@ -341,24 +365,6 @@ impl Raster {
                     }
                     if share {
                         if self.memory.refused() { return; }
-                        // Once any pixel differs the immutable block table
-                        // supplies the exact projection for the whole tile.
-                        // No temporary output copy is needed.
-                        let slot = (x / EDGE - left / EDGE) as usize;
-                        debug_assert!(x % EDGE + n as u32 <= EDGE);
-                        if !changed[slot] {
-                            let before = surface.scan_baseline(x, y, &mut prior_scan).expect("immutable deposit");
-                            let current = surface.scan(x, y, &mut current_scan);
-                            changed[slot] = (0..n).any(|i| {
-                                if !line.touched[i] { return false; }
-                                let p = line.paint[i];
-                                let a = if peak { mul(cap, line.peak[i]) } else { cap };
-                                over_span(before[i], p, mul(p[3], a)) != current[i]
-                            });
-                            if changed[slot] {
-                                surface.retire_coat([x / EDGE, y / EDGE]);
-                            }
-                        }
                         x += n as u32;
                         continue;
                     }

@@ -28,6 +28,7 @@ struct Sheet {
     pixels: Vec<Color>,
     table: Table,
     handovers: usize,
+    private_releases: Option<usize>,
 }
 
 fn render(base: &[Color], table: &Table) -> Vec<Color> {
@@ -49,13 +50,19 @@ impl Sheet {
             let v = i as u16;
             [!v, v.rotate_left(4), 313, [0, 1, 23711, 65535][i % 4]]
         }).collect::<Vec<_>>();
-        Self { pixels: original.clone(), original, table: Default::default(), handovers: 0 }
+        Self {
+            pixels: original.clone(), original, table: Default::default(),
+            handovers: 0, private_releases: None,
+        }
     }
 }
 
 impl Surface for Sheet {
     fn size(&self) -> [u32; 2] { [EDGE; 2] }
     fn row(&self, x: u32, y: u32) -> &[Color] {
+        if self.private_releases.is_some() {
+            assert!(self.table.iter().any(Option::is_some), "read after retirement");
+        }
         &self.pixels[y as usize * W + x as usize..(y as usize + 1) * W]
     }
     fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
@@ -71,6 +78,14 @@ impl Surface for Sheet {
     fn reset_to_baseline(&mut self) {
         self.pixels.copy_from_slice(&self.original);
         self.table = Default::default();
+        self.private_releases = None;
+    }
+    fn retire_coat(&mut self, key: [u32; 2]) {
+        let Some(releases) = &mut self.private_releases else { return; };
+        assert_eq!(key, [0; 2]);
+        assert!(self.table.iter().any(Option::is_some));
+        self.table = Default::default();
+        *releases += 1;
     }
     fn publish_coat(&mut self, key: [u32; 2], blocks: Table) -> bool {
         assert_eq!(key, [0; 2]);
@@ -82,6 +97,63 @@ impl Surface for Sheet {
         self.handovers += 1;
         for block in self.table.iter_mut().flatten() { block.hold_opening(); }
     }
+}
+
+#[test]
+fn private_display_retires_before_the_first_thaw_and_readers_keep_their_frame() {
+    let mut truth = Sheet::new();
+    let mut scalar = Stroke::new(material(), Tool::Brush, INK, 157).scalar_reference();
+    scalar.push(down(), &mut truth);
+    let first = truth.pixels.clone();
+    scalar.push(moved(), &mut truth);
+    assert!(first != truth.pixels);
+    for (private, held, deny, expected) in [
+        (false, false, 0, 16), // The surface cannot release a shared directory.
+        (true, false, 1, 0),   // Even the first row must reuse all four buffers.
+        (true, true, 0, 16),   // An independent reader owns all the old blocks.
+        (true, true, 1, 1),    // Fail after retirement, before any new publication.
+    ] {
+        let mut stroke = Stroke::new(material(), Tool::Brush, INK, 157);
+        let mem = stroke.track_memory();
+        let mut screen = Sheet::new();
+        stroke.push_batch_into(&[down()], &mut screen, &mut Vec::new());
+        assert!(screen.pixels == first && screen.table.iter().all(Option::is_some));
+        let reader = held.then(|| screen.table.clone());
+        screen.private_releases = private.then_some(0);
+        let count = copies(deny, || {
+            stroke.push_batch_into(&[moved()], &mut screen, &mut Vec::new());
+        });
+        assert_eq!(count, [expected, 0]);
+        assert_eq!(screen.private_releases, private.then_some(1));
+        assert_eq!(mem.refused(), held && deny == 1);
+        if mem.refused() {
+            assert!(screen.table.iter().all(Option::is_none));
+            assert!(screen.pixels == first);
+            screen.reset_to_baseline();
+            assert!(screen.pixels == screen.original);
+        } else {
+            assert!(screen.pixels == truth.pixels);
+        }
+        if let Some(table) = reader { assert!(render(&screen.original, &table) == first); }
+    }
+}
+
+#[test]
+fn touching_a_saturated_display_does_not_retire_it() {
+    let mut brush = material();
+    brush.flow = 1.;
+    brush.tip = Texture::colored(8, 8, vec![[1357, 54123, 8001, 65535]; 64]);
+    let mut stroke = Stroke::new(brush, Tool::Brush, INK, 157);
+    let mut screen = Sheet::new();
+    stroke.push_batch_into(&[down()], &mut screen, &mut Vec::new());
+    let first = screen.pixels.clone();
+    assert!(first != screen.original);
+    screen.private_releases = Some(0);
+    let mut dabs = Vec::new();
+    stroke.push_batch_into(&[moved()], &mut screen, &mut dabs);
+    assert!(!dabs.is_empty());
+    assert_eq!(screen.private_releases, Some(0));
+    assert!(screen.pixels == first && render(&screen.original, &screen.table) == first);
 }
 
 fn start(b: Brush, point: InkPoint) -> (Stroke, Sheet) {
