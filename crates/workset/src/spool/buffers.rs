@@ -1,7 +1,7 @@
 //! At most one idle set of history buffers per open spool. A directory
 //! can borrow the same allocation for a later thaw, but cannot keep it
 //! alive. Concurrent foreground readers never wait for a writer.
-use super::{Arc, Codec, Spool, Weak};
+use super::{Codec, Spool, Weak};
 use std::{
     ops::{Deref, DerefMut},
     sync::Mutex,
@@ -82,7 +82,7 @@ impl Spool {
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use super::IDLE;
+    use super::{Duration, IDLE};
     use mousedraw_canvas::{Depth, PIXELS};
     use tempfile::tempdir;
 
