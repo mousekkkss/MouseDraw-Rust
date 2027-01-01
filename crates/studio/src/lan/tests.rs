@@ -8,6 +8,8 @@ mod handoff;
 #[cfg(test)]
 mod idle;
 #[cfg(test)]
+mod place_stroke;
+#[cfg(test)]
 mod policy_cross;
 pub(crate) mod process;
 #[cfg(test)]
