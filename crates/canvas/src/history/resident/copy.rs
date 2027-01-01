@@ -12,6 +12,23 @@ impl Document {
     }
 }
 
+impl Editor {
+    /// Like snapshot(), but allow the save scheduler to decline a failed
+    /// layer or name reserve before a worker ever sees the document.
+    /// During a contact the saved revision still owns the pre-stroke plane.
+    pub fn try_snapshot(&self) -> Option<(u64, Document)> {
+        self.snapshot_with(|n| n)
+    }
+
+    fn snapshot_with(&self, request: impl FnMut(usize) -> usize) -> Option<(u64, Document)> {
+        let before = self.live.as_ref().map(|live| &live.before);
+        let source = before.map_or(&self.doc, |p| p.base.as_ref());
+        let mut saved = copy_directory(source, request)?;
+        if let Some(plane) = before { *target(&mut saved) = plane.pixels.clone(); }
+        Some((self.state, saved))
+    }
+}
+
 fn copy_directory(doc: &Document, mut request: impl FnMut(usize) -> usize) -> Option<Document> {
     let mut layers = Vec::new();
     layers.try_reserve_exact(request(doc.layers.len())).ok()?;
@@ -58,6 +75,60 @@ impl ColdSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_snapshot_refusal_leaves_both_sides_of_a_live_edit_intact() {
+        for mask in [false, true] {
+            let mut d = Document::new(128, 128, Depth::Sixteen).unwrap();
+            d.layers.push(Layer::empty(2, "第二层"));
+            d.active = 2;
+            d.active_mut().mask = Some(Tiles::default());
+            d.edit_mask = mask;
+            target(&mut d).row_mut(22, 21, 128)[0] = if mask {
+                [0, 0, 0, 219]
+            } else {
+                [321, 479, 577, 0]
+            };
+            let mut editor = Editor::new(d);
+            let (revision, original) = editor.snapshot();
+            for live in [false, true] {
+                if live {
+                    assert!(editor.begin(StrokeSpec {
+                        brush: Brush::default(), tool: Tool::Brush,
+                        color: [61000, 61000, 61000, 65535], seed: 23,
+                    }));
+                    editor.push(InkPoint::new(22.5, 21.5, 1., 1000));
+                    assert!(!editor.doc().current_plane().same(original.current_plane()));
+                }
+                let current = editor.doc().current_plane().token();
+                for failed in 0..=original.layers.len() {
+                    let mut step = 0;
+                    assert!(editor.snapshot_with(|size| {
+                        step += 1;
+                        if step == failed + 1 { usize::MAX } else { size }
+                    }).is_none());
+                    assert_eq!(editor.revision(), revision);
+                    assert_eq!(editor.drawing(), live);
+                    assert!(current.matches(editor.doc().current_plane()));
+                }
+                let (saved_revision, saved) = editor.try_snapshot().unwrap();
+                assert_eq!(saved_revision, revision);
+                assert_eq!((saved.active, saved.edit_mask), (original.active, mask));
+                assert!(saved.current_plane().same(original.current_plane()));
+                assert!(saved.active_layer().pixels.same(&original.active_layer().pixels));
+                assert!(saved.active_layer().mask.as_ref().unwrap()
+                    .same(original.active_layer().mask.as_ref().unwrap()));
+            }
+            assert!(editor.end());
+            let (next, saved) = editor.try_snapshot().unwrap();
+            assert_ne!(next, revision);
+            assert!(saved.current_plane().same(editor.doc().current_plane()));
+            assert!(editor.undo());
+            assert!(editor.doc().current_plane().same(original.current_plane()));
+            assert!(editor.redo());
+            assert!(editor.doc().current_plane().same(saved.current_plane()));
+        }
+    }
 
     #[test]
     fn refuse_the_directory_or_each_name_before_committing_the_copy() {

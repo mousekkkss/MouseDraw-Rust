@@ -8,6 +8,15 @@ mod admission;
 #[cfg(test)]
 mod memory;
 
+const SNAPSHOT_MEMORY: &str = "工作内存不足，无法创建保存快照，原文件未更改";
+const RETRY_SECONDS: f64 = 5.;
+
+fn snapshot(editor: &Editor) -> Option<(u64, Document)> {
+    #[cfg(test)]
+    if memory::refuse_snapshot() { return None; }
+    editor.try_snapshot()
+}
+
 // The scheduler limits running work, but snapshots retained by queued saves
 // already pin the source pages. Admit a bounded number of inactive snapshots
 // before cloning documents. Never throttle accepting or retiring a result.
@@ -51,6 +60,8 @@ struct Commit {
 struct WriteJob {
     kind: Destination,
     revision: u64,
+    // An already reissued save no longer has an admission marker.
+    automatic: bool,
     task: Ticket<Commit>,
     compact_retry: Option<usize>,
     // The memory ceiling can shrink while this snapshot is still queued.
@@ -61,7 +72,6 @@ struct WriteJob {
 struct Start {
     entered: Arc<AtomicBool>,
     bytes: usize,
-    automatic: bool,
 }
 struct Reissue {
     kind: Destination,
@@ -111,6 +121,9 @@ pub struct Writes {
     queued: std::collections::VecDeque<Destination>,
     active: Option<WriteJob>,
     reissue: Option<Reissue>,
+    // This permits a fresh automatic capture after a proven pre-commit
+    // refusal. Never hold a snapshot or a user-chosen path for the retry.
+    auto_retry: Option<f64>,
     pub failed: Option<String>,
     pub summary: String,
     // A close decision never marks pixels saved or applies to a future revision.
@@ -145,6 +158,7 @@ impl Writes {
             queued: Default::default(),
             active: None,
             reissue: None,
+            auto_retry: None,
             failed: None,
             summary: String::new(),
             discard: None,
@@ -171,6 +185,7 @@ impl Writes {
             return;
         }
         self.failed = None;
+        self.auto_retry = None;
         self.queued.push_back(kind);
     }
     pub(super) fn confirm_discard(&mut self, editor: &Editor) {
@@ -253,7 +268,7 @@ impl Writes {
                         self.log_base = None;
                     }
                     self.log_warning = Some(format!("本地恢复记录  {e}"));
-                    self.log_retry = now + 5.;
+                    self.log_retry = now + RETRY_SECONDS;
                 }
             }
         }
@@ -363,7 +378,7 @@ impl Writes {
             self.waiting_log = true;
             return Ok(());
         }
-        let (revision, mut doc) = editor.snapshot();
+        let (revision, mut doc) = snapshot(editor).ok_or(SNAPSHOT_MEMORY)?;
         let label = serde_json::to_string(&safe_name(title)).map_err(|e| e.to_string())?;
         doc.metadata
             .insert("mousedraw.recovery.title".into(), label.into());
@@ -411,12 +426,11 @@ struct Feedback {
 impl Project {
     fn schedule(
         &mut self,
-        editor: &Editor,
+        (revision, doc): (u64, Document),
         pool: &Scheduler,
         dest: Destination,
         automatic: bool,
     ) -> Result<WriteJob, String> {
-        let (revision, doc) = editor.snapshot();
         let base = self.base.clone();
         let path = self.path.clone();
         let dir = self.directory.clone();
@@ -436,7 +450,6 @@ impl Project {
         let admission = self.io.reissue.is_none().then(|| Start {
             entered: Arc::new(AtomicBool::new(false)),
             bytes: reservation,
-            automatic,
         });
         let entered = admission.as_ref().map(|s| s.entered.clone());
         let task = pool.submit(Priority::Save, reservation, move |ctx| {
@@ -485,6 +498,7 @@ impl Project {
         Ok(WriteJob {
             kind,
             revision,
+            automatic,
             task,
             compact_retry,
             admission,
@@ -496,6 +510,7 @@ impl Project {
         feedback: &mut Feedback,
         job: WriteJob,
         result: Result<Commit, String>,
+        now: f64,
     ) {
         let done = match result {
             Ok(v) => v,
@@ -506,6 +521,8 @@ impl Project {
                 return;
             }
             Err(e) => {
+                self.io.auto_retry = (job.automatic && matches!(job.kind, Destination::Library)
+                    && mds::save_allocation_refused(&e)).then_some(now + RETRY_SECONDS);
                 let message = format!("{}  保存失败  {e}", self.title);
                 self.io.failed = Some(message.clone());
                 feedback.alert = Some(message);
@@ -536,6 +553,7 @@ impl Project {
             feedback.share = Some(done.path);
         } else if let Some(saved) = done.saved {
             self.io.failed = None;
+            self.io.auto_retry = None;
             self.io.generation_count = saved.stamp.generation;
             self.base = Some(saved.stamp);
             self.title = name(&done.path);
@@ -589,7 +607,7 @@ impl Project {
                     self.io.reissue = Some(Reissue {
                         kind: job.kind,
                         revision: job.revision,
-                        automatic: start.automatic,
+                        automatic: job.automatic,
                     });
                 }
             } else {
@@ -600,7 +618,7 @@ impl Project {
                 {
                     self.io.queued.pop_front();
                 }
-                self.accept(editor, &mut out, job, result);
+                self.accept(editor, &mut out, job, result, now);
             }
         }
         if let Some(reissue) = &self.io.reissue
@@ -625,7 +643,7 @@ impl Project {
             if Scheduler::queue_full(&e) {
                 self.io.waiting_log = true;
             } else {
-                self.io.log_retry = now + 5.;
+                self.io.log_retry = now + RETRY_SECONDS;
                 self.io.log_warning = Some(e);
             }
         }
@@ -643,7 +661,7 @@ impl Project {
             let due = dirty
                 && !self.io.embedded
                 && enabled
-                && self.io.failed.is_none()
+                && (self.io.failed.is_none() || self.io.auto_retry.is_some_and(|at| now >= at))
                 && (now - self.io.first >= 9.
                     || !controlled && now - self.io.last >= delay as f64 / 1000.);
             if self.io.reissue.is_some() && controlled {
@@ -669,9 +687,14 @@ impl Project {
             }
             if let Some(kind) = request.or_else(|| due.then_some(Destination::Library)) {
                 let retry_room = self.io.compact_retry_room;
-                match self.schedule(editor, pool, kind.clone(), automatic) {
+                let capture = snapshot(editor);
+                let refused = capture.is_none();
+                let result = capture.ok_or_else(|| SNAPSHOT_MEMORY.to_owned())
+                    .and_then(|doc| self.schedule(doc, pool, kind.clone(), automatic));
+                match result {
                     Ok(job) => {
                         if automatic { admission.slots -= 1; }
+                        if self.io.auto_retry.take().is_some() { self.io.failed = None; }
                         self.io.reissue = None;
                         self.io.active = Some(job);
                         self.io.first = now;
@@ -690,6 +713,8 @@ impl Project {
                         self.io.reissue = None;
                         #[cfg(feature="diagnostics")]
                         {out.schedule_error=true;}
+                        self.io.auto_retry = (refused && automatic && matches!(kind, Destination::Library))
+                            .then_some(now + RETRY_SECONDS);
                         self.io.failed = Some(e.clone());
                         out.alert = Some(e);
                     }
