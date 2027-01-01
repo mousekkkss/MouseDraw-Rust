@@ -85,9 +85,9 @@ fn earlier_editable_versions_fit_the_same_budget_without_rebinding_the_original(
         pixels.row_mut(128*x, 0, 16_384)[0] = [37, 1001 + x as u16, 15953, 0];
         pixels.row_mut(128*x, 1, 16_384)[0] = [1, 133, 50_091, 47_901];
     }
-    let base = mds::checkpoint(&path, &doc, None, 1, &ctx).unwrap();
+    let base = mds::checkpoint(&path, &doc, None, 1, &ctx).unwrap().stamp;
     doc.active_mut().pixels.row_mut(0, 0, 16_384)[0] = [19, 9, 23977, 1];
-    let latest = mds::checkpoint(&path, &doc, Some(&base), 2, &ctx).unwrap();
+    let latest = mds::checkpoint(&path, &doc, Some(&base), 2, &ctx).unwrap().stamp;
     drop(doc);
     let originals = fs::read(&path).unwrap();
     let current = read(path.clone(), ReadMode::Library, limit, &ctx).unwrap();
