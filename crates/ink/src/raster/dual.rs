@@ -57,6 +57,22 @@ impl Plane {
     /// outside a selection or the tip footprint allocates no mask page.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record(
+        &mut self, surface: &impl Surface, x: u32, stop: u32, y: u32, tool: Tool,
+        mark: Mark, head: &Head<'_>, variants: &[Head<'_>], dynamic: bool,
+        material: bool, fine: bool, wet: bool, single_pull: bool, share: bool,
+        mem: &crate::StrokeMemory,
+    ) {
+        if mark.secondary() || single_pull {
+            self.stamp::<true>(surface, x, stop, y, tool, mark, head, variants, dynamic,
+                material, fine, wet, single_pull, false, mem);
+        } else {
+            self.stamp::<false>(surface, x, stop, y, tool, mark, head, variants, dynamic,
+                material, fine, wet, false, share, mem);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stamp<const MASK: bool>(
         &mut self, surface: &impl Surface, mut x: u32, stop: u32, y: u32, tool: Tool,
         mark: Mark, head: &Head<'_>, variants: &[Head<'_>], dynamic: bool,
         material: bool, fine: bool, wet: bool, single_pull: bool, share: bool,
@@ -65,6 +81,9 @@ impl Plane {
         let dab = mark.dab;
         let row = y as usize % SIDE;
         let py = y as f32 + 0.5;
+        let image = if share && variants.is_empty() && dab.flow > 0. {
+            head.image_row(y)
+        } else { None };
         let mut current_scan = crate::EMPTY_SCAN;
         while x < stop {
             let column = x as usize % SIDE;
@@ -72,7 +91,7 @@ impl Plane {
             // deposit equation never uses the underlying colour. Look up
             // that colour once, at the actual A/B transfer.
             const BLANK: [Color; SIDE] = [[0; 4]; SIDE];
-            let src = if single_pull || mark.secondary() || share {
+            let src = if MASK || share {
                 &BLANK[..]
             } else {
                 surface.scan(x, y, &mut current_scan)
@@ -89,9 +108,13 @@ impl Plane {
             for i in 0..n {
                 if selection.is_some_and(|m| m[i] == 0) { continue; }
                 let px = (x as usize + i) as f32 + 0.5;
-                let mut cover = head.coverage(px, py);
-                for other in variants { cover = cover.max(other.coverage(px, py)); }
-                let amount = unit(cover * dab.flow);
+                let (amount, cover, color) = if let Some(line) = &image {
+                    line.sample::<true, false>(px, dab.flow, dab.color, None)
+                } else {
+                    let mut coverage = head.coverage(px, py);
+                    for other in variants { coverage = coverage.max(other.coverage(px, py)); }
+                    (unit(coverage * dab.flow), coverage, dab.color)
+                };
                 if amount == 0 && !(fine && dynamic && cover > 0. && !mark.secondary()) {
                     continue;
                 }
@@ -101,7 +124,7 @@ impl Plane {
                 }
                 let masks = cached.as_deref_mut().unwrap();
                 let k = row * SIDE + column + i;
-                if mark.secondary() || single_pull {
+                if MASK {
                     let Some(mask) = ready(&mut masks.b, || mem.words(0, SIDE * SIDE)) else { return; };
                     let prior = mask[k];
                     let mut raised = false;
@@ -120,8 +143,8 @@ impl Plane {
                     }
                     if !raised && prior == mask[k] { continue; }
                 } else {
-                    let ink = if tool != Tool::Brush {
-                        dab.color
+                    let ink = if image.is_some() || tool != Tool::Brush {
+                        color
                     } else if variants.is_empty() {
                         head.source(px, py, dab.color)
                     } else {
@@ -137,7 +160,7 @@ impl Plane {
                         raised = peaks[k] < limit;
                         peaks[k] = peaks[k].max(limit);
                     }
-                    let changed = page.deposit(mem, k, share.then_some(src), i, ink, |deposit| {
+                    let update = |deposit: &mut Deposit| {
                         let prior = deposit.paint;
                         if fine {
                             deposit.add_density(src[i], ink, f64::from(cover) * f64::from(dab.flow));
@@ -145,7 +168,25 @@ impl Plane {
                             deposit.add(src[i], ink, amount);
                         }
                         prior != deposit.paint
-                    });
+                    };
+                    let changed = if !share {
+                        update(&mut page.data[k])
+                    } else if let Some(mono) = page.mono.as_mut().filter(|m| m.tint[..3] == ink[..3]) {
+                        let old = mono.alpha[k];
+                        mono.alpha[k] = if fine {
+                            let density = f64::from(cover) * f64::from(dab.flow);
+                            (f64::from(old) + f64::from(!old) * density + 0.5) as u16
+                        } else {
+                            old + mul(!old, amount)
+                        };
+                        old != mono.alpha[k]
+                    } else {
+                        if page.mono.is_some() && !page.expand_pigment(mem) { return; }
+                        let mut d = Deposit { original: [0; 4], paint: page.pigment[k] };
+                        let changed = update(&mut d);
+                        page.pigment[k] = d.paint;
+                        changed
+                    };
                     if !raised && !changed { continue; }
                 }
                 masks.rows[row] |= 1 << (column + i);
@@ -290,6 +331,41 @@ impl Raster {
         }
     }
 
+    // Shared A never reads B until a transfer. Specialize the common
+    // source-over span outside the pixel loop, preserving the exact
+    // order of both u16 products and the secondary density function.
+    #[allow(clippy::too_many_arguments)]
+    fn transfer_dry(
+        dst: &mut [Color], before: &[Color], page: &Page, b: Option<&[u16]>,
+        tip: &DualTip, cap: u16, offset: usize, bits: u32,
+    ) -> (usize, usize) {
+        let mut span = (dst.len(), 0);
+        let mut paint = |i: usize, ink: Color| {
+            if ink[3] == 0 { return; }
+            let k = offset + i;
+            let second = b.map_or(0, |m| m[k]);
+            let peak = page.peaks.as_ref().map_or(cap, |p| mul(cap, p[k]));
+            let weight = mul(tip.density(ink[3], second), peak);
+            let pixel = crate::color::over_span(before[i], ink, weight);
+            if pixel != dst[i] {
+                dst[i] = pixel;
+                span.0 = span.0.min(i);
+                span.1 = i + 1;
+            }
+        };
+        if let Some(m) = &page.mono {
+            let [r, g, b, _] = m.tint;
+            for (i, &a) in m.alpha[offset..offset + before.len()].iter().enumerate() {
+                if bits & (1 << i) != 0 { paint(i, [r, g, b, a]); }
+            }
+        } else {
+            for (i, &c) in page.pigment[offset..offset + before.len()].iter().enumerate() {
+                if bits & (1 << i) != 0 { paint(i, c); }
+            }
+        }
+        span
+    }
+
     fn combine_dual(
         &mut self, surface: &mut impl Surface, masks: &Masks, paint: &Resolve<'_>,
         start: u32, y: u32, source_x: u32,
@@ -303,6 +379,13 @@ impl Raster {
         let mut current_scan = crate::EMPTY_SCAN;
         let mut baseline = crate::EMPTY_SCAN;
         let shared = a.is_some_and(|p| p.data.is_empty());
+        let plain = shared && !paint.mask && !paint.locked && deposition.is_none()
+            && paint.brush.ink_mode() == crate::PaintMode::default();
+        // Secondary coverage is monotonically increasing. No B page means
+        // the first nonzero transfer is still in the future.
+        if plain && masks.b.is_none() && paint.tip.is_some_and(|tip| tip.strength == 1.) {
+            return;
+        }
         while col < end {
             let x = start + col as u32;
             let src = surface.scan(x, y, &mut current_scan);
@@ -317,6 +400,15 @@ impl Raster {
             assert_ne!(n, 0, "empty surface span");
             self.changes.clear();
             self.changes.extend_from_slice(&src[..n]);
+            if plain && selection.is_none() {
+                let (first, last) = Self::transfer_dry(
+                    &mut self.changes, &original_row[..n], a.unwrap(), masks.b.as_deref(),
+                    paint.tip.unwrap(), paint.cap, row * SIDE + col, bits >> col,
+                );
+                self.flush(surface, x, y, first, last);
+                col += n;
+                continue;
+            }
             let (mut first, mut last) = (n, 0);
             for i in 0..n {
                 if bits & (1 << (col + i)) == 0 { continue; }
