@@ -1064,7 +1064,16 @@ mod tests {
         )
         .validate(&module)
         .unwrap();
-        assert_eq!(module.entry_points.len(), 9);
+        use naga::ShaderStage::{Fragment, Vertex};
+        let mut actual: Vec<_> = module.entry_points.iter()
+            .map(|ep| (ep.name.as_str(), ep.stage)).collect();
+        actual.sort_unstable_by_key(|(name, _)| *name);
+        assert_eq!(actual, [
+            ("group_fragment", Fragment), ("native_fragment", Fragment), ("native_vertex", Vertex),
+            ("raster_fragment", Fragment), ("reduce_fragment", Fragment), ("reduce_vertex", Vertex),
+            ("show_fragment", Fragment), ("show_vertex", Vertex),
+            ("tile_fragment", Fragment), ("tile_vertex", Vertex),
+        ]);
         let size = module.types.iter().find_map(|(_, ty)| {
             if ty.name.as_deref() == Some("Projection")
                 && let naga::TypeInner::Struct { span, .. } = &ty.inner
