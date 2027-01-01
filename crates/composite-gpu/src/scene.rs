@@ -723,3 +723,6 @@ mod tests {
         assert!(plan(&d, Rect::EVERYTHING).is_err());
     }
 }
+
+#[cfg(test)]
+mod pressure;
