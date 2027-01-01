@@ -185,6 +185,7 @@ def main():
     cli.add_argument("--repark", action="store_true")
     cli.add_argument("--census", action="store_true")
     cli.add_argument("--mapping", action="store_true")
+    cli.add_argument("--duet", action="store_true")
     cli.add_argument("--coefficients", action="store_true")
     cli.add_argument("--texture-base", action="store_true")
     cli.add_argument("--locality", action="store_true")
@@ -244,6 +245,9 @@ def main():
             if args.repark:
                 assert args.case.startswith(("repeat","restore-")) or args.case in ("h2","h4")
                 base = "a0076d2ec7ad6f48334ffae6c5f0a43aa1fb1130"
+            if args.duet:
+                assert args.case.startswith("repeat") or args.case in ("h2", "h4")
+                base = "1f70b03d5ac9333f402892c432fe6b5d95777799"
             prior = path / "prior"
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
@@ -283,7 +287,7 @@ def main():
             os.environ["MD_TEST_HISTORY_TRACE"] = "1"
         if args.census:
             os.environ["MD_TEST_CENSUS"] = "1"
-        if args.repark:
+        if args.repark or args.duet:
             os.environ["MD_TEST_HISTORY_TRACE"] = "1"
         if args.case in ("idle8", "idle16"):
             os.environ["MD_TEST_PACK"] = "1"

@@ -45,6 +45,7 @@ impl Tile {
         let guard = page.encoded.read().unwrap_or_else(|e| e.into_inner());
         match &*guard {
             Some(Samples::Palette(v)) => grid.copy(|i| v.pixel(i)),
+            Some(Samples::Pair(order, fixed, src)) => grid.copy(|i| order.pixel(*fixed, src[i])),
             Some(Samples::Sparse(v)) => grid.copy(|i| v.pixel(i / SIDE, i % SIDE)),
             Some(Samples::Alpha(t, a)) => grid.copy(|i| t.pixel(a[i])),
             Some(Samples::Alpha8(t, a)) => grid.copy(|i| t.pixel(u16::from(a[i]) * 257)),
