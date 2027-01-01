@@ -3,6 +3,9 @@
 //! all words, including invisible color and pixels past the canvas edge.
 use super::*;
 
+#[cfg(test)]
+mod bench;
+
 #[derive(Clone, Copy, Default)]
 struct Run {
     // Pixel at column x is bias + x * slope, modulo 2^16 per channel.
