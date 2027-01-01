@@ -149,7 +149,7 @@ impl Desk {
             wake: wake.clone(),
             context: Context::default(),
             fonts,
-            catalogue: crate::brushes::Catalogue::new(&data),
+            catalogue: crate::brushes::Catalogue::with_wake(&data, wake.clone()),
             projects: crate::project::Projects::new(&data),
             lan: Default::default(),
             shell: crate::shell::Shell::new(android),
@@ -604,9 +604,7 @@ impl Desk {
             }
             self.project_wake(ctx);
             self.lan_wake(ctx);
-            if self.catalogue.busy() {
-                ctx.request_repaint_after(Duration::from_millis(16));
-            }
+            self.brush_wake(ctx);
             if let Some(period) = spray {
                 ctx.request_repaint_after(period);
             }

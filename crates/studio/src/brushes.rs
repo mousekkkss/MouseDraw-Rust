@@ -18,6 +18,8 @@ mod migration;
 mod picker;
 mod preparation;
 mod scratch;
+#[cfg(test)]
+mod file_wake;
 pub(crate) use scratch::{FLASH_MEMORY, flash_sample};
 use egui::{Color32, RichText, Sense, TextureHandle, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
@@ -374,7 +376,18 @@ fn encode_with_limit(preset: Preset, limit: usize) -> Result<Vec<u8>> {
     }
     Ok(out.data)
 }
-fn worker(data: PathBuf, job: Receiver<Job>, reply: SyncSender<Reply>) {
+fn worker(data: PathBuf, input: Receiver<Job>, output: SyncSender<Reply>, wake: crate::wake::Wake) {
+    struct OnDisconnect(crate::wake::Wake);
+    impl Drop for OnDisconnect {
+        fn drop(&mut self) { self.0.notify(); }
+    }
+    // Locals drop in reverse order. Close both channels before waking the
+    // desk, even on unwind, so it can actually observe the disconnection.
+    let signal = OnDisconnect(wake);
+    let (job, reply) = (input, output);
+    // A directory can fill the three-slot queue before it reaches Done.
+    // Publish first, then let the native latch coalesce the notifications.
+    let publish = |packet| reply.send(packet).map(|()| signal.0.notify());
     let dir = data.join("brushes");
     let process = |request: Job| -> Result<Reply> {
         match request {
@@ -404,7 +417,7 @@ fn worker(data: PathBuf, job: Receiver<Job>, reply: SyncSender<Reply>) {
                             Ok(items) => Reply::Loaded(items, false),
                             Err(e) => Reply::Error(e),
                         };
-                        if reply.send(packet).is_err() {
+                        if publish(packet).is_err() {
                             break;
                         }
                     }
@@ -439,11 +452,11 @@ fn worker(data: PathBuf, job: Receiver<Job>, reply: SyncSender<Reply>) {
     for request in job {
         let result = process(request);
         if !matches!(result, Ok(Reply::Done))
-            && reply.send(result.unwrap_or_else(Reply::Error)).is_err()
+            && publish(result.unwrap_or_else(Reply::Error)).is_err()
         {
             break;
         }
-        if reply.send(Reply::Done).is_err() {
+        if publish(Reply::Done).is_err() {
             break;
         }
     }
@@ -456,13 +469,17 @@ impl Catalogue {
     pub(crate) fn option_strip(&mut self, ui: &Ui, brush: &Brush, r: egui::Rect) {
         self.preview.strip(ui, "toolbar", brush, r);
     }
+    #[cfg(test)]
     pub fn new(path: &Path) -> Self {
+        Self::with_wake(path, Default::default())
+    }
+    pub(crate) fn with_wake(path: &Path, wake: crate::wake::Wake) -> Self {
         let (tx, job) = mpsc::sync_channel(32);
         let (reply, rx) = mpsc::sync_channel(3);
         let dir = path.to_path_buf();
         let ok = std::thread::Builder::new()
             .name("brush-files".into())
-            .spawn(move || worker(dir, job, reply))
+            .spawn(move || worker(dir, job, reply, wake))
             .is_ok();
         let load = ok && path.is_absolute() && tx.try_send(Job::Load(path.join("brushes"))).is_ok();
         let items = builtins();
@@ -748,16 +765,31 @@ impl Desk {
             self.catalogue.category = 1;
         }
     }
+    pub(crate) fn brush_wake(&self, ctx: &egui::Context) {
+        if self.catalogue.busy() {
+            // Native hosts are notified after each publication. Keep a
+            // watchdog for a suspended window or a lost native callback.
+            let ms = if self.wake.active() { 250 } else { 16 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(ms));
+        }
+    }
     pub fn receive_brushes(&mut self) {
         let cat = &mut self.catalogue;
         for _ in 0..8 {
             let packet = match cat.rx.try_recv() {
                 Ok(p) => p,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    cat.pending = 0;
-                    break;
+                    if cat.busy() {
+                        cat.pending = 0;
+                        if let Some(draft) = &mut cat.draft {
+                            draft.saving = false;
+                        }
+                        cat.status = "笔刷任务意外中断，请检查处理结果。".into();
+                        self.message = cat.status.clone();
+                    }
+                    return;
                 }
-                Err(_) => break,
+                Err(mpsc::TryRecvError::Empty) => return,
             };
             match packet {
                 Reply::Done => cat.pending = cat.pending.saturating_sub(1),
@@ -817,6 +849,11 @@ impl Desk {
                     cat.status = "已导出本机副本".into();
                 }
             }
+        }
+        // Reaching the per-frame budget is not proof of an empty queue.
+        // One more wake also covers a disconnect behind the last packet.
+        if cat.busy() {
+            self.wake.notify();
         }
     }
 }

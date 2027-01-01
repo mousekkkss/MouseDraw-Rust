@@ -78,7 +78,7 @@ fn sampled_copy_reopens_with_both_previews_without_donors_or_source_edits() {
     c.queue_binding(copy.clone());
     let (unused,_) = mpsc::sync_channel(1);
     c.tx = unused;
-    worker(dir.path().to_owned(),jobs,reply);
+    worker(dir.path().to_owned(),jobs,reply,Default::default());
     let Reply::Saved(session, result) = events.try_recv().unwrap() else { panic!("save reply") };
     let stored = result.unwrap().remove(0);
     assert!(c.finish_copy(session,Ok(vec![stored.clone()])).is_none());
