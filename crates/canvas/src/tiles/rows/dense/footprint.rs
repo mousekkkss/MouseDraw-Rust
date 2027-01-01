@@ -107,6 +107,12 @@ fn generate(k: u32, seed: u32) -> Vec<Color> {
             49 => [p[0], 1723, p[2], 1801],
             50 => [57, 19, 45, p[3]],
             51 => p.map(|v| ((x as u16)*371).wrapping_add(v & 0xff)),
+            52 => CLEAR,
+            53 => [seed as u16, 33711, 117, 0],
+            54 => [0, 0, 0, (seed as u16).wrapping_mul(631)],
+            55 => [531, 10387, seed as u16, 65535],
+            56 => [0, 731, seed as u16, if i == PIXELS - 1 { 0 } else { 1 }],
+            57 => [0, x as u16, seed as u16, 0],
             _ => CLEAR,
         }
     }).collect()
@@ -116,7 +122,8 @@ fn generate(k: u32, seed: u32) -> Vec<Color> {
 #[ignore="inspect exact compact representations and bounded row readers"]
 fn cold_line_footprint() {
     let ranges = std::env::var_os("MD_RANGES").is_some();
-    let range = if ranges { 43..52 }
+    let range = if std::env::var_os("MD_SOLIDS").is_some() { 52..58 }
+        else if ranges { 43..52 }
         else if std::env::var_os("MD_COMPONENTS").is_some() { 33..43 }
         else if std::env::var_os("MD_RUNS").is_some() { 26..33 }
         else if std::env::var_os("MD_CHANNEL_PAIR").is_some() { 0..26 } else { 0..18 };

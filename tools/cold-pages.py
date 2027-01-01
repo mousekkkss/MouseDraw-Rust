@@ -25,6 +25,11 @@ if "--row-plan" in sys.argv:
     BASE = "ee9df4f6569a5f2372a01e2c7645b22dfd386d98"
 
 
+if "--solids" in sys.argv:
+    BASE = "b6a42f4a2467c0ea77156c4e4ccfab5b8b162656"
+    os.environ["MD_SOLIDS"] = "1"
+
+
 if "--components" in sys.argv:
     BASE = "d49adab768864dcc50632cf1e10676894b9a2232"
     os.environ["MD_COMPONENTS"] = "1"
@@ -75,6 +80,8 @@ def main(paired):
                 indices = range(33, 43)
             if "--ranges" in sys.argv:
                 indices = range(43, 52)
+            if "--solids" in sys.argv:
+                indices = range(52, 58)
             assert len(cases) == len(indices)
             sizes = {int(k): int(n) for k,n,*_ in (s.split() for s in cases)}
             assert set(sizes) == set(indices)

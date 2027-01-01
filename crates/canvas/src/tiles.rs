@@ -111,7 +111,7 @@ impl Tiles {
         })
     }
     pub fn within(&self, columns: u32, rows: u32) -> bool {
-        self.0.within(columns)
+        self.0.within(columns, rows)
     }
     pub fn iter(&self) -> impl Iterator<Item = (Coord, &Arc<Tile>)> + '_ {
         self.0
