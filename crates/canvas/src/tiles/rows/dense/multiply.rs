@@ -246,6 +246,24 @@ impl Multiply {
 }
 
 impl Tile {
+    /// An active layer can still own the exact previous multiply inputs
+    /// after a background archive replaced the last independent undo reader.
+    /// On a real write, reuse that input in place rather than allocating a
+    /// new full view or chaining weight tables. The old tile keeps its
+    /// identity and exact contents. An unrelated reader or a busy lock
+    /// never has to yield its allocation.
+    #[inline]
+    pub(in crate::tiles) fn settle_previous_multiply(&self) -> bool {
+        let Some(Storage::Dense(page)) = self.storage() else { return false; };
+        if page.opaque.is_some() || page.full.get().is_some() { return false; }
+        #[cfg(feature = "heap-trace")]
+        let before = trace::observe_previous(page);
+        let settled = page.absorb_multiply();
+        #[cfg(feature = "heap-trace")]
+        trace::record_previous(before, settled);
+        settled
+    }
+
     /// Optional storage hint for a cold history read. Never expand a
     /// page, wait for a promotion, or retain a reference to its base.
     pub fn multiply_tint(&self) -> Option<[u16; 3]> {
@@ -318,7 +336,7 @@ impl Tiles {
             }
         };
         if Arc::ptr_eq(base, current) {
-            if !Multiply::accepts(base) {
+            if !Multiply::accepts(base) && !base.settle_previous_multiply() {
                 #[cfg(feature = "heap-trace")]
                 trace::declined(base, false);
                 return None;
@@ -409,7 +427,7 @@ impl Tiles {
         let at = offset(x, y);
         assert!(weights.len() <= SIDE - at % SIDE);
         if Arc::ptr_eq(base, current) {
-            if !Multiply::accepts(base) {
+            if !Multiply::accepts(base) && !base.settle_previous_multiply() {
                 #[cfg(feature = "heap-trace")]
                 trace::declined(base, true);
                 return false;

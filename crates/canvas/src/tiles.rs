@@ -68,6 +68,11 @@ impl Tile {
             return true;
         }
         if tile.has_ink_strips() { return false; }
+        if transient {
+            // An ordinary RGB tip can follow a multiply as well. Release
+            // the old weights before asking for the first writable copy.
+            tile.settle_previous_multiply();
+        }
         let Some(data) = RawPage::copy(tile, transient) else { return false; };
         *tile = Arc::new(Self::new(Storage::Raw(data)));
         true

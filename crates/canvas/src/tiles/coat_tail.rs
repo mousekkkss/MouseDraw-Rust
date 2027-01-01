@@ -39,6 +39,9 @@ impl CoatTail {
         }
         // No change to the plane or its identity on reservation failure.
         // Ordinary writing can still use the fragmented fallback.
+        // Publishing a transient RGB prefix is cheap. Only resolve the
+        // immutable preceding multiply when the final writer needs room.
+        if let Some(input) = baseline.tile(key) { input.settle_previous_multiply(); }
         let data = RawPage::blank(CLEAR, true)?;
         let page = pixels.page_or_new(key[0], key[1], || None)?;
         let old = std::mem::replace(page, Arc::new(Tile::new(Storage::Raw(data))));

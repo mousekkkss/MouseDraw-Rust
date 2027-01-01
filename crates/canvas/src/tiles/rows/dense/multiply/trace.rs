@@ -89,6 +89,27 @@ pub(super) fn installed(base: &Tile) {
     if ENABLED.load(Relaxed) { kind(base).yes.fetch_add(1, Relaxed); }
 }
 
+static PREVIOUS: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
+pub(super) fn observe_previous(page: &Dense) -> Option<(usize, std::time::Instant)> {
+    let guard = page.encoded.try_read().ok()?;
+    let Samples::Multiply(v) = guard.as_ref()? else { return None; };
+    let transferable = match v.base.storage() {
+        Some(Storage::Raw(_)) => true,
+        Some(Storage::Dense(d)) => d.opaque.is_none() && d.full.get().is_some(),
+        _ => false,
+    };
+    let index = if !transferable { 2 } else if Arc::strong_count(&v.base) == 1 { 0 } else { 1 };
+    Some((index, std::time::Instant::now()))
+}
+
+pub(super) fn record_previous(before: Option<(usize, std::time::Instant)>, settled: bool) {
+    if let Some((index, when)) = before {
+        PREVIOUS[index].fetch_add(1, Relaxed);
+        PREVIOUS[3].fetch_add(usize::from(settled), Relaxed);
+        PREVIOUS[4].fetch_add(when.elapsed().as_micros() as usize, Relaxed);
+    }
+}
+
 fn drain(reason: &str, failed_page: Option<&Tile>) {
     let mut log = std::io::stderr().lock();
     let page = failed_page.map_or("none", |t| kind(t).name);
@@ -100,6 +121,12 @@ fn drain(reason: &str, failed_page: Option<&Tile>) {
     }
     let _ = writeln!(log);
     reuse::drain(&mut log, reason);
+    let [sole, held, compact, reused, cost_us] =
+        std::array::from_fn(|i| PREVIOUS[i].swap(0, Relaxed));
+    if sole | held | compact | reused != 0 {
+        let _ = writeln!(log,
+            "lean_step previous_weights reason={reason} sole={sole} held={held} compact={compact} reused={reused} cost_us={cost_us}");
+    }
     // Only first installations count as pages. A rejected baseline may be
     // examined repeatedly for unchanged spans and again by the final writer.
     for base in BASES {
