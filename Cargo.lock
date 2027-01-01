@@ -2050,6 +2050,7 @@ dependencies = [
  "mousedraw-style",
  "mousedraw-tone",
  "once_cell",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
 ]

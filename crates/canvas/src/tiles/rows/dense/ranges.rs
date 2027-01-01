@@ -15,8 +15,25 @@ const MAX_WORDS: usize = BYTES / 2 * 7 / 8;
 pub(super) struct Ranges(Backing);
 
 enum Backing {
-    Mapped(MmapMut),
+    // Keep the invisible tail charge separate from the exact mapped
+    // slice. Neither the offsets nor the decoder can address padding.
+    Mapped(MmapMut, u16),
     Heap(Box<[u16]>),
+}
+
+fn page_size() -> usize {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    { rustix::param::page_size() }
+    // Keep the existing logical accounting on other backends.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    { 1 }
+}
+
+fn mapping_padding(bytes: usize, page: usize) -> Option<u16> {
+    if bytes == 0 || !page.is_power_of_two() { return None; }
+    let charged = bytes.checked_next_multiple_of(page)?;
+    if charged > MAX_WORDS * size_of::<u16>() { return None; }
+    u16::try_from(charged - bytes).ok()
 }
 
 // Each nibble is the number of words after the first: 0, 4, 8, 12
@@ -119,15 +136,16 @@ fn lane(src: &[u16], extra: usize) -> [u16; N] {
 
 impl Ranges {
     pub(super) fn pack(src: &[Color]) -> Option<Self> {
-        Self::pack_with(src, |n| {
-            if !crate::tiles::raw::mapping_space(n) {
+        Self::pack_with(src, page_size(), |n, charged| {
+            if !crate::tiles::raw::mapping_space(charged) {
                 return Err(std::io::ErrorKind::OutOfMemory.into());
             }
             MmapMut::map_anon(n)
         })
     }
 
-    fn pack_with(src: &[Color], map: impl FnOnce(usize) -> std::io::Result<MmapMut>) -> Option<Self> {
+    fn pack_with(src: &[Color], page: usize,
+                 map: impl FnOnce(usize, usize) -> std::io::Result<MmapMut>) -> Option<Self> {
         if src.len() != PIXELS { return None; }
         let groups = src.as_chunks::<N>().0;
         // Reject noisy pages before initializing the full working tables.
@@ -167,20 +185,25 @@ impl Ranges {
         }
         // A new mapping can fail at the address-space limit even when
         // an existing heap arena still has room for this precise payload.
-        let mut backing = match map(total.checked_mul(size_of::<u16>())?) {
-            Ok(map) => Backing::Mapped(map),
-            Err(_) => {
-                let mut data = Vec::new();
-                if data.try_reserve_exact(total).is_err() {
-                    Backing::Mapped(crate::tiles::raw::last_mapping(total * size_of::<u16>())?)
-                } else {
-                    data.resize(total, 0);
-                    Backing::Heap(data.into_boxed_slice())
-                }
+        let bytes = total.checked_mul(size_of::<u16>())?;
+        let padding = mapping_padding(bytes, page);
+        let mut backing = if let Some(pad) = padding
+            && let Ok(data) = map(bytes, bytes + usize::from(pad))
+        {
+            Backing::Mapped(data, pad)
+        } else {
+            let mut data = Vec::new();
+            if data.try_reserve_exact(total).is_err() {
+                // The emergency mapping must meet the same size ceiling.
+                let pad = padding?;
+                Backing::Mapped(crate::tiles::raw::last_mapping(bytes)?, pad)
+            } else {
+                data.resize(total, 0);
+                Backing::Heap(data.into_boxed_slice())
             }
         };
         let words: &mut [u16] = match &mut backing {
-            Backing::Mapped(map) => bytemuck::try_cast_slice_mut(&mut map[..]).ok()?,
+            Backing::Mapped(map, _) => bytemuck::try_cast_slice_mut(&mut map[..]).ok()?,
             Backing::Heap(data) => data,
         };
         if words.len() != total { return None; }
@@ -207,14 +230,19 @@ impl Ranges {
     #[inline]
     fn words(&self) -> &[u16] {
         match &self.0 {
-            Backing::Mapped(map) => bytemuck::cast_slice(&map[..]),
+            Backing::Mapped(map, _) => bytemuck::cast_slice(&map[..]),
             Backing::Heap(data) => data,
         }
     }
 
-    // The backing handle is already inside Samples. Only its pixels are
-    // charged separately from the Dense record.
-    pub(super) fn payload(&self) -> usize { std::mem::size_of_val(self.words()) }
+    // The handle lives inside Samples. Live memory includes the final
+    // touched system page. Restore still reserves the full raw tile.
+    pub(super) fn payload(&self) -> usize {
+        match &self.0 {
+            Backing::Mapped(map, pad) => map.len() + usize::from(*pad),
+            Backing::Heap(data) => std::mem::size_of_val(&**data),
+        }
+    }
 
     #[inline]
     fn group(words: &[u16], at: usize) -> (u16, &[u16]) {
@@ -316,7 +344,12 @@ mod tests {
             }
         }
         let page = Ranges::pack(&src).unwrap();
-        assert_eq!(page.payload(), words*2);
+        assert_eq!(std::mem::size_of_val(page.words()), words*2);
+        let charge = match &page.0 {
+            Backing::Mapped(..) => (words*2).next_multiple_of(page_size()),
+            Backing::Heap(_) => words*2,
+        };
+        assert_eq!(page.payload(), charge);
         let mut full = vec![CLEAR; PIXELS];
         page.fill(0, &mut full);
         assert_eq!(full, src);
@@ -344,6 +377,67 @@ mod tests {
     }
 
     #[test]
+    fn page_padding_changes_only_live_charge_and_preserves_restore_reserve() {
+        // Start at 12 KiB. Each non-flat red lane adds eight bytes.
+        for varied in [511usize, 512, 513] {
+            let mut src = vec![CLEAR; PIXELS];
+            for (i, part) in src.chunks_exact_mut(N).enumerate() {
+                let word = (i as u16).wrapping_mul(2131);
+                part.fill([word, !word, 379, 0]);
+                if i < varied { part[0][0] ^= 1; }
+            }
+            let bytes = (INDEX + GROUPS * 4 + varied * 4) * size_of::<u16>();
+            for page in [4096usize, 16384] {
+                let expected = bytes.div_ceil(page) * page;
+                let mapped = Ranges::pack_with(&src, page, |logical, charged| {
+                    assert_eq!((logical, charged), (bytes, expected));
+                    MmapMut::map_anon(logical)
+                }).unwrap();
+                assert!(matches!(&mapped.0, Backing::Mapped(..)));
+                assert_eq!(std::mem::size_of_val(mapped.words()), bytes);
+                let heap = Ranges::pack_with(&src, page, |_, _| {
+                    Err(std::io::ErrorKind::OutOfMemory.into())
+                }).unwrap();
+                assert!(matches!(&heap.0, Backing::Heap(_)));
+                assert_eq!(heap.words(), mapped.words());
+                for (packed, cost) in [(mapped, expected), (heap, bytes)] {
+                    assert_eq!(packed.payload(), cost);
+                    let dense = Dense::encoded_page(&src, Samples::Ranges(packed)).unwrap();
+                    let tile = Tile::new(Storage::Dense(dense));
+                    assert_eq!(tile.buffer_bytes(), size_of::<Dense>() + cost);
+                    let reserve = tile.restore_payload_bytes();
+                    assert_eq!(reserve, size_of::<Dense>() + BYTES);
+                    assert!(tile.buffer_bytes() < BYTES);
+                    assert_eq!(tile.pixels(), &src[..]);
+                    assert_eq!(tile.restore_payload_bytes(), reserve);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_or_over_budget_granules_never_attempt_mapping() {
+        assert_eq!(mapping_padding(0, 4096), None);
+        assert_eq!(mapping_padding(usize::MAX, 4096), None);
+        let mut src = vec![CLEAR; PIXELS];
+        for part in src.chunks_exact_mut(N) { part[0] = [65535, 65535, 4095, 255]; }
+        let bytes = MAX_WORDS * size_of::<u16>();
+        assert_eq!(mapping_padding(bytes, 4096), Some(0));
+        assert_eq!(mapping_padding(bytes, 16384), Some(0));
+        // A 64 KiB mapping granule would consume a full 128 KiB tile.
+        for page in [0, 3072, 65536] {
+            let heap = Ranges::pack_with(&src, page, |_, _| {
+                panic!("invalid or oversized mapping")
+            }).unwrap();
+            assert!(matches!(&heap.0, Backing::Heap(_)));
+            assert_eq!(heap.payload(), bytes);
+            let mut pixels = vec![CLEAR; PIXELS];
+            heap.fill(0, &mut pixels);
+            assert_eq!(pixels, src);
+        }
+    }
+
+    #[test]
     fn refused_mapping_uses_the_same_compact_words_and_checks_the_exact_length() {
         let mut src = vec![CLEAR; PIXELS];
         for part in src.chunks_exact_mut(N) {
@@ -351,10 +445,20 @@ mod tests {
             part[3] = [11, 111, 1111, 0]; // Hidden RGB still participates.
         }
         let bytes = MAX_WORDS * size_of::<u16>();
-        let mapped = Ranges::pack(&src).unwrap();
-        assert!(matches!(&mapped.0, Backing::Mapped(_)));
-        let heap = Ranges::pack_with(&src, |n| {
-            assert_eq!(n, bytes);
+        let native = Ranges::pack(&src).unwrap();
+        let mapped = if bytes.is_multiple_of(page_size()) {
+            native
+        } else {
+            // A native 64 KiB page cannot fit the charge at this cutoff.
+            assert!(matches!(&native.0, Backing::Heap(_)));
+            Ranges::pack_with(&src, 16384, |n, charged| {
+                assert_eq!((n, charged), (bytes, bytes));
+                MmapMut::map_anon(n)
+            }).unwrap()
+        };
+        assert!(matches!(&mapped.0, Backing::Mapped(_, 0)));
+        let heap = Ranges::pack_with(&src, 16384, |n, charged| {
+            assert_eq!((n, charged), (bytes, bytes));
             Err(std::io::ErrorKind::OutOfMemory.into())
         }).unwrap();
         assert!(matches!(&heap.0, Backing::Heap(_)));
@@ -373,7 +477,7 @@ mod tests {
         }
         // A malformed successful mapping must be rejected, not replaced.
         for bad in [bytes - 2, bytes - 1, bytes + 2] {
-            assert!(Ranges::pack_with(&src, |_| MmapMut::map_anon(bad)).is_none());
+            assert!(Ranges::pack_with(&src, 16384, |_, _| MmapMut::map_anon(bad)).is_none());
         }
     }
 
