@@ -88,6 +88,7 @@ impl Tint {
 }
 
 mod sparse;
+mod channels;
 mod multiply;
 mod runs;
 mod palette;
@@ -110,6 +111,7 @@ enum Samples {
     // hidden channel and a non-8-bit fixed alpha must round-trip exactly.
     Rgb8(u16, Box<[[u8; 3]]>),
     Rgb16(u16, Box<[[u16; 3]]>),
+    SharedBytes(u16, Box<channels::Channels>),
 }
 
 // Compression is optional. If an allocation cannot be reserved the
@@ -140,6 +142,9 @@ impl Samples {
             if alpha == 0 && let Some(page) = Sparse::pack(src, PIXELS*6, false) { return Some(Self::Sparse(page)); }
             if let Some(page) = Palette::pack::<true>(src) { return Some(Self::Palette(page)); }
             if let Some(pair) = duo::Order::pack(src) { return Some(pair); }
+            if let Some(shared) = channels::Channels::pack(src) {
+                return Some(Self::SharedBytes(alpha, shared));
+            }
             return Some(Self::Rgb16(alpha, packed_words(src, |p| [p[0], p[1], p[2]])?));
         }
         if src.iter().all(|&p| p.into_iter().all(|v| v as u8 == (v >> 8) as u8)) {
@@ -172,6 +177,7 @@ impl Samples {
             Self::Alpha8(_, v) => v.len(),
             Self::Rgb8(_, v) => std::mem::size_of_val(&**v),
             Self::Pair(_, _, v) => std::mem::size_of_val(&**v),
+            Self::SharedBytes(_, v) => v.bytes(),
             Self::Rgb16(_, v) => std::mem::size_of_val(&**v),
         }
     }
@@ -205,6 +211,7 @@ impl Samples {
                     *p = [u16::from(r)*257, u16::from(g)*257, u16::from(b)*257, *a];
                 }
             }
+            Self::SharedBytes(_, v) => v.fill(at, out),
             Self::Rgb16(a, src) => {
                 for (p, &[r, g, b]) in out.iter_mut().zip(&src[range]) {
                     *p = [r, g, b, *a];
@@ -287,7 +294,7 @@ impl Dense {
                     *v = u16::from(a) * 257;
                 }
             }
-            Some(Samples::Rgb8(a, _) | Samples::Rgb16(a, _)) => dst.fill(*a),
+            Some(Samples::Rgb8(a, _) | Samples::Rgb16(a, _) | Samples::SharedBytes(a, _)) => dst.fill(*a),
             Some(Samples::Rgba8(src)) => {
                 for (a, p) in dst.iter_mut().zip(&src[range]) {
                     *a = u16::from(p[3]) * 257;
@@ -429,6 +436,13 @@ impl Tile {
                         let i = usize::from(col);
                         let [r, g, b] = src[at + i];
                         scratch[i] = [u16::from(r)*257, u16::from(g)*257, u16::from(b)*257, *a];
+                    }
+                    &scratch[..]
+                }
+                Some(Samples::SharedBytes(_, data)) => {
+                    for &col in columns {
+                        let i = usize::from(col);
+                        scratch[i] = data.pixel(at + i);
                     }
                     &scratch[..]
                 }

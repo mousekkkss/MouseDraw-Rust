@@ -55,6 +55,7 @@ impl Tile {
                 let [r, g, b] = data[i];
                 [u16::from(r)*257, u16::from(g)*257, u16::from(b)*257, *a]
             }),
+            Some(Samples::SharedBytes(_, data)) => grid.copy(|i| data.pixel(i)),
             Some(Samples::Rgb16(a, data)) => grid.copy(|i| {
                 let [r, g, b] = data[i];
                 [r, g, b, *a]
