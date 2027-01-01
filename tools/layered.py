@@ -11,6 +11,11 @@ import tempfile
 TEST = "paint::tests::memory::complex::synthetic_layered_brush"
 # Device report, address-space limit, canvas, layers, bits, size, local texture, full layers.
 CASES = {
+    "grain512": [(512, 320, 2048, 24, 8, 256, 0, 0)],
+    "grain1024": [(1024, 512, 2048, 24, 16, 256, 1, 0)],
+    "grain2048": [(2048, 768, 4096, 48, 8, 512, 1, 0)],
+    "grain3072": [(3072, 960, 8192, 128, 16, 512, 0, 0)],
+    "grain4096": [(4096, 1408, 16384, 128, 8, 512, 0, 0)],
     "cycle512": [(512, 352, 2048, 24, 8, 256, 0, 0)],
     "cycle1024": [(1024, 512, 4096, 48, 16, 384, 0, 0)],
     "cycle2048": [(2048, 768, 8192, 128, 8, 512, 0, 0)],
@@ -149,6 +154,7 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("case", choices=CASES)
     cli.add_argument("--compare", action="store_true")
+    cli.add_argument("--texture-base", action="store_true")
     cli.add_argument("--locality", action="store_true")
     cli.add_argument("--arenas", action="store_true")
     cli.add_argument("--long", action="store_true")
@@ -160,6 +166,9 @@ def main():
         order = ["current"]
         if args.compare:
             base = "987dde0351204d3a8ed8443ccc55defd63cb4b2f"
+            if args.texture_base:
+                assert args.case.startswith("grain")
+                base = "061ed6520ca05e0fac20479516715801be2fc8f0"
             recovered = args.case in ("h2", "h4")
             if recovered:
                 # The first revision that completed all five 4096px strokes,
@@ -222,6 +231,8 @@ def main():
                 os.environ["MD_TEST_FREE"] = "220"
         if args.case.startswith("churn"):
             os.environ["MD_TEST_REOPEN"] = "6"
+        if args.case.startswith("grain"):
+            os.environ["MD_TEST_BRUSHES"] = ",".join(["grain"] * 10)
         if args.case.startswith("quota"):
             os.environ["MD_TEST_SCRATCH_TRACE"] = "1"
         if args.case.startswith(("repeat", "quota")):
