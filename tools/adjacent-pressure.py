@@ -9,6 +9,10 @@ BASE = "c5cb8d734cee4a2def3ecd4778c24157bd60c1bf"
 
 
 def main(paired):
+    hibernate = "--hibernate" in sys.argv
+    case = "hibernation_cost" if hibernate else "adjacent_history_cost"
+    if hibernate and paired:
+        raise ValueError("Run the sequential benchmark before comparing implementations")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         old = folder / "prior"
@@ -16,17 +20,18 @@ def main(paired):
         if paired:
             subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", old, BASE], check=True)
-            test = Path("crates/workset/src/spool/tests/adjacent.rs")
-            (old / test).parent.mkdir(parents=True, exist_ok=True)
-            (old / test).write_bytes(test.read_bytes())
-            with (old / test.parent.with_suffix(".rs")).open("a", encoding="utf-8") as f:
-                f.write("\nmod adjacent;\n")
+            if not hibernate:
+                test = Path("crates/workset/src/spool/tests/adjacent.rs")
+                (old / test).parent.mkdir(parents=True, exist_ok=True)
+                (old / test).write_bytes(test.read_bytes())
+                with (old / test.parent.with_suffix(".rs")).open("a", encoding="utf-8") as f:
+                    f.write("\nmod adjacent;\n")
             prepare(old, folder / "prior.bin", "workset")
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), folder / "current.bin", "workset")
         reference = {}
         for i, rev in enumerate(order):
-            run = subprocess.run([folder / (rev + ".bin"), "adjacent_history_cost", "--ignored",
+            run = subprocess.run([folder / (rev + ".bin"), case, "--ignored",
                                   "--nocapture", "--test-threads=1"], stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, text=True)
             if run.returncode or "test result: ok. 1 passed" not in run.stdout:

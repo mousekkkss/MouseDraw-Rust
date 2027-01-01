@@ -448,6 +448,7 @@ fn damaged_or_foreign_unchanged_planes_are_rebuilt_before_parking() {
 /// revalidation of a shared live page, all with the actual scratch codec.
 mod measurement;
 mod adjacent;
+mod hibernate;
 mod fast_verify;
 
 #[test]
