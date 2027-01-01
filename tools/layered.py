@@ -193,6 +193,11 @@ def run(binary, label, case, seq, seed, single):
                     for line in replay.stdout.splitlines():
                         if line.startswith("#") or "memory allocation of" in line or "lean_step " in line:
                             print("shallow_trace", label, line.strip()[:205], flush=True)
+        if env.get("MD_TEST_PACED_PAINT"):
+            for line in result.splitlines():
+                for mark in ("paced_abort ", "paced_pressure "):
+                    if mark in line:
+                        print("paced_issue", case, seq, line[line.index(mark):][:350], flush=True)
         if process.returncode or "test result: ok. 1 passed" not in result:
             print(result[-2900:], flush=True)
             return None
@@ -218,6 +223,17 @@ def run(binary, label, case, seq, seed, single):
             assert len(info["samples"]) * 2 == len(info["switch_us"])
             info.update(history_verified=True, history_verify_us=int(verify_us))
             print("serial_exact", case, seq, len(info["samples"]), len(info["switch_us"]), flush=True)
+        if env.get("MD_TEST_PACED_PAINT"):
+            timed = json.loads("{" + result.split("paced_paint {", 1)[1].splitlines()[0])
+            assert (timed["input_hz"], timed["frame_hz"]) == (240, 120)
+            assert timed["n"] == len(info["samples"]) == 5
+            assert timed["events"] == 33 * timed["n"] and timed["cancelled"] == 0
+            assert timed["retries"] == result.count("contact_replay_start")
+            for name in ("first_motion", "lift"):
+                assert len(timed[name + "_us"]) == timed["n"]
+                assert timed[name + "_p95_us"] is None
+            timed.update(rev=label, seq=seq, process_limit_mib=limit, peak_kib=usage.ru_maxrss)
+            print("a2_paced", json.dumps(timed, separators=(",", ":")), flush=True)
         info.update(rev=label, seq=seq, limit_mib=limit, rss_kib=usage.ru_maxrss)
         print("a2_layer", json.dumps(info, separators=(",", ":")), flush=True)
         return tuple(info[k] for k in ("initial", "painted", "progress"))
@@ -226,6 +242,7 @@ def run(binary, label, case, seq, seed, single):
 def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("case", choices=CASES)
+    cli.add_argument("--paced", action="store_true")
     cli.add_argument("--scenario", type=int, choices=[1, 2, 3])
     cli.add_argument("--compare", action="store_true")
     cli.add_argument("--parked", action="store_true")
@@ -372,6 +389,9 @@ def main():
             # Compute independent expected image and order on the fixture
             # side only. Timed processes retain the original AS limit.
             os.environ["MD_TEST_SERIAL_TRUTH"] = "1"
+        if args.paced:
+            assert args.case.startswith("shallow") and args.proof
+            os.environ["MD_TEST_PACED_PAINT"] = "1"
         if args.repark or args.duet:
             os.environ["MD_TEST_HISTORY_TRACE"] = "1"
         if args.case in ("idle8", "idle16"):

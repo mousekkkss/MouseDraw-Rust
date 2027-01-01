@@ -3,6 +3,8 @@
 use super::*;
 use mousedraw_ink::{PaintMode, Paper, Texture, blend::Blend};
 
+mod paced;
+
 fn texture(w: u32, h: u32, color: bool) -> Texture {
     let mut n = 1983u32;
     let values = (0..w * h).map(move |_| {
@@ -347,8 +349,13 @@ fn synthetic_layered_brush() {
     };
     sample(&desk);
     if trace_shallow { trace_space(desk.editor.doc(), "open"); eprintln!("lean_step open {:?} {loaded_bytes} cap={cap}", rss()); }
+    let mut paced = std::env::var("MD_TEST_PACED_PAINT").is_ok_and(|v| v == "1").then(|| {
+        desk.event(crate::Event::RefreshHz(120.));
+        Vec::with_capacity(names.split(',').count())
+    });
     for (i, name) in names.split(',').enumerate() {
         let (spec, point) = contact(name, size, edge, i);
+        let first_mark = paced.as_ref().map(|_| paced::prepare(&mut desk, &spec, &point));
         let start = Instant::now();
         assert!(desk.paint.start(&mut desk.editor, spec, point(0)));
         dispatch.push(start.elapsed().as_micros());
@@ -357,22 +364,29 @@ fn synthetic_layered_brush() {
             if i == 1 { desk.event(crate::Event::MemoryPressure); }
             desk.poll_resources();
         }
-        for t in 1..32 {
-            desk.paint.point(&mut desk.editor, point(t));
-            peak_backlog = peak_backlog.max(desk.paint.backlog());
-            if t % 8 == 0 {
-                desk.paint
-                    .packet_complete(&mut desk.editor, &mut desk.timing, Instant::now());
+        if let (Some(rows), Some(first_mark)) = (&mut paced, first_mark) {
+            let row = paced::drive(&mut desk, &point, i, start, first_mark, burst && i == 1);
+            peak_backlog = peak_backlog.max(row.peak_backlog);
+            samples.push((name, u128::from(row.total_us), u128::from(row.lift_us)));
+            rows.push(row);
+        } else {
+            for t in 1..32 {
+                desk.paint.point(&mut desk.editor, point(t));
+                peak_backlog = peak_backlog.max(desk.paint.backlog());
+                if t % 8 == 0 {
+                    desk.paint
+                        .packet_complete(&mut desk.editor, &mut desk.timing, Instant::now());
+                }
             }
+            let release = Instant::now();
+            desk.paint.release_at(&mut desk.editor, point(32), release);
+            desk.paint.finish_all(&mut desk.editor, &mut desk.timing);
+            samples.push((
+                name,
+                start.elapsed().as_micros(),
+                release.elapsed().as_micros(),
+            ));
         }
-        let release = Instant::now();
-        desk.paint.release_at(&mut desk.editor, point(32), release);
-        desk.paint.finish_all(&mut desk.editor, &mut desk.timing);
-        samples.push((
-            name,
-            start.elapsed().as_micros(),
-            release.elapsed().as_micros(),
-        ));
         memory.push(rss());
         assert!(desk.paint.worker_available());
         history.push(desk.editor.history_bytes());
@@ -579,6 +593,9 @@ fn synthetic_layered_brush() {
             drop((next, generation));
             churn.push((0, rss()));
         }
+    }
+    if let Some(rows) = paced {
+        paced::report(&rows);
     }
     eprintln!(
         "layered_brush {}",
