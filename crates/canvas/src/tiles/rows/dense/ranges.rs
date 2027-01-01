@@ -12,8 +12,11 @@ const INDEX: usize = GROUPS * 2;
 // destination. This threshold only selects a representation.
 const MAX_WORDS: usize = BYTES / 2 * 7 / 8;
 
-pub(super) struct Ranges {
-    map: MmapMut,
+pub(super) struct Ranges(Backing);
+
+enum Backing {
+    Mapped(MmapMut),
+    Heap(Box<[u16]>),
 }
 
 // Each nibble is the number of words after the first: 0, 4, 8, 12
@@ -116,6 +119,10 @@ fn lane(src: &[u16], extra: usize) -> [u16; N] {
 
 impl Ranges {
     pub(super) fn pack(src: &[Color]) -> Option<Box<Self>> {
+        Self::pack_with(src, MmapMut::map_anon)
+    }
+
+    fn pack_with(src: &[Color], map: impl FnOnce(usize) -> std::io::Result<MmapMut>) -> Option<Box<Self>> {
         if src.len() != PIXELS { return None; }
         let groups = src.as_chunks::<N>().0;
         // Reject noisy pages before initializing the full working tables.
@@ -153,8 +160,22 @@ impl Ranges {
             // The rest must contain at least one word per channel.
             if total + (GROUPS - 1 - i) * 4 > MAX_WORDS { return None; }
         }
-        let mut map = MmapMut::map_anon(total * 2).ok()?;
-        let words: &mut [u16] = bytemuck::try_cast_slice_mut(&mut map).ok()?;
+        // A new mapping can fail at the address-space limit even when
+        // an existing heap arena still has room for this precise payload.
+        let mut backing = match map(total.checked_mul(size_of::<u16>())?) {
+            Ok(map) => Backing::Mapped(map),
+            Err(_) => {
+                let mut data = Vec::new();
+                data.try_reserve_exact(total).ok()?;
+                data.resize(total, 0);
+                Backing::Heap(data.into_boxed_slice())
+            }
+        };
+        let words: &mut [u16] = match &mut backing {
+            Backing::Mapped(map) => bytemuck::try_cast_slice_mut(&mut map[..]).ok()?,
+            Backing::Heap(data) => data,
+        };
+        if words.len() != total { return None; }
         words[..INDEX].copy_from_slice(headers.as_flattened());
         for ((part, base), &[offset, tags]) in groups.iter().zip(&bases).zip(&headers) {
             let dst = &mut words[usize::from(offset)..];
@@ -172,10 +193,18 @@ impl Ranges {
                 store(&mut dst[at..at+extra+1], columns[c], base[c], extra);
             }
         }
-        Some(Box::new(Self { map }))
+        Some(Box::new(Self(backing)))
     }
 
-    pub(super) fn bytes(&self) -> usize { self.map.len() + size_of::<Self>() }
+    #[inline]
+    fn words(&self) -> &[u16] {
+        match &self.0 {
+            Backing::Mapped(map) => bytemuck::cast_slice(&map[..]),
+            Backing::Heap(data) => data,
+        }
+    }
+
+    pub(super) fn bytes(&self) -> usize { size_of::<Self>() + std::mem::size_of_val(self.words()) }
 
     #[inline]
     fn group(words: &[u16], at: usize) -> (u16, &[u16]) {
@@ -185,13 +214,13 @@ impl Ranges {
 
     #[inline]
     pub(super) fn pixel(&self, i: usize) -> Color {
-        let (tags, src) = Self::group(bytemuck::cast_slice(&self.map), i);
+        let (tags, src) = Self::group(self.words(), i);
         if tags == 0 { return *src.first_chunk::<4>().unwrap(); }
         layout(tags).map(|(at, extra)| read(src, at, extra, i % N))
     }
 
     pub(super) fn fill(&self, mut at: usize, mut out: &mut [Color]) {
-        let words = bytemuck::cast_slice(&self.map);
+        let words = self.words();
         while !out.is_empty() {
             let n = (N - at%N).min(out.len());
             let (tags, src) = Self::group(words, at);
@@ -212,7 +241,7 @@ impl Ranges {
     }
 
     pub(super) fn alpha(&self, mut at: usize, mut out: &mut [u16]) {
-        let words = bytemuck::cast_slice(&self.map);
+        let words = self.words();
         while !out.is_empty() {
             let n = (N - at%N).min(out.len());
             let (tags, src) = Self::group(words, at);
@@ -294,7 +323,7 @@ mod tests {
         let mut src = vec![CLEAR; PIXELS];
         for part in src.chunks_exact_mut(N) { part[0] = [65535, 65535, 4095, 255]; }
         // 16 + 16 + 13 + 9 words per group, plus the index.
-        assert_eq!(Ranges::pack(&src).unwrap().map.len(), MAX_WORDS * 2);
+        assert_eq!(Ranges::pack(&src).unwrap().words().len(), MAX_WORDS);
         src[0] = [65535, 4095, 4095, 4095];
         assert!(Ranges::pack(&src).is_none());
         src.fill(CLEAR);
@@ -302,6 +331,39 @@ mod tests {
         assert!(Ranges::pack(&src).is_some());
         src[0][2] = 4096;
         assert!(Ranges::pack(&src).is_none());
+    }
+
+    #[test]
+    fn refused_mapping_uses_the_same_compact_words_and_checks_the_exact_length() {
+        let mut src = vec![CLEAR; PIXELS];
+        for part in src.chunks_exact_mut(N) {
+            part[0] = [65535, 65535, 4095, 255];
+            part[3] = [11, 111, 1111, 0]; // Hidden RGB still participates.
+        }
+        let bytes = MAX_WORDS * size_of::<u16>();
+        let mapped = Ranges::pack(&src).unwrap();
+        assert!(matches!(&mapped.0, Backing::Mapped(_)));
+        let heap = Ranges::pack_with(&src, |n| {
+            assert_eq!(n, bytes);
+            Err(std::io::ErrorKind::OutOfMemory.into())
+        }).unwrap();
+        assert!(matches!(&heap.0, Backing::Heap(_)));
+        assert_eq!(heap.words(), mapped.words());
+        assert_eq!(heap.bytes(), size_of::<Ranges>() + bytes);
+        assert_eq!(mapped.bytes(), heap.bytes());
+        let mut pixels = vec![CLEAR; PIXELS];
+        let mut alpha = vec![0u16; PIXELS];
+        heap.fill(0, &mut pixels);
+        heap.alpha(0, &mut alpha);
+        assert_eq!(pixels, src);
+        for (i, &p) in src.iter().enumerate() {
+            assert_eq!(heap.pixel(i), p);
+            assert_eq!(alpha[i], p[3]);
+        }
+        // A malformed successful mapping must be rejected, not replaced.
+        for bad in [bytes - 2, bytes - 1, bytes + 2] {
+            assert!(Ranges::pack_with(&src, |_| MmapMut::map_anon(bad)).is_none());
+        }
     }
 
     #[test]
