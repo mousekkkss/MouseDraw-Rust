@@ -162,11 +162,29 @@ impl CoatBlock {
     /// No pigment buffer is allocated. A separate stale clone still has
     /// its original recipe and does not depend on this block's lifetime.
     pub fn hold_opening(&mut self) {
-        if let DisplayBlock::First { registers, .. } = &self.0
-            && let Some(block) = registers.upgrade()
-        {
-            self.0 = DisplayBlock::Strong(Frozen(block));
-        }
+        if let Some(block) = self.lease_opening() { *self = block; }
+    }
+
+    /// Advisory fast path for a display batch with no live recipes.
+    #[doc(hidden)]
+    #[inline]
+    pub fn any_opening() -> bool { Opening::active() }
+
+    /// Keep just the immutable register set alive for a short read.
+    /// The lease cannot hold another recipe, document or page lock.
+    #[doc(hidden)]
+    #[inline]
+    pub fn lease_opening(&self) -> Option<Self> {
+        let DisplayBlock::First { registers, .. } = &self.0 else { return None; };
+        Some(Self(DisplayBlock::Strong(Frozen(registers.upgrade()?))))
+    }
+
+    /// A false result can race the writer. It never authorizes a
+    /// partial read or skipping valid pixels, only a comparison.
+    #[doc(hidden)]
+    #[inline]
+    pub fn expired_opening(&self) -> bool {
+        matches!(&self.0, DisplayBlock::First { registers, .. } if registers.strong_count() == 0)
     }
 
     pub fn bytes(&self) -> usize {

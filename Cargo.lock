@@ -2063,6 +2063,7 @@ dependencies = [
  "egui-wgpu",
  "half",
  "mousedraw-canvas",
+ "mousedraw-ink",
  "naga",
  "pollster",
  "wgpu",

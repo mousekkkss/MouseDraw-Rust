@@ -2,7 +2,11 @@
 //! contact ever samples it to recover the worker's pigment registers.
 use super::*;
 use crate::head::{OpeningHead, Rectangle};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+// A hint only. A batch that missed the signal still reads the exact
+// immutable image. Count recipes, never individual tiles or reads.
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 pub(in crate::raster) struct Opening {
     head: OpeningHead,
@@ -12,16 +16,24 @@ pub(in crate::raster) struct Opening {
     cap: u16,
 }
 
+impl Drop for Opening {
+    fn drop(&mut self) { ACTIVE.fetch_sub(1, Ordering::Relaxed); }
+}
+
 impl Opening {
+    pub(in crate::raster) fn active() -> bool { ACTIVE.load(Ordering::Relaxed) != 0 }
+
     pub(super) fn capture(b: &Brush, head: &Head<'_>, dab: Dab, bounds: [u32; 4], cap: u16)
         -> Option<Arc<Self>>
     {
         if dab.break_before || dab.radius < 512. || b.dual.is_some() || b.sequence.is_some() {
             return None;
         }
-        Some(Arc::new(Self {
+        let opening = Self {
             head: OpeningHead::capture(b, head)?, dab, bounds, clip: head.rectangle(), cap,
-        }))
+        };
+        ACTIVE.fetch_add(1, Ordering::Relaxed);
+        Some(Arc::new(opening))
     }
 
     pub(in crate::raster) fn bytes(&self) -> usize {

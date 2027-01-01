@@ -187,6 +187,11 @@ pub(crate) struct SourceCache {
     pool: Pool<usize, Weak<Tile>>,
 }
 
+// At most eight complete 128x128 tiles. If a writer touches every
+// protected block before submission, at most 1.25 MiB of pigment and
+// pressure words can be retained by this batch. Never cache a lease.
+const OPENING_BLOCKS: usize = 128;
+
 impl Default for SourceCache {
     fn default() -> Self {
         Self { pool: Pool::new() }
@@ -293,6 +298,19 @@ impl SourceCache {
             }
         }
         for tile in soft.iter().flatten() { unique.insert(key(tile),tile); }
+        // Upload callbacks may race the next stroke packet. Keep a
+        // bounded set of live blocks for this call only. The ordinary
+        // path does a single advisory atomic read for the entire batch.
+        let opening = Tile::any_opening();
+        let mut leases = Vec::new();
+        if opening && leases.try_reserve_exact(OPENING_BLOCKS).is_ok() {
+            for (&id, tile) in &unique {
+                if capacity < self.pool.allocated || !self.pool.entries.contains_key(&id) {
+                    tile.lease_opening(&mut leases, OPENING_BLOCKS);
+                    if leases.len() == OPENING_BLOCKS { break; }
+                }
+            }
+        }
         // Only retire a slot if no colour, mask, vector or LUT in this
         // batch still uses it. An index is just a hint: use the actual
         // resident page for the exact comparison even after layer reorder.
@@ -333,7 +351,16 @@ impl SourceCache {
                                 exact = false;
                                 continue;
                             };
-                            if let Some(rect) = Upload::changes(&before, next) {
+                            // Only a replaceable, unshared resident slot
+                            // reaches this point. A complete new upload
+                            // covers every channel and widens output
+                            // damage to the entire tile, even on an edge.
+                            let area = if opening && before.expired_opening() {
+                                Some(Upload::all())
+                            } else {
+                                Upload::changes(&before, next)
+                            };
+                            if let Some(rect) = area {
                                 changed.include(&rect);
                                 upload(prior.slot, next, rect);
                             }

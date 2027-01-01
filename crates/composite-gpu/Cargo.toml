@@ -13,5 +13,6 @@ bytemuck = { version = "1", features = ["derive"] }
 half = "=2.7.1"
 
 [dev-dependencies]
+mousedraw-ink = { path = "../ink" }
 naga = { version = "=24.0.0", features = ["wgsl-in"] }
 pollster = "0.4"

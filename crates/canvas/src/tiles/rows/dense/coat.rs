@@ -98,6 +98,46 @@ impl Coat {
 }
 
 impl Tile {
+    /// Check once per upload batch. Normal painting does not need to
+    /// inspect individual tables, acquire read locks or reserve leases.
+    #[doc(hidden)]
+    #[inline]
+    pub fn any_opening() -> bool { CoatBlock::any_opening() }
+
+    fn inspect_coat<T>(&self, read: impl FnOnce(&Coat) -> T) -> Option<T> {
+        let Storage::Dense(page) = self.storage()? else { return None; };
+        if page.opaque.is_some() || page.full.get().is_some() { return None; }
+        // A promotion or a pen-up handoff can own the write lock.
+        // Inspection is optional, and must not delay either operation.
+        let guard = page.encoded.try_read().ok()?;
+        let Some(Samples::Coat(coat)) = &*guard else { return None; };
+        Some(read(coat))
+    }
+
+    /// Borrow live registers only up to the caller's preallocated
+    /// limit. No allocation, callback or lock crosses a page boundary.
+    #[doc(hidden)]
+    pub fn lease_opening(&self, leases: &mut Vec<CoatBlock>, limit: usize) {
+        let stop = limit.min(leases.capacity());
+        if leases.len() >= stop { return; }
+        let _ = self.inspect_coat(|coat| {
+            for block in coat.blocks.iter().flatten() {
+                if let Some(lease) = block.lease_opening() {
+                    leases.push(lease);
+                    if leases.len() == stop { break; }
+                }
+            }
+        });
+    }
+
+    /// Prefer a complete new upload to reconstructing a retired stamp
+    /// just to compute an optional dirty rectangle.
+    #[doc(hidden)]
+    pub fn expired_opening(&self) -> bool {
+        self.inspect_coat(|coat| coat.blocks.iter().flatten().any(CoatBlock::expired_opening))
+            .unwrap_or(false)
+    }
+
     pub(in crate::tiles) fn has_coat(&self) -> bool {
         let Some(Storage::Dense(page)) = self.storage() else { return false; };
         page.opaque.is_none() && matches!(
