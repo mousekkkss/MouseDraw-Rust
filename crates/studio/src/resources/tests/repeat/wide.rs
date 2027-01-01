@@ -56,6 +56,11 @@ fn watch(d: &Desk) -> Weak<Tile> {
     Arc::downgrade(d.editor.doc().current_plane().tile([0, 0]).unwrap())
 }
 
+fn submissions(d: &Desk) -> (u64, u64) {
+    let s = d.resources.queue().unwrap().stats();
+    (s.completed + s.cancelled + (s.queued + s.running) as u64, s.rejected)
+}
+
 fn hot_key(d: &mut Desk, redo: bool) -> Weak<Tile> {
     let old = watch(d);
     assert!(d.editor.waiting_for(redo).is_none());
@@ -113,22 +118,17 @@ fn wide_cold_zero_free_refuses_without_a_job_then_retries_the_same_key_before_a_
     let old = hot_key(&mut d, false);
     let target = d.editor.waiting_for(false).unwrap();
     let parked: Vec<_> = d.editor.parked().collect();
-    let pool = d.resources.queue().unwrap();
-    let jobs = || {
-        let s = pool.stats();
-        (s.completed + s.cancelled + (s.queued + s.running) as u64, s.rejected)
-    };
-    let before = jobs();
+    let before = submissions(&d);
     d.step_history(false);
     assert!(d.message.contains("系统可用内存过低") && !d.resources.cold.busy());
-    assert_eq!(jobs(), before);
+    assert_eq!(submissions(&d), before);
     assert_eq!(d.editor.waiting_for(false), Some(target));
     assert!(d.editor.parked().eq(parked));
     assert_eq!(d.editor.history_bytes(), 96 * MIB);
     check(&d, LAST - 1);
     d.event(budget(341, false));
     cold_key(&mut d, false);
-    assert_eq!(jobs(), (before.0 + 1, before.1));
+    assert_eq!(submissions(&d), (before.0 + 1, before.1));
     assert!(old.upgrade().is_some());
     wait_until(&mut d, |d| d.resources.cold.reading.is_some());
     assert_eq!(d.resources.cold.reading.as_ref().unwrap().id, target);
@@ -156,6 +156,37 @@ fn wide_cold_reversal_or_new_alarm_keeps_the_hot_original() {
         d.step_history(true);
         check(&d, LAST);
     }
+}
+
+#[test]
+fn wide_cold_reversing_twice_before_a_frame_reuses_the_pending_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut d = fixture(tmp.path(), true, PAGES);
+    let old = hot_key(&mut d, false);
+    let target = d.editor.waiting_for(false).unwrap();
+    cold_key(&mut d, false);
+    let outgoing = d.resources.cold.saving.as_ref().unwrap().id;
+    let jobs = submissions(&d);
+    // The first reversal cancels the queued undo. Before its verified
+    // receipt can be polled, the user requests that same undo again.
+    d.step_history(true);
+    assert!(d.resources.cold.repeat.is_none() && d.resources.cold.reading.is_none());
+    d.step_history(false);
+    assert!(d.resources.cold.reading.is_none(), "read started over the pending write");
+    assert_eq!(submissions(&d), jobs);
+    assert_eq!(d.resources.cold.saving.as_ref().unwrap().id, outgoing);
+    assert!(d.resources.cold.repeat.is_some_and(|s| {
+        !s.redo && s.id == target && s.current(&d.editor)
+    }));
+    assert_eq!(d.resources.cold.repetitions, 0);
+    assert!(old.upgrade().is_some());
+    check(&d, LAST - 1);
+    wait_until(&mut d, |d| d.resources.cold.reading.is_some());
+    assert_eq!(d.resources.cold.reading.as_ref().unwrap().id, target);
+    assert_eq!(d.editor.waiting_for(true), Some(outgoing));
+    assert!(old.upgrade().is_none());
+    drain(&mut d);
+    check(&d, LAST - 2);
 }
 
 #[test]
@@ -209,6 +240,58 @@ fn wide_cold_read_still_runs_if_the_write_fails_or_the_reverse_read_no_longer_fi
             check(&d, cursor);
         }
     }
+}
+
+#[test]
+fn wide_cold_android_disabling_scratch_preserves_the_pending_undo_and_timeline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut d = fixture(tmp.path(), true, PAGES);
+    let old = hot_key(&mut d, false);
+    let target = d.editor.waiting_for(false).unwrap();
+    let parked: Vec<_> = d.editor.parked().collect();
+    cold_key(&mut d, false);
+    // Android's default 88 MiB hot target is smaller than this one hot
+    // step. Turning off future writes must not erase verified cold steps.
+    assert!(d.history_tools.hot_limit(d.android) < d.editor.history_bytes());
+    let mut limits = d.resources.limits.clone();
+    limits.scratch = 0;
+    d.resources.configure(limits);
+    d.poll_resources();
+    assert_eq!(d.editor.waiting_for(false), Some(target), "queued undo was trimmed");
+    assert!(d.editor.parked().eq(parked.iter().copied()));
+    assert!(parked.iter().all(|&id| d.resources.cold.archive(id).is_some()));
+    assert!(d.resources.cold.saving.is_none() && old.upgrade().is_some());
+    check(&d, LAST - 1);
+    let read = d.resources.cold.reading.as_ref().expect("the existing key must resume");
+    assert!(!read.redo && read.id == target);
+    drain(&mut d);
+    d.poll_resources();
+    check(&d, LAST - 2);
+    assert!(!d.resources.cold.busy() && d.resources.cold.repetitions == 0);
+    assert_eq!(d.editor.parked().count(), parked.len() - 1);
+    // Every older archive was already verified. Reheat the entire chain
+    // without any new writes, including the poll after the last cold ID
+    // vanishes. The five resident steps together still fit the RAM cap.
+    for cursor in (0..LAST - 2).rev() {
+        assert_eq!(d.editor.waiting_for(false), Some(parked[cursor]));
+        d.step_history(false);
+        let read = d.resources.cold.reading.as_ref().unwrap();
+        assert!(!read.redo && read.id == parked[cursor]);
+        drain(&mut d);
+        d.poll_resources();
+        check(&d, cursor);
+        assert_eq!(d.editor.parked().count(), cursor);
+    }
+    assert_eq!(d.editor.history_bytes(), LAST * 96 * MIB);
+    assert!(d.editor.history_bytes() <= d.resources.limits.bytes());
+    for cursor in 1..=LAST {
+        assert!(d.editor.waiting_for(true).is_none());
+        d.step_history(true);
+        d.poll_resources();
+        check(&d, cursor);
+        assert!(!d.resources.cold.busy() && d.editor.parked().next().is_none());
+    }
+    assert!(!d.editor.can_redo() && d.resources.warning.is_empty());
 }
 
 #[test]
