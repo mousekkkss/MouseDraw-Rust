@@ -8,6 +8,8 @@ use crate::{
 use mousedraw_canvas::{Brush, Tool};
 mod import;
 mod recovery;
+#[cfg(test)]
+mod deferred;
 pub use import::{IMPORT_LIMIT,ImportPreview,preview_import};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -65,12 +67,39 @@ struct ProjectPreferences {
     root: std::path::PathBuf,
     presets: Vec<(String, u32, u32, u32)>,
 }
-struct Sink {
+// Open and validate the original file immediately, but reserve a thread
+// only when a debounced update or a foreground flush actually needs it.
+enum Sink {
+    Deferred { store: recovery::Store, rewrite: bool },
+    Running(Writer),
+}
+fn write_state(store: &mut recovery::Store, state: &State) -> Result<(), String> {
+    serde_json::to_vec(state).map_err(|_| "设置编码失败".to_string())
+        .and_then(|bytes| store.save(bytes))
+}
+struct Writer {
     send: Option<SyncSender<State>>,
     errors: Receiver<String>,
     handle: Option<JoinHandle<()>>,
 }
-impl Drop for Sink {
+impl Writer {
+    fn start(mut store: recovery::Store) -> Option<Self> {
+        let (tx, rx) = mpsc::sync_channel::<State>(1);
+        let (alert, errors) = mpsc::sync_channel(1);
+        let handle = std::thread::Builder::new()
+            .name("local-preferences".into())
+            .spawn(move || {
+                for state in rx {
+                    if let Err(e) = write_state(&mut store, &state) {
+                        let _ = alert.try_send(format!("无法保存本机设置  {e}"));
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { send: Some(tx), errors, handle: Some(handle) })
+    }
+}
+impl Drop for Writer {
     fn drop(&mut self) {
         self.send.take();
         if let Some(handle) = self.handle.take() {
@@ -96,35 +125,17 @@ impl Preferences {
             return Self::default();
         }
         let recovery::Opened{state:mut last,groups:recovered,store,note:notice}=recovery::open(data.join("preferences.json"));
+        // Restored groups and legacy dock settings still need their first
+        // protected write, even when the in-memory snapshot matches.
+        let rewrite = notice.is_some() || last.as_ref().is_some_and(|s| s.dock.is_none());
         if let Some(state) = &mut last
             && state.dock.is_none()
         {
             state.dock = recovery::dock(&data.join("desktop-dock.json"));
         }
-        let Some(mut store)=store else{return Self{last,recovered,notice,..Default::default()};};
-        let (tx, rx) = mpsc::sync_channel::<State>(1);
-        let (alert, errors) = mpsc::sync_channel(1);
-        let handle = std::thread::Builder::new()
-            .name("local-preferences".into())
-            .spawn(move || {
-                for state in rx {
-                    let result=serde_json::to_vec(&state).map_err(|_|"设置编码失败".to_string())
-                        .and_then(|bytes|store.save(bytes));
-                    if let Err(e) = result {
-                        let _ = alert.try_send(format!("无法保存本机设置  {e}"));
-                    }
-                }
-            })
-            .ok();
-        let sink = handle.map(|handle| Sink {
-            send: Some(tx),
-            errors,
-            handle: Some(handle),
-        });
-        let notice=if sink.is_none(){Some("无法启动本机设置保存线程，本次更改不会写入磁盘。".into())}else{notice};
         Preferences {
             last,
-            sink,
+            sink: store.map(|store| Sink::Deferred { store, rewrite }),
             recovered,
             notice,
             ..Default::default()
@@ -233,12 +244,15 @@ impl Desk {
         }
     }
     pub fn save_preferences(&mut self, flush: bool) {
+        self.persist_preferences(flush, false);
+    }
+    fn persist_preferences(&mut self, flush: bool, exiting: bool) {
         let (tool, color, background) = self.committed_ink();
         let prefs = &mut self.preferences;
         let Some(sink) = prefs.sink.as_ref() else {
             return;
         };
-        if let Ok(msg) = sink.errors.try_recv() {
+        if let Sink::Running(writer) = sink && let Ok(msg) = writer.errors.try_recv() {
             self.message = msg.clone();
             prefs.notice=Some(msg);
             prefs.failed=true;
@@ -292,9 +306,32 @@ impl Desk {
         }
         let next=self.preference_state(tool,color,background);
         let prefs=&mut self.preferences;
-        let Some(tx) = prefs.sink.as_ref().and_then(|sink|sink.send.as_ref()) else {
+        if let Some(Sink::Deferred { rewrite, .. }) = &prefs.sink {
+            // On first observation the brush snapshot is still empty.
+            // Compare after remember() so the first tuning is not lost.
+            if !*rewrite && prefs.last.as_ref() == Some(&next) {
+                prefs.brushes = Some(self.brushes.clone());
+                prefs.changed_at = None;
+                return;
+            }
+            let Some(Sink::Deferred { mut store, .. }) = prefs.sink.take() else { unreachable!() };
+            if exiting {
+                // No writes in flight. Teardown would immediately join a
+                // new worker, which may not fit under address-space pressure.
+                let _ = write_state(&mut store, &next);
+                return;
+            }
+            let Some(writer) = Writer::start(store) else {
+                self.message = "无法启动本机设置保存线程，本次更改不会写入磁盘。".into();
+                prefs.notice = Some(self.message.clone());
+                return;
+            };
+            prefs.sink = Some(Sink::Running(writer));
+        }
+        let Some(Sink::Running(writer)) = &prefs.sink else {
             return;
         };
+        let Some(tx) = &writer.send else { return; };
         let sent = if flush {
             tx.send(next.clone()).is_ok()
         } else {
@@ -313,7 +350,7 @@ impl Desk {
 }
 impl Drop for Desk {
     fn drop(&mut self) {
-        self.save_preferences(true);
+        self.persist_preferences(true, true);
     }
 }
 #[cfg(test)]
