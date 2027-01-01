@@ -8,23 +8,45 @@ use std::{
 };
 
 #[derive(Default, Clone)]
-pub struct StrokeMemory(Option<Arc<AtomicBool>>);
+pub struct StrokeMemory(Option<Arc<Status>>);
+
+#[derive(Default)]
+struct Status {
+    refused: AtomicBool,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    direct: AtomicBool,
+}
 
 impl StrokeMemory {
     pub(crate) fn tracked() -> Self {
-        Self(Some(Arc::new(AtomicBool::new(false))))
+        Self(Some(Arc::new(Status::default())))
     }
 
     /// A refused contact must be rolled back as a whole. No retry or
     /// subsequent successful allocation can clear this decision.
     pub fn refused(&self) -> bool {
-        self.0.as_ref().is_some_and(|v| v.load(Ordering::Relaxed))
+        self.0.as_ref().is_some_and(|v| v.refused.load(Ordering::Relaxed))
+    }
+
+    /// A storage hint, independent of the sticky failure bit. Only arm
+    /// for a tracked, wide RGB writer that shares its frame with a reader.
+    pub(crate) fn release_color_pages(&self) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(status) = &self.0 { status.direct.store(true, Ordering::Relaxed); }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[inline]
+    pub(crate) fn direct_pages(&self) -> bool {
+        self.0.as_ref().is_some_and(|s| s.direct.load(Ordering::Relaxed)
+            && !s.refused.load(Ordering::Relaxed))
     }
 
     #[cold]
     #[cfg_attr(feature = "heap-trace", track_caller)]
     pub fn refuse(&self) {
-        if let Some(flag) = &self.0 {
+        if let Some(status) = &self.0 {
+            let flag = &status.refused;
             #[cfg(not(feature = "heap-trace"))]
             flag.store(true, Ordering::Relaxed);
             #[cfg(feature = "heap-trace")]
@@ -35,7 +57,7 @@ impl StrokeMemory {
                 let caller = std::panic::Location::caller();
                 let site = match caller.file().rsplit(['/', '\\']).next() {
                     Some("history.rs") => "target",
-                    Some("raster.rs") => "pigment",
+                    Some("raster.rs") | Some("pigment.rs") => "pigment",
                     Some("coated.rs") => "material",
                     Some("published.rs") => "published",
                     Some("coverage.rs") => "coverage",

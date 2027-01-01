@@ -10,6 +10,8 @@ mod round;
 mod packet;
 mod coated;
 mod published;
+mod pigment;
+use pigment::Pigment;
 pub use published::CoatBlock;
 use published::Peaks;
 mod dual;
@@ -33,7 +35,7 @@ pub(crate) struct Deposit {
 struct Page {
     data: Box<[Deposit]>,
     frozen: Option<published::Frozen>,
-    pigment: Box<[Color]>,
+    pigment: Pigment,
     mono: Option<Mono>,
     peaks: Option<Peaks>,
 }
@@ -70,7 +72,7 @@ impl Page {
         Some(Self {
             data: copy(&self.data)?,
             frozen: self.frozen.clone(),
-            pigment: copy(&self.pigment)?,
+            pigment: copy(&self.pigment)?.into(),
             mono: match &self.mono {
                 Some(v) => Some(Mono { tint: v.tint, alpha: copy(&v.alpha)? }),
                 None => None,
@@ -103,8 +105,8 @@ impl Page {
             frozen: None,
             data: if shared { Box::default() } else { mem.words(Deposit::default(), n)? },
             pigment: if shared && mono.is_none() {
-                mem.words([0; 4], n)?
-            } else { Box::default() },
+                Pigment::blank(mem)?
+            } else { Pigment::default() },
             mono,
             peaks: if dynamic { Some(Peaks::Owned(mem.words(0, n)?.try_into().ok()?)) } else { None },
         })
@@ -129,7 +131,7 @@ impl Page {
     #[cold]
     fn expand_pigment(&mut self, mem: &crate::StrokeMemory) -> bool {
         if let Some(mono) = &self.mono {
-            let Some(mut data) = mem.words([0; 4], SIDE * SIDE) else { return false; };
+            let Some(mut data) = Pigment::blank(mem) else { return false; };
             for (i, color) in data.iter_mut().enumerate() { *color = mono.color(i); }
             self.pigment = data;
             self.mono = None;
@@ -377,6 +379,8 @@ pub(crate) struct Raster {
 }
 
 impl Raster {
+    pub(crate) fn release_color_pages(&self) { self.memory.release_color_pages(); }
+
     pub(crate) fn track_memory(&mut self) -> crate::StrokeMemory {
         self.memory = crate::StrokeMemory::tracked();
         self.coverage.1 = self.memory.clone();

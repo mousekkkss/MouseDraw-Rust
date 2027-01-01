@@ -3,6 +3,7 @@
 //! inverted, and a later dab never samples its own displayed projection.
 use super::{Color, Page, Raster, SIDE, Surface, coated::Opening, mul, over_span};
 use crate::StrokeMemory;
+use super::Pigment;
 use std::mem::{size_of, size_of_val};
 use std::sync::{Arc, Weak};
 
@@ -103,7 +104,7 @@ impl Peaks {
 }
 
 struct Channels {
-    colors: Box<[Color]>,
+    colors: Pigment,
     peaks: Option<Shared>,
     cap: u16,
 }
@@ -143,7 +144,7 @@ impl CoatBlock {
             Some(v) => Some(Arc::new(v.try_into().ok()?)),
             None => None,
         };
-        Some(Self(DisplayBlock::Strong(Frozen(Arc::new(Channels { colors, peaks, cap })))))
+        Some(Self(DisplayBlock::Strong(Frozen(Arc::new(Channels { colors: colors.into(), peaks, cap })))))
     }
 
     fn display(block: Frozen, key: (u32, u32), first: Option<&Arc<Opening>>) -> Self {
@@ -298,7 +299,13 @@ impl Page {
                 self.peaks = channels.peaks.map(Peaks::Shared);
             }
             Err(old) => {
-                let Some(colors) = duplicate(mem, &old.colors) else {
+                #[cfg(test)]
+                if !tests::allow_copy(size_of_val(&old.colors[..])) {
+                    mem.refuse();
+                    self.frozen = Some(Frozen(old));
+                    return None;
+                }
+                let Some(colors) = Pigment::duplicate(mem, &old.colors) else {
                     self.frozen = Some(Frozen(old));
                     return None;
                 };

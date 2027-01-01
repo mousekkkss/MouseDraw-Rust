@@ -2266,6 +2266,9 @@ dependencies = [
 name = "mousedraw-ink"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "bytemuck",
+ "memmap2",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -272,6 +272,7 @@ impl Stroke {
     /// A late reader may need to sample the original stamp again.
     pub fn enable_opening_replay(&mut self) {
         if self.cursor.point.is_none() && !self.cursor.break_before && self.live_color() {
+            self.raster.release_color_pages();
             self.raster.opening_replay = true;
         }
     }
