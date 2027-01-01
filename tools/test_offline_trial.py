@@ -53,6 +53,7 @@ def measured_sample(reference=False):
     for phase, strokes in (("controls", 8), ("imports", 2)):
         for sheet_data in data[phase]:
             lane = sheet_data["aggregate"]["lanes"][0]
+            sheet_data["aggregate"]["operations"]["unmatched_source"] = 0
             lane.update(moves=39 * strokes, changes=strokes, unchanged=0, raw_no_frame=0, raw_merged=0,
                         drawn_by_preview=10 * strokes, drawn_by_raster=30 * strokes,
                         worker_batches=strokes, synthetic_ends=0)
@@ -63,8 +64,10 @@ def measured_sample(reference=False):
             sheet_data["playback"] = dict(
                 samples=41 * strokes, packets=3 * strokes, largest_packet=32,
                 lift_eligible=strokes, history_eligible=strokes, lift_accepted=accepted, history_accepted=accepted,
-                scheduled_to_packet=exact(41 * strokes, 10), packet_to_pointer=exact(41 * strokes, 5),
-                scheduled_to_pointer=exact(41 * strokes, 15), pointer_batch=exact(3 * strokes, 20),
+                scheduled_to_packet=dict(exact(41 * strokes, 10), max_us=31 * 4167 + 10),
+                packet_to_pointer=exact(41 * strokes, 5),
+                scheduled_to_pointer=dict(exact(41 * strokes, 15), max_us=31 * 4167 + 15),
+                pointer_batch=exact(3 * strokes, 20),
                 scheduled_lift_to_settle=exact(strokes, 70))
     return data
 
@@ -137,6 +140,8 @@ class Integrity(unittest.TestCase):
             self.assertTrue(all("playback" not in r for r in rows[4:]))
             self.assertEqual(rows[0]["playback"]["scheduled_to_pointer"]["p99_us"], 15)
             p = rows[2]["playback"]
+            self.assertEqual(p["driver_precision"], "exact_nearest_rank_truncated_us")
+            self.assertEqual(p["step_us"], 4167)
             self.assertEqual(p["samples"], 82)
             self.assertEqual(p["lift_eligible"], 2)
             self.assertEqual(p["lift_accepted"], 0 if reference else 2)
@@ -171,6 +176,7 @@ class Integrity(unittest.TestCase):
         for key, value in (("samples", 81), ("packets", 1), ("largest_packet", 12), ("lift_eligible", 3),
                            ("history_accepted", 1), ("lift_accepted", 0), ("scheduled_to_pointer", series(83)),
                            ("packet_to_pointer", dict(series(82, 30), p99_us=None)),
+                           ("scheduled_to_packet", dict(series(82, 5), p99_us=None, max_us=31 * 4167 - 1)),
                            ("pointer_batch", series(6)), ("scheduled_lift_to_settle", series(0))):
             data = measured_sample()
             data["imports"][0]["playback"][key] = value
@@ -181,7 +187,8 @@ class Integrity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "native batch hints"):
             trial.measurements(data, 2, True, True, ValueError)
         for key, value in (("moves", 77), ("synthetic_ends", 1), ("device_down", series(1)),
-                           ("device_motion", series(77)), ("batch_queue", series(1)),
+                           ("device_motion", series(77)), ("device_motion", series(78, 24)),
+                           ("batch_queue", series(1)),
                            ("point_start", series(79)), ("raw_no_frame", 1), ("raw_merged", 1)):
             data = measured_sample()
             data["imports"][1]["aggregate"]["lanes"][0][key] = value

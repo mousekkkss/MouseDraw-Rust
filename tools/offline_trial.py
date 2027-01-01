@@ -192,6 +192,8 @@ def playback_observations(record, pen, series, strokes, reference):
         for rank in ("p50_us", "p95_us", "p99_us", "max_us"):
             part = row[key][rank]
             require(part is None or part <= row["scheduled_to_pointer"][rank], "Inconsistent playback clock")
+    require(row["scheduled_to_packet"]["max_us"] >= (largest - 1) * 4167,
+            "Packet arrived before its final synthetic deadline")
     require(row["packet_to_pointer"]["max_us"] <= row["pointer_batch"]["max_us"],
             "Pointer outside its packet")
 
@@ -202,7 +204,7 @@ def playback_observations(record, pen, series, strokes, reference):
                 "worker_batches", "synthetic_ends", "changes", "unchanged"):
         row[key] = counter(pen[key], key)
     visible = row["drawn_by_preview"] + row["drawn_by_raster"]
-    require(row["moves"] == strokes * 39 and row["synthetic_ends"] == 0
+    require(row["moves"] == strokes * 39 and row["raw_merged"] <= row["moves"] and row["synthetic_ends"] == 0
             and row["changes"] + row["unchanged"] == strokes
             and series["lift_projection"]["n"] == row["changes"]
             and series["down"]["n"] <= strokes and series["motion"]["n"] <= row["moves"]
@@ -220,6 +222,9 @@ def playback_observations(record, pen, series, strokes, reference):
         # device_* is the synthetic deadline passed to pointer_at here.
         scheduled = timing(pen["device_" + key], "scheduled " + phase)
         require(scheduled["n"] == series[key]["n"], f"Unmatched scheduled {phase} observations")
+        for rank in ("p50_us", "p95_us", "p99_us", "max_us"):
+            receipt = series[key][rank]
+            require(receipt is None or receipt <= scheduled[rank], f"Inconsistent scheduled {phase} clock")
         row["scheduled_" + phase + "_to_present"] = scheduled
     return row
 
@@ -265,6 +270,7 @@ def observations(sheet, expected, phase, *, playback_version=0, reference=False)
     require(("playback" in sheet) == bool(playback_version and expected),
             "Missing or unexpected playback timing")
     if playback_version and expected:
+        require(counter(op["unmatched_source"], "unmatched_source") == 0, "Unmatched pen input")
         metrics["playback"] = playback_observations(sheet["playback"], pen, series, expected, reference)
     series["frame"] = overall
     return dict(frame_p50=overall["p50_us"], frame_us=overall["p95_us"], frame_p99=overall["p99_us"],
@@ -303,6 +309,10 @@ def measurements(data, count, reference, layered, failed):
                 raise failed(f"{label} missing diagnostic fields") from None
             except ValueError as error:
                 raise failed(f"{label} {error}") from None
+            if version and expected:
+                metrics["playback"].update(clock=data["playback_clock"], step_us=4167,
+                                           driver_precision=data["playback_precision"],
+                                           present_precision="histogram_upper_bound_exact_max_us")
             rows.append(dict(engine=engine, phase=phase, depth=depth, presets_per_depth=count,
                              playback_version=version, **metrics))
     return rows
