@@ -10,6 +10,7 @@ mod memory;
 
 const SNAPSHOT_MEMORY: &str = "工作内存不足，无法创建保存快照，原文件未更改";
 const RETRY_SECONDS: f64 = 5.;
+const FORCE_AFTER: f64 = 9.;
 
 fn snapshot(editor: &Editor) -> Option<(u64, Document)> {
     #[cfg(test)]
@@ -210,14 +211,18 @@ impl Writes {
             self.log_warning.as_deref()
         }else{None}
     }
-    pub fn next_wake(&self, now: f64, delay: u32) -> f64 {
+    pub(super) fn next_wake(&self, now: f64, delay: u32, controlled: bool) -> f64 {
         if self.embedded{return (delay as f64*0.001).clamp(0.25,2.);}
         if self.last_seen.is_none() {
             0.01
         } else if self.failed.is_some() {
             1.
+        } else if controlled {
+            // A contact defers only the quiet-period save. Releasing or
+            // cancelling it wakes the desk, which checks both deadlines.
+            self.first + FORCE_AFTER - now
         } else {
-            (self.last + delay as f64 * 0.001).min(self.first + 9.) - now
+            (self.last + delay as f64 * 0.001).min(self.first + FORCE_AFTER) - now
         }
     }
     pub fn warning(&self) -> Option<&str> {
@@ -662,7 +667,7 @@ impl Project {
                 && !self.io.embedded
                 && enabled
                 && (self.io.failed.is_none() || self.io.auto_retry.is_some_and(|at| now >= at))
-                && (now - self.io.first >= 9.
+                && (now - self.io.first >= FORCE_AFTER
                     || !controlled && now - self.io.last >= delay as f64 / 1000.);
             if self.io.reissue.is_some() && controlled {
                 return out;
@@ -726,9 +731,13 @@ impl Project {
     }
 }
 impl Desk {
+    pub(super) fn save_controlled(&self) -> bool {
+        self.editor.drawing() || self.paint.busy() || self.input.contact.is_some()
+    }
+
     pub(super) fn tick_writes(&mut self, pool: &Scheduler) {
         let enabled = self.data.is_absolute();
-        let controlled = self.editor.drawing() || self.paint.busy() || self.input.contact.is_some();
+        let controlled = self.save_controlled();
         let low = self.low_memory();
         let constrained = controlled || low || self.thermal.unwrap_or(0) >= 3;
         let evict=low||self.close;

@@ -10,6 +10,8 @@ mod thermal;
 mod wait;
 #[cfg(test)]
 mod snapshots;
+#[cfg(test)]
+mod timers;
 
 pub(super) enum Body {
     Live(Box<Editor>),
@@ -84,6 +86,17 @@ impl Tab {
     }
     pub fn resident(&self) -> bool {
         matches!(self.body, Body::Live(_))
+    }
+    // A pinned project needs a real state transition (e.g. leaving the
+    // split view) before the clock can make it eligible for hibernation.
+    pub(super) fn unpinned(
+        &self,
+        paired: Option<u64>,
+        lan: &crate::lan::Lan,
+        interchange: &crate::interchange::Interchange,
+    ) -> bool {
+        self.resident() && paired != Some(self.file.key)
+            && !lan.sharing(self.file.key) && !interchange.smart_tab(self.file.key)
     }
     pub fn bytes(&self) -> usize {
         match &self.body {
@@ -354,10 +367,7 @@ impl Desk {
         let low = self.low_memory();
         let idle_seconds = self.idle_tab_delay();
         let idle_paused = self.thermal.unwrap_or(0) >= 5;
-        let busy = self.paint.busy()
-            || self.input.contact.is_some()
-            || self.editor.drawing()
-            || self.close;
+        let busy = self.save_controlled() || self.close;
         if !busy && let Some(id) = self.projects.activate && self.keep_canvas_draft() {
             self.projects.activate = None;
             if self.projects.tabs_ui.visible_key() != Some(id)
@@ -436,10 +446,7 @@ impl Desk {
         }
         let paired = p.tabs_ui.visible_key();
         let Some(tab) = p.tabs.iter_mut().find(|t| {
-            t.resident()
-                && paired != Some(t.file.key)
-                && !self.lan.sharing(t.file.key)
-                && !self.interchange.smart_tab(t.file.key)
+            t.unpinned(paired, &self.lan, &self.interchange)
                 && !t.dirty()
                 && !t.file.io.busy()
                 && !t.busy()
