@@ -719,6 +719,15 @@ const BOOKKEEPING: u64 = PAGE as u64 * PAGE as u64 * 4
     + RAW_CAPACITY as u64 * (16 + size_of::<Quad>() as u64)
     + size_of::<Projection>() as u64;
 
+// Every scheduled scene reserves the bookkeeping, the optional proof LUT
+// and at least one source page (even if every background is inline). Count
+// everything left as potential output. Larger input stacks and overview
+// scratch are decided only by pages() after clipping, occlusion and LOD.
+pub(crate) fn output_ceiling(budget: u64, proof: bool) -> u32 {
+    let fixed = BOOKKEEPING + PAGE_BYTES + if proof { LUT_BYTES } else { 0 };
+    (budget.saturating_sub(fixed) / PAGE_BYTES).min(u64::from(MAX_PAGES)) as u32
+}
+
 pub(crate) struct Allocation {
     raw: u32,
     output: u32,
@@ -948,6 +957,50 @@ mod offscreen;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn impossible_output_skips_the_channel_job_but_a_pinch_or_budget_increase_can_draw() {
+        use crate::{ChannelPages, ChannelSource, Navigation, Presentation, paint_frame};
+        use egui::{Context, Pos2, Rect, pos2};
+        use mousedraw_canvas::{Depth, Document, Layer, PIXELS, Tile, effect};
+        use std::sync::Arc;
+
+        struct Tables(usize, Arc<ChannelPages>);
+        impl ChannelSource for Tables {
+            fn pages(&mut self, _: &Layer) -> Option<Arc<ChannelPages>> {
+                self.0 += 1;
+                Some(self.1.clone())
+            }
+        }
+        // Seventeen native tiles need two output pages, one at the next
+        // level. The complete stack, including its adjustment, fits a batch.
+        let mut doc = Document::new(17 * EDGE, EDGE, Depth::Sixteen).unwrap();
+        let tile = Arc::new(Tile::from_pixels(vec![[19341; 4]; PIXELS]).unwrap());
+        for x in 0..17 { doc.active_mut().pixels.set([x, 0], Some(tile.clone())); }
+        let mut layer = Layer::empty(2, "adjustment");
+        layer.metadata.insert(effect::OLD_ROW.into(), r#"{"adjustment":{"id":"bc","values":[-13,16]}}"#.into());
+        doc.layers.push(layer);
+        let mut tables = Tables(0, Arc::new(std::array::from_fn(|_| tile.clone())));
+        let ctx = Context::default();
+        let mut nav = Navigation::default();
+        let r = Rect::from_min_max(Pos2::ZERO, pos2(doc.width as f32, doc.height as f32));
+        let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+        let exact = BOOKKEEPING + 3 * PAGE_BYTES;
+        for (budget, moving, expected) in [(exact - 1, false, false), (exact - 1, true, true),
+            (exact - 1, false, false), (exact, false, true)] {
+            let before = tables.0;
+            let output = ctx.run(egui::RawInput { screen_rect: Some(r), ..Default::default() }, |ctx| {
+                let p = ctx.layer_painter(egui::LayerId::background());
+                assert_eq!(paint_frame(&p, &doc, corners, budget, None, None, Presentation {
+                    navigation: moving.then_some(&mut nav), channels: Some(&mut tables), matte: None,
+                }), expected);
+            });
+            assert_eq!(tables.0 - before, usize::from(expected));
+            let callbacks = output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Callback(_))).count();
+            assert_eq!(callbacks, usize::from(expected));
+        }
+        assert_eq!(nav.last, Some(1));
+    }
 
     #[test]
     fn layouts_and_wgsl_validate_without_optional_capabilities() {

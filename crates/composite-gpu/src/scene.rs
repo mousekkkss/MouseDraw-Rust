@@ -317,6 +317,7 @@ impl Scene {
         Self::plan_with_channels(doc, corners, clip, ppp, navigating, None)
     }
 
+    #[cfg(test)]
     pub fn plan_with_channels(
         doc: &Document,
         corners: [Pos2; 4],
@@ -324,6 +325,18 @@ impl Scene {
         ppp: f32,
         navigating: bool,
         channels: Option<&mut dyn crate::ChannelSource>,
+    ) -> Result<Option<Self>, ()> {
+        Self::plan_bounded(doc, corners, clip, ppp, navigating, channels, MAX_PAGES)
+    }
+
+    pub(crate) fn plan_bounded(
+        doc: &Document,
+        corners: [Pos2; 4],
+        clip: Rect,
+        ppp: f32,
+        navigating: bool,
+        channels: Option<&mut dyn crate::ChannelSource>,
+        output_pages: u32,
     ) -> Result<Option<Self>, ()> {
         let size = doc.dimensions();
         if mousedraw_canvas::style::present(doc) {
@@ -371,7 +384,7 @@ impl Scene {
         // after the actual visible, nonempty layer stacks are known.
         let widest = if navigating { crate::Navigation::coarsest(level) } else { level };
         let side = EDGE >> widest;
-        let max_tiles = MAX_PAGES * (PAGE / side) * (PAGE / side);
+        let per_page = (PAGE / side) * (PAGE / side);
         let half_texel = (1u32 << widest) as f32 * 0.5;
         let visible = clip.intersect(Rect::from_points(&corners).expand(1. / ppp));
         if !visible.is_positive() {
@@ -405,7 +418,8 @@ impl Scene {
             visible,
             low,
             high,
-            max_tiles,
+            max_tiles: MAX_PAGES * per_page,
+            root_tiles: output_pages * per_page,
             half_texel,
             ppp,
             area: Rect::NOTHING,
@@ -450,6 +464,7 @@ struct Planner<'a, 'b> {
     low: Coord,
     high: Coord,
     max_tiles: u32,
+    root_tiles: u32,
     half_texel: f32,
     ppp: f32,
     area: Rect,
@@ -468,6 +483,11 @@ impl Planner<'_, '_> {
         let doc = self.doc;
         let low = self.low;
         let high = self.high;
+        // Only a new visible root coordinate permanently consumes output.
+        // A later opaque leaf can replace its stack but cannot remove it.
+        // Isolated child stacks may be much larger before parent clipping.
+        // Allow an empty scene to succeed even at a zero-byte budget.
+        let max_tiles = if depth == 0 { self.root_tiles } else { self.max_tiles };
         let mut base = 0;
         let tree = self.tree;
         let children = tree.get(&parent);
@@ -514,7 +534,7 @@ impl Planner<'_, '_> {
                 self.collect(Some(layer.id), depth + 1, replaying || replay, pass, &mut sub)?;
                 for child in sub.data {
                     let coord = child.coord;
-                    let Some(stack) = stacks.at(coord, layer.clip, base, self.max_tiles, || true)?
+                    let Some(stack) = stacks.at(coord, layer.clip, base, max_tiles, || true)?
                         else { continue; };
                     self.total += 2 + if replay { child.leaves.len() + 1 } else { 0 };
                     if self.total > MAX_SCENE_ENTRIES {
@@ -594,7 +614,7 @@ impl Planner<'_, '_> {
             });
             let region = layer.pixels.iter_rect(low, if restricted { low } else { high });
             for (coord, tile) in region.chain(uncovered) {
-                let Some(stack) = stacks.at(coord, layer.clip, base, self.max_tiles, || {
+                let Some(stack) = stacks.at(coord, layer.clip, base, max_tiles, || {
                     let origin = pos2((coord[0] * EDGE) as f32, (coord[1] * EDGE) as f32);
                     let [width, height] = doc.tile_size(coord);
                     let r = Rect::from_min_size(origin, vec2(width as f32, height as f32));

@@ -207,13 +207,14 @@ pub fn paint_frame(
     if pass.matte.is_some_and(|m| m.fade == 0) { return true; }
     if lut.as_ref().is_some_and(|v|v.len()!=proof::CELLS) {return false;}
     let ppp = painter.ctx().pixels_per_point();
-    match scene::Scene::plan_with_channels(
+    match scene::Scene::plan_bounded(
         doc,
         corners,
         painter.clip_rect(),
         ppp,
         pass.navigation.is_some(),
         pass.channels,
+        gpu::output_ceiling(budget_bytes, lut.is_some()),
     ) {
         Ok(Some(mut scene)) => {
             scene.budget = budget_bytes;
