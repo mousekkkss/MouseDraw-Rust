@@ -72,12 +72,12 @@ impl Contact {
             id: 1, ack: 1, pixels: prefix, change: Change::Tiles(keys),
             sealed: None, work: None, refused: false, completed: Instant::now(),
         });
-        assert!(!d.paint.large_ending(&d.editor));
+        assert!(!d.paint.large_ending(&d.editor, false));
         let up = InkPoint::new(1966., 912., 0.41, 6200);
         d.paint.release_at(&mut d.editor, up, Instant::now());
         let last = work.try_recv().unwrap();
         assert!(last.end && last.up == Some(up));
-        assert!(d.paint.large_ending(&d.editor));
+        assert!(d.paint.large_ending(&d.editor, false));
         Self { d, old, work, reply }
     }
 
@@ -327,5 +327,64 @@ fn the_previous_wide_step_can_park_before_a_second_writer_even_during_an_alarm()
         assert_eq!(d.editor.doc().current_plane().pixel(0, 0), FINAL);
         // The timeline includes both the initial state and the edit.
         assert_eq!((d.editor.history_cursor(), d.editor.history_len()), (1, 2));
+    }
+}
+
+#[test]
+fn split_wide_release_can_overlap_storage_without_a_trim_but_never_under_an_alarm() {
+    use mousedraw_ink::{PaintMode, Paper, Texture, blend::Blend};
+    let tmp = tempfile::tempdir().unwrap();
+    for (total, free, alarm, multiply, expect) in [
+        (1024, 682, false, false, true), (1024, 682, false, true, true),
+        (512, 341, false, true, true), (1024, 191, false, true, false),
+        (1024, 256, true, true, false), (1025, 682, false, false, false),
+        (0, 0, false, false, false),
+    ] {
+        let case = format!("{total}-{free}-{alarm}-{multiply}");
+        let mut d = Desk::new(tmp.path().join(case.as_str()), true, None);
+        d.raw.focused = true;
+        d.gallery.open = false;
+        d.event(Event::MemoryBudget { total_mib: total, available_mib: free, low: alarm });
+        d.poll_resources();
+        d.editor = Editor::new(Document::new(32 * EDGE, 24 * EDGE, Depth::Sixteen).unwrap());
+        let (before, keys) = region(768, HIDDEN);
+        d.editor.edit_plane("base", before, keys).unwrap();
+        let (id, stored) = d.editor.cold_snapshot(0).unwrap();
+        let root = d.resources.limits.root(&d.data).unwrap();
+        let disk = Spool::new(&root, 64 << 20).unwrap();
+        let prior = disk.freeze_snapshot(stored, None, 128 << 20, &Context::standalone()).unwrap();
+        d.resources.cold.accept(&mut d.editor, id, prior);
+        d.resources.spool = Some((root, disk));
+        let (tx, work) = sync_channel(2);
+        let (_reply, rx) = sync_channel(2);
+        d.paint = Paint::with_lane(Some(Lane { tx, rx, redirect: None }));
+        d.paint.set_workload(false, false, true);
+        let mut s = spec();
+        s.brush.texture = Texture::new(2, 2, vec![12, 234, 7890, 65534]);
+        s.brush.texture_strength = 0.71;
+        if multiply {
+            s.brush.tip = Texture::new(2, 1, vec![489, 12200]);
+            s.brush.paint_mode = PaintMode::Color(Blend::Multiply);
+        } else {
+            s.brush.tip = Texture::colored(1, 1, vec![[33, 165, 703, 199]]);
+            s.brush.paper = Some(Paper { depth: 0.4, stretch: 1.1 });
+        }
+        assert!(compact_coat(d.editor.doc(), &s));
+        assert!(d.paint.start(&mut d.editor, s, InkPoint::new(61., 53., 0.75, 10)));
+        assert!(work.try_recv().unwrap().parallel);
+        let (pixels, keys) = region(768, FINAL);
+        d.paint.acknowledge(&mut d.editor, &mut d.timing, Packet {
+            id: 1, ack: 1, pixels, change: Change::Tiles(keys),
+            sealed: None, work: None, refused: false, completed: Instant::now(),
+        });
+        d.paint.release_at(&mut d.editor, InkPoint::new(63., 53., 0.81, 3999), Instant::now());
+        assert!(work.try_recv().unwrap().end);
+        assert!(!d.paint.trails[0].initial_compact_serial);
+        d.poll_resources();
+        assert_eq!(d.resources.cold.early_status(&d.editor).is_some(), expect, "{case}");
+        d.paint.cancel(&mut d.editor);
+        d.poll_resources();
+        assert!(d.resources.cold.early_status(&d.editor).is_none());
+        assert_eq!(d.editor.doc().current_plane().pixel(0, 0), HIDDEN);
     }
 }

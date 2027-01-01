@@ -34,6 +34,14 @@ impl Desk {
     pub(super) fn poll_early_spill(&mut self, pool: &Scheduler, hot: usize, no_read: bool) {
         let cold = &self.resources.cold;
         let active = cold.early_id();
+        // A 96 MiB before-image can collide with the next split writer
+        // before the OS reports low RAM. Offer only a confirmed terminal
+        // packet over an already wide plane. Never delay or change a dab.
+        let trimmed = self.low_memory() && self.paint.large_ending(&self.editor, false);
+        let wide = !trimmed && self.memory.is_some_and(|(free, total, alarm)| {
+            !alarm && (192..=total).contains(&free) && total <= 1024
+                && self.paint.large_ending(&self.editor, true)
+        });
         if let Some(id) = active {
             if cold.archive(id).is_some() { return; }
             // A successful seal leaves exactly this oldest resident. A
@@ -48,7 +56,7 @@ impl Desk {
             }
         } else if cold.busy() || cold.withdrawn.is_some() || self.now < cold.retry_at
             || self.resources.limits.scratch == 0 || !self.resources.compact()
-            || !self.low_memory() || !self.paint.large_ending(&self.editor)
+            || (!trimmed && !wide)
             || self.editor.history_bytes() != 0 || self.resources.spool.is_none()
             || self.editor.waiting_for(false).and_then(|id| cold.archive(id)).is_none()
         {
@@ -75,7 +83,8 @@ impl Desk {
         let bytes = (free as usize).saturating_mul(MIB);
         // Use the same free/12 hot-step threshold as the gap between
         // contacts. A wide but nearly empty plane is not a candidate.
-        let pages = (64 * MIB).max(bytes.div_ceil(6)).div_ceil(BYTES);
+        let pages = if wide { (96 * MIB).div_ceil(BYTES) }
+            else { (64 * MIB).max(bytes.div_ceil(6)).div_ceil(BYTES) };
         let dirty = (32 * MIB).max(bytes.div_ceil(12)).max(hot.saturating_add(1)).div_ceil(BYTES);
         let Some((id, snapshot)) = self.editor.prepare_live_snapshot(pages, dirty) else { return; };
         let Ok(root) = self.resources.limits.root(&self.data) else { return; };

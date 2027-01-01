@@ -980,25 +980,22 @@ impl Paint {
         {
             return false;
         }
-        match total {
-            1..=512 => t.initial_compact_serial && t.initial_constrained,
-            // On a 1 GiB device a split colour writer may be healthy
-            // today but lose its next down to the previous undo plane.
-            // Overlap that verified write, without changing ownership.
-            513..=1024 => self.compact && t.spec.brush.paint_mode == Default::default()
-                && editor.doc().active_layer().pixels.len() >= 768 && compact_coat(editor.doc(), &t.spec),
-            _ => false,
-        }
+        (1..=512).contains(&total) && t.initial_compact_serial && t.initial_constrained
+            || (1..=1024).contains(&total) && self.compact
+                && editor.doc().active_layer().pixels.len() >= 768 && compact_coat(editor.doc(), &t.spec)
     }
 
     // The storage worker may borrow the before-image only after a real
     // release. Never start a speculative write in front of a queued pen.
-    pub(crate) fn large_ending(&self, editor: &Editor) -> bool {
+    pub(crate) fn large_ending(&self, editor: &Editor, wide: bool) -> bool {
         self.lane.is_some() && self.trails.len() == 1 && !self.sharing
             && self.trails.front().is_some_and(|t| {
                 t.seal_sent && t.in_flight == 1 && t.ack > 0 && t.sent == t.points.len()
                     && t.released.is_some() && t.up.is_some() && !t.retry
-                    && t.initial_compact_serial && t.initial_constrained
+                    && (if wide {
+                        self.compact && editor.doc().active_layer().pixels.len() >= 768
+                            && compact_coat(editor.doc(), &t.spec)
+                    } else { t.initial_compact_serial && t.initial_constrained })
                     && t.spec.tool == Tool::Brush && t.spec.brush.size >= 4096.
                     && t.history.is_none() && t.gaps.is_empty()
                     && !t.offer.as_ref().is_some_and(lift::Offer::prefix_only)
