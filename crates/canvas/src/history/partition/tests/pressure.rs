@@ -13,11 +13,18 @@ fn barrier(name: &str) {
 }
 
 fn line(ed: &mut Editor, spec: StrokeSpec, stage: &str) -> bool {
+    let path = spec.brush.has_ribbon() || spec.brush.taper_end > 0. || spec.brush.controls.closed_fill;
     assert!(ed.begin(spec));
     ed.pack_on_release();
     if stage == "start" { barrier("start"); }
-    ed.push(InkPoint::new(998., 992., 0.93, 1));
-    ed.push(InkPoint::new(1014., 1019., 0.96, 5000));
+    if path {
+        ed.push(InkPoint::new(172., 432., 0.93, 1));
+        ed.push(InkPoint::new(1386., 874., 0.96, 5000));
+        ed.push(InkPoint::new(1521., 1131., 0.72, 5600));
+    } else {
+        ed.push(InkPoint::new(998., 992., 0.93, 1));
+        ed.push(InkPoint::new(1014., 1019., 0.96, 5000));
+    }
     let held = ed.doc().current_plane().clone();
     if stage == "seal" { barrier("start"); }
     let changed = ed.end_at(InkPoint::new(1030., 1002., 0., 9901));
@@ -56,7 +63,7 @@ fn bounded_stroke() {
     spec.brush.stabilization = 0.;
     spec.brush.minimum_size = 1.;
     spec.seed += 31;
-    if mode.starts_with("dual") || mode.starts_with("smudge_dual") {
+    if mode.starts_with("dual") || mode.contains("_dual") {
         spec.brush.dual = Some(DualTip {
             independent: Some(DualStroke {
                 spacing: 0.08, flow: 0.78, ..Default::default()
@@ -73,9 +80,24 @@ fn bounded_stroke() {
     if !mode.starts_with("bitmap") && !mode.starts_with("seal") && !mode.contains("_tip") {
         spec.brush.tip = None;
     }
+    if mode.starts_with("ribbon") {
+        spec.brush.controls.ribbon = Some(mousedraw_ink::Ribbon::default());
+        spec.brush.size = 1024.;
+    }
+    if mode.starts_with("taper") {
+        spec.brush.size = 1152.;
+        spec.brush.taper_end = 367.;
+    }
+    if mode.starts_with("closed") {
+        spec.brush.controls.closed_fill = true;
+        spec.brush.size = 112.;
+    }
+    if mode.contains("edge") {
+        spec.brush.controls.wet_edges = Some(mousedraw_ink::WetEdges { strength: 0.81, width: 0.04 });
+    }
     if mode.starts_with("wet") { spec.brush.wetness = 0.68; }
     if mode.starts_with("smudge") { spec.tool = Tool::Smudge; }
-    let stage = if mode.starts_with("seal") { "seal" } else { "start" };
+    let stage = if mode.contains("seal") { "seal" } else { "start" };
     let done = line(&mut ed, spec.clone(), stage);
     assert!(!ed.drawing());
     assert_eq!(ed.stroke_refused(), !done);

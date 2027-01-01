@@ -40,7 +40,7 @@ def trial(target, mode, extra, baseline, lane):
         code = child.wait(timeout=10)
     text = "".join(output)
     failure = re.search(r"memory allocation of (\d+) bytes failed", text)
-    healthy = 192 if "--more" in sys.argv else 96
+    healthy = 192 if any(v in sys.argv for v in ("--more", "--shape")) else 96
     if limited and code == -signal.SIGABRT and failure and not released:
         print("shortage_abort", mode, extra, failure.group(1))
         return baseline and extra < healthy
@@ -72,6 +72,10 @@ def main():
         if "--more" in sys.argv:
             modes = ["dual16", "dual_tip8", "dual_grain16", "smudge_tip16",
                      "smudge_dual_grain8", "wet_tip16", "grain_grain16"]
+            levels = (1, 3, 8, 17, 48, 192)
+        if "--shape" in sys.argv:
+            modes = ["ribbon_tip16", "ribbon_dual_tip8", "ribbon_edge_tip16", "edge16",
+                     "edge_dual_tip8", "taper16", "taper_tip8", "taper_seal16", "closed16"]
             levels = (1, 3, 8, 17, 48, 192)
         for mode in modes:
             for extra in levels:
