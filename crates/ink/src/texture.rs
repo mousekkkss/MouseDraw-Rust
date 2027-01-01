@@ -487,7 +487,20 @@ impl Texture {
 
     /// Original, unassociated RGBA. Zero-alpha texels carry no visible color.
     pub fn colored(width: u32, height: u32, pixels: Vec<crate::Color>) -> Option<Self> {
-        Self::colored_from_iter(width, height, pixels)
+        let count = Self::count(width, height)?;
+        if pixels.len() != count { return None; }
+        let mut coverage = Vec::new();
+        let mut rgb = Vec::new();
+        reserve(&mut coverage, count)?;
+        reserve(&mut rgb, count)?;
+        // The caller already owns a contiguous source. Project each plane
+        // with an exact-length iterator while this 8 KiB block is hot.
+        for block in pixels.chunks(1024) {
+            coverage.extend(block.iter().map(|p| p[3]));
+            rgb.extend(block.iter().map(|&[r, g, b, _]| [r, g, b]));
+        }
+        drop(pixels);
+        Self::from_color_planes(width, height, coverage, rgb)
     }
 
     /// Split decoded RGBA directly into the two immutable source planes.
@@ -510,6 +523,13 @@ impl Texture {
         }
         if pixels.next().is_some() { return None; }
         drop(pixels);
+        Self::from_color_planes(width, height, coverage, rgb)
+    }
+
+    fn from_color_planes(
+        width: u32, height: u32, coverage: Vec<u16>, rgb: Vec<[u16; 3]>,
+    ) -> Option<Self> {
+        if rgb.len() != coverage.len() { return None; }
         let mut texture = Self::new(width, height, coverage)?;
         texture.rgb = Some(shared_plane(rgb)?);
         Some(texture)

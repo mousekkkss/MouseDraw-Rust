@@ -62,6 +62,23 @@ fn streamed_rgba_preserves_every_word_and_matches_owned_source_and_mips() {
 }
 
 #[test]
+fn owned_rgba_handles_block_edges_and_unused_input_capacity() {
+    for n in [1, 1023, 1024, 1025, 2047, 2048, 2049, 4095, 4096] {
+        let mut pixels = Vec::with_capacity(n + 17);
+        pixels.extend((0..n).map(|i| {
+            let word = (i as u16).wrapping_mul(30_913);
+            [word, !word, word.rotate_right(3), if i % 1024 <= 1 { 0 } else { word }]
+        }));
+        let reference = Texture::colored_from_iter(n as u32, 1, pixels.iter().copied()).unwrap();
+        let owned = Texture::colored(n as u32, 1, pixels).unwrap();
+        assert_eq!(owned, reference);
+        assert_eq!(owned.source_id(), reference.source_id());
+        assert_eq!(owned.coverage.capacity(), n);
+        assert_eq!(owned.rgb.as_ref().unwrap().capacity(), n);
+    }
+}
+
+#[test]
 fn wire_format_and_identity_keep_unassociated_transparent_rgb() {
     let mono = r#"{"width":2,"height":1,"coverage":[0,32769]}"#;
     let color = r#"{"width":2,"height":1,"coverage":[0,32769],"rgb":[[1,2,65535],[44,55,66]]}"#;
