@@ -166,3 +166,52 @@ fn adjacent_words_match_scalar_even_at_transparent_and_half_word_boundaries() {
         }
     }
 }
+
+#[test]
+fn every_lane_checks_both_texel_edges_even_when_the_endpoints_match() {
+    fn check<const N: usize>(cell: &mut Cell, view: View<'_>, points: [[f32; 2]; N]) {
+        assert!(points.iter().all(|&[u, v]| view.interior(u, v)));
+        let values = cell.group(view, points, INK);
+        for ((coverage, color), [u, v]) in values.into_iter().zip(points) {
+            let sample = view.interior_stamp(u, v);
+            assert_eq!((coverage.to_bits(), color), (sample.coverage().to_bits(), sample.ink(INK)));
+        }
+        let [u, v] = points[N - 1];
+        assert_eq!(cell.index, view.interior_stamp(u, v).indices[0]);
+    }
+
+    for byte in [false, true] {
+        let word = |n: u16| if byte { (n & 255) * 257 } else { n };
+        let data: Vec<_> = (0..4096 * 4).map(|i| {
+            if i % 7 == 0 { 0 } else { word((i as u16).wrapping_mul(13871)) }
+        }).collect();
+        let colors: Vec<_> = (0..data.len()).map(|i| {
+            let n = (i as u16).wrapping_mul(53281);
+            [word(n), word(!n), word(n.rotate_right(3))]
+        }).collect();
+        for flip in [false, true] {
+            let (w, h) = if flip { (4, 4096) } else { (4096, 4) };
+            let view = View { w, h, data: &data, rgb: Some(&colors) };
+            let mut cell = Cell::EMPTY;
+            let point = |x, y| if flip { [y, x] } else { [x, y] };
+            for edge in [1, 2, 127, 128, 2047, 2048, 4094] {
+                let x = (edge as f32 + 0.5) / 4096.;
+                let y = 0.375f32;
+                let a = point(x, y);
+                let b = point(x.next_up(), y.next_up());
+                let c = point(x.next_down(), y);
+                let d = point(x, y.next_down());
+                // Only the middle lanes leave the candidate cell. Also
+                // cross backwards and finish a group on a different row.
+                check(&mut cell, view, [a, b, b, a]);
+                check(&mut cell, view, [a, c, b, a]);
+                check(&mut cell, view, [a, b, d, a]);
+                check(&mut cell, view, [c, a, c, c]);
+                check(&mut cell, view, [d, d, a, d]);
+                check(&mut cell, view, [c, b, a, d]);
+                check(&mut cell, view, [b, c]);
+                check(&mut cell, view, [a, b, c, d, c, b, d, a]);
+            }
+        }
+    }
+}
