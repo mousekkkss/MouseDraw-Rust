@@ -3,6 +3,7 @@
 
 use super::*;
 use std::collections::VecDeque;
+use windows_sys::Win32::UI::Controls::POINTER_DEVICE_INFO;
 
 const BROAD_GUARD_US:u64=700_000;
 const WORKBENCH_GUARD_US:u64=360_000;
@@ -82,11 +83,13 @@ struct Sample {
 struct Tail{
     head:Sample,
     prior:VecDeque<Sample>,
+    // Identity of the contact's initiating device, never dereferenced.
+    device:usize,
 }
 impl Tail{
     const LIMIT:usize=64;
 
-    fn new(head:Sample)->Self{Self{head,prior:VecDeque::new()}}
+    fn new(head:Sample,device:usize)->Self{Self{head,prior:VecDeque::new(),device}}
     fn append(&mut self,next:Sample){
         if self.head==next{return;}
         let shared=if next.ticks!=0&&self.head.ticks!=0{next.ticks==self.head.ticks}
@@ -254,6 +257,25 @@ fn phase(msg: u32, flags: u32) -> Phase {
     }
 }
 
+// Called only for an otherwise convincing replacement with a *different*
+// pointer ID. Never infer single-pen capability from the UI's current owner.
+#[cold]
+fn device_contacts(info: &POINTER_INFO) -> Option<u16> {
+    #[cfg(test)]
+    match info.sourceDevice as usize {
+        tests::SINGLE_PEN | tests::OTHER_PEN => return Some(1),
+        tests::MULTI_PEN => return Some(2),
+        tests::UNKNOWN_PEN => return None,
+        tests::ZERO_CONTACTS => return Some(0),
+        _ => {}
+    }
+    // SAFETY: This is a plain output record. Use only the handle of the
+    // current Win32 message. Removal between calls just fails the lookup.
+    let mut device: POINTER_DEVICE_INFO = unsafe { mem::zeroed() };
+    let found = unsafe { GetPointerDevice(info.sourceDevice, &mut device) };
+    (found != 0 && device.device == info.sourceDevice).then_some(device.maxActiveContacts)
+}
+
 impl PenState {
     pub(super) fn touch_policy(&mut self,profile:u8,palm:bool){
         self.palm=match (profile,palm){
@@ -302,6 +324,27 @@ impl PenState {
         self.replacement=None;
     }
 
+    fn reentry(&self, current: &POINTER_INFO, contacts: &HashMap<u64, Pointer>) -> Option<(u64, std::cmp::Ordering)> {
+        let required = POINTER_FLAG_NEW | POINTER_FLAG_PRIMARY | POINTER_FLAG_DOWN | POINTER_FLAG_INCONTACT;
+        if current.pointerType != PT_PEN || contacts.len() != 1
+            || current.sourceDevice as usize == 0 || current.pointerFlags & required != required
+            || current.frameId == 0 {
+            return None;
+        }
+        let (&owner, point) = contacts.iter().next()?;
+        if owner == u64::from(current.pointerId) || !matches!(point.source, Source::Pen | Source::Eraser) {
+            return None;
+        }
+        let tail = self.last_sample.get(&owner)?;
+        let last = tail.head;
+        if tail.device != current.sourceDevice as usize || last.frame == 0 || last.frame == current.frameId {
+            return None;
+        }
+        let order = ContactTime { ticks: last.ticks, ms: last.ms }.compare(current)?;
+        if order.is_eq() || device_contacts(current) != Some(1) { return None; }
+        Some((owner, order))
+    }
+
     /// Input from newest to oldest. Only the adjacent same-pointer run
     /// of real contact movement can precede a missing-lift interruption.
     /// Return the hover separately so neither its coordinates nor its
@@ -342,14 +385,25 @@ impl PenState {
     ) {
         let id = u64::from(current.pointerId);
         if batch.msg==WM_POINTERDOWN && phase(batch.msg,current.pointerFlags)==Phase::Down{
-            if current.pointerType==PT_PEN && contacts.get(&id)
+            let previous = if current.pointerType==PT_PEN && contacts.get(&id)
                 .is_some_and(|p|matches!(p.source,Source::Pen|Source::Eraser)){
                 // A duplicated notification must not cut the stroke. With
                 // multiple owners a global interruption would also end the
                 // wrong pointer; leave those captures to their own messages.
                 if contacts.len()!=1 || !self.last_sample.get(&id)
                     .is_some_and(|tail|tail.head.fresh_contact(current)){return;}
-                contacts.remove(&id);
+                Some(id)
+            } else if let Some((owner, order)) = self.reentry(current, contacts) {
+                // A delayed DOWN of the retired ID must not recreate it.
+                // Otherwise a later capture-loss would also end the new pen.
+                if order.is_lt() { return; }
+                Some(owner)
+            } else {
+                None
+            };
+            if let Some(owner) = previous {
+                contacts.remove(&owner);
+                self.last_sample.remove(&owner);
                 pending.push(Record::Interrupted);
                 self.replacement=Some((id,ContactTime{ticks:current.PerformanceCount,ms:current.dwTime}));
             }else if self.replacement.is_some_and(|(owner,_)|owner==id){
@@ -431,7 +485,7 @@ impl PenState {
         if contacts.contains_key(&id) {
             let next=Sample::new(info,axes);
             self.last_sample.entry(id).and_modify(|tail|tail.append(next))
-                .or_insert_with(||Tail::new(next));
+                .or_insert_with(||Tail::new(next,info.sourceDevice as usize));
         } else {
             self.last_sample.remove(&id);
             if self.replacement.is_some_and(|(owner,_)|owner==id){
@@ -660,6 +714,8 @@ mod tests {
     pub(super) const SINGLE_PEN: usize = 0x1100;
     pub(super) const OTHER_PEN: usize = 0x1200;
     pub(super) const MULTI_PEN: usize = 0x1300;
+    pub(super) const UNKNOWN_PEN: usize = 0x1400;
+    pub(super) const ZERO_CONTACTS: usize = 0x1500;
 
     fn device_pen(device: usize, id: u32, time: u32, frame: u32, flags: u32, force: u32) -> POINTER_PEN_INFO {
         let mut row = ink_contact(time, frame, flags, force);
@@ -684,6 +740,8 @@ mod tests {
         assert_eq!(input.contacts.len(), 1);
         assert!(input.contacts.contains_key(&8) && !input.pen.last_sample.contains_key(&7));
         // Late rows from the old ID must not steal the replacement's tail.
+        history(&mut input, WM_POINTERDOWN, &[pen(7, 10, 1, down, 500)]);
+        input.interrupt(Some(7));
         history(&mut input, WM_POINTERUPDATE, &[pen(7, 25, 3, POINTER_FLAG_INCONTACT, 700)]);
         history(&mut input, WM_POINTERUP, &[pen(7, 30, 3, POINTER_FLAG_UP, 0)]);
         history(&mut input, WM_POINTERUPDATE, &[pen(8, 50, 5, POINTER_FLAG_INCONTACT, 860)]);
@@ -708,11 +766,16 @@ mod tests {
         for (old, new, time, frame, flags) in [
             (SINGLE_PEN, OTHER_PEN, 40, 4, down),
             (MULTI_PEN, MULTI_PEN, 40, 4, down),
+            (UNKNOWN_PEN, UNKNOWN_PEN, 40, 4, down),
+            (ZERO_CONTACTS, ZERO_CONTACTS, 40, 4, down),
             (0, 0, 40, 4, down),
+            (SINGLE_PEN, SINGLE_PEN, 0, 4, down),
             (SINGLE_PEN, SINGLE_PEN, 9, 4, down),
             (SINGLE_PEN, SINGLE_PEN, 10, 4, down),
+            (SINGLE_PEN, SINGLE_PEN, 40, 0, down),
             (SINGLE_PEN, SINGLE_PEN, 40, 1, down),
             (SINGLE_PEN, SINGLE_PEN, 40, 4, down & !POINTER_FLAG_NEW),
+            (SINGLE_PEN, SINGLE_PEN, 40, 4, down & !POINTER_FLAG_PRIMARY),
         ] {
             let mut input = Input::default();
             history(&mut input, WM_POINTERDOWN, &[device_pen(old, 7, 10, 1, down, 500)]);
