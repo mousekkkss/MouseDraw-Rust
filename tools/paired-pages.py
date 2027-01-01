@@ -12,7 +12,9 @@ import tempfile
 COST = "1f520362be2df9b200dcc9df7987debb982a9f23"
 SELECTION = "efd9f385a32abfcee880d6f23cfcb65f7b7fa4e1"
 TINT = "41739b5f39dec68870c04236a03a2c3e485b1e73"
+SWATCHES = "85a896c42409652cee7348bbea75ce74db4a8c0d"
 CASES = {
+    "swatches": (SWATCHES, "output", "palette::checks::exact::few_color_profile", "index_exact_profile"),
     "tint": (TINT, "canvas", "history::partition::tests::prefixes::tint::held_prefix_cost", "tint_profile"),
     "index": (COST, "output", "palette::checks::indexed_profile", "indexed_png_profile"),
     "selection": (SELECTION, "mds", "tests::selection_pages::selection_memory_tier", "a16_selection"),
@@ -35,6 +37,10 @@ def tasks(suite):
     if suite == "selection":
         for n in (2048, 4096, 8192):
             yield str(n), dict(MD_TEST_SELECTION_EDGE=str(n))
+    elif suite == "swatches":
+        for colors in (8, 128, 255, 256, 257, 258, 4096):
+            for cap in (32, 80, 128):
+                yield colors, dict(MD_INDEX_COLORS=str(colors), MD_INDEX_MIB=str(cap))
     elif suite == "tint":
         for stamp in ("round", "bitmap"):
             for base in ("multi", "duo", "empty"):
@@ -89,6 +95,11 @@ def compare(suite, root):
                 assert row["logical_bytes"] == reference["logical_bytes"]
                 n = 1 if side == "current" else row["logical_pages"]
                 assert row["block_reads"] == row["resident_pages"] == n
+            elif suite == "swatches":
+                assert row["colors"] == key and row["budget_mib"] == int(env["MD_INDEX_MIB"])
+                for field in ("indices", "palette", "alpha", "dither", "size", "layers"):
+                    assert row[field] == reference[field], (key, field)
+                assert row["mode"] == {32: 2, 80: 1, 128: 0}[row["budget_mib"]]
             elif suite == "tint":
                 assert (row["kind"], row["base"]) == key
                 assert row["digest"] == reference["digest"] and len(row["digest"]) == 4
