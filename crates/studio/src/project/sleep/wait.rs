@@ -99,3 +99,39 @@ fn dormant_tab_wake_cost() {
         }
     }
 }
+
+#[test]
+fn inactive_tab_watchdog_never_delays_new_actions_or_dirty_documents() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Desk::new(dir.path().to_owned(), true, None);
+    let pool = d.resources.queue().unwrap();
+    d.wake.bind(Arc::new(|| {}));
+    let project = Project::blank(&d.projects.root, &d.projects.store);
+    let doc = Document::new(96, 96, Depth::Sixteen).unwrap();
+    let mut t = Tab::background(project, Editor::new(doc), 0.);
+    let key = t.file.key;
+    let (release, wait) = mpsc::channel();
+    t.pending = Some(Freeze {
+        root: dir.path().to_owned(),
+        idle: true,
+        task: pool.submit(Priority::Background, 1, move |_| {
+            let _ = wait.recv_timeout(Duration::from_secs(10));
+            Err("synthetic".into())
+        }).unwrap(),
+    });
+    d.projects.tabs.push(t);
+    let delay = |d: &Desk| {
+        let ctx = egui::Context::default();
+        (0..4).map(|_| {
+            ctx.run(egui::RawInput::default(), |ctx| d.project_wake(ctx))
+                .viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        }).last().unwrap()
+    };
+    assert!(delay(&d) >= Duration::from_millis(200));
+    d.projects.activate = Some(key);
+    assert!(delay(&d) <= Duration::from_millis(32));
+    d.projects.activate = None;
+    d.editor.mark_dirty();
+    assert!(delay(&d) <= Duration::from_millis(32));
+    release.send(()).unwrap();
+}

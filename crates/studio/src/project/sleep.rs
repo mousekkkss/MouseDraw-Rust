@@ -62,6 +62,9 @@ impl Tab {
     pub fn busy(&self) -> bool {
         self.pending.is_some() || self.reading.is_some()
     }
+    pub(super) fn hydrating(&self) -> bool {
+        self.reading.is_some()
+    }
     pub fn resident(&self) -> bool {
         matches!(self.body, Body::Live(_))
     }

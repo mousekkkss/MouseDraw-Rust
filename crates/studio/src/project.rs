@@ -506,7 +506,20 @@ impl Desk {
             || p.archiving.is_some()
             || p.tabs.iter().any(Tab::busy)
         {
-            ctx.request_repaint_after(Duration::from_millis(32));
+            // A ready result, an unsubmitted activation or a dirty
+            // project can still require action on the next UI tick.
+            // Only stretch the watchdog when we have a worker wake.
+            let awaiting = p.activate.is_none_or(|id| {
+                p.tabs.iter().any(|t| t.file.key == id && t.hydrating())
+            });
+            let waiting = self.wake.active() && awaiting && p.ready.is_none()
+                && p.opening.is_none() && !p.io_pending() && !p.any_dirty(&self.editor);
+            let millis = match (waiting, p.activate.is_some()) {
+                (true, true) => 96,
+                (true, false) => 250,
+                (false, _) => 32,
+            };
+            ctx.request_repaint_after(Duration::from_millis(millis));
         } else if p.opening.is_some() || p.io_pending() {
             // The pool wakes the native loop after publishing a read or
             // write. Keep a fallback for discarded jobs, and poll quickly
