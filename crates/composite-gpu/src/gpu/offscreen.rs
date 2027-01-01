@@ -535,11 +535,22 @@ fn atlas_growth_and_streamed_batches_preserve_distant_coordinates() {
     for i in 0..17 {
         assert_eq!(many.at(8 * i + 4, 4), [(i as u8 + 1) * 10, 0, 0, 255]);
     }
-    // A smaller budget cannot retain the former atlas. Stream the same
-    // image through two input pages, one output page and one scratch page.
+    // A smaller budget cannot retain the former input atlas. The resolved
+    // page still fits, along with two input pages and one scratch page.
     let limit = BOOKKEEPING + 4 * PAGE_BYTES;
+    let resized = gpu.draw_budgeted(&doc, view, Rect::EVERYTHING, limit, Some(pos2(131., 4.)));
+    assert!(resized.stats.resident_bytes <= limit);
+    assert_eq!((resized.stats.reused_tiles, resized.stats.upload_bytes), (17, 0));
+    assert_eq!(resized.stats.first_dirty_tile, None);
+    assert_eq!(resized.screen, many.screen);
+    // A real trim still drops the entire frame. Force a cold projection
+    // and check the original priority and streaming behaviour.
+    trim(&mut gpu.renderer);
+    assert!(stats(&gpu.renderer).is_none());
     let focused = gpu.draw_budgeted(&doc, view, Rect::EVERYTHING, limit, Some(pos2(131., 4.)));
     assert!(focused.stats.resident_bytes <= limit);
+    assert_eq!(focused.stats.composited_tiles, 17);
+    assert!(focused.stats.batches > 1);
     assert_eq!(focused.stats.first_dirty_tile, Some([16, 0]));
     assert_eq!(focused.screen, many.screen);
     let warm = gpu.draw_budgeted(&doc, view, Rect::EVERYTHING, limit, Some(pos2(35., 2.)));

@@ -4,6 +4,8 @@
 use super::*;
 use mousedraw_canvas::Tile;
 
+mod resize;
+
 const NORMAL: u64 = 64 << 20;
 const LOW: u64 = 24 << 20;
 const VISIBLE: u32 = 381;
@@ -126,6 +128,7 @@ fn layered_trim_frames() {
     assert_eq!(startup.stats.uploaded_tiles, VISIBLE + 1);
     let initial = Pixels::capture(&gpu, startup.stats);
 
+    let mut references = Vec::new();
     for (case, doc, visible, changed) in [
         ("same", &base, VISIBLE, 0),
         ("edit", &edited, VISIBLE, 1),
@@ -137,8 +140,8 @@ fn layered_trim_frames() {
         assert_eq!(expected.changes(Some(&initial)).0, changed);
         assert_eq!(expected.screen != initial.screen, changed != 0);
         let digest = expected.digest();
-        // Identical target budget. The hot control must already fit it:
-        // simply lowering the budget on a large atlas would force eviction.
+        // The hot control must already fit the target budget. Do not count
+        // a resize as an ordinary cache hit.
         let paths = [Keep::Nothing, Keep::Output, Keep::Hot];
         for round in 0..3 {
             for step in 0..paths.len() {
@@ -177,6 +180,45 @@ fn layered_trim_frames() {
                 sample.log(&format!("gpu_trim case={case} round={round} before_bytes={} \
                     kept_bytes={kept} resident_bytes={} reset_us={reset_us} total_us={total_us} \
                     digest={digest:016x}", before.resident_bytes, s.resident_bytes), mode);
+            }
+        }
+        references.push((case, doc, expected));
+    }
+
+    // Exercise the production budget check without a test reset between
+    // frames. 40 MiB can hold the larger atlas but not its migration copy.
+    // The return to the original document also removes any added grid cell.
+    for (case, doc, expected) in references {
+        for round in 0..3 {
+            // Prime identically to the cold and source-only controls. An
+            // added, then removed, cell could otherwise still have a slot.
+            crate::trim(&mut gpu.renderer);
+            let mut before = project(&mut gpu, &base, NORMAL).stats;
+            for (direction, target, oracle, budget, pages, uploads) in [
+                ("shrink", doc, &expected, LOW, 9, match case { "edit" => 2, "add" => 1, _ => 0 }),
+                ("grow", &base, &initial, 40 << 20, 16, if case == "edit" { 2 } else { 0 }),
+            ] {
+                let raw = |gpu: &Gpu| {
+                    gpu.renderer.callback_resources.get::<State>().unwrap().frames[0].sources.pages
+                };
+                let old = raw(&gpu);
+                let start = Instant::now();
+                let sample = project(&mut gpu, target, budget);
+                let total_us = start.elapsed().as_micros();
+                let s = sample.stats;
+                assert_ne!(old, pages);
+                assert_eq!(raw(&gpu), pages);
+                assert_eq!(s.composited_tiles, u32::from(uploads != 0));
+                assert_eq!(s.reused_tiles + s.composited_tiles, s.visible_tiles);
+                assert_eq!(s.uploaded_tiles, uploads);
+                assert_eq!(s.upload_bytes, u64::from(uploads) * tiles::BYTES as u64);
+                let seen = Pixels::capture(&gpu, s);
+                assert!(seen.atlas == oracle.atlas, "{direction} {case} atlas");
+                assert!(seen.screen == oracle.screen, "{direction} {case} screen");
+                sample.log(&format!("gpu_resize case={case} round={round} raw_before={old} \
+                    raw_after={pages} before_bytes={} resident_bytes={} total_us={total_us} \
+                    digest={:016x}", before.resident_bytes, s.resident_bytes, seen.digest()), direction);
+                before = s;
             }
         }
     }

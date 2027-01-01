@@ -474,6 +474,26 @@ impl Frame {
         }
     }
 
+    // A completed output contains no source addresses. Keep its grid,
+    // slot ownership and weak signatures together: update() still checks
+    // each visible stack. A fresh source pool cannot perform a partial
+    // upload against the old atlas. Explicit pressure trims bypass this.
+    fn replace_sources(&mut self, device: &Device, raw: u32, overview: bool, lut: Option<&crate::Lut>) {
+        debug_assert_eq!(self.merged.pages, 1);
+        self.source_bind = None;
+        self.raw_cache = SourceCache::default();
+        self.sources.data.destroy();
+        // Release anything not covered by the new budget before allocation.
+        if !overview { self.scratch = None; }
+        if let Some((prior, _)) = &self.lut
+            && !lut.is_some_and(|next| std::sync::Arc::ptr_eq(prior, next))
+        {
+            self.display_bind = None;
+            self.lut = None;
+        }
+        self.sources = Atlas::new(device, raw, false);
+    }
+
     fn update_proof(&mut self,device:&Device,queue:&Queue,lut:Option<&crate::Lut>)->u32{
         let Some(table)=lut else{
             if self.lut.take().is_some(){self.display_bind=None;}
@@ -801,8 +821,8 @@ impl CallbackTrait for Scene {
         }
         let frame = &mut state.frames[index];
         let programs = &state.programs;
-        // Drop an oversized cache on a budget change. When growth would
-        // exceed the budget during a migration, start a fresh generation.
+        // When the old and new atlases cannot coexist, drop the old sources
+        // before allocating. A single unchanged output page needs no migration.
         let source_extra = if raw > frame.sources.pages { raw } else { 0 };
         let output_extra = if output > frame.merged.pages {
             output
@@ -811,9 +831,14 @@ impl CallbackTrait for Scene {
         };
         let resident = frame.sources.pages + frame.merged.pages;
         if resident + source_extra + output_extra > limit {
-            frame.sources.data.destroy();
-            frame.merged.data.destroy();
-            *frame = Frame::new(device, raw, output);
+            if output == 1 && frame.merged.pages == 1 {
+                debug_assert!(raw + output <= limit && raw != frame.sources.pages);
+                frame.replace_sources(device, raw, overview, self.lut.as_ref());
+            } else {
+                frame.sources.data.destroy();
+                frame.merged.data.destroy();
+                *frame = Frame::new(device, raw, output);
+            }
         }
         if frame.sources.grow(device, queue, raw) {
             frame.source_bind = None;

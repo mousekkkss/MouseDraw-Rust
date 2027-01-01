@@ -226,7 +226,7 @@ jobs:
               ;;
             gpu-motion|gpu-trim)
               test_fn=layered_motion_frames
-              if [[ "$GROUP" == gpu-trim ]]; then test_fn=layered_trim_frames; fi
+              if [[ "$GROUP" == gpu-trim ]]; then test_fn=gpu::offscreen::navigation::motion::pressure::; fi
               bash tools/runner-packages.sh projection &
               setup=$!
               export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
@@ -234,9 +234,12 @@ jobs:
               wait "$setup"
               cargo test --locked --release -p mousedraw-composite-gpu --lib "$test_fn" -- --ignored --nocapture --test-threads=1 2>&1 |
                 tee "$RUNNER_TEMP/motion.log"
-              grep -q '1 passed' "$RUNNER_TEMP/motion.log"
               if [[ "$GROUP" == gpu-trim ]]; then
+                grep -q 'resized_outputs_keep_proofs_and_canvases_independent .*ok' "$RUNNER_TEMP/motion.log"
                 [[ $(grep -c 'gpu_trim case=' "$RUNNER_TEMP/motion.log") == 27 ]]
+                [[ $(grep -c 'gpu_resize case=' "$RUNNER_TEMP/motion.log") == 18 ]]
+              else
+                grep -q '1 passed' "$RUNNER_TEMP/motion.log"
               fi
               ;;
             gpu-navigation|gpu-zoom|gpu-columns)
