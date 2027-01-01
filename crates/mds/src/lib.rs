@@ -29,7 +29,7 @@ pub use store::{
     preview, recover, recover_with_limit, save, save_with_limit, stamp,
     HISTORY_RESERVATION, history_from, history_with_limit, stamp_with_limit,
 };
-pub use write::{encode,encode_embedded,encode_embedded_with_limit,embedded_reservation,
+pub use write::{encode,encode_for_transfer,encode_embedded,encode_embedded_with_limit,embedded_reservation,
     compact_reservation,log_reservation,save_reservation,snapshot_reservation,write_snapshot};
 
 /// A retained historical directory exceeded the caller's reservation.

@@ -652,17 +652,8 @@ impl<R: Read + Seek> Reader<R> {
         let mut timing = crate::tests::load_profile::Clock::start();
         ctx.checkpoint()?;
         self.last_index = None;
-        let mut estimate=self.body.required(self.head.root);
-        if estimate>budget && self.body.assets.len()>1 {
-            estimate=sharing::shared_attachments(&self.body,self.head.root,estimate,budget,ctx)?;
-        }
         let mut loader = Loader::new(&mut self.input, self.body.grid(), repair, ctx);
-        if estimate>budget {
-            let planes=self.body.layers.iter()
-                .flat_map(|layer|std::iter::once(layer.pixels).chain(layer.mask))
-                .chain(self.body.planes.values().copied());
-            loader.admit_shared(estimate, budget, planes, if repair { PageMode::Strict } else { mode })?;
-        }
+        loader.admit_document(&self.body, self.head.root, budget, mode)?;
         // Keep the scope of shared cold descriptors inside one verified
         // local editing load. External streams and repair stay unchanged.
         if mode != PageMode::Strict && !repair && loader.compact {
@@ -818,6 +809,22 @@ struct Loader<'a, R> {
 }
 
 impl<'a, R: Read + Seek> Loader<'a, R> {
+    // The sender preflights the directory using precisely the receiver's
+    // strict accounting. No decoded pixel buffers or editor exemptions.
+    fn admit_document(&mut self, body: &Manifest, root: Block, budget: usize, mode: PageMode) -> Result<()> {
+        let mut estimate = body.required(root);
+        if estimate > budget && body.assets.len() > 1 {
+            estimate = sharing::shared_attachments(body, root, estimate, budget, self.ctx)?;
+        }
+        if estimate > budget {
+            let planes = body.layers.iter()
+                .flat_map(|layer| std::iter::once(layer.pixels).chain(layer.mask))
+                .chain(body.planes.values().copied());
+            self.admit_shared(estimate, budget, planes, if self.repair { PageMode::Strict } else { mode })?;
+        }
+        Ok(())
+    }
+
     fn new(input: &'a mut R, grid: Coord, repair: bool, ctx: &'a Context) -> Self {
         Self {
             input,
@@ -1165,6 +1172,16 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
 
 pub fn decode(bytes: &[u8], ctx: &Context) -> Result<Document> {
     decode_with_limit(bytes, LIMIT, ctx)
+}
+
+/// Only for freshly encoded output. Checking the directory is not a
+/// substitute for decoding and verifying every payload on the receiver.
+pub(crate) fn admit_transfer(bytes: &[u8], budget: usize, ctx: &Context) -> Result<()> {
+    ctx.checkpoint()?;
+    let mut reader = Reader::new_with_limit(Cursor::new(bytes), budget)?;
+    let mut loader = Loader::new(&mut reader.input, reader.body.grid(), false, ctx);
+    loader.admit_document(&reader.body, reader.head.root, budget, PageMode::Strict)?;
+    ctx.checkpoint()
 }
 
 pub fn decode_with_limit(bytes: &[u8], budget: usize, ctx: &Context) -> Result<Document> {

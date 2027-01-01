@@ -6,6 +6,8 @@ use mousedraw_workset::Context;
 use std::collections::{BTreeMap, VecDeque};
 
 const PEERS: usize = 128;
+#[cfg(test)]
+mod bootstrap;
 struct Journal {
     item: Arc<Commit>,
     len: usize,
@@ -22,6 +24,7 @@ struct Peer {
     summary: Option<Arc<Summary>>,
     notice: Option<Body>,
     conflict: Option<String>,
+    unavailable: Option<String>,
 }
 impl Peer {
     fn update(&mut self, at: Checkpoint) {
@@ -138,7 +141,7 @@ impl Authority {
                 self.peers
                     .values()
                     .filter(|p| p.online)
-                    .find_map(|p| p.conflict.as_deref())
+                    .find_map(|p| p.conflict.as_deref().or(p.unavailable.as_deref()))
             })
     }
     /// Local stale edits are retained apart from the authoritative state.
@@ -322,6 +325,12 @@ impl Authority {
                     return Err(INVALID.into());
                 }
                 p.update(at);
+                // A new hello or an old revision alone cannot demonstrate
+                // successful recovery. An exact acknowledgement clears the
+                // failed delivery only, never a rejected local proposal.
+                if at == self.head {
+                    p.unavailable = None;
+                }
                 p.dirty = check || p.force || p.seen != Some(self.head);
             }
             Body::Audit(at, summary) => {
@@ -388,20 +397,25 @@ impl Authority {
     }
     fn bootstrap(&mut self, p: &Peer) -> Result<Body> {
         if self.snapshot.is_none() {
-            let mut footprint = self
-                .doc
-                .stored_tiles()
-                .saturating_mul(mousedraw_canvas::tiles::BYTES);
-            for asset in self.doc.assets.values() {
-                footprint = footprint.saturating_add(asset.len());
+            self.context.checkpoint()?;
+            // Keep the full logical attachment charge. Only a shared COW
+            // page can justify retrying the original conservative guard.
+            let assets = self.doc.assets.values().fold(0usize, |n, a| n.saturating_add(a.len()));
+            let room = self.budget.checked_sub(assets).ok_or(LARGE)?;
+            let mut limit = payload_budget(self.budget);
+            if self.doc.stored_tiles().saturating_mul(mousedraw_canvas::tiles::BYTES) > room {
+                if mousedraw_mds::tile_charge(&self.doc, room, &self.context)? > room {
+                    return Err(LARGE.into());
+                }
+                // The newly admitted case must also fit the encoder and
+                // a Vec-to-Arc handoff, independently of its source pages.
+                let scratch = mousedraw_mds::snapshot_reservation(&self.doc);
+                limit = limit.min(self.budget.saturating_sub(scratch) / 2);
             }
-            if footprint > self.budget {
-                return Err(LARGE.into());
-            }
-            let data = mousedraw_mds::encode(&self.doc, self.revision(), &self.context)?;
-            if data.len() > payload_budget(self.budget) {
-                return Err(LARGE.into());
-            }
+            let data = mousedraw_mds::encode_for_transfer(
+                &self.doc, self.revision(), limit, self.budget, &self.context,
+            )?.ok_or(LARGE)?;
+            self.context.checkpoint()?;
             self.snapshot = Some(data.into());
         }
         Ok(Body::Snapshot(
@@ -484,7 +498,7 @@ impl Authority {
                 match self.next(&mut peer) {
                     Ok(body) => send(body),
                     Err(why) => {
-                        peer.conflict = Some(why.clone());
+                        peer.unavailable = Some(why.clone());
                         send(Body::Unavailable(why.chars().take(512).collect()));
                     }
                 }

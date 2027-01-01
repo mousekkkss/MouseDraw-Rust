@@ -753,6 +753,28 @@ pub fn encode(doc: &Document, revision: u64, ctx: &Context) -> Result<Vec<u8>> {
     encode_memory(doc,revision,Cover::Generate,usize::MAX,ctx)
 }
 
+/// A complete, single-generation snapshot with a revision and cover.
+/// The encoded message and strict decode working set have separate limits.
+/// None means the output would exceed its cap or the local strict reader
+/// could not admit it. The remote reader must still enforce its own budget.
+pub fn encode_for_transfer(
+    doc: &Document, revision: u64, limit: usize, budget: usize, ctx: &Context,
+) -> Result<Option<Vec<u8>>> {
+    ctx.checkpoint()?;
+    let budget = budget.min(crate::LIMIT);
+    let limit = limit.min(budget);
+    if limit <= START as usize { return Ok(None); }
+    let Some(bytes) = encode_capped(doc, revision, Cover::Generate, limit, ctx)? else {
+        ctx.checkpoint()?;
+        return Ok(None);
+    };
+    match crate::read::admit_transfer(&bytes, budget, ctx) {
+        Ok(()) => Ok(Some(bytes)),
+        Err(e) if e == crate::BUDGET => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Extra scratch for a fresh single-version capture. Shared input pages
 /// and the caller's sink are accounted for separately by the work pool.
 pub fn snapshot_reservation(doc:&Document)->usize{
@@ -833,12 +855,16 @@ pub fn encode_embedded_with_limit(doc:&Document,limit:usize,budget:usize,ctx:&Co
 struct Limited<'a>{
     out:&'a mut Cursor<Vec<u8>>,
     limit:usize,
+    exceeded:bool,
 }
 impl Write for Limited<'_>{
     fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
         let failure=||std::io::Error::other("嵌入原稿超出当前内存预算");
         let end=(self.out.position() as usize).checked_add(bytes.len()).ok_or_else(failure)?;
-        if end>self.limit{return Err(failure());}
+        if end>self.limit{
+            self.exceeded=true;
+            return Err(failure());
+        }
         let buf=self.out.get_mut();
         if end>buf.capacity(){
             let n=end.max(buf.capacity().saturating_mul(2)).min(self.limit);
@@ -849,10 +875,15 @@ impl Write for Limited<'_>{
     fn flush(&mut self)->std::io::Result<()>{self.out.flush()}
 }
 fn encode_memory(doc:&Document,revision:u64,cover:Cover,limit:usize,ctx:&Context)->Result<Vec<u8>>{
+    encode_capped(doc,revision,cover,limit,ctx)?
+        .ok_or_else(||io(std::io::Error::other("嵌入原稿超出当前内存预算")))
+}
+fn encode_capped(doc:&Document,revision:u64,cover:Cover,limit:usize,ctx:&Context)->Result<Option<Vec<u8>>>{
     let mut output = Cursor::new(Vec::new());
     output.seek(SeekFrom::Start(START)).map_err(io)?;
+    let mut sink = Limited{out:&mut output,limit,exceeded:false};
     let staged = stage(
-        &mut Limited{out:&mut output,limit},
+        &mut sink,
         doc,
         Capture {
             version: version(1, revision),
@@ -863,14 +894,51 @@ fn encode_memory(doc:&Document,revision:u64,cover:Cover,limit:usize,ctx:&Context
             disk: None,
         },
         ctx,
-    )?;
+    );
+    if sink.exceeded { return Ok(None); }
+    let staged = staged?;
     staged.head.write(&mut output)?;
     Head {
         slot: 1,
         ..staged.head
     }
     .write(&mut output)?;
-    Ok(output.into_inner())
+    Ok(Some(output.into_inner()))
+}
+
+#[test]
+fn transfer_limit_precedes_growth_and_keeps_cover_revision_and_cancellation() {
+    use mousedraw_canvas::Depth;
+    use std::sync::atomic::AtomicBool;
+
+    let mut output = Cursor::new(Vec::new());
+    output.set_position(START);
+    let mut bounded = Limited { out: &mut output, limit: START as usize + 64, exceeded: false };
+    assert!(bounded.write_all(&[9; 65]).is_err());
+    assert!(bounded.exceeded);
+    assert_eq!(output.get_ref().capacity(), 0);
+    assert_eq!(output.position(), START);
+
+    let mut d = Document::new(128, 128, Depth::Sixteen).unwrap();
+    let mut seed = 63u32;
+    for y in 0..128 {
+        for word in d.active_mut().pixels.row_mut(0, y, 128).iter_mut().flatten() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *word = (seed >> 16) as u16;
+        }
+    }
+    let ctx = Context::standalone();
+    let room = 8 << 20;
+    assert!(encode_for_transfer(&d, 101, 32 << 10, room, &ctx).unwrap().is_none());
+    let bytes = encode_for_transfer(&d, 101, room, room, &ctx).unwrap().unwrap();
+    assert!(bytes.len() > 32 << 10);
+    let mut reader = crate::Reader::new(Cursor::new(bytes.as_slice())).unwrap();
+    assert_eq!(reader.summary().version.revision, 101);
+    assert!(!reader.preview().unwrap().is_empty());
+    assert!(reader.document(room, &ctx).unwrap().current_plane().tile([0, 0]).unwrap()
+        .same_pixels(d.current_plane().tile([0, 0]).unwrap()));
+    let stopped = Context::from_stop(Arc::new(AtomicBool::new(true)));
+    assert!(encode_for_transfer(&d, 101, room, room, &stopped).is_err());
 }
 
 // Compaction streams one sparse plane directory and one pixel block at a
