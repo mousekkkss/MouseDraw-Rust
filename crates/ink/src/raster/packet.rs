@@ -336,7 +336,7 @@ impl Raster {
                 let col = at as usize % SIDE;
                 let stop = (start + SIDE - col).min(n);
                 if line[start..stop].iter().any(|&v| v != 0) {
-                    let page = self.pages.entry(key).or_insert_with(|| Page::new(false));
+                    let Some(page) = Page::prepare(&mut self.pages, key, &self.memory, false, false, None) else { return; };
                     let offset = (y as usize % SIDE) * SIDE + col;
                     let deposits = &mut page.data[offset..offset + stop-start];
                     for (j,d) in deposits.iter_mut().enumerate() {

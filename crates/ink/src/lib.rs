@@ -40,6 +40,8 @@ mod liquid;
 mod motion;
 mod paper;
 pub use paper::{PaperBlend, PaperKind, PaperMapping, PaperMotion, PaperRecipe, PaperSurface};
+mod allocation;
+pub use allocation::StrokeMemory;
 mod path;
 mod program;
 mod raster;

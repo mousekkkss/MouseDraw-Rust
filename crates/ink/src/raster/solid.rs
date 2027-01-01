@@ -47,7 +47,7 @@ impl Raster {
                 }
                 _ => {
                     let key = (px / SIDE as u32, y / SIDE as u32);
-                    let page = self.pages.entry(key).or_insert_with(|| Page::new(false));
+                    let Some(page) = Page::prepare(&mut self.pages, key, &self.memory, false, false, None) else { return (0, 0); };
                     let j = (y as usize % SIDE) * SIDE + px as usize % SIDE;
                     let Some((base, paint)) = page.data[j].grow(src, ink, amount) else {
                         continue;

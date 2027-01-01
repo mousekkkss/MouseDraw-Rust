@@ -1,0 +1,54 @@
+//! Allocation refusal for a transactional raster owner. Scratch pages,
+//! display tiles and both finalization paths share one sticky result.
+//! Standalone surfaces retain their pre-existing allocation contract.
+use std::{
+    collections::HashMap,
+    hash::Hash,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
+};
+
+#[derive(Default, Clone)]
+pub struct StrokeMemory(Option<Arc<AtomicBool>>);
+
+impl StrokeMemory {
+    pub(crate) fn tracked() -> Self {
+        Self(Some(Arc::new(AtomicBool::new(false))))
+    }
+
+    /// A refused contact must be rolled back as a whole. No retry or
+    /// subsequent successful allocation can clear this decision.
+    pub fn refused(&self) -> bool {
+        self.0.as_ref().is_some_and(|v| v.load(Ordering::Relaxed))
+    }
+
+    #[cold]
+    pub fn refuse(&self) {
+        if let Some(flag) = &self.0 {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn words<T: Copy>(&self, fill: T, n: usize) -> Option<Box<[T]>> {
+        if self.refused() { return None; }
+        let mut words = Vec::new();
+        if self.0.is_none() {
+            return Some(vec![fill; n].into_boxed_slice());
+        }
+        if words.try_reserve_exact(n).is_err() {
+            self.refuse();
+            return None;
+        }
+        words.resize(n, fill);
+        Some(words.into_boxed_slice())
+    }
+
+    // HashMap::entry can grow even before handing out a vacant entry.
+    #[inline]
+    pub(crate) fn room<K: Hash + Eq, V>(&self, table: &mut HashMap<K,V>) -> bool {
+        if table.len() == table.capacity() && self.0.is_some() && table.try_reserve(1).is_err() {
+            self.refuse();
+            return false;
+        }
+        true
+    }
+}

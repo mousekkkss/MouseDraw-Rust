@@ -139,6 +139,7 @@ impl Raster {
             original: original.map(|line| &line[start..start + n]),
             ink: dab.color, cap, key,
             offset: (y as usize % SIDE) * SIDE + ix,
+            memory: &self.memory,
             pages: &mut self.pages,
             epoch: self.epochs.last_mut(),
         };

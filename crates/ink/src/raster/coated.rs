@@ -285,11 +285,11 @@ impl Raster {
                     if !last {
                         parts(x, y, n, |key, at, range| {
                             if !line.touched[range.clone()].contains(&true) { return; }
-                            let page = self.pages.entry(key).or_insert_with(||
-                                Page::for_layer(peak, true, (!color).then_some(ink)));
+                            let Some(page) = Page::prepare(&mut self.pages, key, &self.memory,
+                                peak, true, (!color).then_some(ink)) else { return; };
                             let dst = at..at + range.len();
                             if page.mono.as_ref().is_some_and(|m| color || m.tint[..3] != ink[..3]) {
-                                page.expand_pigment();
+                                if !page.expand_pigment(&self.memory) { return; }
                             }
                             let fresh = &line.paint[range.clone()];
                             if let Some(mono) = &mut page.mono {

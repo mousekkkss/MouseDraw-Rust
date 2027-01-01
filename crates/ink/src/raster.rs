@@ -59,31 +59,52 @@ impl Page {
     }
 
     fn for_layer(dynamic: bool, shared: bool, ink: Option<Color>) -> Self {
-        let mono = ink.filter(|_| shared).map(|tint| Mono {
-            tint,
-            alpha: vec![0; SIDE * SIDE].into_boxed_slice(),
-        });
-        Self {
-            data: if shared { Box::default() } else { vec![Deposit::default(); SIDE * SIDE].into_boxed_slice() },
+        Self::allocate(dynamic, shared, ink, &crate::StrokeMemory::default()).unwrap()
+    }
+
+    fn allocate(dynamic: bool, shared: bool, ink: Option<Color>, mem: &crate::StrokeMemory) -> Option<Self> {
+        let n = SIDE * SIDE;
+        let mono = match ink.filter(|_| shared) {
+            Some(tint) => Some(Mono { tint, alpha: mem.words(0, n)? }),
+            None => None,
+        };
+        Some(Self {
+            data: if shared { Box::default() } else { mem.words(Deposit::default(), n)? },
             pigment: if shared && mono.is_none() {
-                vec![[0; 4]; SIDE * SIDE].into_boxed_slice()
+                mem.words([0; 4], n)?
             } else { Box::default() },
             mono,
-            peaks: dynamic.then(|| vec![0; SIDE * SIDE].into_boxed_slice()),
+            peaks: if dynamic { Some(mem.words(0, n)?) } else { None },
+        })
+    }
+
+    #[inline]
+    fn prepare<'a>(pages: &'a mut HashMap<Key, Page>, key: Key,
+        mem: &crate::StrokeMemory, dynamic: bool, shared: bool, ink: Option<Color>) -> Option<&'a mut Self>
+    {
+        use std::collections::hash_map::Entry;
+        if !mem.room(pages) { return None; }
+        match pages.entry(key) {
+            Entry::Occupied(slot) => Some(slot.into_mut()),
+            Entry::Vacant(slot) => Some(slot.insert(Self::allocate(dynamic, shared, ink, mem)?)),
         }
     }
 
     #[cold]
-    fn expand_pigment(&mut self) {
-        if let Some(mono) = self.mono.take() {
-            self.pigment = (0..SIDE * SIDE).map(|i| mono.color(i)).collect();
+    fn expand_pigment(&mut self, mem: &crate::StrokeMemory) -> bool {
+        if let Some(mono) = &self.mono {
+            let Some(mut data) = mem.words([0; 4], SIDE * SIDE) else { return false; };
+            for (i, color) in data.iter_mut().enumerate() { *color = mono.color(i); }
+            self.pigment = data;
+            self.mono = None;
         }
+        true
     }
 
     // Reconstruct only the current register value. The old pixel comes
     // from the editor's immutable snapshot, never the last painted row.
     #[inline]
-    fn deposit<R>(&mut self, index: usize, original: Option<&[Color]>, i: usize, ink: Color,
+    fn deposit<R: Default>(&mut self, mem: &crate::StrokeMemory, index: usize, original: Option<&[Color]>, i: usize, ink: Color,
                   update: impl FnOnce(&mut Deposit) -> R) -> R {
         if let Some(row) = original {
             if let Some(mono) = &mut self.mono {
@@ -94,7 +115,7 @@ impl Page {
                     mono.alpha[index] = d.paint[3];
                     return result;
                 }
-                self.expand_pigment();
+                if !self.expand_pigment(mem) { return R::default(); }
             }
             let mut d = Deposit { original: row[i], paint: self.pigment[index] };
             let result = update(&mut d);
@@ -122,8 +143,8 @@ fn tinted_page_expands_on_the_first_real_color_change() {
     assert_eq!(page.bytes(), 4 * SIDE * SIDE);
     for (i, tint, amount) in [(1, red, 4411), (0, red, 1), (0, red, 189),
                               (0, blue, 31577), (1, red, 8135), (1, blue, 100)] {
-        let expected = plain.deposit(i, None, i, tint, |d| d.add(row[i], tint, amount));
-        let got = page.deposit(i, Some(&row), i, tint, |d| d.add(row[i], tint, amount));
+        let expected = plain.deposit(&crate::StrokeMemory::default(), i, None, i, tint, |d| d.add(row[i], tint, amount));
+        let got = page.deposit(&crate::StrokeMemory::default(), i, Some(&row), i, tint, |d| d.add(row[i], tint, amount));
         assert_eq!(got, expected);
     }
     assert!(page.mono.is_none());
@@ -255,6 +276,7 @@ pub(crate) struct Raster {
     settled: Option<Settled>,
     other_settled: Vec<Option<Settled>>,
     pages: HashMap<Key, Page>,
+    memory: crate::StrokeMemory,
     coverage: coverage::Coverage,
     epochs: Vec<Epoch>,
     pub abandoned: bool,
@@ -274,6 +296,12 @@ pub(crate) struct Raster {
 }
 
 impl Raster {
+    pub(crate) fn track_memory(&mut self) -> crate::StrokeMemory {
+        self.memory = crate::StrokeMemory::tracked();
+        self.coverage.1 = self.memory.clone();
+        self.memory.clone()
+    }
+
     pub(crate) fn resolve_wet(
         &mut self, surface: &mut impl Surface, brush: &Brush, tool: Tool, alpha: u16,
     ) {
@@ -363,6 +391,7 @@ impl Raster {
         projection: Projection<'_>,
         tilt: [f32; 2],
     ) {
+        if self.memory.refused() { return; }
         let Projection {
             mark,
             prior,
@@ -749,15 +778,16 @@ impl Raster {
                     };
                     let mut peak = u16::MAX;
                     let (base, paint) = if capped || (continuous && amount < u16::MAX) {
-                        let tile = page.get_or_insert_with(|| {
+                        if page.is_none() {
                             let pages = pending.take().expect("uninitialized coverage span");
                             let key = (x / SIDE as u32, y / SIDE as u32);
                             if let Some(epoch) = self.epochs.last_mut() {
                                 epoch.save_coverage(pages, key);
                             }
-                            pages.entry(key).or_insert_with(|| Page::for_layer(dynamic, reuse,
-                                (ink[..3] == dab.color[..3]).then_some(ink)))
-                        });
+                            page = Page::prepare(pages, key, &self.memory, dynamic, reuse,
+                                (ink[..3] == dab.color[..3]).then_some(ink));
+                        }
+                        let Some(tile) = page.as_deref_mut() else { return; };
                         let index = (y as usize % SIDE) * SIDE + (x as usize % SIDE) + i;
                         if continuous {
                             let Some(pair) = tile.data[index].grow(src, ink, amount) else {
@@ -778,7 +808,7 @@ impl Raster {
                             }
                             // Even a saturated constant-color pixel may
                             // become more opaque if the pen presses harder.
-                            let Some(pair) = tile.deposit(index, original, i, ink, |d| {
+                            let Some(pair) = tile.deposit(&self.memory, index, original, i, ink, |d| {
                                 if !self.scalar && !raised && d.paint[3] == u16::MAX
                                     && d.paint[..3] == ink[..3] {
                                     return None;

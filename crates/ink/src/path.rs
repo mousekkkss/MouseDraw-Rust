@@ -109,6 +109,13 @@ pub struct Stroke {
 }
 
 impl Stroke {
+    /// For editors that own an immutable rollback snapshot. The observer
+    /// also survives finish_at(), which consumes the stroke.
+    #[must_use]
+    pub fn track_memory(&mut self) -> crate::StrokeMemory {
+        self.raster.track_memory()
+    }
+
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64) -> Self {
         let brush=brush.normalized().at_contact(tool,true);
         let closed = (tool != Tool::Smudge && brush.controls.closed_fill)

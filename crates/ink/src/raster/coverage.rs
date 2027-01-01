@@ -11,7 +11,7 @@ use std::collections::hash_map::Entry;
 const TILE_ROW: usize = 128;
 
 #[derive(Default)]
-pub(super) struct Coverage(HashMap<Key, Box<[u16]>>);
+pub(super) struct Coverage(HashMap<Key, Box<[u16]>>, pub(super) crate::StrokeMemory);
 
 pub(super) struct Span<'a> {
     pub x: u32,
@@ -25,8 +25,12 @@ pub(super) struct Span<'a> {
 }
 
 impl Coverage {
-    fn blank_page() -> Box<[u16]> {
-        vec![0; SIDE * SIDE].into_boxed_slice()
+    fn page(&mut self, key: Key) -> Option<&mut [u16]> {
+        if !self.1.room(&mut self.0) { return None; }
+        match self.0.entry(key) {
+            Entry::Occupied(p) => Some(p.into_mut()),
+            Entry::Vacant(p) => Some(p.insert(self.1.words(0, SIDE * SIDE)?)),
+        }
     }
 
     pub(super) fn clear(&mut self) {
@@ -41,7 +45,7 @@ impl Coverage {
     /// already hold the final colour and need no persistent coverage.
     pub(super) fn grow(&mut self, x: u32, y: u32, amount: u16) -> bool {
         let key = (x / SIDE as u32, y / SIDE as u32);
-        let page = self.0.entry(key).or_insert_with(Self::blank_page);
+        let Some(page) = self.page(key) else { return false; };
         let index = y as usize % SIDE * SIDE + x as usize % SIDE;
         if page[index] >= amount {
             return false;
@@ -126,7 +130,7 @@ impl Coverage {
             let values = &line[start..stop];
             if values.iter().any(|&v| v != 0) {
                 let key = ((x / SIDE) as u32, y / SIDE as u32);
-                let page = self.0.entry(key).or_insert_with(Self::blank_page);
+                let Some(page) = self.page(key) else { return; };
                 let offset = y as usize % SIDE * SIDE + x % SIDE;
                 page[offset..offset + values.len()].copy_from_slice(values);
             }
@@ -194,6 +198,7 @@ impl Coverage {
             let key = ((x / SIDE) as u32, row.y / SIDE as u32);
             // Defer allocating a page until a nonzero selected sample.
             // Terminal packets can read a prefix but have no future reader.
+            if !self.1.room(&mut self.0) { return (0, 0); }
             let (mut slot, mut page) = match self.0.entry(key) {
                 Entry::Vacant(slot) => (Some(slot), None),
                 Entry::Occupied(slot) => (None, Some(slot.into_mut())),
@@ -216,9 +221,11 @@ impl Coverage {
                     continue;
                 }
                 if !terminal {
-                    let data =
-                        page.get_or_insert_with(|| slot.take().unwrap().insert(Self::blank_page()));
-                    data[offset + j] = amount;
+                    if let Some(slot) = slot.take() {
+                        let Some(blank) = self.1.words(0, SIDE * SIDE) else { return (0, 0); };
+                        page = Some(slot.insert(blank));
+                    }
+                    page.as_mut().unwrap()[offset + j] = amount;
                 }
                 let weight = mul(amount, limit);
                 let target = if row.erase {
