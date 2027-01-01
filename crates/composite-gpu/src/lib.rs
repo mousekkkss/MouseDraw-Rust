@@ -234,6 +234,8 @@ pub fn paint_frame(
             if !fits {
                 return false;
             }
+            #[cfg(test)]
+            scene::viewport::queued(&scene);
             painter.add(egui_wgpu::Callback::new_paint_callback(scene.area, scene));
             true
         }
