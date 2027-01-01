@@ -342,6 +342,8 @@ def main():
         failures = []
         if args.trace_limit:
             assert args.case.startswith("shallow") and not args.compare
+            from code_footprint import measure
+            measure(path / "current.bin")
             os.environ["MD_TEST_SHALLOW_TRACE"] = "1"
             order = ["current", "arena1", "mapped"]
         if args.arenas:
