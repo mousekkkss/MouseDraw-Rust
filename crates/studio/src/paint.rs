@@ -682,7 +682,7 @@ pub struct Paint {
     parallel: bool,
     compact: bool,
     shared_opening: bool,
-    limited_rgb: bool,
+    rgb_available_mib: Option<u32>,
     parallel_multiply: Option<mousedraw_canvas::tiles::TilesToken>,
     scarce_memory: bool,
     // Only the visible frame can arm this one-shot deadline. A stationary
@@ -744,7 +744,7 @@ impl Paint {
             parallel: true,
             compact: false,
             shared_opening: false,
-            limited_rgb: false,
+            rgb_available_mib: None,
             parallel_multiply: None,
             scarce_memory: false,
             retract: Cell::new(None),
@@ -765,8 +765,8 @@ impl Paint {
     // Snapshot this hint at contact start only. Avoid extra projection
     // work on a large device with ample memory or an unknown budget.
     pub(crate) fn opening_budget(&mut self, memory: Option<(u32, u32, bool)>) {
-        self.limited_rgb = memory.is_some_and(|(free, total, _)| {
-            (513..=1024).contains(&total) && free <= total / 2
+        self.rgb_available_mib = memory.and_then(|(free, total, _)| {
+            ((513..=1024).contains(&total) && free <= total / 2).then_some(free)
         });
         self.shared_opening = memory.is_some_and(|(free, total, low)| {
             (1..=512).contains(&total) || low && (1..=256).contains(&free)
@@ -1109,7 +1109,7 @@ impl Paint {
         // one is still displaying it. At down only, consider the single
         // writer once its potential raw footprint reaches 96 MiB. Do not
         // change unrelated contacts or the global worker policy.
-        let limited_rgb = self.limited_rgb && self.compact && !end && !t.retry
+        let limited_rgb = self.rgb_available_mib.is_some() && self.compact && !end && !t.retry
             && init.as_deref().is_some_and(|(doc, spec, history)| {
                 history.is_none() && spec.brush.paint_mode == Default::default()
                     && doc.active_layer().pixels.len() >= 768 && compact_coat(doc, spec)
@@ -1129,7 +1129,13 @@ impl Paint {
         let compact_serial = self.compact && !parallel && !t.retry;
         let offer = lift::Offer::queued(t, compact_serial, end, constrained);
         let opening = if compact_serial && !end && let Some((doc, spec, history)) = init.as_deref() {
-            let wide_base = self.shared_opening && doc.active_layer().pixels.len() >= 768;
+            // At 16 bits, four full pages cost half a MiB. If the
+            // potential working plane alone needs half the free estimate,
+            // also budget its opening before a second writer-sized copy.
+            // Keep the same writer, sampling order and terminal policy.
+            let pages = doc.active_layer().pixels.len();
+            let wide_base = self.shared_opening && pages >= 768
+                || limited_rgb && self.rgb_available_mib.is_some_and(|mib| pages >= mib as usize * 4);
             if (self.scarce_memory || wide_base) && history.is_none() && budgeted_rgb(doc, spec) {
                 Opening::Budgeted
             } else if self.shared_opening || limited_rgb {

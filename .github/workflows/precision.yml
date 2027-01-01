@@ -32,7 +32,7 @@ on:
       build_probe:
         type: choice
         description: Optional shallow diagnostic only, excluded from normal qualification
-        options: [normal, measure, watch, one, full, balanced, fold, readers, cold, formats, hybrid, front, signal-gap, signal-prefix, signal-pages, signal-wide]
+        options: [normal, measure, watch, one, full, balanced, fold, readers, cold, formats, hybrid, front, signal-gap, signal-prefix, signal-pages, signal-wide, signal-plane]
         default: normal
       tight_trials:
         type: choice
@@ -102,6 +102,7 @@ jobs:
             esac
             case "$MD_FOOTPRINT_VARIANT" in
               signal-prefix) opts+=(0ca71d29226b2aec0c3bf3ce61904caaad9f7da0) ;;
+              signal-plane) opts+=(cf26d20a2d9b5ef26681021e7fdb07761285aeab) ;;
               signal-wide) opts+=(55e29874d00255e88940ba8190f2d618a8ee5c76) ;;
               signal-pages) opts+=(b2f9fc86f774496ecf4a2d803a93c9f36482e5e1) ;;
               signal-gap) opts+=(bc5a81e0343f0edbaa0bd59d026626853b8e876a) ;;

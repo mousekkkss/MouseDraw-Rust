@@ -318,13 +318,16 @@ fn repeated_multiply_hint(doc: &Document, spec: &StrokeSpec) {
 }
 
 #[test]
-fn avoid_a_mixed_down_only_on_a_large_retained_plane_at_the_lowest_tier() {
+fn restrict_the_opening_of_a_large_retained_plane_at_the_lowest_tiers() {
     use mousedraw_canvas::{PIXELS, Tile};
     let tile = Arc::new(Tile::from_pixels(vec![[314, 1, 19, 0]; PIXELS]).unwrap());
-    for (pages, memory, expected) in [
-        (767, 512, Opening::Shared), (768, 512, Opening::Budgeted),
-        (900, 512, Opening::Budgeted), (900, 1024, Opening::Shared),
-        (900, 2048, Opening::Off), (900, 4096, Opening::Off),
+    for (pages, memory, free, expected) in [
+        (767, 512, 341, Opening::Shared), (768, 512, 341, Opening::Budgeted),
+        (900, 512, 341, Opening::Budgeted), (900, 1024, 341, Opening::Shared),
+        (900, 2048, 341, Opening::Off), (900, 4096, 341, Opening::Off),
+        (768, 1024, 192, Opening::Budgeted), (768, 1024, 193, Opening::Shared),
+        (900, 1024, 225, Opening::Budgeted), (900, 1024, 226, Opening::Shared),
+        (1024, 1024, 256, Opening::Budgeted), (1024, 1024, 257, Opening::Shared),
     ] {
         let mut doc = Document::new(4096, 4096, Depth::Sixteen).unwrap();
         for i in 0..pages { doc.active_mut().pixels.set([i % 32, i / 32], Some(tile.clone())); }
@@ -333,7 +336,7 @@ fn avoid_a_mixed_down_only_on_a_large_retained_plane_at_the_lowest_tier() {
         spec.brush.texture_strength = 0.7;
         spec.brush.paper = Some(mousedraw_ink::Paper { depth: 0.61, stretch: 1.25 });
         let (mut paint, inbox) = writer(false, true);
-        paint.opening_budget(Some((341, memory, false)));
+        paint.opening_budget(Some((free, memory, false)));
         let mut ui = Editor::new(doc);
         assert!(paint.start(&mut ui, spec, InkPoint::new(2001., 2072., 0.8, 101)));
         let down = inbox.try_recv().unwrap();
