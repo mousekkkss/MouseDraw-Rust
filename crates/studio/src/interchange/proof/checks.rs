@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_os = "linux")]
+mod postframe;
 
 #[test]
 fn bounded_growth_rewrite_and_seek_gaps_preserve_position_and_bytes_on_refusal() {
