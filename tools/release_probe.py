@@ -20,7 +20,7 @@ def configure(mode):
         os.environ["RUSTFLAGS"] = "-C link-arg=-Wl,--icf=safe"
     elif mode == "balanced":
         os.environ["CARGO_PROFILE_RELEASE_OPT_LEVEL"] = "2"
-    elif mode in ("readers", "cold"):
+    elif mode in ("readers", "cold", "formats", "hybrid", "front"):
         # Keep the rasterizer, composition, tile codecs and history at O3.
         packages = [
             "mousedraw-interchange", "mousedraw-psd", "mousedraw-legacy",
@@ -30,6 +30,11 @@ def configure(mode):
         if mode == "cold":
             packages.extend(["mousedraw-studio", "flashraw", "flashraw-codecs",
                              "flashraw-formats", "image", "image-webp", "tiff"])
+        if mode in ("formats", "hybrid", "front"):
+            # Neither interactive drawing nor composition gets a lower
+            # optimization setting. Measure cold parsers independently.
+            packages.extend(["flashraw", "flashraw-codecs", "flashraw-formats",
+                             "image", "image-webp", "tiff", "zune-jpeg", "zune-core"])
         assert os.environ.get("GITHUB_ACTIONS") == "true"
         cargo = Path(".cargo")
         cargo.mkdir(exist_ok=True)
@@ -37,6 +42,13 @@ def configure(mode):
         with (cargo / "config.toml").open("x") as config:
             for package in packages:
                 config.write(f'[profile.release.package."{package}"]\nopt-level = "s"\n')
+            if mode in ("hybrid", "front"):
+                # Vary a single application crate independently of the
+                # pen and tile engines. Do not modify the source manifest.
+                config.write('[profile.release.package."mousedraw-studio"]\n')
+                config.write("codegen-units = 1\n")
+                if mode == "front":
+                    config.write("opt-level = 2\n")
     else:
         raise ValueError("unsupported experiment")
 

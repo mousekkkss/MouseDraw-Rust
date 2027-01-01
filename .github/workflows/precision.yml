@@ -23,7 +23,7 @@ on:
       build_probe:
         type: choice
         description: Optional shallow diagnostic only, excluded from normal qualification
-        options: [normal, measure, watch, one, full, balanced, fold, readers, cold]
+        options: [normal, measure, watch, one, full, balanced, fold, readers, cold, formats, hybrid, front]
         default: normal
       repeat_tight:
         type: boolean
