@@ -221,6 +221,7 @@ def main():
     cli.add_argument("--coefficients", action="store_true")
     cli.add_argument("--texture-base", action="store_true")
     cli.add_argument("--locality", action="store_true")
+    cli.add_argument("--hour-baseline", action="store_true")
     cli.add_argument("--trace-limit", action="store_true")
     cli.add_argument("--arenas", action="store_true")
     cli.add_argument("--long", action="store_true")
@@ -261,6 +262,9 @@ def main():
             if args.parked:
                 assert args.case.startswith("cycle")
                 base = "3ceca6e4af6327fea0407903fba475d23caa3203"
+            if args.hour_baseline:
+                assert args.case.startswith("cycle") and not args.parked
+                base = "d0ad7a25c35710c7ac261bcd951f294ea855a659"
             if args.verify_live:
                 assert args.case.startswith("restore-")
                 base = "1b68975f1a8928ee32198a32599d54ff4d7e527c"
@@ -315,6 +319,9 @@ def main():
             order = ["arena2", "arena1", "arena1", "arena2", "arena1", "arena2"]
         if args.case.startswith("cycle"):
             os.environ["MD_TEST_CYCLES"] = "120" if args.long else "28" if args.compare else "4"
+        if args.hour_baseline:
+            assert args.compare and not args.hour and not args.long
+            os.environ["MD_TEST_CYCLES"] = "60"
         if args.hour:
             assert args.case.startswith("cycle") and not args.compare
             os.environ.update(MD_TEST_HOUR="1", MD_TEST_CYCLES="16384")
