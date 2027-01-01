@@ -79,6 +79,44 @@ fn drain(d: &mut Desk) {
     }
 }
 #[test]
+fn newest_large_step_can_park_during_the_next_contact_and_cancel_restores_both() {
+    use mousedraw_canvas::{Brush, Depth, StrokeSpec, Tile, Tiles, Tool, tiles::{EDGE, PIXELS}};
+    use std::{collections::BTreeSet, sync::Arc};
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Desk::new(temp.path().to_owned(), true, None);
+    d.event(crate::Event::MemoryBudget { total_mib: 512, available_mib: 192, low: false });
+    d.editor = Editor::new(Document::new(128 * EDGE, EDGE, Depth::Sixteen).unwrap());
+    let keys: BTreeSet<_> = (0..128).map(|x| [x, 0]).collect();
+    let color = [13051, 4493, 0, 711];
+    let tile = Tile::from_pixels(vec![color; PIXELS]).unwrap();
+    let page = Arc::new(tile.compact_rows().unwrap());
+    let mut plane = Tiles::default();
+    for &key in &keys { plane.set(key, Some(page.clone())); }
+    d.editor.edit_plane("row", plane, keys).unwrap();
+    d.poll_resources();
+    drain(&mut d);
+    assert_eq!(d.editor.parked().count(), 0);
+    assert!(d.editor.begin(StrokeSpec {
+        brush: Brush::studio_default(Tool::Brush), tool: Tool::Brush,
+        seed: 14, color: [113, 12, 4, 65535],
+    }));
+    d.poll_resources();
+    drain(&mut d);
+    assert!(d.editor.drawing());
+    assert_eq!(d.editor.parked().count(), 1);
+    assert_eq!(d.editor.history_bytes(), 0);
+    d.editor.cancel();
+    assert_eq!(d.editor.doc().current_plane().pixel(17, 5), color);
+    d.step_history(false);
+    drain(&mut d);
+    assert!(d.editor.doc().current_plane().is_empty());
+    d.step_history(true);
+    drain(&mut d);
+    assert_eq!(d.editor.doc().current_plane().pixel(17, 5), color);
+    assert!(d.resources.warning.is_empty());
+}
+
+#[test]
 fn queued_spill_makes_progress_while_the_next_stroke_is_live() {
     use mousedraw_canvas::{Brush, Depth, StrokeSpec, Tile, Tiles, Tool, tiles::{EDGE, PIXELS}};
     use std::{collections::BTreeSet, sync::Arc};
@@ -96,7 +134,7 @@ fn queued_spill_makes_progress_while_the_next_stroke_is_live() {
     }
     let pool = d.resources.queue().unwrap();
     pool.set_drawing(true);
-    d.resources.begin_spill(&d.editor, &d.data, false).unwrap();
+    d.resources.begin_spill(&d.editor, &d.data, 4).unwrap();
     assert!(d.editor.begin(StrokeSpec {
         brush: Brush::studio_default(Tool::Brush), tool: Tool::Brush,
         seed: 42, color: [12, 9, 5, 65535],
@@ -261,13 +299,13 @@ fn automatic_spill_never_parks_an_entry_that_cannot_fit_a_later_restore() {
     // Hold a previous request while its restore budget is changed.
     let pool = d.resources.queue().unwrap();
     pool.set_drawing(true);
-    d.resources.begin_spill(&d.editor, &d.data, false).unwrap();
+    d.resources.begin_spill(&d.editor, &d.data, 4).unwrap();
     assert!(d.resources.cold.busy());
     let mut smaller = d.resources.limits.clone();
     smaller.ram = 128;
     d.resources.configure(smaller.clone());
     assert!(!d.resources.cold.busy());
-    d.resources.begin_spill(&d.editor, &d.data, false).unwrap();
+    d.resources.begin_spill(&d.editor, &d.data, 4).unwrap();
     smaller.scratch = 0;
     d.resources.configure(smaller);
     assert!(!d.resources.cold.busy());
@@ -290,7 +328,7 @@ fn old_steps_survive_while_the_document_stays_editable() {
         d.editor.add_layer().unwrap();
     }
     for _ in 0..2 {
-        d.resources.begin_spill(&d.editor, &d.data, false).unwrap();
+        d.resources.begin_spill(&d.editor, &d.data, 4).unwrap();
         drain(&mut d);
     }
     assert_eq!(d.resources.cold.older.len(), 2);
@@ -318,7 +356,7 @@ fn disk_budget_failure_keeps_the_original_state() {
         d.editor.add_layer().unwrap();
     }
     d.resources.limits.path = "relative".into();
-    assert!(d.resources.begin_spill(&d.editor, &d.data, false).is_err());
+    assert!(d.resources.begin_spill(&d.editor, &d.data, 4).is_err());
     assert!(d.editor.parked().next().is_none());
     assert!(d.editor.undo());
     assert_eq!(d.editor.doc().layers.len(), 5);
@@ -330,7 +368,7 @@ fn interrupted_thaw_cannot_overwrite_newer_edits() {
     for _ in 0..5 {
         d.editor.add_layer().unwrap();
     }
-    d.resources.begin_spill(&d.editor, &d.data, false).unwrap();
+    d.resources.begin_spill(&d.editor, &d.data, 4).unwrap();
     drain(&mut d);
     for _ in 0..5 {
         d.undo();

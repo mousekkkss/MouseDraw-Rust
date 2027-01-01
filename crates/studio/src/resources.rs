@@ -234,9 +234,9 @@ impl Resources {
         };
         u64::from(mib) << 20
     }
-    fn begin_spill(&mut self, editor: &Editor, data: &Path, urgent: bool) -> Result<(), String> {
+    fn begin_spill(&mut self, editor: &Editor, data: &Path, keep: usize) -> Result<(), String> {
         let root = self.limits.root(data)?;
-        let Some((id, snapshot)) = editor.cold_candidate(if urgent { 1 } else { 4 }) else {
+        let Some((id, snapshot)) = editor.cold_candidate(keep) else {
             return Ok(());
         };
         let limit = u64::from(self.limits.scratch) << 20;
@@ -246,7 +246,7 @@ impl Resources {
             .filter(|(p, _)| *p == root)
             .map(|(_, s)| s.clone());
         let path = root.clone();
-        let priority = if urgent {
+        let priority = if keep < 4 {
             Priority::Background
         } else {
             Priority::Idle
@@ -484,17 +484,24 @@ impl Desk {
         }
         let resident = self.editor.history_bytes();
         // A train of contacts may never leave an 80 ms scheduling gap.
-        // Save only immutable older entries and keep the latest in RAM.
-        // Ordinary spill remains paused while painting. An urgent spill
-        // must use an ordinary queue slot before it can join the save lane.
-        let urgent = resident > limit / 2
+        // Normally keep the newest step in memory. During the next live
+        // contact, the immutable step preceding it is also safe to park
+        // when a single change can occupy a large part of free memory.
+        // Keep the redo direction untouched. Never evict until the exact
+        // version has passed the usual disk write and read-back checks.
+        let advance = drawing && resident > hot && r.compact() && !self.editor.can_redo()
+            && self.memory.is_some_and(|(free, total, os_low)| {
+                !os_low && free != 0 && free < total / 2 && resident >= free as usize * (MIB / 16)
+            });
+        let urgent = advance || resident > limit / 2
             || (low || r.compact()) && resident > hot.saturating_mul(2);
         if (!interactive || urgent)
             && resident > hot
             && r.limits.scratch > 0
             && !r.cold.busy()
             && self.now >= r.cold.retry_at
-            && let Err(e) = r.begin_spill(&self.editor, &self.data, low || urgent)
+            && let Err(e) = r.begin_spill(&self.editor, &self.data,
+                if advance { 0 } else if low || urgent { 1 } else { 4 })
         {
             r.cold.retry_at = self.now + if Scheduler::queue_full(&e) { 0.25 } else { 20. };
             r.warning = e;
