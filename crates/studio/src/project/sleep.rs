@@ -6,6 +6,8 @@ use mousedraw_workset::{FrozenDocument, Spool};
 use std::mem;
 #[cfg(test)]
 mod thermal;
+#[cfg(test)]
+mod wait;
 
 pub(super) enum Body {
     Live(Box<Editor>),
