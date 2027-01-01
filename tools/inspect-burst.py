@@ -1,0 +1,28 @@
+"""Isolate which desktop render commands trigger the hosted WARP exception."""
+from pathlib import Path
+import os
+
+if (os.environ.get("GITHUB_ACTIONS") != "true" or
+        os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or
+        os.environ.get("PREVIEW_BUILD") != "workspace" or os.name != "nt"):
+    raise SystemExit("Requires an isolated Windows Actions checkout")
+
+
+def change(file, at, target):
+    path = Path("crates/studio/src") / file
+    body = path.read_text(encoding="utf-8")
+    assert body.count(at) == 1
+    path.write_text(body.replace(at, target), encoding="utf-8")
+
+
+mode = os.environ["HOSTED_CONFIG"]
+assert mode in ("compose", "overlay", "simple", "ordered")
+if mode in ("compose", "simple"):
+    change("lib.rs", "self.desk.gpu_enabled = target.gpu.composite;",
+           "self.desk.gpu_enabled = false;")
+if mode in ("overlay", "simple"):
+    change("paint.rs", "if doc.edit_mask || doc.selection.is_some() || layer.parent.is_some() {",
+           "if true {")
+if mode == "ordered":
+    change("gpu.rs", "self.submissions = self.submissions.wrapping_add(1);",
+           "let _ = self.device.poll(wgpu::Maintain::Wait); self.submissions = self.submissions.wrapping_add(1);")
