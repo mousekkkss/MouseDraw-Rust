@@ -34,6 +34,7 @@ def main(paired):
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), folder / "current.bin", "workset")
         reference = {}
+        repeat = {}
         for i, rev in enumerate(order):
             run = subprocess.run([folder / (rev + ".bin"), "dense_scratch_pages", "--ignored",
                                   "--nocapture", "--test-threads=1"], stdout=subprocess.PIPE,
@@ -45,8 +46,14 @@ def main(paired):
             assert len(rows) == 11
             for row in rows:
                 mode, size, charge, digest, *_ = row.split()
-                baseline = reference.setdefault(mode, (int(size), charge, digest))
-                assert (charge, digest) == baseline[1:] and int(size) <= baseline[0], (row, baseline)
+                # Compact memory pages may cost less than the earlier raw
+                # pages. The native probe thaws at this exact charge, checks
+                # actual page cost and requires one byte less to fail.
+                value = (int(size), int(charge), digest)
+                baseline = reference.setdefault(mode, value)
+                assert digest == baseline[2] and value[0] <= baseline[0], (row, baseline)
+                assert 0 < value[1] <= baseline[1], (row, baseline)
+                assert value == repeat.setdefault((rev, mode), value), row
                 print("disk_result", i, rev, row, flush=True)
             assert len(reference) == 11
 

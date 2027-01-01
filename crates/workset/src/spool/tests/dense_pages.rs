@@ -82,9 +82,12 @@ fn dense_scratch_pages(){
         assert_eq!(digest(&live),expected);
         drop((live,doc));
         let start=Instant::now();
-        let loaded=next.thaw_with_limit(&ctx,CAP).unwrap();
+        let loaded=next.thaw_with_limit(&ctx,next.restore_bytes()).unwrap();
         let cold=start.elapsed().as_micros();
         assert_eq!(digest(&loaded),expected);
+        assert_eq!(next.restore_bytes(),snap.restore_bytes());
+        assert!(Spool::fits_history(&loaded, next.restore_bytes()));
+        assert!(next.thaw_with_limit(&ctx, next.restore_bytes() - 1).is_err());
         assert_eq!(next.disk_bytes(),snap.disk_bytes());
         println!("disk_sample {k} {} {} {expected} {first} {reuse} {verify} {cold}",
             snap.disk_bytes(),snap.restore_bytes());
