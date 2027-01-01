@@ -155,3 +155,93 @@ fn a_split_manual_confirmation_does_not_publish_the_tablets_last_offline_stroke(
         mousedraw_delta::digest(ds[0].editor.doc()).unwrap()
     );
 }
+
+fn fence(server: &Endpoint, link: &mut Link, host: &mut Authority) {
+    link.signal(Note::Ping(FENCE)).unwrap();
+    link.flush(server).unwrap();
+    assert_eq!(link.bytes, 0);
+    through_pong(server, link, host);
+}
+
+fn change_while_ui_stalled(initial: Policy, latest: Policy) {
+    let mut server = Endpoint::listen("127.0.0.1:0".parse().unwrap()).unwrap();
+    let doc = Document::new(96, 72, Depth::Sixteen).unwrap();
+    let mut host = Authority::new(9, 1, doc, BUDGET).unwrap();
+    let mut ds = [scene(true)];
+    ds[0].lan.pairing(server.take_invitation());
+    ds[0].start_lan(false).unwrap();
+    let mut link = handshake(&server, &mut host, initial);
+    announce(&server, &mut link);
+    through_pong(&server, &mut link, &mut host);
+    let device = link.device.unwrap();
+    let start = Instant::now();
+    while host.acknowledged(device) != Some(0) {
+        assert!(start.elapsed() < Duration::from_secs(15));
+        let _ = receive(&server, &mut link, &mut host);
+    }
+    poll(&mut ds, |d| {
+        d[0].lan.key().is_some() && state(&d[0]).handoff.eligible.len() == 1
+            && d[0].lan.policy == initial
+    });
+    assert!(!state(&ds[0]).allowed);
+
+    // Stop polling the UI. Each Assist requests a status containing a new
+    // byte count. Awaiting its pong before the next request forces separate
+    // pump turns, filling all 24 reply slots even if policies are coalesced.
+    for _ in 0..25 {
+        link.signal(Note::Assist(false)).unwrap();
+        fence(&server, &mut link, &mut host);
+    }
+    // Only the status after the final policy can contain the true marker.
+    link.signal(Note::Policy(latest)).unwrap();
+    link.signal(Note::Assist(true)).unwrap();
+    fence(&server, &mut link, &mut host);
+    poll(&mut ds, |d| state(&d[0]).allowed);
+    let displayed = ds[0].lan.policy;
+    let minutes = ds[0].lan.minutes;
+
+    // Check actual transmission independently of the panel's selection.
+    // This pump has processed the local edit but the synthetic authority
+    // has not acknowledged anything yet.
+    ink(&mut ds[0], 31., RED);
+    poll(&mut ds, |d| state(&d[0]).stats.pending == 1);
+    fence(&server, &mut link, &mut host);
+    assert_eq!(ds[0].editor.doc().current_plane().pixel(44, 31), RED);
+    if latest.mode == Mode::Manual {
+        assert_eq!(host.revision(), 0, "manual pause did not stop automatic upload");
+        assert!(host.doc().current_plane().is_empty());
+        assert!(ds[0].lan.command(Cmd::Sync));
+        let start = Instant::now();
+        while host.revision() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(15));
+            let _ = receive(&server, &mut link, &mut host);
+        }
+    }
+    assert_eq!(host.revision(), 1);
+    assert_eq!(host.doc().current_plane().pixel(44, 31), RED);
+    document_reply(&server, &mut link, &mut host);
+    poll(&mut ds, |d| converged(d, 1));
+    assert_eq!(
+        mousedraw_delta::digest(host.doc()).unwrap(),
+        mousedraw_delta::digest(ds[0].editor.doc()).unwrap()
+    );
+    assert_eq!(displayed, latest, "the resumed panel showed the previous policy");
+    assert_eq!(minutes, latest.seconds % 60 == 0);
+    assert_eq!(ds[0].lan.policy, latest);
+}
+
+#[test]
+fn full_reply_channel_cannot_hide_a_live_upload_behind_a_manual_label() {
+    change_while_ui_stalled(
+        Policy { mode: Mode::Manual, seconds: 37 },
+        Policy { mode: Mode::Live, seconds: 120 },
+    );
+}
+
+#[test]
+fn full_reply_channel_keeps_the_latest_manual_pause_and_holds_the_next_stroke() {
+    change_while_ui_stalled(
+        Policy::default(),
+        Policy { mode: Mode::Manual, seconds: 37 },
+    );
+}
