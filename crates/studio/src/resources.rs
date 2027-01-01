@@ -13,6 +13,7 @@ use std::{
 
 mod park;
 mod early;
+mod transfer;
 pub(crate) use park::Notice as ParkNotice;
 
 const MIB: usize = 1 << 20;
@@ -67,6 +68,7 @@ struct Spill {
     task: Ticket<(Spool, FrozenDocument)>,
     expedited: bool,
     early: bool,
+    before_read: Option<Repeat>,
 }
 struct Retrieve {
     id: HistoryId,
@@ -76,7 +78,7 @@ struct Retrieve {
 }
 // The next queued key during a constrained history run. Never retain a
 // document, a decoded plane or a scheduler reservation while waiting.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Repeat {
     id: HistoryId,
     redo: bool,
@@ -346,7 +348,7 @@ impl Resources {
             Ok((disk, frozen))
         })?;
         self.cold.pending = Some(pending);
-        self.cold.saving = Some(Spill { id, root, task, expedited: keep == 0, early });
+        self.cold.saving = Some(Spill { id, root, task, expedited: keep == 0, early, before_read: None });
         Ok(())
     }
 }
@@ -420,7 +422,9 @@ impl Desk {
             }
             return;
         };
-        self.start_retrieve(id, redo, false);
+        if !self.precede_wide_read(Repeat { id, redo, origin: self.editor.revision() }) {
+            self.start_retrieve(id, redo, false);
+        }
     }
     fn start_retrieve(&mut self, id: HistoryId, redo: bool, repeated: bool) {
         let schedule = || -> Result<Retrieve, String> {
@@ -435,9 +439,7 @@ impl Desk {
             if bytes > cap {
                 return Err("撤销所需工作内存超出设置，请调高内存上限后重试".into());
             }
-            if let Some((free, _, true)) = self.memory
-                && bytes > free as usize * MIB / 2
-            {
+            if bytes > transfer::read_limit(cap, self.memory) {
                 return Err("系统可用内存过低，暂时无法恢复较早的历史记录".into());
             }
             let spool = self.resources.spool.as_ref()
@@ -567,7 +569,7 @@ impl Desk {
         pool.adapt(load);
         let hot = self.hot_history_target();
         let active_spill = self.resources.compact() || self.prefer_pressure_spill();
-        let next = self.poll_retrieve(hot);
+        let next = self.poll_retrieve(hot).filter(|step| !self.precede_wide_read(*step));
         self.poll_standby(&pool, interactive, low);
         self.poll_early_spill(&pool, hot, next.is_none());
         let r = &mut self.resources;
@@ -593,7 +595,9 @@ impl Desk {
                         spool.set_limit(u64::from(r.limits.scratch) << 20);
                         r.spool = Some((req.root, spool));
                     }
-                    if self.editor.park(req.id) {
+                    if req.before_read.is_none_or(|step| step.can_park(r, &self.editor, &snapshot, self.memory))
+                        && self.editor.park(req.id)
+                    {
                         r.cold.older.insert(req.id, snapshot);
                         #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
                         if req.early { early::trace("park", req.id); }
@@ -727,7 +731,9 @@ impl Desk {
             if drawing || !step.current(&self.editor) {
                 r.cold.repetitions = 0;
                 self.message = "已保留新的编辑操作".into();
-            } else if between && r.limits.scratch != 0 && r.cold.saving.is_some() {
+            } else if r.limits.scratch != 0 && r.cold.saving.as_ref()
+                .is_some_and(|write| between || write.before_read == Some(step))
+            {
                 r.cold.repeat = Some(step);
                 self.message = "正在暂存上一条历史记录…".into();
             } else {

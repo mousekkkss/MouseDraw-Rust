@@ -75,7 +75,7 @@ fn history_wake_cost() {
                     publish.send(Instant::now()).unwrap();
                     Ok((disk,record))
                 }).unwrap();
-                d.resources.cold.saving = Some(Spill { id,root,task,expedited:true,early:false });
+                d.resources.cold.saving = Some(Spill { id,root,task,expedited:true,early:false,before_read:None });
                 let write = wait_for_io(&mut d,&receive,hz,done);
                 assert!(d.resources.warning.is_empty());
                 assert_eq!(d.editor.waiting_for(false),Some(id));
