@@ -1,7 +1,7 @@
 //! Snapshot only the visible leaves. Query the sparse rows and columns
 //! inside the viewport, including the halo required for filtered edges.
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
-use mousedraw_canvas::{Blend, Coord, Document, EDGE, Layer, LayerId, Tile, feather, mul};
+use mousedraw_canvas::{Blend, Coord, Document, EDGE, Layer, LayerId, Tile, Tiles, feather, mul};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Weak, atomic::AtomicUsize},
@@ -9,6 +9,59 @@ use std::{
 
 mod index;
 use index::Stacks;
+
+#[cfg(test)]
+thread_local! {
+    static KEEP_MASKED_BACKDROP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn keep_masked_backdrop<T>(draw: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) { KEEP_MASKED_BACKDROP.set(self.0); }
+    }
+    let _reset = Reset(KEEP_MASKED_BACKDROP.replace(true));
+    draw()
+}
+
+// With a full Normal replacement the shader returns the source word for
+// word. Both mask factors must be full at every texel. Keep the actual
+// mask references on the visible leaf so that a new hole invalidates it.
+#[derive(Clone, Copy)]
+struct Coverage<'a> {
+    raster: Option<(&'a Tiles, u16)>,
+    vector: Option<(&'a Tiles, u16)>,
+}
+
+impl<'a> Coverage<'a> {
+    fn replacement(
+        layer: &'a Layer,
+        vector: impl FnOnce() -> Option<(&'a Tiles, u16)>,
+        feathered: impl FnOnce() -> bool,
+    ) -> Option<Self> {
+        if layer.clip || layer.blend != Blend::Normal
+            || layer.opacity != u16::MAX || layer.fill_opacity != u16::MAX
+        {
+            return None;
+        }
+        let raster = layer.mask.as_ref().filter(|_| layer.mask_enabled && layer.mask_density != 0)
+            .map(|tiles| (tiles, layer.mask_default));
+        if raster.is_some() && feathered() { return None; }
+        let vector = vector();
+        #[cfg(test)]
+        if (raster.is_some() || vector.is_some()) && KEEP_MASKED_BACKDROP.get() { return None; }
+        Some(Self { raster, vector })
+    }
+
+    #[inline]
+    fn covers(self, coord: Coord, tile: &Tile) -> bool {
+        let full = |(tiles, default): (&Tiles, u16)| {
+            tiles.tile(coord).map_or(default == u16::MAX, |p| p.is_opaque())
+        };
+        self.raster.is_none_or(full) && self.vector.is_none_or(full) && tile.is_opaque()
+    }
+}
 
 pub(crate) const PAGE: u32 = 512;
 pub(crate) const RAW_PER_PAGE: u32 = (PAGE / EDGE) * (PAGE / EDGE);
@@ -533,9 +586,7 @@ impl Planner<'_, '_> {
             // A complete normal replacement makes earlier siblings at
             // this coordinate immaterial, including their GPU identities.
             // The new base itself stays in the stack for subsequent clips.
-            let replaces = !layer.clip && layer.blend == Blend::Normal
-                && opacity == u16::MAX && vector.is_none()
-                && (layer.mask.is_none() || !layer.mask_enabled || layer.mask_density == 0);
+            let replaces = Coverage::replacement(layer, || vector, || soft.is_some());
             let restricted = index < until;
             let holes = if restricted { &open[..] } else { &[] };
             let uncovered = holes.iter().filter_map(|&coord| {
@@ -554,7 +605,7 @@ impl Planner<'_, '_> {
                     self.area = self.area.union(bounds);
                     true
                 })? else { continue; };
-                if replaces && !stack.leaves.is_empty() && tile.is_opaque() {
+                if !stack.leaves.is_empty() && replaces.is_some_and(|c| c.covers(coord, tile)) {
                     self.total -= stack.leaves.len();
                     stack.leaves.clear();
                     stack.grouped = false;

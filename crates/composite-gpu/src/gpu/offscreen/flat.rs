@@ -38,6 +38,60 @@ fn same(a:&Capture,b:&Capture) {
 
 #[test]
 #[ignore = "requires a Vulkan or DX12 adapter"]
+fn masked_cover_preserves_every_word_on_edit_reveal_and_replacement() {
+    use crate::scene::keep_masked_backdrop;
+    use mousedraw_canvas::{Tile, effect::OLD_ROW};
+    let mut gpu = pollster::block_on(Gpu::new());
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut doc = Document::new(WIDTH, HEIGHT, depth).unwrap();
+        doc.paper = None;
+        let page = |p: Color| {
+            let pixel = if depth == Depth::Eight { p.map(|v| (v >> 8) * 257) } else { p };
+            Arc::new(Tile::from_pixels(vec![pixel; tiles::PIXELS]).unwrap())
+        };
+        let mut cover = Layer::empty(2, "cover");
+        cover.mask_enabled = true;
+        cover.mask_density = 65535;
+        cover.mask_default = 65535;
+        let mut mask = Tiles::default();
+        mask.set([0, 0], Some(page([19, 27, 51, 65535])));
+        cover.mask = Some(mask);
+        for x in 0..2 {
+            let key = [x, 0];
+            doc.active_mut().pixels.set(key, Some(page([13199, 41111, 57003, 65535])));
+            cover.pixels.set(key, Some(page([51091, 711, 38731, 65535])));
+        }
+        doc.layers.push(cover);
+        let mut clip = Layer::empty(3, "clipped adjustment");
+        clip.metadata.insert(OLD_ROW.into(), r#"{"adjustment":{"id":"invert","values":[]}}"#.into());
+        clip.clip = true;
+        doc.layers.push(clip);
+        trim(&mut gpu.renderer);
+        let old = keep_masked_backdrop(|| gpu.draw(&doc, VIEW, Rect::EVERYTHING));
+        trim(&mut gpu.renderer);
+        let covered = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+        same(&old, &covered);
+        assert_eq!(old.stats.upload_bytes - covered.stats.upload_bytes, 2 * tiles::BYTES as u64);
+        doc.active_mut().pixels.row_mut(51, 41, WIDTH)[0] = [65535, 0, 257, 65535];
+        let hidden = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+        assert_eq!(hidden.stats.composited_tiles, 0);
+        same(&covered, &hidden);
+        let closed = doc.clone();
+        doc.layers[1].mask.as_mut().unwrap().row_mut(51, 41, WIDTH)[0][3] = 0;
+        let visible = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+        assert_eq!(visible.stats.composited_tiles, 1);
+        assert_ne!(covered.words[41 * tiles::SIDE + 51], visible.words[41 * tiles::SIDE + 51]);
+        let restored = gpu.draw(&closed, VIEW, Rect::EVERYTHING);
+        same(&restored, &covered);
+        trim(&mut gpu.renderer);
+        same(&visible, &keep_masked_backdrop(|| gpu.draw(&doc, VIEW, Rect::EVERYTHING)));
+        eprintln!("masked_upload depth={depth:?} before={} after={}",
+                  old.stats.upload_bytes, covered.stats.upload_bytes);
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or DX12 adapter"]
 fn packed_backgrounds_and_mask_edits_match_ordinary_uploads() {
     let mut gpu=pollster::block_on(Gpu::new());
     for n in [24,48,128] {

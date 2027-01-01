@@ -55,7 +55,7 @@ impl Stacks {
     /// Lower layers are never visited through a covered cell. Keep only
     /// short exception lists, in the exact order of Tiles::iter_rect.
     /// Missing tiles and tiles with even one nonopaque pixel are exceptions.
-    fn holes(&self, layer: &Layer, high: Coord, limit: usize) -> Option<Vec<Coord>> {
+    fn holes(&self, layer: &Layer, cover: Coverage<'_>, high: Coord, limit: usize) -> Option<Vec<Coord>> {
         let mut next = 0;
         let mut open = Vec::new();
         let pitch = self.pitch as usize;
@@ -68,7 +68,7 @@ impl Stacks {
         };
         for ([x, y], t) in layer.pixels.iter_rect(self.low, high) {
             let slot = (y - self.low[1]) as usize * pitch + (x - self.low[0]) as usize;
-            if t.is_opaque() {
+            if cover.covers([x, y], t) {
                 if !gap(next, slot) { return None; }
                 next = slot + 1;
             } else if slot >= limit + next {
@@ -80,7 +80,7 @@ impl Stacks {
 
     /// Start at the last unconditional, fully opaque replacement of the
     /// entire rectangular query (including filtering halo). No clipping
-    /// chain, adjustment, vector, or open group may act as such a barrier.
+    /// chain, adjustment, feather or open group may act as such a barrier.
     pub(super) fn flat_start(&mut self, doc: &Document, low: Coord, high: Coord) -> usize {
         if self.index.is_empty() || doc.layers.len() < 2 { return 0; }
         let cells = self.index.len();
@@ -97,14 +97,15 @@ impl Stacks {
                 continue;
             }
             dense += 1;
-            if i == 0 || layer.clip || layer.blend != Blend::Normal ||
-                layer.opacity != u16::MAX || layer.fill_opacity != u16::MAX ||
-                (layer.mask.is_some() && layer.mask_enabled && layer.mask_density > 0) ||
-                mousedraw_canvas::vector_mask::for_layer(doc, layer).is_some() ||
-                mousedraw_canvas::effect::compiled(layer).is_some()
-            { continue; }
+            if i == 0 { continue; }
+            let Some(cover) = Coverage::replacement(
+                layer,
+                || mousedraw_canvas::vector_mask::for_layer(doc, layer),
+                || feather::Source::capture(layer, doc.dimensions()).is_some(),
+            ) else { continue; };
+            if mousedraw_canvas::effect::compiled(layer).is_some() { continue; }
             // Nominal tile counts alone are insufficient for a panned view.
-            if let Some(open) = self.holes(layer, high, allowance) {
+            if let Some(open) = self.holes(layer, cover, high, allowance) {
                 if open.is_empty() {
                     base = i;
                 } else {
@@ -125,6 +126,9 @@ impl Stacks {
         base
     }
 }
+
+#[cfg(test)]
+mod masked;
 
 #[cfg(test)]
 mod tests {
@@ -150,7 +154,11 @@ mod tests {
             match kind {
                 0 => { l.pixels.set([2, 1], None); }
                 1 => l.pixels.row_mut(2 * EDGE - 1, EDGE, 4 * EDGE)[0][3] -= 1,
-                2 => l.mask = Some(Tiles::default()),
+                2 => {
+                    l.mask = Some(Tiles::default());
+                    l.mask_default = 65534;
+                    l.mask_density = u16::MAX;
+                }
                 3 => l.visible = false,
                 4 => l.clip = true,
                 5 => l.opacity = 65534,

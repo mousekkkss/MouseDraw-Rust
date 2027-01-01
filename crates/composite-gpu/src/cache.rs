@@ -568,7 +568,11 @@ mod tests {
                 1 => l.fill_opacity = 65534,
                 2 => l.blend = mousedraw_canvas::Blend::Multiply,
                 3 => l.clip = true,
-                4 => l.mask = Some(Default::default()),
+                4 => {
+                    l.mask = Some(Default::default());
+                    l.mask_default = 65534;
+                    l.mask_density = u16::MAX;
+                }
                 _ => l.visible = false,
             }
             assert_eq!(view(&d).tiles[0].leaves.len(), if setting == 5 { 1 } else { 2 });
