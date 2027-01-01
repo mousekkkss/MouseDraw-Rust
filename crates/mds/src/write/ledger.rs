@@ -5,6 +5,14 @@ use crate::Reader;
 use mousedraw_canvas::{Depth, EDGE, PIXELS};
 use std::{mem::size_of, time::Instant};
 
+mod resident;
+
+// Measure the actual owned entry, not references produced by iter() or
+// a hard-coded key/value layout. No table is cloned or consumed.
+fn item_bytes<T: IntoIterator>(_: &T) -> usize {
+    size_of::<T::Item>()
+}
+
 fn rss_kib() -> Option<usize> {
     #[cfg(target_os = "linux")]
     if let Ok(s) = std::fs::read_to_string("/proc/self/status") {
@@ -36,7 +44,8 @@ fn measure(staged: &mut Staged, mode: &str, pages: usize) {
     // Capacity is a lower bound on physical buckets. It excludes control
     // bytes, the load-factor gap and allocator metadata. Both maps remain
     // live here, including any empty table retained by drain().
-    let item = size_of::<(Hash, Block)>();
+    let item = item_bytes(&*ledger);
+    assert_eq!(item, item_bytes(&staged.fresh));
     eprintln!(
         "mds_ledger mode={mode} pages={pages} prior_slots={prior} fresh_slots={before} \
          retained_slots={retained} leftover_slots={leftover} item_bytes={item} \
