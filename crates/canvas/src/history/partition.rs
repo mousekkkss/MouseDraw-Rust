@@ -153,6 +153,62 @@ mod tests {
     }
 
     #[test]
+    fn pressure_multiply_preserves_single_packets_revisits_and_real_lift() {
+        use mousedraw_ink::{PaintMode, blend::Blend};
+        let mut doc = Document::new(295, 199, Depth::Sixteen).unwrap();
+        for y in 0..199 {
+            for x in (0..295).step_by(128) {
+                for (i, p) in doc.active_mut().pixels.row_mut(x, y, 295).iter_mut().enumerate() {
+                    let n = (x + i as u32 + 817 * y) as u16;
+                    *p = [n, n.rotate_right(5), !n, if i % 9 == 0 { 0 } else { n.wrapping_mul(913) }];
+                }
+            }
+        }
+        let compare = |a: &Tiles, b: &Tiles| {
+            assert_eq!(a.len(), b.len());
+            for (k, p) in a.iter() { assert!(p.same_pixels(b.tile(k).unwrap())); }
+        };
+        for peak in [false, true] {
+            let mut spec = wide();
+            spec.brush.paint_mode = PaintMode::Color(Blend::Multiply);
+            spec.brush.size = 1024.;
+            spec.brush.tip = Texture::new(27, 29, (0..27*29)
+                .map(|i| if i % 7 < 3 { 0 } else { (i as u16).wrapping_mul(4897) }).collect());
+            spec.brush.stabilization = 0.;
+            spec.brush.pressure_opacity = peak;
+            spec.brush.angle = 0.43;
+            spec.brush.ratio = 0.82;
+            let point = |i: u64| InkPoint::new(if i % 3 == 2 { 18. } else { 243. },
+                40. + (i % 5) as f32 * 31., 0.51 + (i % 6) as f32 * 0.09, i * 4167);
+            let mut ed = Editor::new(doc.clone());
+            let mut first = Editor::new(doc.clone());
+            assert!(ed.begin(spec.clone()) && first.begin(spec));
+            ed.pack_large_on_release();
+            let mut start = 0;
+            let mut frames = Vec::new();
+            for n in [1, 2, 4, 1, 3] {
+                let packet: Vec<_> = (start..start+n).map(point).collect();
+                for &p in &packet { first.push(p); }
+                assert!(ed.try_push_batch_into(&packet, &mut Vec::new()));
+                compare(ed.doc().current_plane(), first.doc().current_plane());
+                frames.push((ed.doc().current_plane().clone(), first.doc().current_plane().clone()));
+                start += n;
+            }
+            let tail = [point(start), point(start + 1)];
+            for &p in &tail { first.push(p); }
+            let up = point(start + 2);
+            assert!(first.end_at(up));
+            assert_eq!(ed.try_end_batch_at(&tail, up, &mut Vec::new()), Some(true));
+            compare(ed.doc().current_plane(), first.doc().current_plane());
+            assert!(ed.undo());
+            compare(ed.doc().current_plane(), doc.current_plane());
+            assert!(ed.redo());
+            compare(ed.doc().current_plane(), first.doc().current_plane());
+            for (held, reference) in &frames { compare(held, reference); }
+        }
+    }
+
+    #[test]
     fn pressure_lift_uses_the_original_multiply_without_replaying_the_contact() {
         use mousedraw_ink::{PaintMode, blend::Blend};
         let mut doc = Document::new(384, 256, Depth::Sixteen).unwrap();

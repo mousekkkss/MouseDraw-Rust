@@ -247,6 +247,15 @@ impl Stroke {
             && self.raster.can_coat(&self.brush, self.color))
     }
 
+    /// A pressure writer may store exact weights from the very first
+    /// packet. The coated raster rechecks every span, including its RGB.
+    pub fn live_multiply(&self) -> bool {
+        self.brush.ink_mode() == crate::PaintMode::Color(crate::blend::Blend::Multiply)
+            && self.brush.pigment_strength() == 1.
+            && self.brush.tip.as_ref().is_some_and(|t| t.rgb().is_none())
+            && self.can_batch_layer()
+    }
+
     /// A large, already started contact may finish without another
     /// full group. Do not change isolated taps or the start of a gap.
     pub fn large_tail(&self) -> bool {
@@ -276,7 +285,9 @@ impl Stroke {
     pub fn push_batch_into(
         &mut self, points: &[InkPoint], surface: &mut impl Surface, out: &mut Vec<Dab>,
     ) {
-        if points.len() < 3 || !self.accepts_packet(surface) {
+        if (points.len() < 3 && !(surface.recover_multiply() && self.live_multiply()))
+            || !self.accepts_packet(surface)
+        {
             for &point in points { self.push_into(point, surface, out); }
             return;
         }

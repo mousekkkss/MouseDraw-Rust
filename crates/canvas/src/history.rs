@@ -201,6 +201,19 @@ impl Surface for Target<'_> {
         true
     }
 
+    fn update_multiply(&mut self, x: u32, y: u32, rgb: [u16; 3],
+                       weights: &[u16], touched: &[bool]) -> bool {
+        if !self.retry_multiply || self.memory.refused()
+            || !self.pixels.update_multiply(self.baseline, x, y, rgb, weights, touched)
+        {
+            return false;
+        }
+        let key = tiles::coord(x, y);
+        self.change.mark(key);
+        self.dirty.insert(key);
+        true
+    }
+
     fn finish_scanline(&mut self, y: u32) {
         let Some((depth, deferred)) = &mut self.seal_band else { return; };
         let bottom = y + 1;
@@ -655,7 +668,10 @@ impl Editor {
     fn batchable(&self, points: &[InkPoint], release: bool) -> bool {
         if self.doc.edit_mask { return false; }
         let Some(live) = self.live.as_ref() else { return false; };
-        if points.len() < 3 && !(release && live.pack_stroke && live.stroke.large_tail()) {
+        if points.len() < 3 && !(release && live.pack_stroke && live.stroke.large_tail())
+            && !(!release && !points.is_empty() && live.compact_multiply
+                && self.doc.depth == Depth::Sixteen && live.stroke.live_multiply())
+        {
             return false;
         }
         live.restore.is_none() && live.lower.is_none() && live.before.base.selection.is_none()
@@ -681,7 +697,7 @@ impl Editor {
         let mut target = Target {
             transient: live.pack_stroke && live.wide,
             seal_band: None,
-            retry_multiply: false,
+            retry_multiply: live.compact_multiply && self.doc.depth == Depth::Sixteen,
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels: self.doc.active_mut().plane_mut(false),

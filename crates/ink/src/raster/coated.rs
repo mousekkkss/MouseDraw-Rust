@@ -187,6 +187,9 @@ impl Raster {
         let fine = b.contact == Contact::Fine;
         let color = b.tip.as_ref().is_some_and(|tip| tip.rgb().is_some());
         let custom = b.paint_mode != PaintMode::default();
+        let recover = !color && custom && surface.recover_multiply()
+            && b.ink_mode() == PaintMode::Color(crate::blend::Blend::Multiply)
+            && b.pigment_strength() == 1.;
         let mut line = Line {
             paint: [[0;4]; WIDTH], peak: [0; WIDTH], touched: [false; WIDTH], sheet: [1.; WIDTH],
         };
@@ -196,7 +199,7 @@ impl Raster {
             let mut runs = Vec::new();
             let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
             let mut visits = 0_u64;
-            let minimum = if last && b.size >= 256. { 1 } else { 2 };
+            let minimum = if recover || (last && b.size >= 256.) { 1 } else { 2 };
             let can_group = group.len() >= minimum && super::packet::scratch(&mut heads, group.len());
             let eligible = can_group && group.iter().all(|dab| {
                 if dab.color != ink || dab.texture != group[0].texture || dab.depth != 0. {
@@ -230,9 +233,6 @@ impl Raster {
                 }
                 continue;
             }
-            let recover = last && !color && custom && surface.recover_multiply()
-                && b.ink_mode() == PaintMode::Color(crate::blend::Blend::Multiply)
-                && b.pigment_strength() == 1.;
             let sheet = heads[0].0.texture();
             let tail = if last {
                 super::packet::TailRows::clip(&mut self.pages, [left, top, right, bottom])
@@ -346,8 +346,10 @@ impl Raster {
                             weights[i] = mul(line.paint[i][3], ceiling);
                             weights[i] == 0 || line.paint[i][..3] == ink[..3]
                         });
-                        if solid && surface.write_multiply(x + first as u32, y,
-                            [ink[0], ink[1], ink[2]], &weights[first..limit])
+                        let rgb = [ink[0], ink[1], ink[2]];
+                        if solid && (surface.update_multiply(x + first as u32, y, rgb,
+                            &weights[first..limit], &line.touched[first..limit])
+                            || last && surface.write_multiply(x + first as u32, y, rgb, &weights[first..limit]))
                         {
                             x += n as u32;
                             continue;

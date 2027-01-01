@@ -56,6 +56,12 @@ if LOW_PEAK:
     os.environ["MD_TRAIN_COMPACT"] = "1"
 
 
+LIVE = "--live-weight" in sys.argv
+if LIVE:
+    assert LOW_PEAK
+    BASE = "ddd95f5827b4baa99a954bd63724a95789b9efb2"
+
+
 def run(binary, rev, seq, params, reference):
     with tempfile.TemporaryFile() as fp:
         with subprocess.Popen([binary, "trains::independent_footprint", "--ignored", "--nocapture",
@@ -112,6 +118,8 @@ def main():
         if RECOVER:
             sizes = [512, 1024, 2048, 4096]
             types = [f"{kind}_lift{n}" for kind in ("blend", "rgb", "paper") for n in (0, 2)]
+        if LIVE:
+            types = [f"blend_lift{n}" for n in (0, 1, 2, 3)]
         for seq, rev in enumerate(order):
             for bits, size, kind in product([8, 16], sizes, types):
                 run(folder / rev, rev, seq, f"{bits} {size} {kind}", reference)

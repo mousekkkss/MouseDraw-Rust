@@ -46,6 +46,69 @@ impl Multiply {
 }
 
 impl Tiles {
+    /// A complete coverage packet can replace weights at touched pixels
+    /// of its own immutable baseline. Gaps must retain the previous result,
+    /// including gaps at a zero-alpha texel. Never treat a new stroke as a
+    /// continuation of a prior weighted image.
+    pub(crate) fn update_multiply(&mut self, baseline: &Tiles, x: u32, y: u32,
+                                 rgb: [u16; 3], weights: &[u16], touched: &[bool]) -> bool {
+        let key @ [cx, cy] = coord(x, y);
+        let Some(base) = baseline.tile(key) else { return false; };
+        if !matches!(base.storage, Storage::Raw(_)) { return false; }
+        let at = offset(x, y);
+        if weights.len() != touched.len() || weights.len() > SIDE - at % SIDE { return false; }
+        let Some(current) = self.tile(key) else { return false; };
+        if Arc::ptr_eq(base, current) {
+            if weights.iter().zip(touched).any(|(&a, &mark)| !mark && a != 0) { return false; }
+            return self.write_multiply(baseline, x, y, rgb, weights);
+        }
+        let patch = |data: &mut [u16]| {
+            for ((weight, &a), &mark) in data[at..].iter_mut().zip(weights).zip(touched) {
+                if mark { *weight = a; }
+            }
+        };
+        let matches = |values: &Multiply| values.rgb == rgb && Arc::ptr_eq(&values.base, base);
+        // First try the uniquely owned page. A retained frame, another
+        // plane owner or a weak directory token must force a COW detach.
+        if let Some(tile) = Arc::get_mut(&mut self.0)
+            .and_then(|bands| bands.get_mut(&cy))
+            .and_then(Arc::get_mut)
+            .and_then(|band| band.get_mut(&cx))
+            .and_then(Arc::get_mut)
+        {
+            let Storage::Dense(page) = &mut tile.storage else { return false; };
+            let Some(Samples::Multiply(values)) =
+                page.encoded.get_mut().unwrap_or_else(|e| e.into_inner())
+            else { return false; };
+            if !matches(values) { return false; }
+            patch(&mut values.weights);
+            tile.opaque.take();
+            return true;
+        }
+        let mut data = {
+            let Some(current) = self.tile(key) else { return false; };
+            let Storage::Dense(page) = &current.storage else { return false; };
+            let source = page.encoded.read().unwrap_or_else(|e| e.into_inner());
+            let Some(Samples::Multiply(values)) = source.as_ref() else { return false; };
+            if !matches(values) { return false; }
+            let Some(mut data) = RawPage::<u16>::zeroed(true) else { return false; };
+            data.copy_from_slice(&values.weights);
+            data
+        };
+        patch(&mut data);
+        self.install_multiply(key, base.clone(), rgb, data);
+        true
+    }
+
+    fn install_multiply(&mut self, key: [u32; 2], base: Arc<Tile>, rgb: [u16; 3], weights: RawPage<u16>) {
+        let values = Multiply { base, rgb, weights };
+        let page = Dense {
+            encoded: RwLock::new(Some(Samples::Multiply(Box::new(values)))),
+            full: OnceLock::new(), source: None, opaque: None,
+        };
+        self.set(key, Some(Arc::new(Tile::new(Storage::Dense(Box::new(page))))));
+    }
+
     pub(crate) fn write_multiply(&mut self, baseline: &Tiles, x: u32, y: u32,
                                  rgb: [u16; 3], weights: &[u16]) -> bool {
         let key @ [cx, cy] = coord(x, y);
@@ -59,12 +122,7 @@ impl Tiles {
             // together. Drop the exact weights independently of its heap.
             let Some(mut data) = RawPage::<u16>::zeroed(true) else { return false; };
             data[at..at + weights.len()].copy_from_slice(weights);
-            let values = Multiply { base: base.clone(), rgb, weights: data };
-            let page = Dense {
-                encoded: RwLock::new(Some(Samples::Multiply(Box::new(values)))),
-                full: OnceLock::new(), source: None, opaque: None,
-            };
-            self.set(key, Some(Arc::new(Tile::new(Storage::Dense(Box::new(page))))));
+            self.install_multiply(key, base.clone(), rgb, data);
             return true;
         }
         // Any prefix already drawn into a different image, shared snapshot,
@@ -118,6 +176,38 @@ impl Dense {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_weights_patch_holes_and_zeroes_without_modifying_a_readers_pixels() {
+        let mut bg = Tiles::default();
+        let input = [511, 14008, 41231, 12855];
+        bg.set([0, 0], Some(Arc::new(Tile::from_pixels(vec![input; PIXELS]).unwrap())));
+        let mut paint = bg.clone();
+        let rgb = [39021, 11, 13007];
+        let result = |weight| Multiply::apply(rgb, input, weight);
+        let verify = |p: &Tiles, line: &[u16]| {
+            for (index, &a) in line.iter().enumerate() {
+                assert_eq!(p.pixel(index as u32, 3), result(a));
+            }
+        };
+        let first = [32, 9999, 57000, 65535, 120];
+        assert!(paint.update_multiply(&bg, 0, 3, rgb, &first, &[true; 5]));
+        let held = paint.clone();
+        for a in [317, 5041] {
+            assert!(paint.update_multiply(&bg, 1, 3, rgb, &[0, 0, a], &[true, false, true]));
+            verify(&paint, &[32, 0, 57000, a, 120]);
+            verify(&held, &first);
+        }
+        assert!(!paint.update_multiply(&bg, 1, 3, [0; 3], &[4], &[true]));
+        assert!(!paint.update_multiply(&bg, 1, 3, rgb, &[4], &[]));
+        assert!(!paint.update_multiply(&held, 1, 3, rgb, &[4], &[true]));
+        let mut other = bg.clone();
+        other.row_mut(0, 3, 128)[0] = [0; 4];
+        assert!(!paint.update_multiply(&other, 1, 3, rgb, &[4], &[true]));
+        verify(&paint, &[32, 0, 57000, 5041, 120]);
+        verify(&held, &first);
+        verify(&bg, &[0; 5]);
+    }
 
     #[test]
     fn exact_weighted_spans_preserve_hidden_colors_and_eventually_reuse_the_base() {

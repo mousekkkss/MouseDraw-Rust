@@ -102,6 +102,12 @@ pub trait Surface {
     #[inline]
     fn write_multiply(&mut self, _x: u32, _y: u32, _rgb: [u16; 3], _weights: &[u16]) -> bool { false }
 
+    /// Optional live update. The coverage at each touched pixel replaces
+    /// the prior union from this same contact. Never fill across a hole.
+    #[inline]
+    fn update_multiply(&mut self, _x: u32, _y: u32, _rgb: [u16; 3],
+                       _weights: &[u16], _touched: &[bool]) -> bool { false }
+
     /// Commit a non-empty portion of the next row. A surface can use a
     /// lossless representation without lending a full mutable pixel page.
     #[inline]
