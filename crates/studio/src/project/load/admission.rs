@@ -110,3 +110,99 @@ fn earlier_editable_versions_fit_the_same_budget_without_rebinding_the_original(
     assert!(originals == fs::read(&path).unwrap());
     assert_eq!(mds::stamp(&path).unwrap().digest(), latest.digest());
 }
+
+const BOX_LIMIT: usize = 12 << 20;
+const BOX_AREA: [i32; 4] = [8, 17, 96, 128];
+
+fn boxed_versions(path: &std::path::Path, ctx: &Context, large: bool) -> mds::Stamp {
+    // The logical 16 MiB of RGBA cannot fit. Two short rows per page
+    // leave room for the editable directory and the real box parser.
+    let mut doc = Document::new(16_384, 8192, Depth::Sixteen).unwrap();
+    for x in 0..128u32 {
+        let pixels = &mut doc.active_mut().pixels;
+        pixels.row_mut(128*x, 0, 16_384)[0] = [37, 1001 + x as u16, 15953, 0];
+        pixels.row_mut(128*x, 1, 16_384)[0] = [1, 133, 50_091, 47_901];
+    }
+    if large {
+        // A legal passive extension with many short entries. The JSON
+        // check fits 12 MiB in isolation but not beside the source text.
+        let samples = "0,".repeat(144_000);
+        let root = format!(r#"{{"extra":{{"boxes":[],"samples":[{samples}0]}}}}"#);
+        doc.metadata.insert("mds1.root".into(), root.into());
+    } else {
+        let mut project = mousedraw_refine::Project::default();
+        let mut frame = mousedraw_refine::Frame::new(BOX_AREA);
+        frame.id = "fixture".into();
+        project.boxes.push(frame);
+        project.write_with_limit(&mut doc, BOX_LIMIT, ctx).unwrap();
+    }
+    doc.metadata.insert("mousedraw.recovery.title".into(), r#""Box fixture""#.into());
+    let base = mds::checkpoint(path, &doc, None, 1, ctx).unwrap().stamp;
+    doc.active_mut().pixels.row_mut(0, 0, 16_384)[0] = [19, 9, 23977, 1];
+    mds::checkpoint(path, &doc, Some(&base), 2, ctx).unwrap().stamp
+}
+
+fn boxed_open(mode: ReadMode) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("boxes.mds");
+    let ctx = Context::standalone();
+    let latest = boxed_versions(&path, &ctx, false);
+    let original = fs::read(&path).unwrap();
+    assert!(mds::load_with_limit(&path, BOX_LIMIT, &ctx).is_err());
+    assert!(mds::load_version_with_limit(&path, 1, BOX_LIMIT, &ctx).is_err());
+    // Prove admission by the native codec before going through the UI's
+    // post-load checks, including the independent historical path.
+    let decoded = match mode {
+        ReadMode::Version(n) => mds::load_version_for_editing(&path, n, BOX_LIMIT, &ctx).unwrap(),
+        _ => mds::load_for_editing(&path, BOX_LIMIT, &ctx).unwrap().0,
+    };
+    let root = decoded.metadata["mds1.root"].clone();
+    drop(decoded);
+    let opened = read(path.clone(), mode, BOX_LIMIT, &ctx).unwrap();
+    assert_eq!(opened.base.as_ref(), (mode == ReadMode::Library).then_some(&latest));
+    assert_eq!(opened.doc.metadata["mds1.root"], root);
+    assert_eq!(opened.doc.metadata.contains_key("mousedraw.recovery.title"), mode != ReadMode::Resume);
+    let project = mousedraw_refine::Project::read_with_limit(&opened.doc, BOX_LIMIT, &ctx).unwrap();
+    assert_eq!(project.boxes.len(), 1);
+    assert_eq!(project.boxes[0].id, "fixture");
+    assert_eq!(project.boxes[0].area, BOX_AREA);
+    for x in 0..128u32 {
+        let expected = if x == 0 && mode != ReadMode::Version(1) {
+            [19, 9, 23977, 1]
+        } else {
+            [37, 1001 + x as u16, 15953, 0]
+        };
+        assert_eq!(opened.doc.current_plane().pixel(128*x, 0), expected);
+        assert_eq!(opened.doc.current_plane().pixel(128*x, 1), [1, 133, 50_091, 47_901]);
+    }
+    assert!(original == fs::read(&path).unwrap());
+}
+
+#[test]
+fn boxed_library_keeps_the_current_stamp() { boxed_open(ReadMode::Library); }
+
+#[test]
+fn boxed_resume_keeps_an_independent_draft() { boxed_open(ReadMode::Resume); }
+
+#[test]
+fn boxed_version_keeps_the_earlier_revision() { boxed_open(ReadMode::Version(1)); }
+
+#[test]
+fn boxed_guard_reserves_the_resident_document_before_parsing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("many-nodes.mds");
+    let ctx = Context::standalone();
+    let latest = boxed_versions(&path, &ctx, true);
+    let original = fs::read(&path).unwrap();
+    let mut doc = mds::load_for_editing(&path, BOX_LIMIT, &ctx).unwrap().0;
+    mousedraw_refine::sanitize_with_limit(&mut doc, BOX_LIMIT, &ctx).unwrap();
+    let less = BOX_LIMIT - doc.metadata["mds1.root"].len();
+    let reason = mousedraw_refine::sanitize_with_limit(&mut doc, less, &ctx).unwrap_err();
+    drop(doc);
+    for mode in [ReadMode::Library, ReadMode::Resume, ReadMode::Version(1)] {
+        let err = read(path.clone(), mode, BOX_LIMIT, &ctx).err().expect("over budget");
+        assert_eq!(err, reason);
+    }
+    assert_eq!(mds::stamp(&path).unwrap(), latest);
+    assert!(original == fs::read(&path).unwrap());
+}
