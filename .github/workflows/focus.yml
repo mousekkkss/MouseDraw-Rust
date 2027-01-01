@@ -161,6 +161,15 @@ jobs:
                 for file in "${files[@]}"; do
                   git show "$rev:$file" > "$file"
                 done
+                # This pair changes only the projector and shaders. The shared
+                # planner needs the same budget calculation on either side.
+                if [[ "$side" == before ]]; then
+                  gpu=crates/composite-gpu/src/gpu.rs
+                  git show "HEAD:$gpu" | sed -n '/^pub(crate) fn output_ceiling(/,/^}/p' > "$RUNNER_TEMP/ceiling.rs"
+                  grep -Fq 'fn output_ceiling(' "$RUNNER_TEMP/ceiling.rs"
+                  printf '\n' >> "$gpu"
+                  cat "$RUNNER_TEMP/ceiling.rs" >> "$gpu"
+                fi
                 cargo test --locked --release -p mousedraw-composite-gpu --lib --no-run --message-format=json-render-diagnostics |
                   jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/executable"
                 cp "$(cat "$RUNNER_TEMP/executable")" "$RUNNER_TEMP/$side"
