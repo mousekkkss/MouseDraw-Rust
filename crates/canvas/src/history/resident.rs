@@ -36,13 +36,15 @@ fn target(doc: &mut Document) -> &mut Tiles {
 
 #[derive(Clone)]
 pub(super) enum Resident {
-    Full(Box<Document>),
+    // The spill task keeps its own immutable owner. A full layer tree
+    // need only be materialized on the worker, or on a concurrent edit.
+    Full(Arc<Document>),
     Plane(Plane),
 }
 
 impl Resident {
     pub(super) fn full(doc: Document) -> Self {
-        Self::Full(Box::new(doc))
+        Self::Full(Arc::new(doc))
     }
 
     pub(super) fn document(&self) -> Document {
@@ -54,7 +56,7 @@ impl Resident {
 
     pub(super) fn into_document(self) -> Document {
         match self {
-            Self::Full(d) => *d,
+            Self::Full(d) => Arc::unwrap_or_clone(d),
             Self::Plane(p) => {
                 let mut doc = Arc::unwrap_or_clone(p.base);
                 *target(&mut doc) = p.pixels;
@@ -86,7 +88,9 @@ impl Editor {
     pub(super) fn replace_resident(&mut self, stored: &mut Resident) {
         match stored {
             Resident::Full(d) => {
-                std::mem::swap(&mut self.doc, d.as_mut());
+                // Usually unique. If the spill worker is still reading the
+                // old state, its receipt must keep exactly that state.
+                std::mem::swap(&mut self.doc, Arc::make_mut(d));
                 self.plane_base = Weak::new();
             }
             Resident::Plane(p)

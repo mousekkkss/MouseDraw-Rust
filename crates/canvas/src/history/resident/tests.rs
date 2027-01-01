@@ -75,7 +75,12 @@ fn deferred_full_snapshots_keep_old_and_redo_versions_across_a_branch() {
     let mut e = Editor::new(scene(3));
     e.add_layer().unwrap();
     let (old, before) = e.cold_snapshot(0).unwrap();
+    let Resident::Full(held) = &before.0 else { panic!("expected a full edit") };
+    let Some(Resident::Full(entry)) = &e.undo.back().unwrap().doc else { panic!("missing edit") };
+    assert!(std::sync::Arc::ptr_eq(held, entry));
+    assert_eq!(std::sync::Arc::strong_count(held), 2);
     assert!(e.undo());
+    assert_eq!(std::sync::Arc::strong_count(held), 1);
     let (redo, after) = e.cold_snapshot(0).unwrap();
     assert_ne!(old, redo);
     assert_eq!(e.cold_candidate(0).unwrap().0, redo);
@@ -264,5 +269,43 @@ fn synthetic_descriptors_stroke_history() {
             "measurement history_capture layers={n} pairs=200 resident_states=128 directories=1 old_p50_ns={} old_p95_ns={} new_p50_ns={} new_p95_ns={}",
             before[99], before[189], after[99], after[189]
         );
+    }
+}
+
+#[test]
+#[ignore = "release-only full metadata queue and consumer costs"]
+fn synthetic_full_history_handoff() {
+    for n in [24, 48, 128, 256, 1024] {
+        let mut editor = Editor::new(scene(n));
+        editor.add_layer().unwrap();
+        let Some(Resident::Full(entry)) = &editor.undo.back().unwrap().doc else { panic!("missing full edit") };
+        let key = editor.undo.back().unwrap().key;
+        for shared in [false, true, true, false, true, false] {
+            let mut queue = std::time::Duration::ZERO;
+            let mut consume = std::time::Duration::ZERO;
+            for _ in 0..512 {
+                let begin = Instant::now();
+                let (id, snapshot) = if shared {
+                    editor.cold_snapshot(0).unwrap()
+                } else {
+                    // Simulate queuing the complete eager directory.
+                    let (id, doc) = editor.cold_candidate(0).unwrap();
+                    (id, ColdSnapshot(Resident::full(doc)))
+                };
+                let ready = Instant::now();
+                let Resident::Full(owner) = &snapshot.0 else { panic!("wrong record") };
+                assert_eq!(Arc::ptr_eq(owner, entry), shared);
+                let doc = std::hint::black_box(snapshot).into_document();
+                consume += ready.elapsed();
+                queue += ready.duration_since(begin);
+                assert_eq!(key, id);
+                assert_eq!(doc.layers.len(), n);
+                assert_eq!(doc.layers.last().unwrap().name, entry.layers.last().unwrap().name);
+                assert_eq!(doc.active_layer().mask_default, 43719);
+                assert_eq!(doc.selection.as_ref().unwrap().base(), 59154);
+            }
+            eprintln!("handoff_full count={n} shared={shared} layer_bytes={} queue_ns={} consume_ns={}",
+                std::mem::size_of::<Layer>(), queue.as_nanos() / 512, consume.as_nanos() / 512);
+        }
     }
 }

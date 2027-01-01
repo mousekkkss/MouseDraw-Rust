@@ -184,7 +184,10 @@ impl Scan {
 
     fn alias<'a>(&self, entry: &'a mut Entry) -> Option<&'a mut Tiles> {
         let plane = match entry.doc.as_mut()? {
-            Resident::Full(doc) => self.target(doc)?,
+            // An active spill holds a reader on the whole document.
+            // The owner count below includes this directory only once.
+            // Exclude a pinned alias from the ready-to-rewrite set.
+            Resident::Full(doc) => self.target(std::sync::Arc::get_mut(doc)?)?,
             Resident::Plane(p) => &mut p.pixels,
         };
         plane.same(&self.input).then_some(plane)

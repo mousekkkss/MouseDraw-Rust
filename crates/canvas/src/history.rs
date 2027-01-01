@@ -578,9 +578,9 @@ impl Editor {
         self.cold_entries(keep).find_map(|e| e.doc.as_ref().map(|d| (e.key, d.document())))
     }
 
-    /// Choose the same candidate without expanding a stroke's layer directory.
-    /// Full edits still copy their independent document. Only park the returned
-    /// identity after the storage worker has verified its durable copy.
+    /// No layer tree or layer name is copied while queuing a snapshot.
+    /// Only park the returned identity after the storage worker has
+    /// verified its durable copy.
     pub fn cold_snapshot(&self, keep: usize) -> Option<(HistoryId, ColdSnapshot)> {
         let entry = self.cold_entries(keep).next()?;
         Some((entry.key, ColdSnapshot(entry.doc.as_ref()?.clone())))

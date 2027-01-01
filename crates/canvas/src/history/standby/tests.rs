@@ -40,6 +40,21 @@ fn swaps_unchanged_aliases_without_making_a_history_step() {
 }
 
 #[test]
+fn a_full_edit_queued_for_spill_pins_its_original_directories() {
+    let mut e = example();
+    let (_, held) = e.cold_snapshot(0).unwrap();
+    assert_eq!(apply(&mut e), 0);
+    let snapshot = held.into_document();
+    assert!(snapshot.active_layer().visible);
+    assert!(snapshot.active_layer().pixels.same(&e.doc().active_layer().pixels));
+    assert_eq!(apply(&mut e), 0);
+    drop(snapshot);
+    assert!(apply(&mut e) > 0);
+    assert!(e.undo() && e.doc().active_layer().visible);
+    assert_eq!(e.doc().active_layer().pixels.pixel(0, 3), [15, 10, 17, 0]);
+}
+
+#[test]
 fn refuses_an_outside_alias_and_then_a_stale_undo_or_edit() {
     let mut e = example();
     let pinned = e.snapshot();
