@@ -124,7 +124,7 @@ impl Tiles {
             Entry::Occupied(p) => p.into_mut(),
             Entry::Vacant(p) => {
                 let Some(fresh) = (if exact { Dense::new_ink(rgb, None, transient) }
-                    else { Tile::blank_ink(CLEAR) }) else { return false; };
+                    else { Tile::blank_ink(CLEAR, transient) }) else { return false; };
                 p.insert(Arc::new(fresh))
             }
         };
@@ -153,7 +153,7 @@ impl Tiles {
         if matches!(tile.storage, Storage::Dense(_)) && mixed::write(tile, rgb, start, src, transient) {
             return true;
         }
-        let Some(target) = Tile::ink_mut(tile) else { return false; };
+        let Some(target) = Tile::working_copy(tile, transient) else { return false; };
         target[range].copy_from_slice(src);
         true
     }

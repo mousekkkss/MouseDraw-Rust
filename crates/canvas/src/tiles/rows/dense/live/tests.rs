@@ -168,3 +168,31 @@ fn temporary_alpha_and_two_word_buffers_preserve_published_spans() {
         assert_eq!(tiles.pixel(EDGE - 1, EDGE - 1), CLEAR);
     }
 }
+
+#[test]
+fn mixed_spans_keep_the_requested_backing_and_preserve_visible_prefixes() {
+    let can_map = RawPage::<Color>::zeroed(true).unwrap().metadata_bytes() > 0;
+    for transient in [false, true] {
+        let mut image = Tiles::default();
+        let values = [pixel(42), [890, 45003, 1111, 0], [451, 7, 11, 1743]];
+        assert!(image.deposit_pigment(0, 0, INK, &values, transient));
+        let check = |sheet: &Tiles| {
+            let Storage::Raw(raw) = &page(sheet).storage else { panic!("expected RGBA"); };
+            if can_map { assert_eq!(raw.metadata_bytes() != 0, transient); }
+            assert_eq!(raw[..3], values);
+        };
+        check(&image);
+        let visible = image.clone();
+        assert!(image.deposit_pigment(1, 1, INK, &[pixel(8912)], transient));
+        check(&image);
+        assert_eq!(visible.pixel(1,1), CLEAR);
+        assert_eq!(image.pixel(1,1), pixel(8912));
+        let mut mono = Tiles::default();
+        assert!(mono.deposit_pigment(48, 1, INK, &[pixel(100)], transient));
+        let old = mono.clone();
+        assert!(mono.deposit_pigment(0, 0, INK, &values, transient));
+        check(&mono);
+        assert_eq!(mono.pixel(48, 1), pixel(100));
+        assert_eq!(old.pixel(0,0), CLEAR);
+    }
+}

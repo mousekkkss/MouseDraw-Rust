@@ -7,14 +7,14 @@ use mousedraw_ink::blend::{Blend, blend};
 pub(super) struct Multiply {
     base: Arc<Tile>,
     rgb: [u16; 3],
-    weights: Box<[u16]>,
+    weights: RawPage<u16>,
 }
 
 impl Multiply {
     pub(super) fn bytes(&self) -> usize {
         // Conservative while the undo entry also holds the same base.
         // A cold reload is charged the full raw page, not just the weights.
-        BYTES + std::mem::size_of_val(&*self.weights) + size_of::<Self>()
+        BYTES + std::mem::size_of_val(&*self.weights) + self.weights.metadata_bytes() + size_of::<Self>()
     }
 
     #[inline]
@@ -55,11 +55,11 @@ impl Tiles {
         let at = offset(x, y);
         assert!(weights.len() <= SIDE - at % SIDE);
         if Arc::ptr_eq(base, current) {
-            let mut data = Vec::new();
-            if data.try_reserve_exact(PIXELS).is_err() { return false; }
-            data.resize(PIXELS, 0);
+            // The original and the confirmed edit often leave the worker
+            // together. Drop the exact weights independently of its heap.
+            let Some(mut data) = RawPage::<u16>::zeroed(true) else { return false; };
             data[at..at + weights.len()].copy_from_slice(weights);
-            let values = Multiply { base: base.clone(), rgb, weights: data.into_boxed_slice() };
+            let values = Multiply { base: base.clone(), rgb, weights: data };
             let page = Dense {
                 encoded: RwLock::new(Some(Samples::Multiply(Box::new(values)))),
                 full: OnceLock::new(), source: None, opaque: None,

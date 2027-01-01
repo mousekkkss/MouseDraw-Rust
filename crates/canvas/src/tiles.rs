@@ -33,8 +33,8 @@ impl Tile {
         Self { storage, opaque: Default::default() }
     }
 
-    fn blank_ink(value: Color) -> Option<Self> {
-        Some(Self::new(Storage::Raw(RawPage::blank(value, false)?)))
+    fn blank_ink(value: Color, transient: bool) -> Option<Self> {
+        Some(Self::new(Storage::Raw(RawPage::blank(value, transient)?)))
     }
 
     #[inline]
