@@ -213,6 +213,7 @@ def main():
     cli.add_argument("--compare", action="store_true")
     cli.add_argument("--parked", action="store_true")
     cli.add_argument("--prefixes", action="store_true")
+    cli.add_argument("--proof", action="store_true")
     cli.add_argument("--repark", action="store_true")
     cli.add_argument("--census", action="store_true")
     cli.add_argument("--mapping", action="store_true")
@@ -334,6 +335,9 @@ def main():
         if args.expiry:
             assert not args.compare and (args.case.startswith("repeat") or args.case in ("h2", "h4"))
             os.environ["MD_TEST_RELEASE_IDLE"] = "1"
+        if args.proof:
+            assert args.case.startswith("repeat") and not args.compare and not args.mapping
+            order = ["current"] * 6
         if args.repark or args.duet:
             os.environ["MD_TEST_HISTORY_TRACE"] = "1"
         if args.case in ("idle8", "idle16"):

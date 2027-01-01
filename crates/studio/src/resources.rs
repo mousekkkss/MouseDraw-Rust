@@ -258,7 +258,7 @@ impl Resources {
         let restore_limit = self.limits.bytes();
         self.cold.older.try_reserve(1).map_err(|_| "工作内存不足，已保留历史原件")?;
         let prior = self.cold.older.values().next().cloned();
-        let ready = (keep == 0).then(park::Ready::default);
+        let ready = (keep <= 1).then(park::Ready::default);
         let pending = ready.as_ref().map(|slot| park::Pending::new(id, slot.clone()));
         let task = self.queue()?.submit(priority, 2 * MIB, move |ctx| {
             ColdHistory::check_restore(&snapshot, restore_limit)?;
@@ -499,7 +499,12 @@ impl Desk {
         // version has passed the usual disk write and read-back checks.
         let advance = drawing && resident > hot && r.compact() && !self.editor.can_redo()
             && self.memory.is_some_and(|(free, total, os_low)| {
-                !os_low && free != 0 && free < total / 2 && resident >= free as usize * (MIB / 16)
+                // A single contact may consume a quarter of the history
+                // budget even with abundant physical RAM. Waiting until
+                // the third contact can then discard old, parked steps
+                // before the outstanding write is acknowledged.
+                resident >= limit / 4 || (!os_low && free != 0 && free < total / 2
+                    && resident >= free as usize * (MIB / 16))
             });
         let urgent = advance || resident > limit / 2
             || (low || r.compact()) && resident > hot.saturating_mul(2);

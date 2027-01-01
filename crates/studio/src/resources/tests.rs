@@ -486,3 +486,36 @@ fn early_history_receipts_survive_immediate_undo_pause_and_budget_changes() {
         assert_eq!(d.editor.doc().layers.len(), 2);
     }
 }
+
+#[test]
+fn large_next_step_does_not_need_os_pressure_to_protect_the_history_budget() {
+    use mousedraw_canvas::{Brush, Depth, StrokeSpec, Tile, Tiles, Tool, tiles::{EDGE, PIXELS}};
+    use std::{collections::BTreeSet, sync::Arc};
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Desk::new(temp.path().to_owned(), true, None);
+    d.event(crate::Event::MemoryBudget { total_mib: 4096, available_mib: 2800, low: false });
+    d.poll_resources();
+    d.editor = Editor::new(Document::new(64 * EDGE, 16 * EDGE, Depth::Sixteen).unwrap());
+    let keys: BTreeSet<_> = (0..1024).map(|i| [i % 64, i / 64]).collect();
+    let tile = Tile::from_pixels(vec![[9, 2, 31, 111]; PIXELS]).unwrap();
+    let page = Arc::new(tile.compact_rows().unwrap());
+    let mut plane = Tiles::default();
+    for &key in &keys { plane.set(key, Some(page.clone())); }
+    d.editor.edit_plane("previous", plane, keys).unwrap();
+    assert_eq!(d.editor.history_bytes(), d.resources.limits.bytes()/4);
+    assert!(d.editor.begin(StrokeSpec {
+        brush: Brush::studio_default(Tool::Brush), tool: Tool::Brush,
+        seed: 7, color: [113, 11, 34, 65535],
+    }));
+    d.poll_resources();
+    assert!(d.resources.cold.busy());
+    drain(&mut d);
+    assert_eq!(d.editor.parked().count(), 1);
+    d.editor.cancel();
+    d.step_history(false);
+    drain(&mut d);
+    assert!(d.editor.doc().current_plane().is_empty());
+    d.step_history(true);
+    drain(&mut d);
+    assert_eq!(d.editor.doc().current_plane().len(), 1024);
+}
