@@ -3,6 +3,9 @@
 use super::*;
 use std::{borrow::Cow,collections::BTreeMap};
 
+#[cfg(test)]
+mod checks;
+
 #[derive(Clone,Copy)]
 struct Sample{pixel:[u8;4],count:u64}
 type Group=Vec<Sample>;

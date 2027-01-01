@@ -14,7 +14,10 @@ def main(experiment):
     # Production link profile on both sides, including the whole application.
     os.environ["CARGO_PROFILE_RELEASE_LTO"] = "thin"
     compare = None
-    if experiment == "directory":
+    if experiment == "weight":
+        base = "23062cb86cce0066821b6575b386d987dbf6fd18"
+        cases = [CASES["shallow-rgb4"][0], CASES["shallow-huge"][0], CASES["shallow-giant"][0]]
+    elif experiment == "directory":
         base = "3e91d6eab736991cef14abcdcc091540c5020225"
         cases = [*CASES["shallow512"][:2], CASES["shallow-rgb4"][0],
                  CASES["shallow-huge"][0]]

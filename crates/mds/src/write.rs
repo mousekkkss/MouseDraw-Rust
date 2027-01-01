@@ -149,6 +149,8 @@ fn cover_releases_even_tile_sized_scratch_while_checkpoints_reuse_it() {
 const LOG_INLINE:usize=512<<10;
 
 mod reservation;
+#[cfg(test)]
+mod ledger;
 pub use reservation::{compact_reservation,embedded_reservation,log_reservation,save_reservation};
 pub(crate) use reservation::{check_save,rebind_cost,COMPACT_LIMIT};
 
