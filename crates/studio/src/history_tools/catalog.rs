@@ -93,7 +93,7 @@ impl Book{
     }
 }
 pub(super) fn cold(d:&Desk,id:HistoryId)->Result<FrozenDocument>{
-    d.resources.cold.older.get(&id).cloned().ok_or_else(||"对应的历史暂存文件当前不可用".into())
+    d.resources.cold.archive(id).cloned().ok_or_else(||"对应的历史暂存文件当前不可用".into())
 }
 pub(super) fn thumbnail(d:&Document,ctx:&Work)->Result<egui::ColorImage>{
     let scale=(94./f64::from(d.width)).min(74./f64::from(d.height));

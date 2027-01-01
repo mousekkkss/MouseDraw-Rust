@@ -432,3 +432,57 @@ fn a_transient_trim_keeps_the_complete_ram_only_history_chain() {
         }
     }
 }
+
+#[test]
+fn early_history_receipts_survive_immediate_undo_pause_and_budget_changes() {
+    use mousedraw_canvas::Depth;
+    let temp = tempfile::tempdir().unwrap();
+    for mode in 0..5 {
+        let mut d = Desk::new(temp.path().join(format!("sub-{mode}")), true, None);
+        let mut doc = Document::new(1920, 256, Depth::Sixteen).unwrap();
+        let color = [128, 21001, 63879, 0];
+        doc.active_mut().pixels.row_mut(16, 31, 1920)[0] = color;
+        d.editor = Editor::new(doc);
+        d.editor.add_layer().unwrap();
+        let id = d.editor.cold_candidate(0).unwrap().0;
+        d.resources.begin_spill(&d.editor, &d.data, 0).unwrap();
+        let mut notice = d.resources.cold.notice().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        if mode == 3 {
+            // Exchange the proposed revision before permitting adoption.
+            assert!(d.editor.undo());
+        }
+        if mode == 4 {
+            // The detached job can still finish, but not release this page.
+            d.resources.cold.pause();
+        }
+        while notice.poll(&mut d.editor) {
+            assert!(Instant::now() < deadline, "verified archive did not arrive");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if mode >= 3 {
+            drain(&mut d);
+            assert!(d.editor.parked().next().is_none());
+            assert!(d.resources.cold.archive(id).is_none());
+            if mode == 4 { assert!(d.editor.undo()); }
+        } else {
+            assert_eq!(d.editor.waiting_for(false), Some(id));
+            assert!(d.resources.cold.archive(id).is_some());
+            assert!(!d.resources.cold.older.contains_key(&id));
+            if mode == 1 { d.resources.cold.pause(); }
+            if mode == 2 {
+                let mut limits = d.resources.limits.clone();
+                limits.scratch = 0;
+                d.resources.configure(limits);
+            }
+            assert!(d.resources.cold.archive(id).is_some());
+            d.step_history(false);
+            drain(&mut d);
+        }
+        assert_eq!(d.editor.doc().layers.len(), 1);
+        assert_eq!(d.editor.doc().active_layer().pixels.pixel(16, 31), color);
+        d.step_history(true);
+        drain(&mut d);
+        assert_eq!(d.editor.doc().layers.len(), 2);
+    }
+}

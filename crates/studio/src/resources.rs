@@ -11,6 +11,9 @@ use std::{
     time::Duration,
 };
 
+mod park;
+pub(crate) use park::Notice as ParkNotice;
+
 const MIB: usize = 1 << 20;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Budget {
@@ -75,6 +78,7 @@ pub struct ColdHistory {
     // One background job can own several batches of expired scratch pages.
     releasing: Option<mpsc::Sender<Vec<FrozenDocument>>>,
     saving: Option<Spill>,
+    pending: Option<std::sync::Arc<park::Pending>>,
     reading: Option<Retrieve>,
     retry_at: f64,
     repetitions: usize,
@@ -92,7 +96,7 @@ impl ColdHistory {
 
     pub fn pause(&mut self) {
         self.reading = None;
-        self.saving = None;
+        self.take_spill();
         self.repetitions = 0;
     }
     pub fn accept(&mut self, editor: &mut Editor, id: HistoryId, archive: FrozenDocument) {
@@ -213,7 +217,7 @@ impl Resources {
         }
         if limits.scratch == 0 || limits.ram < self.limits.ram {
             // An earlier snapshot may no longer fit the restore budget.
-            self.cold.saving = None;
+            self.cold.take_spill();
         }
         self.trim_gpu |= self.limits.vram > limits.vram || !limits.accelerated;
         self.limits = limits;
@@ -252,7 +256,10 @@ impl Resources {
             Priority::Idle
         };
         let restore_limit = self.limits.bytes();
+        self.cold.older.try_reserve(1).map_err(|_| "工作内存不足，已保留历史原件")?;
         let prior = self.cold.older.values().next().cloned();
+        let ready = (keep == 0).then(park::Ready::default);
+        let pending = ready.as_ref().map(|slot| park::Pending::new(id, slot.clone()));
         let task = self.queue()?.submit(priority, 2 * MIB, move |ctx| {
             ColdHistory::check_restore(&snapshot, restore_limit)?;
             let disk = match spool {
@@ -260,8 +267,10 @@ impl Resources {
                 None => Spool::new(path, limit)?,
             };
             let frozen = disk.freeze_history(&snapshot, prior.as_ref(), restore_limit.saturating_sub(MIB), ctx)?;
+            if let Some(slot) = ready { let _ = slot.set(frozen.clone()); }
             Ok((disk, frozen))
         })?;
+        self.cold.pending = pending;
         self.cold.saving = Some(Spill { id, root, task, expedited: false });
         Ok(())
     }
@@ -326,8 +335,7 @@ impl Desk {
             let archive = self
                 .resources
                 .cold
-                .older
-                .get(&id)
+                .archive(id)
                 .ok_or("找不到本次撤销的本地暂存数据")?
                 .history_read(self.editor.doc());
             let bytes = archive.restore_bytes().saturating_add(MIB);
@@ -450,7 +458,7 @@ impl Desk {
         if let Some(req) = &mut r.cold.saving
             && let Some(result) = req.task.try_take()
         {
-            let req = r.cold.saving.take().unwrap();
+            let req = r.cold.take_spill().unwrap();
             match result {
                 Ok((spool, snapshot)) => {
                     if r.limits.root(&self.data).as_ref().ok() == Some(&req.root) {
@@ -505,6 +513,9 @@ impl Desk {
         {
             r.cold.retry_at = self.now + if Scheduler::queue_full(&e) { 0.25 } else { 20. };
             r.warning = e;
+        }
+        if drawing && let Some(notice) = r.cold.notice() {
+            self.paint.pending_park = Some(notice);
         }
         if urgent && let Some(spill) = r.cold.saving.as_mut()
             && !spill.expedited

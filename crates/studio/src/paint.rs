@@ -519,6 +519,7 @@ pub struct Paint {
     #[cfg(feature="diagnostics")]
     pub(crate) diagnostics:diagnostics::Monitor,
     lane: Option<Lane>,
+    pub(crate) pending_park: Option<crate::resources::ParkNotice>,
     trails: VecDeque<Trail>,
     // Only the first stroke can have acknowledged samples. Count the
     // retained input (including lifts) once, even during a worker restart.
@@ -575,6 +576,7 @@ impl Paint {
             #[cfg(test)]
             overlap_frames: true,
             lane,
+            pending_park: None,
             trails: VecDeque::new(),
             retained: 0,
             trim_after_shortage: false,
@@ -914,7 +916,16 @@ impl Paint {
         }
     }
 
+    fn try_park(&mut self, editor: &mut Editor) -> bool {
+        if let Some(notice) = &mut self.pending_park {
+            if notice.poll(editor) { return true; }
+            self.pending_park = None;
+        }
+        false
+    }
+
     fn acknowledge(&mut self, editor: &mut Editor, timing: &mut Timing, p: Packet) {
+        self.try_park(editor);
         let Some(t) = self.trails.front_mut() else {
             return;
         };
@@ -1126,6 +1137,7 @@ impl Paint {
         self.release(editor, Instant::now());
         while self.busy() {
             self.poll(editor, timing);
+            let waiting = self.try_park(editor);
             if self.busy()
                 && let Some(lane) = &self.lane
             {
@@ -1135,9 +1147,17 @@ impl Paint {
                     self.dispatch_inner(editor, true);
                     continue;
                 }
-                match lane.rx.recv() {
-                    Ok(p) => self.acknowledge(editor, timing, p),
-                    Err(_) => self.disconnect(),
+                if waiting {
+                    match lane.rx.recv_timeout(Duration::from_millis(8)) {
+                        Ok(p) => self.acknowledge(editor, timing, p),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(_) => self.disconnect(),
+                    }
+                } else {
+                    match lane.rx.recv() {
+                        Ok(p) => self.acknowledge(editor, timing, p),
+                        Err(_) => self.disconnect(),
+                    }
                 }
             }
         }
