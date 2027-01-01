@@ -1067,8 +1067,23 @@ impl Paint {
         // Refill a freed slot with the unsent suffix even if the stylus has
         // stopped moving. Drain replies before sending a waiting hardware up
         // so only a frame boundary can adopt the terminal result.
-        if self.lane.is_none() || !self.trails.front()
-            .is_some_and(|t| t.in_flight!=0 && !t.seal_sent) {
+        let Some(t) = self.trails.front() else { return; };
+        let Some(lane) = &self.lane else { return; };
+        if t.in_flight == 0 { return; }
+        if t.seal_sent {
+            // At most two batches, one FIFO reply per batch. Even when
+            // both are ready only the first may be adopted in layout.
+            // A refused prefix redirects the mailbox, so stop after it.
+            if t.in_flight > 1 {
+                match lane.rx.try_recv() {
+                    Ok(p) => {
+                        debug_assert!(p.sealed.is_none());
+                        self.acknowledge(editor, timing, p);
+                    }
+                    Err(TryRecvError::Disconnected) => self.disconnect(),
+                    Err(TryRecvError::Empty) => {}
+                }
+            }
             return;
         }
         self.take_ready(editor,timing);

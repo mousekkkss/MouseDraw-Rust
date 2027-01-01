@@ -206,10 +206,18 @@ fn late_partial_answers_can_send_a_waiting_release_without_a_layout_commit() {
                     worker.doc().current_plane().row(0,y,128));
             }
             if ready==1 {push_moves(&mut worker);}
+            let completed_moves = worker.doc().current_plane().clone();
             for point in end.points {worker.push(point);}
             assert!(worker.end_at(end.up.unwrap()));
             send(&mut worker,7,Some(true));
-            paint.before_canvas(&mut editor,&mut timing);
+            for _ in 0..2 {
+                paint.before_canvas(&mut editor,&mut timing);
+                assert_eq!((paint.trails[0].ack, paint.trails[0].in_flight), (5, 1));
+                for y in 0..24 {
+                    assert_eq!(editor.doc().current_plane().row(0,y,128),
+                        completed_moves.row(0,y,128));
+                }
+            }
             assert!(work.try_recv().is_err());
             assert!(editor.drawing());
             assert_eq!(editor.history_cursor(),0);
@@ -230,6 +238,42 @@ fn late_partial_answers_can_send_a_waiting_release_without_a_layout_commit() {
             assert!(editor.doc().current_plane().is_empty());
             assert!(!editor.can_undo());
         }
+    }
+}
+
+#[test]
+fn a_late_refused_prefix_cannot_commit_the_abandoned_lift() {
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut editor = Editor::new(Document::new(128,24,depth).unwrap());
+        let mut timing = Timing::default();
+        let (tx, work) = sync_channel(2);
+        let (reply, rx) = sync_channel(2);
+        let mut paint = Paint::with_lane(Some(Lane { tx, rx, redirect: None }));
+        assert!(paint.start(&mut editor, spec(), sample(0)));
+        paint.point(&mut editor, sample(1));
+        paint.release_at(&mut editor, sample(2), Instant::now());
+        let first = work.try_recv().unwrap();
+        let last = work.try_recv().unwrap();
+        assert!(!first.end && last.end);
+        for (refused, sealed, ack) in [(true, None, 1), (false, Some(true), 2)] {
+            assert!(reply.try_send(Packet {
+                id: first.id, ack, refused, sealed, work: None, pixels: Tiles::default(),
+                change: Change::None, completed: Instant::now(),
+            }).is_ok());
+        }
+        paint.before_canvas(&mut editor, &mut timing);
+        assert!(paint.trails[0].retry && editor.drawing());
+        assert!(first.ticket.upgrade().is_none());
+        assert_eq!((editor.history_cursor(), paint.committed), (0, 0));
+        assert!(editor.doc().current_plane().is_empty());
+        paint.before_acquire(&mut editor, &mut timing);
+        assert_eq!((editor.history_cursor(), paint.committed), (0, 0));
+        let drain = work.try_recv().unwrap();
+        assert!(drain.ticket.upgrade().is_none());
+        let retry = work.try_recv().unwrap();
+        assert!(retry.end && retry.retry && retry.redirect.is_some());
+        assert_eq!(retry.points, [sample(0), sample(1)]);
+        assert_eq!(retry.up, Some(sample(2)));
     }
 }
 
