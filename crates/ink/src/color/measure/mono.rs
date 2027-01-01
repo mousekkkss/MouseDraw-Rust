@@ -157,3 +157,200 @@ fn paired_fixed_tint_cost() {
         }
     }
 }
+
+// Keep the pre-integration arithmetic visible to LLVM in the row loop.
+// The matching out-of-line variant forces exactly one call per pixel.
+type Prepared = (Color, [f64; 4]);
+
+#[inline(always)]
+fn inline_delta(&(tint, bias): &Prepared, dst: Color, amount: u16) -> Color {
+    if amount == 0 { return dst; }
+    if amount == u16::MAX || dst[3] == 0 { return [tint[0], tint[1], tint[2], amount]; }
+    if dst[3] == u16::MAX { return mix_rgb(dst, tint, amount); }
+    let old = u32::from(dst[3]) * (MAX - u32::from(amount));
+    let total = old + MAX * u32::from(amount);
+    let ratio = f64::from(old) / f64::from(total);
+    let c = |i: usize| fixed_channel(bias[i], i32::from(dst[i]) - i32::from(tint[i]), ratio);
+    [c(0), c(1), c(2), ((total + MAX / 2) / MAX) as u16]
+}
+
+#[inline(never)]
+fn separate_delta(tint: &Prepared, dst: Color, amount: u16) -> Color {
+    inline_delta(tint, dst, amount)
+}
+
+#[inline(never)]
+fn direct_row<const MODE: usize, const IN_PLACE: bool>(
+    src: &Row, tint: Color, cap: u16, dst: &mut [Color],
+) {
+    let fixed = fixed_over(tint);
+    let prepared = (tint, tint.map(|v| BIAS + f64::from(v)));
+    for (i, pixel) in dst.iter_mut().enumerate() {
+        let amount = mul(src.alpha[i], mul(cap, src.peaks[i]));
+        let base = if IN_PLACE { *pixel } else { src.base[i] };
+        *pixel = match MODE {
+            2 => over_span(base, tint, amount),
+            3 => fixed(base, amount),
+            4 => inline_delta(&prepared, base, amount),
+            5 => separate_delta(&prepared, base, amount),
+            _ => unreachable!(),
+        };
+    }
+}
+
+// A cropped synthetic paper stroke, with the same public hand-off used
+// by the canvas. Only one down packet is needed. Capture the live blocks
+// without inspecting the raster's private representation.
+fn pressure_blocks(tint: Color) -> Vec<crate::CoatBlock> {
+    use crate::{Brush, CoatBlock, Contact, InkPoint, Paper, Stroke, Surface, Texture, Tool};
+    struct Capture(Vec<CoatBlock>);
+    impl Surface for Capture {
+        fn size(&self) -> [u32; 2] { [256, 256] }
+        fn row(&self, x: u32, _: u32) -> &[Color] {
+            static GROUND: crate::Scanline = [[1603, 535, 63133, 65535]; 128];
+            &GROUND[x as usize % 128..]
+        }
+        fn row_mut(&mut self, _: u32, _: u32) -> &mut [Color] { panic!("expected shared mono") }
+        fn baseline_row(&self, x: u32, y: u32) -> Option<&[Color]> { Some(self.row(x, y)) }
+        fn has_baseline(&self) -> bool { true }
+        fn immutable_pickup(&self) -> bool { true }
+        fn unmasked_layer(&self) -> bool { true }
+        fn share_coats(&self) -> bool { true }
+        fn publish_coat(&mut self, _: [u32; 2], slots: [Option<CoatBlock>; 16]) -> bool {
+            self.0.extend(slots.into_iter().flatten());
+            true
+        }
+    }
+    let mut b = Brush::studio_default(Tool::Brush);
+    b.size = 1024.;
+    b.minimum_size = 0.53;
+    b.opacity = 0.79;
+    b.flow = 0.58;
+    b.hardness = 0.58;
+    b.spacing = 0.085;
+    b.stabilization = 0.;
+    b.pressure_opacity = true;
+    b.contact = Contact::Fine;
+    b.tip = None;
+    b.texture = Texture::new(67, 59, (0..67 * 59)
+        .map(|i| (i as u16).wrapping_mul(35023)).collect());
+    b.texture_strength = 0.87;
+    b.paper = Some(Paper { depth: 0.76, stretch: 1.2 });
+    assert!(b.dynamic_ceiling());
+    let mut stroke = Stroke::new(b, Tool::Brush, tint, 9123);
+    stroke.enable_opening_replay();
+    assert!(stroke.live_display() && !stroke.live_color());
+    let mut surface = Capture(Vec::new());
+    stroke.push_batch_into(&[InkPoint::new(128., 128., 0.84, 0)], &mut surface, &mut Vec::new());
+    assert!(!surface.0.is_empty());
+    surface.0
+}
+
+fn row_cost<const MODE: usize, const IN_PLACE: bool>(
+    rows: &[Row], tint: Color, cap: u16, blocks: &[crate::CoatBlock], output: &mut [Color],
+) -> u128 {
+    let (tint, cap) = black_box((tint, cap));
+    let indirect = black_box(crate::CoatBlock::compose as fn(&crate::CoatBlock, usize, &mut [Color]));
+    let start = Instant::now();
+    for _ in 0..16 {
+        for (i, (src, dst)) in black_box(rows).iter().zip(output.chunks_exact_mut(WIDTH)).enumerate() {
+            if IN_PLACE { dst.copy_from_slice(&src.base); }
+            match MODE {
+                6 => blocks[i / WIDTH].compose(i % WIDTH * WIDTH, dst),
+                7 => indirect(&blocks[i / WIDTH], i % WIDTH * WIDTH, dst),
+                _ => direct_row::<MODE, IN_PLACE>(src, tint, cap, dst),
+            }
+        }
+        black_box(&*output);
+    }
+    start.elapsed().as_micros()
+}
+
+fn compare_forms<const IN_PLACE: bool>(
+    case: &str, rows: &[Row], tint: Color, cap: u16, blocks: &[crate::CoatBlock],
+) {
+    let group = if IN_PLACE { "coat" } else { "kernel" };
+    let names = ["wrapped_over", "wrapped_fixed", "over", "fixed", "inline", "noinline", "block", "indirect"];
+    let mut expected = Vec::with_capacity(rows.len() * WIDTH);
+    for row in rows {
+        for i in 0..WIDTH {
+            let weight = mul(row.alpha[i], mul(cap, row.peaks[i]));
+            expected.push(over(row.base[i], tint, weight, false));
+        }
+    }
+    let mut out = vec![[0; 4]; expected.len()];
+    for pass in 0..=6 {
+        // A balanced Latin square for six call forms, excluding warmup.
+        for step in [0, 1, 5, 2, 4, 3] {
+            let mode = (step + pass) % 6 + if IN_PLACE { 2 } else { 0 };
+            let us = match mode {
+                0 => measure::<0>(rows, tint, cap, &mut out),
+                1 => measure::<1>(rows, tint, cap, &mut out),
+                2 => row_cost::<2, IN_PLACE>(rows, tint, cap, blocks, &mut out),
+                3 => row_cost::<3, IN_PLACE>(rows, tint, cap, blocks, &mut out),
+                4 => row_cost::<4, IN_PLACE>(rows, tint, cap, blocks, &mut out),
+                5 => row_cost::<5, IN_PLACE>(rows, tint, cap, blocks, &mut out),
+                6 => row_cost::<6, true>(rows, tint, cap, blocks, &mut out),
+                7 => row_cost::<7, true>(rows, tint, cap, blocks, &mut out),
+                _ => unreachable!(),
+            };
+            let mismatch = out.iter().zip(&expected).position(|(a, b)| a != b);
+            assert_eq!(mismatch, None, "group={group} case={case} mode={mode}");
+            if pass > 0 {
+                let form = names[mode];
+                let pixels = expected.len() * 16;
+                eprintln!("mono_form group={group} case={case} mode={mode} form={form} pass={pass} pixels={pixels} us={us}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "same-process direct, wrapped, out-of-line and published Mono rows"]
+fn paired_mono_call_forms() {
+    let tint = [65535, 2, 23123, 65283];
+    let blocks = pressure_blocks(tint);
+    let mut state = 95u32;
+    let mut word = || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        (state >> 16) as u16
+    };
+    for case in ["semi", "opaque", "mixed", "sparse", "ties"] {
+        // Same stream, sizes and cap as paired_fixed_tint_cost.
+        let cap = if case == "ties" { 65535 } else { 51773 };
+        let mut rows: Vec<_> = (0..2048).map(|_| {
+            let mut row = Row { base: [[0; 4]; WIDTH], alpha: [0; WIDTH], peaks: [0; WIDTH] };
+            for i in 0..WIDTH {
+                let (mut a, mut alpha, mut peak) = (word(), word(), word());
+                match case {
+                    "opaque" => a = 65535,
+                    "mixed" | "sparse" => {
+                        if i % 8 < 3 { a = if i % 2 == 0 { 0 } else { 65535 }; }
+                        if case == "sparse" && i % 10 < 6 { alpha = 0; }
+                    }
+                    "ties" => { a = 43690; alpha = 26214; peak = 65535; }
+                    _ => {}
+                }
+                row.base[i] = [word(), word(), word(), a];
+                row.alpha[i] = alpha;
+                row.peaks[i] = peak;
+            }
+            row
+        }).collect();
+        compare_forms::<false>(case, &rows, tint, cap, &[]);
+        if !matches!(case, "semi" | "mixed" | "opaque") { continue; }
+        // On transparent ground the public scalar reader gives the exact
+        // effective A16 weight. Feed it through two identity products for
+        // the controls. The real block retains its original alpha, cap
+        // and peaks. All forms restore the same 32 base pixels in place.
+        assert!(blocks.len() * WIDTH <= rows.len());
+        rows.truncate(blocks.len() * WIDTH);
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.alpha.fill(u16::MAX);
+            for (x, peak) in row.peaks.iter_mut().enumerate() {
+                *peak = blocks[i / WIDTH].pixel(i % WIDTH * WIDTH + x, [0; 4])[3];
+            }
+        }
+        compare_forms::<true>(case, &rows, tint, u16::MAX, &blocks);
+    }
+}
