@@ -8,6 +8,7 @@ use std::mem::{size_of, size_of_val};
 use std::sync::{Arc, Weak};
 
 mod stamp;
+mod headers;
 pub(super) use stamp::Stored;
 
 #[cfg(any(test, feature = "heap-trace"))]
@@ -473,11 +474,17 @@ impl Raster {
     // to ordinary pixels or its last edit was a one-dab fallback.
     pub(super) fn publish(&mut self, surface: &mut impl Surface, tx: u32, ty: u32, cap: u16,
                           opening: Option<&Arc<Opening>>) -> bool {
+        self.publish_with(surface, tx, ty, cap, opening, |_| {})
+    }
+
+    fn publish_with(&mut self, surface: &mut impl Surface, tx: u32, ty: u32, cap: u16,
+                    opening: Option<&Arc<Opening>>, mut before_freeze: impl FnMut(usize)) -> bool {
         if self.memory.refused() { return false; }
         let mut blocks = [const { None }; 16];
         for (i, slot) in blocks.iter_mut().enumerate() {
             let key = (tx * GRID + i as u32 % GRID, ty * GRID + i as u32 / GRID);
             if let Some(page) = self.pages.get_mut(&key) {
+                before_freeze(i);
                 let Some(block) = page.freeze(&self.memory, cap) else { return false; };
                 *slot = match block {
                     Stored::Pixels(v) => Some(CoatBlock::display(v.clone(), key, opening)),

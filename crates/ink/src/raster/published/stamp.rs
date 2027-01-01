@@ -68,6 +68,16 @@ fn wide_motion_covers_the_growth_of_the_verified_first_move() {
     assert_eq!(motion_probe(usize::MAX, true), 48 << 20);
 }
 
+impl Page {
+    pub(super) fn from_stamp(source: &Arc<Opening>, key: [u16; 2]) -> Self {
+        Self {
+            data: Box::default(),
+            frozen: Some(Stored::Stamp { key, source: source.clone() }),
+            pigment: Pigment::default(), peaks: None, mono: None,
+        }
+    }
+}
+
 impl Raster {
     /// A medium RGB footprint can collide with the undo writer before
     /// even reaching motion. Retain a fast materialized prefix (~10 MiB).
@@ -129,11 +139,8 @@ impl Raster {
     ) -> bool {
         let (Ok(x), Ok(y)) = (u16::try_from(at.0), u16::try_from(at.1)) else { return false; };
         if self.memory.refused() { return true; }
-        let Some(page) = Page::slot(&mut self.pages, at, &self.memory, || Some(Page {
-            data: Box::default(),
-            frozen: Some(Stored::Stamp { key: [x,y], source: source.clone() }),
-            pigment: Pigment::default(), peaks: None, mono: None,
-        })) else { return true; };
+        let Some(page) = Page::slot(&mut self.pages, at, &self.memory,
+            || Some(Page::from_stamp(source, [x,y]))) else { return true; };
         let Some(Stored::Stamp { source: old, .. }) = &mut page.frozen else { return false; };
         if Arc::ptr_eq(source, old) { return true; }
         let Some((first, both)) = pair else { return false; };

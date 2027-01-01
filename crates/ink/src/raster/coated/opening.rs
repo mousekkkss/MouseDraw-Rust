@@ -60,6 +60,10 @@ impl Opening {
         }))
     }
 
+    pub(in crate::raster) fn represents_rgb(&self, cap: u16) -> bool {
+        self.cap == cap && !self.head.is_mask()
+    }
+
     pub(in crate::raster) fn mask_tint(&self) -> Option<Color> {
         self.head.is_mask().then_some(self.dab.color)
     }

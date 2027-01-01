@@ -549,10 +549,17 @@ impl Raster {
                     x += n as u32;
                 }
                 if share && (y + 1 == bottom || (y + 1).is_multiple_of(EDGE)) {
+                    let guard = self.tight_publication();
+                    let head = opening.as_ref().or(pair.as_ref());
                     for (i, slot) in changed.iter_mut().enumerate() {
-                        if std::mem::take(slot) && !self.publish(surface, left / EDGE + i as u32,
-                            y / EDGE, cap, opening.as_ref().or(pair.as_ref()))
-                        {
+                        if !std::mem::take(slot) { continue; }
+                        let tx = left / EDGE + i as u32;
+                        let ok = if guard {
+                            self.guarded_publish(surface, tx, y / EDGE, cap, head)
+                        } else {
+                            self.publish(surface, tx, y / EDGE, cap, head)
+                        };
+                        if !ok {
                             self.memory.refuse();
                             return;
                         }

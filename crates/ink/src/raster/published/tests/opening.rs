@@ -1,6 +1,7 @@
 use super::*;
 
 mod capacity;
+mod headers;
 mod pressure;
 mod multiply;
 use crate::{Brush, Contact, InkPoint, Paper, Stroke, Texture, Tool};

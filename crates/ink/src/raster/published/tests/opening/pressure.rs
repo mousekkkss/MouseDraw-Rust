@@ -1,7 +1,7 @@
 use super::*;
 use crate::Dab;
 
-fn stamp() -> Dab {
+pub(super) fn stamp() -> Dab {
     let mut pen = Stroke::new(material(), Tool::Brush, INK, 157);
     let mut dabs = Vec::new();
     pen.push_batch_into(&[down()], &mut Sheet::new(), &mut dabs);
@@ -9,11 +9,11 @@ fn stamp() -> Dab {
         break_before: false, ..dabs[0] }
 }
 
-fn raster() -> Raster {
+pub(super) fn raster() -> Raster {
     Raster { memory: StrokeMemory::tracked(), opening_replay: true, ..Default::default() }
 }
 
-fn extend(raster: &mut Raster, sheet: &mut Sheet, dab: Dab) {
+pub(super) fn extend(raster: &mut Raster, sheet: &mut Sheet, dab: Dab) {
     extend_with(raster, sheet, &material(), dab);
 }
 
@@ -25,7 +25,7 @@ fn extend_with(raster: &mut Raster, sheet: &mut Sheet, b: &Brush, dab: Dab) {
     raster.coated_packet(sheet, b, INK, 157, &[dab], false);
 }
 
-fn implicit(page: &Page) -> bool {
+pub(super) fn implicit(page: &Page) -> bool {
     matches!(&page.frozen, Some(Stored::Stamp { .. }))
 }
 
