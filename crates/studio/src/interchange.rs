@@ -222,12 +222,12 @@ impl Interchange{
                 return Err(format!("请使用 .{expected} 文件名保存"));
             }
         }
+        let (_,doc)=d.editor.try_snapshot().ok_or("内存不足，无法创建导出快照。画稿未修改，请稍后重试")?;
         let total=plan.total();
         let share=(d.android&&!library).then(||path.clone());
         let android=d.android;
         let progress=Arc::new(AtomicUsize::new(0));
         let count=progress.clone();
-        let (_,doc)=d.editor.snapshot();
         let pool=d.resources.queue()?;
         let cap=pool.stats().memory_limit.min(if android{512*MIB}else{1536*MIB});
         let task=pool.submit(Priority::Background,cap,move|ctx|{

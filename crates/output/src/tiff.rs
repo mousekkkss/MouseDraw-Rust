@@ -19,11 +19,14 @@ pub(super) fn write<W:Write+Seek>(mut sink:W,doc:&Document,s:&Settings,budget:us
     let [w,h]=dimensions(doc,s,ctx)?;
     let rows=(262144/w).clamp(1,32);
     let cap=budget.checked_sub(w as usize*rows as usize*16+(2<<20)).ok_or(LIMIT)?;
+    let prepared=render::prepare(doc,s,cap,ctx)?;
+    let n=h.div_ceil(rows);
+    let mut offsets=render::buffer(n as usize*4)?;
+    let mut lengths=render::buffer(n as usize*4)?;
+    let mut strip=render::buffer(w as usize*rows as usize*8)?;
+    ctx.checkpoint()?;
     sink.write_all(b"II*\0\0\0\0\0").map_err(err)?;
-    let mut offsets=Vec::new();
-    let mut lengths=Vec::new();
-    let mut strip=Vec::with_capacity(w as usize*rows as usize*8);
-    render::rows(doc,s,cap,ctx,|y,line|{
+    render::prepared_rows(prepared,|y,line|{
         let mut prior=[0;4];
         for &pixel in line{
             for i in 0..4{
@@ -48,7 +51,6 @@ pub(super) fn write<W:Write+Seek>(mut sink:W,doc:&Document,s:&Settings,budget:us
     let res=align(&mut sink)?;
     sink.write_all(&((doc.dpi*1000.).round().max(1.) as u32).to_le_bytes()).map_err(err)?;
     sink.write_all(&1000u32.to_le_bytes()).map_err(err)?;
-    let n=h.div_ceil(rows);
     let mut tags:Vec<(u16,u16,u32,u32)>=vec![
         (256,4,1,w),(257,4,1,h),(258,3,4,bits),(259,3,1,8),(262,3,1,2),
         (273,4,n,starts),(274,3,1,1),(277,3,1,4),(278,4,1,rows),(279,4,n,sizes),

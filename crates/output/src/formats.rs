@@ -27,14 +27,15 @@ pub(super) fn png<W:Write>(sink:W,doc:&Document,s:&Settings,budget:usize,ctx:&Co
     let high=s.bits(doc)==16;
     let reserve=size[0] as usize*64+(1<<20);
     let cap=budget.checked_sub(reserve).ok_or(LIMIT)?;
+    let prepared=render::prepare(doc,s,cap,ctx)?;
+    let mut bytes=render::buffer(size[0] as usize*if high{8}else{4})?;
     let mut enc=encoder(sink,doc,s,size)?;
     interchange::tune_png(&mut enc,interchange::direct(doc,true),doc.dimensions(),high,false);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(if high{png::BitDepth::Sixteen}else{png::BitDepth::Eight});
     let mut writer=enc.write_header().map_err(err)?;
     let mut stream=writer.stream_writer().map_err(err)?;
-    let mut bytes=Vec::with_capacity(size[0] as usize*8);
-    render::rows(doc,s,cap,ctx,|_,row|{
+    render::prepared_rows(prepared,|_,row|{
         bytes.clear();
         for &p in row{
             if high{for v in p{bytes.extend_from_slice(&v.to_be_bytes());}}

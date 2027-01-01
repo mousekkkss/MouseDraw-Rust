@@ -164,7 +164,7 @@ impl Plan{
         let vi=index/b.formats.len()/b.sizes.len();
         let mut s=b.settings.clone();
         s.format=b.formats[fi];
-        let mut d=doc.clone();
+        let mut d=doc.try_history_copy().ok_or(LIMIT)?;
         let mut variant=String::from("成图");
         if let Some((name,area))=b.regions.get(vi){
             variant=name.clone();

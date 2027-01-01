@@ -16,7 +16,7 @@ impl Crop{
 }
 pub fn isolate(doc:&Document,id:LayerId)->Result<Document>{
     let current=doc.layer(id).ok_or(MISSING)?;
-    let mut d=doc.clone();
+    let mut d=doc.try_history_copy().ok_or(LIMIT)?;
     d.layers.retain(|l|l.id==id||current.group&&doc.inside(l.id,id));
     d.active=id;d.edit_mask=false;d.selection=None;d.paper=None;
     let l=d.active_mut();
@@ -28,7 +28,7 @@ pub fn isolate(doc:&Document,id:LayerId)->Result<Document>{
     Ok(d)
 }
 fn subject(doc:&Document,s:&Settings)->Result<Document>{
-    let mut d=match s.source{Source::Composite=>doc.clone(),Source::Layer(id)=>isolate(doc,id)?};
+    let mut d=match s.source{Source::Composite=>doc.try_history_copy().ok_or(LIMIT)?,Source::Layer(id)=>isolate(doc,id)?};
     if !s.paper{d.paper=None;}
     Ok(d)
 }
@@ -111,8 +111,12 @@ fn kernel(method:Sampler,x:f64)->f64{
 struct Span{start:usize,offset:usize,count:usize}
 struct Axis{spans:Vec<Span>,values:Vec<f64>}
 impl Axis{
+    #[cfg(test)]
     fn new(src:u32,dst:u32,canvas:u32,method:Sampler)->Self{
-        let mut spans=Vec::with_capacity(canvas as usize);
+        Self::try_new(src,dst,canvas,method).unwrap()
+    }
+    fn try_new(src:u32,dst:u32,canvas:u32,method:Sampler)->Result<Self>{
+        let mut spans=buffer(canvas as usize)?;
         let mut values=Vec::new();
         let offset=(i64::from(canvas)-i64::from(dst)).div_euclid(2);
         let scale=src as f64/dst as f64;
@@ -125,11 +129,13 @@ impl Axis{
             if p<0||p>=i64::from(dst){spans.push(Span{start:0,offset:idx,count:0});continue;}
             let center=(p as f64+0.5)*scale-0.5;
             if src==dst||method==Sampler::Nearest{
+                values.try_reserve(1).map_err(|_|LIMIT)?;
                 values.push(1.);
                 spans.push(Span{start:(center.round() as usize).min(src as usize-1),offset:idx,count:1});continue;
             }
             let a=(center-radius).ceil().max(0.) as usize;
             let b=(center+radius).floor().min(src as f64-1.) as usize;
+            values.try_reserve(b+1-a).map_err(|_|LIMIT)?;
             let mut total=0.;
             for j in a..=b{
                 let value=kernel(method,(j as f64-center)/stretch);
@@ -138,7 +144,7 @@ impl Axis{
             for value in &mut values[idx..]{*value/=total;}
             spans.push(Span{start:a,offset:idx,count:values.len()-idx});
         }
-        Self{spans,values}
+        Ok(Self{spans,values})
     }
     fn span(&self,i:usize)->(usize,&[f64]){
         let p=&self.spans[i];(p.start,&self.values[p.offset..p.offset+p.count])
@@ -191,12 +197,31 @@ fn source(doc:&Document,direct:Option<&Tiles>,x:i32,y:i32,out:&mut [Color]){
         tiles.copy_row_into(x,y,out);
     }else{sample_span(doc,x,y,true,out);}
 }
-/// Interpolate premultiplied values in double precision. Preserve raw
-/// straight-alpha words verbatim when there is no spatial filtering.
-pub(super) fn rows(
-    doc:&Document,s:&Settings,budget:usize,ctx:&Context,
-    mut emit:impl FnMut(u32,&[Color])->Result<()>
-)->Result<()>{
+// A worker reservation does not guarantee a contiguous scanline or strip.
+pub(super) fn buffer<T>(len:usize)->Result<Vec<T>>{
+    let mut data=Vec::new();
+    data.try_reserve_exact(len).map_err(|_|LIMIT)?;
+    Ok(data)
+}
+fn line<T:Copy>(len:usize,zero:T)->Result<Vec<T>>{
+    let mut data=buffer(len)?;
+    data.resize(len,zero);
+    Ok(data)
+}
+struct Resize{
+    ax:Axis,ay:Axis,
+    input:Vec<Color>,acc:Vec<Linear>,
+    slots:Option<usize>,
+}
+pub(super) struct Prepared<'a>{
+    d:Document,r:Crop,size:Coord,ctx:&'a Context,
+    transform:Option<std::sync::Arc<moxcms::Transform16BitExecutor>>,
+    opaque:bool,converted:Vec<Color>,result:Vec<Color>,resize:Option<Resize>,
+}
+
+/// Admit exactly the region and working rows that will be rendered.
+/// Streaming encoders call this before they write the container header.
+pub(super) fn prepare<'a>(doc:&Document,s:&Settings,budget:usize,ctx:&'a Context)->Result<Prepared<'a>>{
     doc.validate()?;
     ctx.checkpoint()?;
     let d=subject(doc,s)?;
@@ -212,8 +237,32 @@ pub(super) fn rows(
         let source=ColorProfile::new_from_slice(icc).map_err(err)?;
         Some(source.create_transform_16bit(Layout::Rgba,&ColorProfile::new_srgb(),Layout::Rgba,Default::default()).map_err(err)?)
     }else{None};
-    let mut converted=vec![[0u16;4];if transform.is_some(){w as usize}else{0}];
+    let converted=line(if transform.is_some(){w as usize}else{0},[0;4])?;
+    let result=line(w as usize,[0;4])?;
+    let resize=if direct{None}else{
+        let ax=Axis::try_new(r.w,image[0],w,s.sampler)?;
+        let ay=Axis::try_new(r.h,image[1],h,s.sampler)?;
+        let slots=if image[1]<r.h && s.sampler!=Sampler::Nearest{sweep::slots(&ay)}else{None};
+        Some(Resize{ax,ay,slots,input:line(r.w as usize,[0;4])?,acc:line(w as usize,[0.;4])?})
+    };
     let opaque=s.format==Format::Jpeg||!s.alpha;
+    ctx.checkpoint()?;
+    Ok(Prepared{d,r,size:[w,h],ctx,transform,opaque,converted,result,resize})
+}
+
+pub(super) fn rows(
+    doc:&Document,s:&Settings,budget:usize,ctx:&Context,
+    emit:impl FnMut(u32,&[Color])->Result<()>
+)->Result<()>{
+    prepared_rows(prepare(doc,s,budget,ctx)?,emit)
+}
+
+/// Interpolate premultiplied values in double precision. Preserve raw
+/// straight-alpha words verbatim when there is no spatial filtering.
+pub(super) fn prepared_rows(
+    prepared:Prepared<'_>,mut emit:impl FnMut(u32,&[Color])->Result<()>
+)->Result<()>{
+    let Prepared{d,r,size:[w,h],ctx,transform,opaque,mut converted,mut result,resize}=prepared;
     let mut finish=|y,values:&mut [Color]|->Result<()>{
         let values=if let Some(t)=&transform{
             t.transform(values.as_flattened(),converted.as_flattened_mut()).map_err(err)?;
@@ -228,26 +277,22 @@ pub(super) fn rows(
         emit(y,values)
     };
     let raw=original(&d);
-    let mut result=vec![[0;4];w as usize];
-    if direct{
+    let Some(Resize{ax,ay,mut input,mut acc,slots})=resize else{
         for y in 0..h{
             if y%8==0{ctx.checkpoint()?;}
             source(&d,raw,r.x,r.y.saturating_add(y as i32),&mut result);
             finish(y,&mut result)?;
         }
         return Ok(());
-    }
-    let ax=Axis::new(r.w,image[0],w,s.sampler);
-    let ay=Axis::new(r.h,image[1],h,s.sampler);
-    let mut input=vec![[0;4];r.w as usize];
-    let mut acc=vec![[0.;4];w as usize];
-    if image[1]<r.h && s.sampler!=Sampler::Nearest && let Some(slots)=sweep::slots(&ay){
+    };
+    if let Some(slots)=slots{
         return sweep::rows(&ay,slots,&mut acc,&mut result,ctx,|index,scan|{
             source(&d,raw,r.x,r.y.saturating_add(index as i32),&mut input);
             horizontal(&input,&ax,scan);
         },finish);
     }
     let mut cache=VecDeque::<(usize,Vec<Linear>)>::new();
+    cache.try_reserve_exact(CACHE_ROWS).map_err(|_|LIMIT)?;
     for y in 0..h{
         ctx.checkpoint()?;
         let (first,weights)=ay.span(y as usize);
@@ -259,7 +304,7 @@ pub(super) fn rows(
             let data=if let Some(index)=cache.iter().position(|v|v.0==index){
                 &cache[index].1
             }else{
-                let mut scan=if cache.len()<CACHE_ROWS{vec![[0.;4];w as usize]}else{cache.pop_front().ok_or(LIMIT)?.1};
+                let mut scan=if cache.len()<CACHE_ROWS{line(w as usize,[0.;4])?}else{cache.pop_front().ok_or(LIMIT)?.1};
                 source(&d,raw,r.x,r.y.saturating_add(index as i32),&mut input);
                 horizontal(&input,&ax,&mut scan);
                 cache.push_back((index,scan));
