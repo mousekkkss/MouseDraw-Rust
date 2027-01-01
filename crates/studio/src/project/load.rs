@@ -32,8 +32,15 @@ fn scan(store: PathBuf, mut budget:usize,ctx: &Context) -> Result<Vec<RestorePoi
         return Ok(Vec::new());
     }
     let mut files = Vec::new();
+    // Keep cancellation at every entry, but pace actual work. Under
+    // thermal pressure a per-entry delay can cost far more than reading
+    // all the small recovery headers. Recheck after every long file.
+    let mut slice = std::time::Instant::now();
     for file in fs::read_dir(&store).map_err(|e| e.to_string())?.flatten() {
-        ctx.checkpoint()?;
+        if ctx.cancelled() || slice.elapsed() >= Duration::from_millis(1) {
+            ctx.checkpoint()?;
+            slice = std::time::Instant::now();
+        }
         if !file.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
@@ -79,6 +86,7 @@ fn scan(store: PathBuf, mut budget:usize,ctx: &Context) -> Result<Vec<RestorePoi
             len: info.len(),
         });
     }
+    if ctx.cancelled() { ctx.checkpoint()?; }
     files.sort_by_key(|r| r.age);
     Ok(files)
 }
@@ -400,6 +408,20 @@ mod import_safety {
     use super::*;
     use mousedraw_canvas::{Depth,Layer};
     use mousedraw_psd::Format;
+
+    #[test]
+    fn cancelling_a_short_recovery_scan_does_not_publish_a_partial_index() {
+        use std::sync::{Arc, atomic::AtomicBool};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("draft.mds");
+        fs::write(&file, b"unreadable").unwrap();
+        let stop = Context::from_stop(Arc::new(AtomicBool::new(true)));
+        assert!(scan(dir.path().into(), 2 << 20, &stop).is_err());
+        let next = scan(dir.path().into(), 2 << 20, &Context::standalone()).unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].path, file);
+        assert_eq!(fs::read(file).unwrap(), b"unreadable");
+    }
 
     #[test]
     fn a_small_scan_keeps_large_recovery_documents_available_without_decoding_their_titles(){
