@@ -3,25 +3,39 @@
 //! initialize a slot, allocate, or need the file lock to get the record.
 //! The directory, not the index, keeps the segment and its bytes alive.
 use super::{BAD, MAX_PAGES, NO_MEMORY, Record, TOO_LARGE};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, atomic::{AtomicBool, Ordering}};
 
 const WIDTH: usize = 32;
 const FIRST: usize = 4;
 const SMALL: usize = WIDTH * WIDTH;
 const _: () = assert!(MAX_PAGES <= SMALL * SMALL);
+const _: () = assert!(WIDTH.is_multiple_of(FIRST));
 
 type Slots<T, const N: usize = WIDTH> = Box<[OnceLock<T>; N]>;
-type Block = Slots<Record>;
+type Piece = Slots<Record, FIRST>;
+enum Block {
+    Full(Slots<Record>),
+    // Optional indexes can give back many small allocations without
+    // freeing enough contiguous space for a whole block. Only allocate
+    // the pieces the writer actually reaches. A block never changes form.
+    Split(Slots<Piece, { WIDTH / FIRST }>),
+}
 type Row = Slots<Block>;
 
 #[derive(Default)]
 pub(super) struct Records {
     // Avoid paying for an entire block on a one-page edit. Subsequent
     // blocks are reserved only when a new, distinct record is needed.
-    first: OnceLock<Slots<Record, FIRST>>,
+    first: OnceLock<Piece>,
     regular: OnceLock<Row>,
     large: OnceLock<Slots<Slots<Row>>>,
+    // Only consulted after a later full allocation fails. The writer
+    // already returned its indexes on the first successful split.
+    reclaimed: AtomicBool,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Access { Read, Write, Retry }
 
 #[inline]
 fn cells<T, const N: usize>(
@@ -36,21 +50,40 @@ fn cells<T, const N: usize>(
 fn allocate<T, const N: usize>(
     cell: &OnceLock<Slots<T, N>>,
 ) -> Result<&[OnceLock<T>; N], &'static str> {
-    #[cfg(test)]
-    if tests::fail() { return Err(NO_MEMORY); }
-    let mut data = Vec::new();
-    data.try_reserve_exact(N).map_err(|_| NO_MEMORY)?;
-    data.resize_with(N, OnceLock::new);
-    let slots = data.into_boxed_slice().try_into().map_err(|_| BAD)?;
     // At most one writer per segment, even before sync. Never replace
     // a published array or an existing identity on an internal error.
-    cell.set(slots).map_err(|_| BAD)?;
+    cell.set(reserve()?).map_err(|_| BAD)?;
     cell.get().map(Box::as_ref).ok_or(BAD)
 }
 
+fn reserve<T, const N: usize>() -> Result<Slots<T, N>, &'static str> {
+    #[cfg(test)]
+    if tests::fail(size_of::<[OnceLock<T>; N]>()) { return Err(NO_MEMORY); }
+    let mut data = Vec::new();
+    data.try_reserve_exact(N).map_err(|_| NO_MEMORY)?;
+    data.resize_with(N, OnceLock::new);
+    data.into_boxed_slice().try_into().map_err(|_| BAD)
+}
+
 impl Records {
+    #[cold]
+    fn new_block<'a>(&self, cell: &'a OnceLock<Block>, access: Access) -> Result<&'a Block, &'static str> {
+        let block = match access {
+            Access::Read => return Err(BAD),
+            Access::Retry => Block::Split(reserve()?),
+            Access::Write => match reserve() {
+                Ok(slots) => Block::Full(slots),
+                Err(NO_MEMORY) if self.reclaimed.load(Ordering::Relaxed) => Block::Split(reserve()?),
+                Err(error) => return Err(error),
+            },
+        };
+        cell.set(block).map_err(|_| BAD)?;
+        cell.get().ok_or(BAD)
+    }
+
     #[inline]
-    fn slot(&self, n: usize, writing: bool) -> Result<&OnceLock<Record>, &'static str> {
+    fn slot(&self, n: usize, access: Access) -> Result<&OnceLock<Record>, &'static str> {
+        let writing = access != Access::Read;
         if n < FIRST {
             return Ok(&cells(&self.first, writing)?[n]);
         }
@@ -64,8 +97,16 @@ impl Records {
             let rows = cells(&groups[i / (WIDTH * SMALL)], writing)?;
             cells(&rows[i / SMALL % WIDTH], writing)?
         };
-        let block = cells(&row[i / WIDTH % WIDTH], writing)?;
-        Ok(&block[i % WIDTH])
+        let cell = &row[i / WIDTH % WIDTH];
+        let block = match cell.get() {
+            Some(block) => block,
+            None => self.new_block(cell, access)?,
+        };
+        let at = i % WIDTH;
+        match block {
+            Block::Full(slots) => Ok(&slots[at]),
+            Block::Split(pieces) => Ok(&cells(&pieces[at / FIRST], writing)?[at % FIRST]),
+        }
     }
 
     // A refused allocation can leave some parent directories initialized.
@@ -74,10 +115,12 @@ impl Records {
     pub(super) fn insert_with_retry(
         &self, n: usize, record: Record, reclaim: impl FnOnce() -> bool,
     ) -> Result<(), &'static str> {
-        let slot = match self.slot(n, true) {
+        let slot = match self.slot(n, Access::Write) {
             Err(NO_MEMORY) => {
                 if !reclaim() { return Err(NO_MEMORY); }
-                self.slot(n, true)?
+                let slot = self.slot(n, Access::Retry)?;
+                self.reclaimed.store(true, Ordering::Relaxed);
+                slot
             }
             other => other?,
         };
@@ -91,7 +134,7 @@ impl Records {
 
     #[inline]
     pub(super) fn get(&self, n: usize) -> Option<&Record> {
-        self.slot(n, false).ok()?.get()
+        self.slot(n, Access::Read).ok()?.get()
     }
 }
 

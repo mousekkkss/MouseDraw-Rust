@@ -5,15 +5,36 @@ use std::{cell::Cell, sync::{Mutex, Weak}};
 thread_local! {
     // Successful directory allocations before denial, then consecutive denials.
     static REFUSE: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    // After this many successful allocations only a four-record hole fits.
+    static SMALL_ONLY: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-pub(super) fn fail() -> bool {
+pub(super) fn fail(bytes: usize) -> bool {
+    if let Some(left) = SMALL_ONLY.get() {
+        if left == 0 {
+            if bytes > size_of::<[OnceLock<Record>; FIRST]>() { return true; }
+        } else {
+            SMALL_ONLY.set(Some(left - 1));
+        }
+    }
     REFUSE.with(|r| match r.get() {
         None => false,
         Some((0, 1)) => { r.set(None); true }
         Some((0, left)) => { r.set(Some((0, left - 1))); true }
         Some((n, left)) => { r.set(Some((n - 1, left))); false }
     })
+}
+
+fn fragmented<T>(after: usize, run: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { SMALL_ONLY.set(None); }
+    }
+    let _reset = Reset;
+    assert!(SMALL_ONLY.replace(Some(after)).is_none());
+    let result = run();
+    assert_eq!(SMALL_ONLY.get(), Some(0));
+    result
 }
 
 fn record(n: usize) -> Record {
@@ -139,4 +160,95 @@ fn retry_only_the_unpublished_slot_once_and_never_recharge_the_file() {
         drop((old, archive));
         assert_eq!(spool.used_bytes(), 0);
     }
+}
+
+#[test]
+fn a_fragmented_leaf_never_moves_published_records_or_allocates_on_read() {
+    let records = Records::default();
+    records.insert(FIRST, record(7)).unwrap();
+    let target = FIRST + 7 * WIDTH;
+    fragmented(0, || records.insert_with_retry(target, record(8), || true)).unwrap();
+    let before = records.get(target).unwrap();
+    let next = target + FIRST;
+    // The missing piece is not allocated by a read. Failure to add it
+    // leaves both the preceding piece and the regular block untouched.
+    REFUSE.set(Some((0, 1)));
+    assert!(records.get(next).is_none());
+    assert_eq!(records.insert(next, record(9)), Err(NO_MEMORY));
+    assert!(REFUSE.get().is_none());
+    assert!(records.get(next).is_none());
+    records.insert(next, record(10)).unwrap();
+    assert_eq!(records.insert(target, record(11)), Err(BAD));
+    assert_eq!(records.get(FIRST).unwrap().offset, 7);
+    assert_eq!(records.get(next).unwrap().offset, 10);
+    assert_eq!(before.offset, 8);
+    assert!(std::ptr::eq(before, records.get(target).unwrap()));
+    // New blocks try the ordinary dense layout again once space returns.
+    records.insert(target + WIDTH, record(12)).unwrap();
+    let row = records.regular.get().unwrap();
+    assert!(matches!(row[7].get(), Some(Block::Split(_))));
+    assert!(matches!(row[8].get(), Some(Block::Full(_))));
+}
+
+#[test]
+fn slot_228_and_later_small_holes_preserve_quota_aliases_and_verified_words() {
+    use crate::codec::HEADER;
+    use mousedraw_canvas::{Depth, Document, EDGE, PIXELS, Tile};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = crate::Context::standalone();
+    let target = FIRST + 7 * WIDTH;
+    assert_eq!(target, 228);
+    let count = target + WIDTH + FIRST + 1;
+    let coord = |i: usize| [(i % 32) as u32, (i / 32) as u32];
+    let color = |i: usize| [i as u16, 32709, 121, 0];
+    let mut doc = Document::new(32 * EDGE, 9 * EDGE, Depth::Sixteen).unwrap();
+    let plane = &mut doc.active_mut().pixels;
+    for i in 0..count {
+        let page = Tile::from_pixels(vec![color(i); PIXELS]).unwrap();
+        plane.set(coord(i), Some(Arc::new(page.compact_rows().unwrap())));
+    }
+    plane.set(coord(count), plane.tile(coord(target)).cloned());
+    let bytes = count as u64 * (HEADER + 8) as u64;
+    let disk = crate::Spool::new(dir.path(), bytes).unwrap();
+    let limit = crate::Spool::restore_charge(&doc);
+    // Four initial slots, the pointer row and seven ordinary leaves.
+    // Returning the indexes cannot make a full leaf allocation succeed.
+    let first_allocations = 2 + 7;
+    let write = || fragmented(first_allocations, || disk.freeze_history(&doc, None, limit, &ctx));
+    // Allow the piece directory and first piece, then deny the next one.
+    // No receipt, published index entry or byte charge can survive this.
+    REFUSE.set(Some((first_allocations + 2, 1)));
+    assert!(matches!(write(), Err(reason) if reason == NO_MEMORY));
+    assert!(REFUSE.get().is_none());
+    assert_eq!(disk.used_bytes(), 0);
+    assert_eq!(disk.index_fallbacks(), 0);
+    assert!(crate::spool::lock(&disk.disk.blocks).is_empty());
+    let saved = write().unwrap();
+    drop(doc);
+    assert_eq!(disk.index_fallbacks(), 1);
+    assert_eq!(disk.used_bytes(), bytes);
+    let archive = &saved.0.pages;
+    assert_eq!(archive.disk_bytes(), bytes);
+    assert_eq!(archive.page_count(), count + 1);
+    let records = &archive.0.planes[0];
+    let first = &records[target].1;
+    assert!(first.same_record(&records[count].1));
+    assert_eq!(first.offset, target as u64 * (HEADER + 8) as u64);
+    assert_eq!(disk.disk.find(first.header.key).unwrap().id(), first.id());
+    let mut loaded = saved.thaw_with_limit(&ctx, limit).unwrap();
+    let pixels = loaded.current_plane();
+    for i in 0..count {
+        let page = pixels.tile(coord(i)).unwrap();
+        assert_eq!(page.pixel(0), color(i));
+        assert_eq!(page.pixel(PIXELS - 1), color(i));
+    }
+    assert!(Arc::ptr_eq(pixels.tile(coord(target)).unwrap(), pixels.tile(coord(count)).unwrap()));
+    let [x, y] = coord(count);
+    loaded.active_mut().pixels.row_mut(x * EDGE, y * EDGE, 32 * EDGE)[0] = [121; 4];
+    assert_eq!(loaded.current_plane().tile(coord(target)).unwrap().pixel(0), color(target));
+    assert_eq!(loaded.current_plane().tile(coord(count)).unwrap().pixel(0), [121; 4]);
+    drop(saved);
+    assert_eq!(disk.used_bytes(), 0);
 }
