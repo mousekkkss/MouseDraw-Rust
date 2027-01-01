@@ -3,6 +3,7 @@
 //! span if the exact result (including the hidden color) can be represented.
 //! Mixed material, edits through a raw slice and promoted pages fall back.
 use super::*;
+mod mixed;
 
 impl Dense {
     fn pigment(samples: Samples, opaque: Option<bool>) -> Box<Self> {
@@ -39,6 +40,8 @@ impl Dense {
         let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
         match &*guard {
             Some(Samples::Alpha(_, src)) => src.iter().all(|&a| a == u16::MAX),
+            Some(Samples::Pair(order, _, src)) if order.channel().is_some() =>
+                src.iter().all(|p| p[1] == u16::MAX),
             None => self.full.get().unwrap().iter().all(|p| p[3] == u16::MAX),
             _ => unreachable!("only full precision pigment is writable"),
         }
@@ -139,6 +142,9 @@ impl Tiles {
             current.opaque.take();
             page.source = None;
             for (a, p) in data[range].iter_mut().zip(src) { *a = p[3]; }
+            return true;
+        }
+        if matches!(tile.storage, Storage::Dense(_)) && mixed::write(tile, rgb, start, src) {
             return true;
         }
         let Some(target) = Tile::ink_mut(tile) else { return false; };

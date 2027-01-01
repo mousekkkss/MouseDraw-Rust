@@ -143,9 +143,18 @@ impl Samples {
             if let Some(page) = Palette::pack::<false>(src) { return Some(Self::Palette(page)); }
             return Some(Self::Rgba8(packed_words(src, |p| p.map(|v| v as u8))?));
         }
-        Sparse::pack(src, BYTES, false).map(Self::Sparse)
+        let glaze = duo::Order::identify(src);
+        let bound = if glaze.is_some() { PIXELS * 4 } else { BYTES };
+        Sparse::pack(src, bound, false).map(Self::Sparse)
             .or_else(|| Palette::pack::<false>(src).map(Self::Palette))
-            .or_else(|| duo::Order::pack(src))
+            .or_else(|| {
+                if let Some((order, fixed)) = glaze {
+                    let lane = order.channel()?;
+                    let pairs = packed_words(src, |p| [p[lane], p[3]])?;
+                    return Some(Self::Pair(order, fixed, pairs));
+                }
+                duo::Order::pack(src)
+            })
     }
 
     fn bytes(&self) -> usize {

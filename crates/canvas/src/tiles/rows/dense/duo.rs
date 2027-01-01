@@ -5,9 +5,63 @@
 use super::*;
 
 #[derive(Clone, Copy)]
-pub(super) enum Order { Rg, Rb, Ra, Gb, Ga, Ba }
+pub(super) enum Order { Rg, Rb, Ra, Gb, Ga, Ba, RedInk, GreenInk, BlueInk }
 
 impl Order {
+    /// Two RGB channels can stay identical when the next glaze changes
+    /// just the third. A zero alpha denotes exactly transparent black in
+    /// these three variants only. All other hidden colors use the normal
+    /// encodings, including the existing alpha pairs above.
+    pub(super) fn glaze(old: [u16; 3], new: [u16; 3]) -> Option<(Self, [u16; 2])> {
+        let [r, g, b] = old;
+        match (r != new[0], g != new[1], b != new[2]) {
+            (true, false, false) => Some((Self::RedInk, [g, b])),
+            (false, true, false) => Some((Self::GreenInk, [r, b])),
+            (false, false, true) => Some((Self::BlueInk, [r, g])),
+            _ => None,
+        }
+    }
+
+    pub(super) fn channel(self) -> Option<usize> {
+        match self {
+            Self::RedInk => Some(0),
+            Self::GreenInk => Some(1),
+            Self::BlueInk => Some(2),
+            _ => None,
+        }
+    }
+
+    /// An active tile is nonempty by construction. A span that might
+    /// clear the last painted word must go through the raw/prune path.
+    pub(super) fn accepts(self, fixed: [u16; 2], src: &[Color]) -> bool {
+        let matches = |i: usize, j: usize| {
+            let mut visible = false;
+            let mut ok = true;
+            for p in src {
+                let live = p[3] != 0;
+                visible |= live;
+                ok &= (live & ([p[i], p[j]] == fixed)) | (*p == CLEAR);
+            }
+            ok & visible
+        };
+        match self {
+            Self::RedInk => matches(1, 2),
+            Self::GreenInk => matches(0, 2),
+            Self::BlueInk => matches(0, 1),
+            _ => false,
+        }
+    }
+
+    /// A parked live pair must also fit in its charged bytes after a
+    /// cold decode. Re-derive the representation from all decoded words.
+    pub(super) fn identify(src: &[Color]) -> Option<(Self, [u16; 2])> {
+        let first = src.iter().find(|p| **p != CLEAR)?;
+        let other = src.iter().find(|p| **p != CLEAR && p[..3] != first[..3])?;
+        let rgb = |p: &Color| [p[0], p[1], p[2]];
+        let (order, fixed) = Self::glaze(rgb(first), rgb(other))?;
+        order.accepts(fixed, src).then_some((order, fixed))
+    }
+
     pub(super) fn pack(src: &[Color]) -> Option<Samples> {
         // Select a pair from the first two differences. A third
         // difference can only rule out compression, even at the last
@@ -50,6 +104,10 @@ impl Order {
             Self::Gb => [j, x, y, k],
             Self::Ga => [j, x, k, y],
             Self::Ba => [j, k, x, y],
+            Self::RedInk | Self::GreenInk | Self::BlueInk if y == 0 => CLEAR,
+            Self::RedInk => [x, j, k, y],
+            Self::GreenInk => [j, x, k, y],
+            Self::BlueInk => [j, k, x, y],
         }
     }
 
@@ -68,12 +126,15 @@ impl Order {
             Self::Gb => copy(Self::Gb),
             Self::Ga => copy(Self::Ga),
             Self::Ba => copy(Self::Ba),
+            Self::RedInk => copy(Self::RedInk),
+            Self::GreenInk => copy(Self::GreenInk),
+            Self::BlueInk => copy(Self::BlueInk),
         }
     }
 
     pub(super) fn alpha(self, fixed: [u16; 2], src: &[[u16; 2]], dst: &mut [u16]) {
         match self {
-            Self::Ra | Self::Ga | Self::Ba => {
+            Self::Ra | Self::Ga | Self::Ba | Self::RedInk | Self::GreenInk | Self::BlueInk => {
                 for (out, pair) in dst.iter_mut().zip(src) { *out = pair[1]; }
             }
             Self::Rg | Self::Rb | Self::Gb => dst.fill(fixed[1]),
