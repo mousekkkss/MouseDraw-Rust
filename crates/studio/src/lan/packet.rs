@@ -63,6 +63,10 @@ pub(super) struct Link {
     pub due: Instant,
     pub forced: bool,
     pub announced: bool,
+    // The host reconciles the first automatic policy exactly once. A
+    // guest that explicitly changed its policy ignores a late opening echo.
+    pub opening_policy: bool,
+    pub confirm_policy: bool,
     pub through: Option<u64>,
     pub last: Instant,
     pub last_ping: Option<(u64, Instant)>,
@@ -88,6 +92,8 @@ impl Link {
             due: now + policy.interval(),
             forced: true,
             announced: false,
+            opening_policy: true,
+            confirm_policy: false,
             through: None,
             last: now,
             last_ping: None,
@@ -122,15 +128,19 @@ impl Link {
         if matches!(note, Note::Point(..)) && !self.out.is_empty() {
             return Ok(());
         }
-        if let Note::Policy(_) = note {
-            // Older peers ignore unknown fields of the existing Policy object.
-            // Never send a new message kind until the peer advertises support.
-            let mut data=serde_json::to_value(note).map_err(|_|PROTOCOL)?;
-            data["Policy"]["ratRelay"]=1.into();
-            data["Policy"]["drawingPlace"]=1.into();
-            return self.enqueue(SIGNAL,serde_json::to_vec(&data).map_err(|_|PROTOCOL)?);
+        if let Note::Policy(policy) = note {
+            return self.send_policy(policy, false);
         }
         self.enqueue(SIGNAL, serde_json::to_vec(&note).map_err(|_| PROTOCOL)?)
+    }
+
+    pub fn send_policy(&mut self, policy: Policy, opening: bool) -> Result<()> {
+        // Older peers ignore unknown fields of the existing Policy object.
+        let mut data = serde_json::to_value(Note::Policy(policy)).map_err(|_| PROTOCOL)?;
+        data["Policy"]["ratRelay"] = 1.into();
+        data["Policy"]["drawingPlace"] = 1.into();
+        if opening { data["Policy"]["opening"] = 1.into(); }
+        self.enqueue(SIGNAL, serde_json::to_vec(&data).map_err(|_| PROTOCOL)?)
     }
     pub fn clear_rat(&mut self){
         self.out.retain(|data|{

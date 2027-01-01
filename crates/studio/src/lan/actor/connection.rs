@@ -135,8 +135,13 @@ impl Worker {
             }
             SIGNAL=>{
                 let note=Note::decode(data)?;
-                if self.state.host()&&matches!(note,Note::Policy(_)){
+                if matches!(note, Note::Policy(_)) {
                     let value:serde_json::Value=serde_json::from_slice(data).map_err(|_|PROTOCOL)?;
+                    if !self.state.host() {
+                        if !l.opening_policy && value["Policy"]["opening"] == 1 { return Ok(()); }
+                        l.opening_policy = false;
+                        return self.note(l, device, note);
+                    }
                     l.rat_capable=value["Policy"]["ratRelay"]==1;
                     if value["Policy"]["drawingPlace"] == 1
                         && l.handoff == handoff::Capability::Unknown
@@ -228,7 +233,15 @@ impl Worker {
     fn note(&mut self, l: &mut Link, device: u64, note: Note) -> Result<()> {
         match note {
             Note::Policy(policy) => {
-                l.change(policy);
+                if self.state.host() && std::mem::take(&mut l.opening_policy) {
+                    let agreed = l.policy.at_join(policy);
+                    l.confirm_policy = agreed != policy.sane();
+                    l.change(agreed);
+                } else {
+                    // A newer explicit choice supersedes a queued echo.
+                    l.confirm_policy = false;
+                    l.change(policy);
+                }
                 if !self.state.host() {
                     self.policy = l.policy;
                     let _ = self.io.send.try_send(Reply::Policy(l.policy));
@@ -420,6 +433,11 @@ impl Worker {
             l.signal(Note::Assist(allow))?;
             l.signal(Note::Folder(files))?;
             l.announced = true;
+        }
+        // Never send a signal before the guest has its document identity.
+        if state.host() && l.announced && l.confirm_policy {
+            l.send_policy(l.policy, true)?;
+            l.confirm_policy = false;
         }
         // Queue the capability reply behind the initial document. Older
         // clients ignore the optional Policy field and never see new notes.

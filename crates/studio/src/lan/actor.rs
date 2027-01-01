@@ -310,6 +310,9 @@ impl Worker {
             sent: self.sent,
             received: self.received,
             serial: self.epoch,
+            device_policies: self.links.values()
+                .filter(|l| l.device.is_some() && l.policy != self.policy)
+                .map(|l| (l.id, l.policy)).collect(),
             devices,
             history: self.history.counts(),
             local_conflict: self.fork || (!self.state.host() && self.state.conflict().is_some()),
@@ -389,8 +392,15 @@ impl Worker {
                 self.policy = policy.sane();
                 for link in self.links.values_mut() {
                     link.change(self.policy);
-                    if link.device.is_some() {
+                    if !self.state.host() {
+                        // The guest hello is already in the same ordered outbox.
+                        link.opening_policy = false;
                         link.signal(Note::Policy(self.policy))?;
+                    } else if link.announced {
+                        link.confirm_policy = false;
+                        link.signal(Note::Policy(self.policy))?;
+                    } else if !link.opening_policy {
+                        link.confirm_policy = true;
                     }
                 }
             }

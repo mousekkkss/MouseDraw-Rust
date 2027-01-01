@@ -262,6 +262,15 @@ impl Desk {
             for &id in &status.devices {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("设备 {id}    已连接"));
+                    if let Some((_, p)) = status.device_policies.iter().find(|(peer, _)| *peer == id) {
+                        ui.weak(match p.mode {
+                            Mode::Manual => "手动".to_owned(),
+                            Mode::Once => "连接时一次".to_owned(),
+                            Mode::Interval => format!("每 {} 秒", p.seconds),
+                            Mode::Stroke => "每笔结束".to_owned(),
+                            Mode::Live => "实时协作".to_owned(),
+                        });
+                    }
                     if ui.button("断开").clicked() {
                         self.lan.command(Cmd::Kick(id));
                     }

@@ -26,7 +26,7 @@ fn join_default_tablet(mode: Mode) -> Vec<Desk> {
     assert_eq!(ds[1].lan.policy.mode, Mode::Live);
     ds[1].lan.pairing(Some(invite));
     ds[1].start_lan(false).unwrap();
-    poll(&mut ds, |d| settled(d, 0));
+    poll(&mut ds, |d| settled(d, 0) && d[1].lan.policy.mode == mode);
     ds
 }
 
@@ -115,5 +115,41 @@ fn an_explicit_online_tablet_change_applies_to_that_link_only() {
     poll(&mut ds, |d| state(&d[1]).stats.revision == 1
         && d[1].editor.doc().current_plane().pixel(44, 19) == RED);
     assert_eq!(ds[0].lan.policy.mode, Mode::Manual);
+    poll(&mut ds, |d| {
+        let modes = &state(&d[0]).device_policies;
+        modes.len() == 1 && modes[0].1.mode == Mode::Live
+    });
+    check_explicit_sync(&mut ds);
+}
+
+#[test]
+fn first_contact_preserves_either_pause_and_the_slower_timer() {
+    let slow = Policy { mode: Mode::Interval, seconds: 45 };
+    let fast = Policy { mode: Mode::Interval, seconds: 4 };
+    for host in [selected(Mode::Live), selected(Mode::Stroke), slow, fast] {
+        for pause in [selected(Mode::Once), selected(Mode::Manual)] {
+            assert_eq!(host.at_join(pause), pause);
+            assert_eq!(pause.at_join(host), pause);
+        }
+    }
+    assert_eq!(slow.at_join(fast), slow);
+    assert_eq!(fast.at_join(slow), slow);
+    assert_eq!(selected(Mode::Live).at_join(selected(Mode::Stroke)), selected(Mode::Stroke));
+    assert_eq!(fast.at_join(selected(Mode::Stroke)), fast);
+}
+
+#[test]
+fn a_tablet_preselected_as_manual_remains_paused_on_a_live_host() {
+    let mut ds = vec![scene(false), scene(true)];
+    ds[0].lan.route = Some(IpAddr::from([127,0,0,1]));
+    ds[0].start_lan(true).unwrap();
+    poll(&mut ds, |d| !d[0].lan.invitation.is_empty());
+    let invite = ds[0].lan.invitation.to_string();
+    ds[1].lan.policy = selected(Mode::Manual);
+    ds[1].lan.pairing(Some(invite));
+    ds[1].start_lan(false).unwrap();
+    poll(&mut ds, |d| settled(d, 0) && state(&d[0]).device_policies.len() == 1);
+    assert_eq!(state(&ds[0]).device_policies[0].1.mode, Mode::Manual);
+    first_host_edit(&mut ds);
     check_explicit_sync(&mut ds);
 }

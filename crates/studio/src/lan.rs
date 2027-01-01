@@ -65,6 +65,19 @@ impl Policy {
     fn interval(self) -> Duration {
         Duration::from_secs(self.sane().seconds as u64)
     }
+    // Only the initial capability packet is automatic. Honor a pause
+    // selected by either participant, otherwise use the longer interval.
+    // Once online, an explicit change still controls this particular link.
+    fn at_join(self, peer: Self) -> Self {
+        let rank = |policy: Self| match policy.mode {
+            Mode::Once | Mode::Manual => (3, 0),
+            Mode::Interval => (2, policy.seconds),
+            Mode::Stroke => (1, 0),
+            Mode::Live => (0, 0),
+        };
+        let (local, peer) = (self.sane(), peer.sane());
+        if rank(local) > rank(peer) { local } else { peer }
+    }
     fn continuous(self) -> bool {
         matches!(self.mode, Mode::Live | Mode::Stroke)
     }
@@ -121,6 +134,7 @@ struct Status {
     received: u64,
     latency: Option<u64>,
     devices: Vec<Peer>,
+    device_policies: Vec<(Peer, Policy)>,
     congested: bool,
     conflict: Option<String>,
     local_conflict: bool,
