@@ -82,6 +82,19 @@ fn generate(k: u32, seed: u32) -> Vec<Color> {
                     }
                 }
             }
+            // Constant coverage photos, mixed 8/16-bit channels, repeated
+            // components, transparent RGB, independent data and a final
+            // inconsistent pixel. Never derive a codec from this order.
+            33 => [p[1], p[1], p[1], 65535],
+            34 => [p[0], byte()[1], byte()[2], 4081],
+            35 => [p[0], p[2], p[0], 0],
+            36 => [p[0], p[1], p[2], 65535],
+            37 => [p[0] >> 8, p[1] >> 8, p[2] >> 8, 65535],
+            38 => [p[0], p[1], p[2], p[3]],
+            39 => [p[0], byte()[1], p[2], 16777],
+            40 => [p[2], p[0], (p[0] & 255) | (p[2] & 0xff00), 517],
+            41 => [p[0], p[0] ^ u16::from(i == PIXELS-1), p[1], 11],
+            42 => [byte()[0], byte()[1], byte()[2], 65535],
             _ => CLEAR,
         }
     }).collect()
@@ -90,7 +103,8 @@ fn generate(k: u32, seed: u32) -> Vec<Color> {
 #[test]
 #[ignore="inspect exact compact representations and bounded row readers"]
 fn cold_line_footprint() {
-    let range = if std::env::var_os("MD_RUNS").is_some() { 26..33 }
+    let range = if std::env::var_os("MD_COMPONENTS").is_some() { 33..43 }
+        else if std::env::var_os("MD_RUNS").is_some() { 26..33 }
         else if std::env::var_os("MD_CHANNEL_PAIR").is_some() { 0..26 } else { 0..18 };
     for k in range {
         let src: Vec<_> = (0..192).map(|i| generate(k,i)).collect();

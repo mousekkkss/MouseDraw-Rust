@@ -20,6 +20,11 @@ if "--runs" in sys.argv:
     os.environ["MD_RUNS"] = "1"
 
 
+if "--components" in sys.argv:
+    BASE = "d49adab768864dcc50632cf1e10676894b9a2232"
+    os.environ["MD_COMPONENTS"] = "1"
+
+
 def main(paired):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -50,6 +55,8 @@ def main(paired):
             cases = [s.split("page_case ")[1] for s in run.stdout.splitlines() if "page_case " in s]
             count = 26 if "--channels" in sys.argv else 18
             indices = range(26, 33) if "--runs" in sys.argv else range(count)
+            if "--components" in sys.argv:
+                indices = range(33, 43)
             assert len(cases) == len(indices)
             sizes = {int(k): int(n) for k,n,*_ in (s.split() for s in cases)}
             assert set(sizes) == set(indices)
