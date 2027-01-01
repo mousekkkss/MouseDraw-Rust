@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -29,6 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.group == 'mask-conflict' && '0' || '1' }}
       - name: Verify tracked inputs
         run: python3 tools/public_tree.py
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -43,6 +44,25 @@ jobs:
         run: |
           set -euo pipefail
           case "$GROUP" in
+            mask-conflict)
+              base=502e7e5256af36a40b35494a4d765d350442ed0e
+              probe=31eacb32c0539d531994f00c227f2d21104999af
+              file=crates/studio/src/lan/tests.rs
+              name=lan::tests::reconnect_keeps_a_new_mask_stroke_safe_from_the_other_devices_clear_undo
+              git merge-base --is-ancestor "$base" "$probe"
+              git merge-base --is-ancestor "$probe" HEAD
+              git worktree add --detach "$RUNNER_TEMP/before" "$base"
+              git show "$probe:$file" > "$RUNNER_TEMP/before/$file"
+              export CARGO_TARGET_DIR="$PWD/target"
+              if (cd "$RUNNER_TEMP/before" && cargo test --locked -p mousedraw-studio --lib "$name" -- --exact --nocapture) 2>&1 | tee previous.log; then
+                echo "Unexpected success in the historical control"
+                exit 1
+              fi
+              grep -F 'assertion failed:' previous.log | grep -F '本次未撤销'
+              grep -q '0 passed; 1 failed' previous.log
+              cargo test --locked -p mousedraw-studio --lib "$name" -- --exact --nocapture 2>&1 | tee repaired.log
+              grep -q 'test result: ok. 1 passed' repaired.log
+              ;;
             termination)
               cargo test --locked -p mousedraw-mds --lib tests::termination::interrupted_save_is_transactional -- --exact --nocapture 2>&1 | tee term.log
               test "$(grep -c 'verified_interruption' term.log)" -eq 8
