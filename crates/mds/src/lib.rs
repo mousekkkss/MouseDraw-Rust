@@ -33,6 +33,12 @@ pub use write::{encode,encode_embedded,encode_embedded_with_limit,embedded_reser
 /// Cancellation, damaged input and commit conflicts must not be retried.
 pub fn compact_needs_more_memory(error:&str)->bool{error==write::COMPACT_LIMIT}
 
+/// Only an explicit writer refusal before publication may be retried
+/// as transient memory pressure. Conflicts and I/O failures stay visible.
+pub fn save_allocation_refused(error: &str) -> bool {
+    error == write::LOW_MEMORY
+}
+
 use block::{Block, Hash, Head};
 use directory::{Asset, Plane};
 use mousedraw_canvas::{Coord, Document, Tile, tiles::TilesToken};
