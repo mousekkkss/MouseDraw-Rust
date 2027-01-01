@@ -77,6 +77,11 @@ if "--peak-sharing" in sys.argv:
     BASE = "7325c367784e8b9c774d63c25a48f94e2429087f"
 
 
+if "--exact-over" in sys.argv:
+    assert LOW_PEAK
+    BASE = "0691661c3269e7704861c42d847fd03f10f35f8e"
+
+
 def run(binary, rev, seq, params, reference):
     with tempfile.TemporaryFile() as fp:
         with subprocess.Popen([binary, "trains::independent_footprint", "--ignored", "--nocapture",

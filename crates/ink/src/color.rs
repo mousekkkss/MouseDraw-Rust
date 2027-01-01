@@ -70,6 +70,54 @@ pub(crate) fn erase(mut dst: Color, strength: u16) -> Color {
     dst
 }
 
+/// Straight RGBA16 source-over on an unlocked, unmasked span. The scalar
+/// over() independently computes the reference with three integer divides.
+#[inline]
+pub(crate) fn over_span(dst: Color, ink: Color, amount: u16) -> Color {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    { binary_over(dst, ink, amount) }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    { integer_over(dst, ink, amount) }
+}
+
+// For total t in 1..=65535² the exact rounded quotient is floor(s/t + 1/2).
+// s <= 65535*t, so s + 1/4 and t are exact in binary64. Adding 1/4 moves
+// ties up and leaves either side >= 1/(4*t) > 2^-34 from a half-integer.
+// The two rounded operations (reciprocal and product) together contribute
+// < 2^-35 absolute error below 65536. Adding 2^52 rounds once to unit
+// spacing, with that integer in the low bits. No approximated alpha or
+// intermediate channel quantization. Keep these as separate IEEE operations.
+#[cfg(any(test, target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline(always)]
+fn rounded_channel(sum: u64, inverse: f64) -> u16 {
+    let q = (sum as i64 as f64 + 0.25) * inverse;
+    (4_503_599_627_370_496.0 + q).to_bits() as u16
+}
+
+#[cfg(any(test, target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline]
+fn binary_over(dst: Color, ink: Color, amount: u16) -> Color {
+    if amount == 0 {
+        return dst;
+    }
+    if amount == u16::MAX || dst[3] == 0 {
+        return [ink[0], ink[1], ink[2], amount];
+    }
+    if dst[3] == u16::MAX {
+        return mix_rgb(dst, ink, amount);
+    }
+    let old = dst[3] as u32 * (MAX - amount as u32);
+    let new = MAX * amount as u32;
+    let total = old + new;
+    let inverse = f64::from(total).recip();
+    let channel = |i: usize| {
+        let sum = dst[i] as u64 * old as u64 + ink[i] as u64 * new as u64;
+        rounded_channel(sum, inverse)
+    };
+    [channel(0), channel(1), channel(2), ((total + MAX / 2) / MAX) as u16]
+}
+
+#[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 /// Straight RGBA16 source-over for an unlocked, unmasked span. Share one
 /// integer divide across all three channels. With M=65535 the rounded
 /// numerator n is bounded by M³+M²/2 < 2^48. Thus floor(2^48 / total)
@@ -77,7 +125,7 @@ pub(crate) fn erase(mut dst: Color, strength: u16) -> Color {
 /// n * reciprocal is bounded by (M+0.5) * 2^48 < 2^64. The final comparison
 /// corrects exactly, including the low words next to half-integer ties.
 #[inline]
-pub(crate) fn over_span(dst: Color, ink: Color, amount: u16) -> Color {
+fn integer_over(dst: Color, ink: Color, amount: u16) -> Color {
     if amount == 0 {
         return dst;
     }

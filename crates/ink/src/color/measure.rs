@@ -1,5 +1,5 @@
 //! Compare identical integer results for the shared source-over divisor.
-//! No change to the shipping arithmetic in this experiment.
+//! Compare the production path with the integer and cast alternatives.
 use super::*;
 use std::{hint::black_box, time::Instant};
 
@@ -14,17 +14,14 @@ fn rounded<const A: usize>(sum: u64, total: u64, inv: f64) -> u16 {
         let n = sum + total / 2;
         ((n as i64 as f64 * inv + 1. / 17179869184.) as i32) as u16
     } else {
-        // sum, total and sum + 1/4 fit exactly. A true tie moves above
-        // the midpoint by >= 2^-34. A non-tie below it remains at least
-        // that far below. Round once at the binade with unit spacing.
-        let q = (sum as i64 as f64 + 0.25) * inv;
-        (4503599627370496. + q).to_bits() as u16
+        rounded_channel(sum, inv)
     }
 }
 
 #[inline(always)]
 fn sample<const A: usize>((dst, ink, amount): Input) -> Color {
-    if A == 0 { return over_span(dst, ink, amount); }
+    if A == 0 { return integer_over(dst, ink, amount); }
+    if A == 2 { return binary_over(dst, ink, amount); }
     if amount == 0 { return dst; }
     if amount == u16::MAX || dst[3] == 0 { return [ink[0], ink[1], ink[2], amount]; }
     if dst[3] == u16::MAX { return mix_rgb(dst, ink, amount); }
@@ -41,6 +38,7 @@ fn sample<const A: usize>((dst, ink, amount): Input) -> Color {
 
 fn verify(row: Input) {
     let expected = over(row.0, row.1, row.2, false);
+    assert_eq!(over_span(row.0, row.1, row.2), expected);
     assert_eq!(sample::<0>(row), expected);
     assert_eq!(sample::<1>(row), expected);
     assert_eq!(sample::<2>(row), expected);
@@ -62,6 +60,20 @@ fn mixed_channels_and_distance_one_from_integer_or_tie() {
     for amount in 0u16..=65535 {
         for alpha in [0, 1, 2, amount, !amount, 0x7fff, 0x8000, 0xfffc, 0xfffe, 0xffff] {
             verify(([0, 65535, amount, alpha], [65535, 65534, !amount, 0], amount));
+        }
+    }
+}
+
+#[test]
+fn extreme_denominators_at_both_sides_of_every_channel_midpoint() {
+    let last = u64::from(MAX).pow(2);
+    for t in [last, last - 1, last - 2, (1 << 31) + 1, (1 << 31) - 1] {
+        let inv = (t as f64).recip();
+        for q in 0..u64::from(MAX) {
+            let mid = q * t + t / 2;
+            for sum in [mid - 1, mid, mid + 1] {
+                assert_eq!(rounded_channel(sum, inv), ((sum + t / 2) / t) as u16);
+            }
         }
     }
 }
