@@ -135,7 +135,11 @@ impl Book{
             }
         }
     }
-    pub fn pressure(&mut self){self.past.clear();self.future.clear();}
+    // Saving the current board does not persist the local undo or redo
+    // stacks. A pressure event can only discard a fully reloadable book.
+    pub fn can_release(&self)->bool{
+        self.clean() && !self.moving && self.past.is_empty() && self.future.is_empty()
+    }
     pub fn can_step(&self,redo:bool)->bool{if redo{!self.future.is_empty()}else{!self.past.is_empty()}}
     pub fn step(&mut self,redo:bool,now:f64){
         if self.moving{return;}

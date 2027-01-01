@@ -85,6 +85,65 @@ impl Desk{
     }
 }
 #[test]
+fn pressure_evicts_reloadable_boards_without_erasing_local_undo_or_redo(){
+    let mut d=Desk::new(Default::default(),false,None);
+    let revision=d.editor.revision();
+    let mut b=session(&d);
+    b.add(false,vec![Frame::new([3,4,61,52])],0.).unwrap();
+    b.add(false,vec![Frame::new([8,9,71,72])],0.1).unwrap();
+    b.step(false,0.2);
+    b.saved=b.serial; // The current state was saved, not either checkpoint.
+    let mut parked=session(&d);
+    parked.key=b.key+1;
+    parked.add(false,vec![Frame::new([1,2,48,49])],0.).unwrap();
+    parked.step(false,0.1);
+    parked.saved=parked.serial;
+    let key=parked.key;
+    let mut idle=session(&d);
+    idle.key=key+1;
+    let mut r=Room{last_key:b.key,book:Some(Box::new(b)),..Room::default()};
+    r.parked.insert(key,Box::new(parked));
+    r.parked.insert(idle.key,Box::new(idle));
+    r.scene.error="transient preview".into();
+    d.ai.room=Some(Box::new(r));
+
+    d.event(Event::MemoryBudget{available_mib:42,total_mib:6144,low:true});
+    let r=d.ai.room.as_deref_mut().unwrap();
+    assert!(r.scene.error.is_empty());
+    assert_eq!(r.parked.len(),1);
+    let parked=r.parked.get_mut(&key).unwrap();
+    assert!(!parked.can_step(false)&&parked.can_step(true));
+    parked.step(true,0.3);
+    assert_eq!(parked.frame(false).unwrap().area,[1,2,48,49]);
+    let b=r.book.as_mut().unwrap();
+    assert!(b.clean()&&b.can_step(false)&&b.can_step(true));
+    b.step(true,0.4);
+    assert_eq!(b.frame(false).unwrap().area,[8,9,71,72]);
+    r.open=true;
+    d.event(Event::MemoryPressure);
+    let r=d.ai.room.as_deref_mut().unwrap();
+    assert!(!r.parked[&key].clean());
+    let b=r.book.as_mut().unwrap();
+    b.step(false,0.5);
+    assert_eq!(b.frame(false).unwrap().area,[3,4,61,52]);
+    b.step(false,0.6);
+    assert!(b.frames(false).is_empty()&&b.can_step(true));
+    assert_eq!(d.editor.revision(),revision);
+}
+
+#[test]
+fn pressure_can_drop_a_hidden_clean_book_only_after_the_drag_finishes(){
+    let mut d=Desk::new(Default::default(),true,None);
+    let mut b=session(&d);
+    b.moving=true;
+    d.ai.room=Some(Box::new(Room{book:Some(Box::new(b)),..Room::default()}));
+    d.event(Event::MemoryPressure);
+    d.ai.room.as_mut().unwrap().book.as_mut().unwrap().moving=false;
+    d.event(Event::MemoryPressure);
+    assert!(d.ai.room.as_ref().unwrap().book.is_none());
+}
+
+#[test]
 fn regions_capture_until_release_without_drawing_or_clearing_history_on_cancel(){
     let d=desk();
     let mut b=session(&d);

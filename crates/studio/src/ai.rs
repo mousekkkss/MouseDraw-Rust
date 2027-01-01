@@ -90,10 +90,8 @@ impl Workspace{
         self.reset_graphics();
         if let Some(r)=self.room.as_deref_mut(){
             r.services.encodings.clear();r.quality.cancel();
-            r.parked.retain(|_,b|!b.clean());
-            for b in r.parked.values_mut(){b.pressure();}
-            if let Some(b)=&mut r.book{b.pressure();}
-            if !r.open&&r.book.as_ref().is_some_and(|b|b.clean()){r.book=None;}
+            r.parked.retain(|_,b|!b.can_release());
+            if !r.open&&r.book.as_ref().is_some_and(|b|b.can_release()){r.book=None;}
         }
     }
 }
