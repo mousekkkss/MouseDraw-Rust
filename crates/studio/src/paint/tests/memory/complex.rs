@@ -79,6 +79,21 @@ fn settle_history(desk: &mut crate::desk::Desk) -> u128 {
 
 // Only available on the Linux replay runner. Record working set and the
 // process high-water mark separately, never the memory of fixture creation.
+// Address-space pressure can come from executable mappings and reserved
+// heap arenas even when the pixel payload would easily fit. These are
+// Linux diagnostics only. Never emit file names or address mappings.
+fn trace_space(doc: &Document, stage: &str) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let counters = ["VmSize:", "VmData:", "VmExe:", "VmLib:", "VmStk:", "VmPeak:", "Threads:"]
+        .map(|key| status.lines().find_map(|line| line.strip_prefix(key)?
+            .split_whitespace().next()?.parse::<usize>().ok()).unwrap_or(0));
+    let payload = doc.layers.iter()
+        .flat_map(|l| std::iter::once(&l.pixels).chain(l.mask.iter()))
+        .flat_map(|plane| plane.iter()).map(|(_, p)| p.buffer_bytes()).sum::<usize>();
+    let active = doc.current_plane().iter().map(|(_, p)| p.buffer_bytes()).sum::<usize>();
+    eprintln!("lean_step virtual {stage} {counters:?} doc={} active={}", payload >> 10, active >> 10);
+}
+
 pub(super) fn rss() -> [u64; 2] {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     ["VmRSS:", "VmHWM:"].map(|key| status.lines()
@@ -227,7 +242,7 @@ fn synthetic_layered_brush() {
     };
     sample(&desk);
     let trace_shallow = arg("MD_TEST_SHALLOW_TRACE", 0) != 0;
-    if trace_shallow { eprintln!("lean_step open {:?} {loaded_bytes} cap={cap}", rss()); }
+    if trace_shallow { trace_space(desk.editor.doc(), "open"); eprintln!("lean_step open {:?} {loaded_bytes} cap={cap}", rss()); }
     for (i, name) in names.split(',').enumerate() {
         let spec = StrokeSpec {
             brush: preset(name, size),
@@ -272,6 +287,7 @@ fn synthetic_layered_brush() {
         assert!(desk.paint.worker_available());
         history.push(desk.editor.history_bytes());
         if trace_shallow {
+            trace_space(desk.editor.doc(), name);
             eprintln!("lean_step {i} {name} {:?} used={} park={} done={}", memory.last().unwrap(),
                 desk.editor.history_bytes(), desk.editor.parked().count(), desk.paint.committed);
         }
@@ -422,7 +438,7 @@ fn synthetic_layered_brush() {
     memory.push(rss());
     assert_eq!(fingerprint(desk.editor.doc()).0, painted);
     let start = Instant::now();
-    if trace_shallow { eprintln!("lean_step save {:?}", rss()); }
+    if trace_shallow { trace_space(desk.editor.doc(), "save"); eprintln!("lean_step save {:?}", rss()); }
     let saved = mds::save_with_limit(&path, desk.editor.doc(), Some(&base), 2, cap, &ctx).unwrap();
     let save_us = start.elapsed().as_micros();
     memory.push(rss());
