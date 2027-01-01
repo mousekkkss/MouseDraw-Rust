@@ -11,6 +11,7 @@ from layered import prepare
 BASE = "1a553d351aeba95972a50b0b4f2546deb8fceea1"
 
 
+ROW_FINAL = "--seal" in sys.argv
 LIFT = "--lift" in sys.argv
 STRIP = "--strip" in sys.argv
 if STRIP:
@@ -19,6 +20,11 @@ if STRIP:
 
 if LIFT:
     BASE = "c48c8ff0573aae4a4ee22af3b72d9b25f3c02af3"
+
+
+if ROW_FINAL:
+    BASE = "e63b660be60014bde5b09390ab8e510391663060"
+    os.environ["MD_TRAIN_FINAL"] = "1"
 
 
 def run(binary, rev, seq, params, reference):
@@ -60,6 +66,9 @@ def main():
         if LIFT:
             sizes = [256, 1024, 4096]
             types = [f"{kind}_lift{n}" for kind in (*types, "blend") for n in range(4)]
+        if ROW_FINAL:
+            sizes = [1024, 2048, 4096]
+            types = [f"{kind}_lift{n}" for kind in (*types, "blend") for n in (0, 2)]
         for seq, rev in enumerate(order):
             for bits, size, kind in product([8, 16], sizes, types):
                 run(folder / rev, rev, seq, f"{bits} {size} {kind}", reference)
