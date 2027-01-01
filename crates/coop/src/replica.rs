@@ -33,6 +33,9 @@ pub struct Replica {
     bytes: usize,
     deferred: Option<Arc<Document>>,
     conflict: Option<String>,
+    // A failed delivery does not reject a local edit or supersede an
+    // overlapping-content conflict. Keep its warning until verified.
+    unavailable: Option<String>,
     request: Option<Body>,
     ack: bool,
     counters: Stats,
@@ -72,6 +75,7 @@ impl Replica {
             bytes: 0,
             deferred: None,
             conflict: None,
+            unavailable: None,
             request: None,
             ack: false,
             counters: Stats::default(),
@@ -118,7 +122,7 @@ impl Replica {
         }
     }
     pub fn conflict(&self) -> Option<&str> {
-        self.conflict.as_deref()
+        self.conflict.as_deref().or(self.unavailable.as_deref())
     }
     pub fn device(&self) -> Device {
         self.device
@@ -385,6 +389,7 @@ impl Replica {
         self.confirm(through)?;
         self.head = at;
         self.base = Some(next);
+        self.unavailable = None;
         self.ack = true;
         self.retire_sent = false;
         if let Some(initial) = initial {
@@ -518,6 +523,11 @@ impl Replica {
             Body::Receipt(at, through) => {
                 if at == self.head {
                     self.confirm(through)?;
+                    // Only acknowledge the exact opening checkpoint. A
+                    // repeated receipt must not cause an ACK loop. This
+                    // control response also runs on a paused manual link.
+                    self.ack |= self.waiting || self.unavailable.is_some();
+                    self.unavailable = None;
                     if self.queue.is_empty() && self.deferred.is_none() {
                         self.conflict = None;
                         self.rebuild()?;
@@ -539,7 +549,8 @@ impl Replica {
                 }
             }
             Body::Unavailable(why) => {
-                self.blocked(why.clone());
+                self.unavailable = Some(why.clone());
+                self.waiting = true;
                 return Err(why);
             }
             _ => return Err(INVALID.into()),
