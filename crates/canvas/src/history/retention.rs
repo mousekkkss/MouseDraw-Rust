@@ -22,7 +22,10 @@ impl Editor {
     /// explicit RAM cap. A new edit gets no reservation for an unread step.
     pub fn set_resident_history_limit(&mut self, hot: usize, cap: usize, steps: usize) {
         if self.spillable && self.used > hot {
-            self.set_spillable_history_limit(self.used.min(cap), steps);
+            // Compact snapshots may have an intentionally larger logical
+            // byte count. A normal repaint must not convert that estimate
+            // into additional headroom for the next edit.
+            self.set_spillable_history_limit(self.used.min(self.budget).max(hot).min(cap), steps);
         } else {
             self.set_history_limit(hot.min(cap), steps);
         }
@@ -151,6 +154,10 @@ mod tests {
     fn reading_a_verified_jump_cannot_extend_a_new_edit_or_raise_the_ram_cap() {
         for cap in [128usize, 192] {
             let mut e = editor();
+            update(&mut e, 4, false);
+            // Start with a populated layer, so all three saved images
+            // require storage when checking the cap after a fresh edit.
+            let mut e = Editor::new(e.doc().clone());
             e.set_spillable_history_limit(256 << 20, 8);
             update(&mut e, 1, false);
             let (id, first) = e.cold_candidate(0).unwrap();
@@ -160,7 +167,7 @@ mod tests {
             assert_eq!(e.budget, 80 << 20);
             assert_eq!(e.history_len(), 3);
             e.jump_history(0, Some((id, first))).unwrap();
-            assert!(e.doc().current_plane().is_empty());
+            assert_eq!(e.doc().current_plane().pixel(0, 0)[0], 4);
             assert_eq!(e.budget, cap.min(160) << 20);
             e.set_resident_history_limit(48 << 20, cap << 20, 8);
             assert!(e.budget <= cap << 20);
@@ -177,6 +184,33 @@ mod tests {
                 assert_eq!(e.history_len(), 2);
             }
         }
+    }
+
+    #[test]
+    fn a_blank_initial_layer_cannot_turn_its_logical_cost_into_room_for_more_edits() {
+        let mut e = editor();
+        e.set_spillable_history_limit(256 << 20, 8);
+        update(&mut e, 1, false);
+        let (id, first) = e.cold_candidate(0).unwrap();
+        assert!(e.park(id));
+        update(&mut e, 2, false);
+        e.set_resident_history_limit(48 << 20, 192 << 20, 8);
+        e.jump_history(0, Some((id, first))).unwrap();
+        assert!(e.doc().current_plane().is_empty());
+        assert!(e.redo() && e.redo());
+        update(&mut e, 3, false);
+        // One empty snapshot is charged by the cheap scheduling estimate
+        // but only two planes are resident. Both policies must agree.
+        assert_eq!(e.history_bytes(), 240 << 20);
+        for _ in 0..3 {
+            e.set_resident_history_limit(48 << 20, 192 << 20, 8);
+            assert_eq!(e.budget, 160 << 20);
+            assert_eq!(e.history_len(), 4);
+            assert!(e.fits_compact_history());
+        }
+        update(&mut e, 4, false);
+        assert_eq!(e.history_bytes(), 160 << 20);
+        assert_eq!(e.history_len(), 3);
     }
 
     #[test]
