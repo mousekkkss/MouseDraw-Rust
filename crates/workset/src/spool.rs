@@ -24,6 +24,8 @@ mod underlay;
 mod decode_trace;
 mod ownership;
 mod records;
+mod pending;
+use pending::Pending;
 mod recall;
 use ownership::Account;
 use recall::{Prior, Recent};
@@ -118,20 +120,18 @@ impl Disk {
         })
     }
 
-    fn publish(&self, blocks: &[Stored]) {
+    fn publish(&self, blocks: &Pending) {
         let mut index = lock(&self.blocks);
         if self.stale.load(Ordering::Relaxed) > (index.len() / 3).max(128) {
             self.stale.store(0, Ordering::Relaxed);
             index.retain(|_, entry| entry.segment.strong_count() > 0);
         }
-        for block in blocks {
+        for (segment, slot) in blocks.locations() {
             // Index growth is optional. The verified directory owns the file.
             if index.len() == index.capacity() && index.try_reserve(1).is_err() { break; }
-            index.insert(block.header.key, Location {
-                segment: Arc::downgrade(&block.segment),
-                slot: block.slot,
-            });
-            block.segment.published.fetch_add(1, Ordering::Relaxed);
+            let Some(record) = segment.records.get(slot) else { break; };
+            index.insert(record.header.key, Location { segment: Arc::downgrade(segment), slot });
+            segment.published.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -284,6 +284,14 @@ fn reuse<T>(
     Ok(page)
 }
 
+impl Record {
+    fn read_at(&self, segment: &Segment, codec: &mut Codec) -> Result<(), String> {
+        let mut file = lock(&segment.file);
+        file.seek(SeekFrom::Start(self.offset)).map_err(|_| BAD)?;
+        codec.read(&mut *file, self.header)
+    }
+}
+
 impl Stored {
     fn id(&self) -> usize { std::ptr::from_ref::<Record>(self) as usize }
 
@@ -292,9 +300,7 @@ impl Stored {
     }
 
     fn read(&self, codec: &mut Codec) -> Result<(), String> {
-        let mut file = lock(&self.segment.file);
-        file.seek(SeekFrom::Start(self.offset)).map_err(|_| BAD)?;
-        codec.read(&mut *file, self.header)
+        self.read_at(&self.segment, codec)
     }
 
     fn load(&self, codec: &mut Codec) -> Result<(), String> {
@@ -422,7 +428,7 @@ impl WriteIndex {
         Some(seen.insert(id))
     }
 
-    // A directory slot or a read-back witness is mandatory. Before
+    // A directory slot or a file handle is mandatory. Before
     // refusing one, release the optional tables and ask only for the slot.
     fn slot<T>(index: &mut Option<Self>, entries: &mut Vec<T>) -> Result<(), String> {
         if entries.len() == entries.capacity() && entries.try_reserve(1).is_err() {
@@ -447,9 +453,7 @@ struct Writer<'a> {
     compact_writes: bool,
     work: std::cell::Cell<std::time::Instant>,
     codec: buffers::Workspace,
-    files: Vec<Arc<Segment>>,
-    next_slot: usize,
-    created: Vec<Stored>,
+    created: Pending,
     // All input planes remain borrowed and immutable for the whole operation.
     inputs: &'a [Tiles],
     selection_pages: usize,
@@ -488,9 +492,7 @@ impl<'a> Writer<'a> {
             compact_writes: disk.compact_writes(),
             work: std::cell::Cell::new(std::time::Instant::now()),
             codec: buffers::Workspace::take(pool.clone()),
-            files: Vec::new(),
-            next_slot: 0,
-            created: Vec::new(),
+            created: Pending::default(),
             inputs,
             selection_pages: 0,
             index: Some(WriteIndex::default()),
@@ -573,14 +575,15 @@ impl<'a> Writer<'a> {
         // The table stores the newest block for a key. A collision must
         // see the same candidate and the same full-byte comparison.
         let local = match &self.index {
-            Some(index) => index.get(&key).local.get(&key).map(|&i| &self.created[i as usize]),
+            Some(index) => index.get(&key).local.get(&key)
+                .map(|&i| self.created.get(i as usize).ok_or(BAD)).transpose()?,
             None if self.directory.pages >= WriteIndex::SCAN_PAGES => {
                 writer_note!("scan_local", "pages={}", self.directory.pages);
                 return Err(NO_MEMORY.into());
             }
-            None => self.created.iter().rev().find(|b| b.header.key == key),
+            None => self.created.newest(key)?,
         };
-        let candidate = local.cloned().or_else(|| self.disk.find(key));
+        let candidate = local.or_else(|| self.disk.find(key));
         if let Some(block) = candidate {
             // Always verify the bytes of cached pages against the live input.
             // A collision or a stale damaged page falls back to a fresh write.
@@ -602,10 +605,8 @@ impl<'a> Writer<'a> {
             }
         }
         let mut header = writer_result!(self, "compress", self.codec.compress(key, self.compact_writes))?;
-        if self
-            .files
-            .last()
-            .is_none_or(|s| s.size() + header.bytes() > SEGMENT_BYTES)
+        if self.created.files.last()
+            .is_none_or(|run| run.segment.size() + header.bytes() > SEGMENT_BYTES)
         {
             // Sample again at each segment boundary. A single very large
             // operation can itself move the store out of the fast tier.
@@ -613,15 +614,13 @@ impl<'a> Writer<'a> {
                 self.compact_writes = true;
                 header = writer_result!(self, "recompress", self.codec.compress(key, true))?;
             }
-            writer_result!(self, "segments", WriteIndex::slot(&mut self.index, &mut self.files))?;
+            writer_result!(self, "segments", WriteIndex::slot(&mut self.index, &mut self.created.files))?;
             let segment = writer_result!(self, "segment_open", Segment::open(self.disk))?;
-            self.files.push(segment);
-            self.next_slot = 0;
+            self.created.open(segment);
         }
-        writer_result!(self, "created", WriteIndex::slot(&mut self.index, &mut self.created))?;
-        let segment = Arc::clone(self.files.last().ok_or(WRITE)?);
+        let segment = Arc::clone(&self.created.files.last().ok_or(WRITE)?.segment);
         let offset = writer_result!(self, "append", segment.append(header, &self.codec))?;
-        let slot = self.next_slot;
+        let slot = self.created.next_slot();
         let _retained = writer_result!(self, "record_slot", segment.records.insert_with_retry(slot, Record {
             offset,
             header,
@@ -639,7 +638,6 @@ impl<'a> Writer<'a> {
                 self.directory.pages, slot, index.entries(|g| g.local.len()),
                 index.entries(|g| g.aliases.len()), index.entries(|g| g.counted.len()), self.codec.reserved());
         }
-        self.next_slot += 1;
         let block = Stored { segment, slot };
         if let Some(index) = &mut self.index
             && !WriteIndex::remember(&mut index.edit(&key).local, key, self.created.len() as u32)
@@ -647,7 +645,7 @@ impl<'a> Writer<'a> {
             writer_note!("local_fallback", "pages={} len={}", self.directory.pages, index.entries(|g| g.local.len()));
             self.index = None;
         }
-        self.created.push(block.clone());
+        self.created.committed();
         Ok(block)
     }
 
@@ -832,14 +830,16 @@ impl<'a> Writer<'a> {
     fn finish(mut self) -> Result<Archive, String> {
         let scanned = self.index.is_none();
         self.index = None;
-        for file in std::mem::take(&mut self.files) {
+        for run in &self.created.files {
             self.step()?;
-            writer_result!(self, "sync", file.sync())?;
+            writer_result!(self, "sync", run.segment.sync())?;
         }
         self.codec.begin_validation();
-        for block in &self.created {
+        for (segment, slot) in self.created.locations() {
             self.step()?;
-            writer_result!(self, "readback", block.load(&mut self.codec))?;
+            let record = segment.records.get(slot).ok_or(BAD)?;
+            writer_result!(self, "readback", record.read_at(segment, &mut self.codec)
+                .and_then(|()| self.codec.decode(record.header)))?;
         }
         self.context.checkpoint()?;
         self.disk.publish(&self.created);

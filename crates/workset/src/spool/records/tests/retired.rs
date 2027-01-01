@@ -87,7 +87,7 @@ fn refused_piece_after_retirement_discards_the_append_but_keeps_the_prior_archiv
     let mut writer = Writer::new(&disk.disk, &ctx, Weak::new(), &inputs);
     writer.plane(None).unwrap();
     assert_eq!(writer.created.len(), target);
-    let key = writer.created[0].header.key;
+    let key = writer.created.get(0).unwrap().header.key;
     assert!(writer.reclaim_index("test_retire"));
     // The dense leaf is too large. Accept the split directory, then
     // deny only the first piece. A second attempt would wrongly succeed.
@@ -195,7 +195,7 @@ fn first_piece_denial_reclaims_once_without_repeating_the_append() {
         let mut writer = Writer::new(&disk.disk, &ctx, Weak::new(), &inputs);
         writer.plane(None).unwrap();
         assert_eq!(writer.created.len(), target);
-        let key = writer.created[0].header.key;
+        let key = writer.created.get(0).unwrap().header.key;
         writer.selection_pages = WriteIndex::SCAN_PAGES - (target + 1);
         assert!(writer.reclaimable_index().is_some());
         if denials == 0 {
@@ -209,12 +209,12 @@ fn first_piece_denial_reclaims_once_without_repeating_the_append() {
         let result = fragmented(0, || writer.plane(None));
         assert!(REFUSE.get().is_none());
         assert_eq!(writer.index.is_some(), denials == 0);
-        let records = &writer.files[0].records;
+        let records = &writer.created.files[0].segment.records;
         assert_eq!(records.leaf(target, false).unwrap().get().is_some(), denials != 0);
         if denials != 1 {
             assert!(matches!(result, Err(e) if e == NO_MEMORY));
             assert!(records.get(target).is_none());
-            assert_eq!((writer.next_slot, writer.created.len()), (target, target));
+            assert_eq!((writer.created.next_slot(), writer.created.len()), (target, target));
             if denials == 0 {
                 writer.selection_pages -= 1;
                 assert!(writer.reclaimable_index().is_some());
@@ -227,7 +227,7 @@ fn first_piece_denial_reclaims_once_without_repeating_the_append() {
         } else {
             result.unwrap();
             assert_eq!(records.get(target).unwrap().offset, target as u64 * bytes);
-            assert_eq!((writer.next_slot, writer.created.len()), (target + 1, target + 1));
+            assert_eq!((writer.created.next_slot(), writer.created.len()), (target + 1, target + 1));
             let archive = writer.finish().unwrap();
             assert_eq!(disk.index_fallbacks(), 1);
             assert_eq!((archive.disk_bytes(), disk.used_bytes()), (cap, cap));

@@ -123,7 +123,7 @@ fn discarded_indexes_do_not_skip_read_back_or_publish_a_damaged_write() {
     let mut writer = Writer::new(&disk.disk, &ctx, Weak::new(), &inputs);
     limited(0, || writer.plane(None)).unwrap();
     assert!(writer.index.is_none());
-    let block = &writer.created[0];
+    let block = &writer.directory.planes[0][0].1;
     let key = block.header.key;
     {
         let mut file = lock(&block.segment.file);

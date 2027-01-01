@@ -44,20 +44,21 @@ fn isolated_denials_at_292_324_and_580_keep_all_three_history_indexes() {
     assert!(writer.index.is_some());
     let mut retained = [false; 3];
     for (i, target) in boundaries.into_iter().enumerate() {
-        assert_eq!((writer.directory.pages, writer.next_slot), (target, target));
+        assert_eq!((writer.directory.pages, writer.created.next_slot()), (target, target));
         assert_eq!((target - FIRST) % WIDTH, 0);
-        assert!(writer.files[0].records.leaf(target, false).unwrap().get().is_none());
+        assert!(writer.created.files[0].segment.records.leaf(target, false).unwrap().get().is_none());
         REFUSE.set(Some((0, 1)));
         writer.plane(None).unwrap();
         assert!(REFUSE.get().is_none());
-        assert!(matches!(writer.files[0].records.leaf(target, false).unwrap().get(),
+        assert!(matches!(writer.created.files[0].segment.records.leaf(target, false).unwrap().get(),
             Some(Block::Split(_))));
         retained[i] = writer.index.is_some();
     }
     writer.plane(None).unwrap();
     assert_eq!(writer.created.len(), count);
     if let Some(index) = &writer.index {
-        for (n, block) in writer.created.iter().enumerate() {
+        for n in 0..writer.created.len() {
+            let block = writer.created.get(n).unwrap();
             let key = block.header.key;
             assert_eq!(index.get(&key).local.get(&key), Some(&(n as u32)));
             let id = block.id();
