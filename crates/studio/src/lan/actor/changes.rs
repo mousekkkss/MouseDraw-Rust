@@ -60,10 +60,12 @@ impl Worker {
         }
         let before = self.state.shared_doc().ok_or(OFFLINE)?;
         let (after, other) = self.history.target(&before, redo, self.budget)?;
-        if let Err(e) = self.state.mark(&before, Arc::new(after), None) {
-            self.fork = self.state.host();
-            return Err(e);
-        }
+        // A failed proposal here must never become a deferred edit when
+        // the queue drains. Only move the history cursor after acceptance.
+        match &mut self.state {
+            State::Host(h) => h.try_history_step(&before, after),
+            State::Guest(r) => r.try_history_step(&before, after),
+        }.map_err(|why| format!("{why}。本次未{}", if redo { "重做" } else { "撤销" }))?;
         self.history.applied(redo, other);
         self.publish();
         Ok(())

@@ -6,8 +6,11 @@ use mousedraw_workset::Context;
 use std::collections::{BTreeMap, VecDeque};
 
 const PEERS: usize = 128;
+pub(super) const STALE_STEP: &str = "协作画面已更新，请重新选择撤销或重做";
 #[cfg(test)]
 mod bootstrap;
+#[cfg(test)]
+mod history_step;
 struct Journal {
     item: Arc<Commit>,
     len: usize,
@@ -209,6 +212,14 @@ impl Authority {
             self.conflict = Some((after, why.clone()));
         }
         result
+    }
+    /// Commit an unpublished undo/redo candidate calculated from shared_doc().
+    /// Unlike a local brush edit, a refused step has no user branch to save.
+    pub fn try_history_step(&mut self, before: &Arc<Document>, candidate: Document) -> Result<()> {
+        if !Arc::ptr_eq(before, &self.doc) {
+            return Err(STALE_STEP.into());
+        }
+        self.local(before, &Arc::new(candidate), None)
     }
     fn local(&mut self, before: &Document, after: &Arc<Document>, stroke: Option<Replay>) -> Result<()> {
         self.context.checkpoint()?;

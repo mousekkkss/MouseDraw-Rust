@@ -184,6 +184,20 @@ impl Replica {
     ) -> Result<()> {
         self.mark(before, || before.clone(), after, stroke)
     }
+    /// Only for an undo/redo candidate which has not reached the editor.
+    /// Keep any existing unsent suffix. A fresh refusal cannot append to
+    /// that suffix, replace the visible document or consume a sequence ID.
+    pub fn try_history_step(&mut self, before: &Arc<Document>, candidate: Document) -> Result<()> {
+        self.context.checkpoint()?;
+        if !self.ready() || !self.visible.as_ref().is_some_and(|v| Arc::ptr_eq(v, before)) {
+            return Err(crate::authority::STALE_STEP.into());
+        }
+        if self.conflict.is_some() {
+            return Err("请先处理协作冲突".into());
+        }
+        candidate.validate()?;
+        self.local(before, &Arc::new(candidate), None)
+    }
     fn mark(
         &mut self,
         before: &Document,
