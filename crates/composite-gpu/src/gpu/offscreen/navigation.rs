@@ -6,6 +6,8 @@ use crate::Navigation;
 use egui::vec2;
 use std::time::Instant;
 
+mod motion;
+
 const WIDTH_PX: u32 = 1280;
 const HEIGHT_PX: u32 = 960;
 const SIZE: u32 = 8192;
@@ -67,6 +69,40 @@ fn sparse() -> Document {
 
 fn frame(gpu: &mut Gpu, nav: &mut Navigation, doc: &Document, label: &str,
          zoom: f32, angle: f32) -> Stats {
+    let sample = measure(gpu, zoom, angle, |p, corners| {
+        nav.paint(p, doc, corners, 64 << 20, None, None)
+    });
+    sample.log("gpu_navigation", label);
+    sample.stats
+}
+
+struct Sample {
+    stats: Stats,
+    area: u32,
+    plan_us: u128,
+    encode_us: u128,
+    submit_us: u128,
+    wait_us: u128,
+    submit_to_done_us: u128,
+    encode_to_done_us: u128,
+}
+
+impl Sample {
+    fn log(&self, prefix: &str, label: &str) {
+        let s = self.stats;
+        eprintln!(
+            "{prefix} frame={label} level={} callback_area={} visible={} rebuilt={} \
+             samples={} reused={} uploads={} bytes={} batches={} atlas={} plan_us={} encode_us={} \
+             submit_us={} wait_us={} submit_to_done_us={} encode_to_done_us={}",
+            s.level, self.area, s.visible_tiles, s.composited_tiles, s.composited_pixels, s.reused_tiles,
+            s.uploaded_tiles, s.upload_bytes, s.batches, s.atlas_bytes, self.plan_us,
+            self.encode_us, self.submit_us, self.wait_us, self.submit_to_done_us, self.encode_to_done_us,
+        );
+    }
+}
+
+fn measure(gpu: &mut Gpu, zoom: f32, angle: f32,
+           mut paint: impl FnMut(&egui::Painter, [Pos2; 4]) -> bool) -> Sample {
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH_PX as f32, HEIGHT_PX as f32));
     let (sin, cos) = angle.sin_cos();
     let dx = vec2(cos, sin) * (SIZE as f32 * zoom);
@@ -77,7 +113,7 @@ fn frame(gpu: &mut Gpu, nav: &mut Navigation, doc: &Document, label: &str,
     let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
     let output = gpu.ctx.run(raw, |ctx| {
         let p = ctx.layer_painter(egui::LayerId::background()).with_clip_rect(screen);
-        assert!(nav.paint(&p, doc, corners, 64 << 20, None, None));
+        assert!(paint(&p, corners));
     });
     let desc = ScreenDescriptor {
         size_in_pixels: [WIDTH_PX, HEIGHT_PX],
@@ -119,38 +155,44 @@ fn frame(gpu: &mut Gpu, nav: &mut Navigation, doc: &Document, label: &str,
     let wait = Instant::now();
     gpu.device.poll(wgpu::Maintain::Wait);
     let done = Instant::now();
-    let s = take_prepared(&mut gpu.renderer).expect("missing projection");
-    eprintln!(
-        "gpu_navigation frame={label} level={} callback_area={area} visible={} rebuilt={} \
-         samples={} reused={} uploads={} bytes={} batches={} atlas={} plan_us={} encode_us={} \
-         submit_us={} wait_us={} submit_to_done_us={} encode_to_done_us={}",
-        s.level, s.visible_tiles, s.composited_tiles, s.composited_pixels, s.reused_tiles,
-        s.uploaded_tiles, s.upload_bytes, s.batches, s.atlas_bytes, (encode - start).as_micros(),
-        (submit - encode).as_micros(), (wait - submit).as_micros(), (done - wait).as_micros(),
-        (done - submit).as_micros(), (done - encode).as_micros(),
-    );
-    s
+    Sample {
+        stats: take_prepared(&mut gpu.renderer).expect("missing projection"),
+        area,
+        plan_us: (encode - start).as_micros(),
+        encode_us: (submit - encode).as_micros(),
+        submit_us: (wait - submit).as_micros(),
+        wait_us: (done - wait).as_micros(),
+        submit_to_done_us: (done - submit).as_micros(),
+        encode_to_done_us: (done - encode).as_micros(),
+    }
 }
 
 fn read_screen(gpu: &Gpu) -> Vec<u8> {
+    read_texture(gpu, &gpu.output, 4)
+}
+
+fn read_texture(gpu: &Gpu, source: &Texture, bytes_per_pixel: u32) -> Vec<u8> {
+    let size = source.size();
+    let stride = size.width * bytes_per_pixel;
+    assert_eq!(stride % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
     let read = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Untimed navigation readback"),
-        size: u64::from(WIDTH_PX * HEIGHT_PX * 4),
+        label: Some("Untimed projection readback"),
+        size: u64::from(stride) * u64::from(size.height) * u64::from(size.depth_or_array_layers),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
-        gpu.output.as_image_copy(),
+        source.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
             buffer: &read,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(WIDTH_PX * 4),
-                rows_per_image: Some(HEIGHT_PX),
+                bytes_per_row: Some(stride),
+                rows_per_image: Some(size.height),
             },
         },
-        gpu.output.size(),
+        size,
     );
     gpu.queue.submit([encoder.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();

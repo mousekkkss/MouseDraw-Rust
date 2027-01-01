@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [lock-graph, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [lock-graph, gpu-motion, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -117,6 +117,16 @@ jobs:
             cpu-masks)
               cargo test --locked --release -p mousedraw-canvas --lib -- --test-threads=2
               cargo test --locked --release -p mousedraw-canvas --lib composite::pressure:: -- --ignored --nocapture --test-threads=1
+              ;;
+            gpu-motion)
+              bash tools/runner-packages.sh projection &
+              setup=$!
+              export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+              cargo test --locked --release -p mousedraw-composite-gpu --lib --no-run
+              wait "$setup"
+              cargo test --locked --release -p mousedraw-composite-gpu --lib layered_motion_frames -- --ignored --nocapture --test-threads=1 2>&1 |
+                tee "$RUNNER_TEMP/motion.log"
+              grep -q '1 passed' "$RUNNER_TEMP/motion.log"
               ;;
             gpu-navigation|gpu-zoom)
               if [[ "$GROUP" == gpu-zoom ]]; then
