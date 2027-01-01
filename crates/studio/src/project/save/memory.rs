@@ -5,6 +5,8 @@ use mousedraw_canvas::Depth;
 use mousedraw_workset::Context;
 use std::sync::mpsc;
 
+mod failures;
+
 thread_local! {
     static REFUSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
