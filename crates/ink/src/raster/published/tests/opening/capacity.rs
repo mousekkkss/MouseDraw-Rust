@@ -121,7 +121,7 @@ fn deferred_hits_match_only_the_same_stamp_and_expand_without_growing() {
         assert!(r.defer_new((90, 90), opening));
         assert!(!DENY_PAGE_GROWTH.get());
         assert!(r.memory.refused());
-        assert!(!r.pages.contains_key(&(90, 90)));
+        assert!(r.pages.get(&(90, 90)).is_none());
         assert!(r.defer_new(at, different));
         assert!(Page::prepare(&mut r.pages, at, &r.memory, true, true, None).is_none());
         assert_eq!(r.pages[&at].channels(), expected.channels());
