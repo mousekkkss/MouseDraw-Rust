@@ -114,6 +114,10 @@ def run(binary, label, case, seq, seed, single):
                MD_TEST_CANVAS_EDGE=str(edge), MD_TEST_LAYERS=str(layers), MD_TEST_BITS=str(bits),
                MD_TEST_BRUSH_SIZE=str(size), MD_TEST_TEXTURED=str(dense),
                MD_TEST_COVER_BACKGROUNDS=str(full))
+    if label == "mapped":
+        # Diagnostic control only. Never used for normal comparisons or
+        # production. Return large allocations to Linux on each last drop.
+        env.update(MALLOC_MMAP_THRESHOLD_="131072", MALLOC_TRIM_THRESHOLD_="131072")
     if single:
         env["MD_TEST_BRUSHES"] = "grain"
     if not seed.exists():
@@ -180,6 +184,7 @@ def main():
     cli.add_argument("--prefixes", action="store_true")
     cli.add_argument("--repark", action="store_true")
     cli.add_argument("--census", action="store_true")
+    cli.add_argument("--mapping", action="store_true")
     cli.add_argument("--coefficients", action="store_true")
     cli.add_argument("--texture-base", action="store_true")
     cli.add_argument("--locality", action="store_true")
@@ -272,6 +277,10 @@ def main():
         if args.hour:
             assert args.case.startswith("cycle") and not args.compare
             os.environ.update(MD_TEST_HOUR="1", MD_TEST_CYCLES="16384")
+        if args.mapping:
+            assert not (args.compare or args.arenas) and args.case in ("h2","h4","repeat4096")
+            order = ["normal", "mapped", "mapped", "normal", "mapped", "normal"]
+            os.environ["MD_TEST_HISTORY_TRACE"] = "1"
         if args.census:
             os.environ["MD_TEST_CENSUS"] = "1"
         if args.repark:
@@ -313,7 +322,7 @@ def main():
             seed = path / f"generated-{ix}"
             first = None
             for seq, label in enumerate(order):
-                binary = "current" if args.arenas else label
+                binary = "current" if args.arenas or args.mapping else label
                 digests = run(path / (binary + ".bin"), label, case, seq, seed, single)
                 if not digests:
                     failures.append([case, label, seq])
