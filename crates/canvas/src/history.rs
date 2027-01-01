@@ -64,6 +64,18 @@ impl HistoryId {
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 }
+
+/// An immutable history value independent of subsequent edits or exchanges.
+/// A plane snapshot shares the original directory and the exact edited plane.
+pub struct ColdSnapshot(Resident);
+
+impl ColdSnapshot {
+    /// Materialize on the storage worker, reusing a uniquely held directory.
+    pub fn into_document(self) -> Document {
+        self.0.into_document()
+    }
+}
+
 struct Entry {
     key: HistoryId,
     doc: Option<Resident>,
@@ -486,6 +498,14 @@ impl Editor {
     /// The caller must obtain durable scratch storage before calling park.
     pub fn cold_candidate(&self, keep: usize) -> Option<(HistoryId, Document)> {
         self.cold_entries(keep).find_map(|e| e.doc.as_ref().map(|d| (e.key, d.document())))
+    }
+
+    /// Choose the same candidate without expanding a stroke's layer directory.
+    /// Full edits still copy their independent document. Only park the returned
+    /// identity after the storage worker has verified its durable copy.
+    pub fn cold_snapshot(&self, keep: usize) -> Option<(HistoryId, ColdSnapshot)> {
+        let entry = self.cold_entries(keep).next()?;
+        Some((entry.key, ColdSnapshot(entry.doc.as_ref()?.clone())))
     }
 
     /// Capture only the plane handles of a short run of neighbouring

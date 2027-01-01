@@ -124,7 +124,10 @@ fn queued_spill_makes_progress_while_the_next_stroke_is_live() {
     let tmp = tempfile::tempdir().unwrap();
     let mut d = Desk::new(tmp.path().to_owned(), true, None);
     d.event(crate::Event::MemoryBudget { total_mib: 512, available_mib: 256, low: false });
-    d.editor = Editor::new(Document::new(32 * EDGE, EDGE, Depth::Sixteen).unwrap());
+    let mut doc = Document::new(32 * EDGE, EDGE, Depth::Sixteen).unwrap();
+    let description: Arc<str> = "{}".into();
+    doc.active_mut().metadata.insert("description".into(), description.clone());
+    d.editor = Editor::new(doc);
     let keys: BTreeSet<_> = (0..32).map(|x| [x, 0]).collect();
     for i in 1..=9 {
         let tile = Tile::from_pixels(vec![[i, 16387, 1, 45678]; PIXELS]).unwrap();
@@ -135,7 +138,10 @@ fn queued_spill_makes_progress_while_the_next_stroke_is_live() {
     }
     let pool = d.resources.queue().unwrap();
     pool.set_drawing(true);
+    // Idle work cannot start yet. Enqueueing must not duplicate the directory.
+    let references = Arc::strong_count(&description);
     d.resources.begin_spill(&d.editor, &d.data, 4).unwrap();
+    assert_eq!(Arc::strong_count(&description), references);
     assert!(d.editor.begin(StrokeSpec {
         brush: Brush::studio_default(Tool::Brush), tool: Tool::Brush,
         seed: 42, color: [12, 9, 5, 65535],

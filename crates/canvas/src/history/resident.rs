@@ -6,6 +6,7 @@
 use super::*;
 use std::sync::{Arc, Weak};
 
+#[derive(Clone)]
 pub(super) struct Plane {
     pub(super) base: Arc<Document>,
     pub(super) pixels: Tiles,
@@ -33,6 +34,7 @@ fn target(doc: &mut Document) -> &mut Tiles {
     doc.active_mut().plane_mut(mask)
 }
 
+#[derive(Clone)]
 pub(super) enum Resident {
     Full(Box<Document>),
     Plane(Plane),

@@ -258,7 +258,7 @@ impl Resources {
     }
     fn begin_spill(&mut self, editor: &Editor, data: &Path, keep: usize) -> Result<(), String> {
         let root = self.limits.root(data)?;
-        let Some((id, snapshot)) = editor.cold_candidate(keep) else {
+        let Some((id, snapshot)) = editor.cold_snapshot(keep) else {
             return Ok(());
         };
         let limit = u64::from(self.limits.scratch) << 20;
@@ -280,12 +280,13 @@ impl Resources {
         let ready = park::Ready::default();
         let pending = park::Pending::new(id, ready.clone());
         let task = self.queue()?.submit(priority, 2 * MIB, move |ctx| {
+            let snapshot = snapshot.into_document();
             ColdHistory::check_restore(&snapshot, restore_limit)?;
             let disk = match spool {
                 Some(s) => s,
                 None => Spool::new(path, limit)?,
             };
-            let frozen = disk.freeze_history(&snapshot, prior.as_ref(), restore_limit.saturating_sub(MIB), ctx)?;
+            let frozen = disk.freeze_owned_history(snapshot, prior.as_ref(), restore_limit.saturating_sub(MIB), ctx)?;
             let _ = ready.set(frozen.clone());
             Ok((disk, frozen))
         })?;

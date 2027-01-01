@@ -39,6 +39,54 @@ fn version(e: &Editor, id: u64) -> Document {
 }
 
 #[test]
+fn queued_plane_snapshot_shares_its_directory_and_survives_target_exchange() {
+    let mut doc = scene(128);
+    doc.edit_mask = true;
+    doc.active_mut().mask.as_mut().unwrap().row_mut(6, 7, 16384)[0] = [0, 0, 0, 733];
+    let mut e = Editor::new(doc);
+    set(&mut e, 123);
+    assert!(e.cold_snapshot(1).is_none());
+    let Some(Resident::Plane(plane)) = &e.undo[0].doc else { panic!() };
+    let base_refs = Arc::strong_count(&plane.base);
+    let plane_refs = plane.pixels.owners();
+    let other_refs = plane.base.layers[8].pixels.owners();
+    let asset_refs = Arc::strong_count(&plane.base.assets["asset"]);
+    let (id, pending) = e.cold_snapshot(0).unwrap();
+    assert_eq!(Arc::strong_count(&plane.base), base_refs + 1);
+    assert_eq!(plane.pixels.owners(), plane_refs + 1);
+    assert_eq!(plane.base.layers[8].pixels.owners(), other_refs);
+    assert_eq!(Arc::strong_count(&plane.base.assets["asset"]), asset_refs);
+    let (eager_id, eager) = e.cold_candidate(0).unwrap();
+    assert_eq!(eager_id, id);
+    assert!(e.activate(2));
+    assert!(e.undo());
+    assert!(!e.park(id));
+    assert!(e.redo());
+    assert_eq!(e.doc().active, 2);
+    let frozen = pending.into_document();
+    assert!(frozen.edit_mask && frozen.active == 128);
+    assert!(frozen.current_plane().same(eager.current_plane()));
+    assert_eq!(current(&frozen), 733);
+    assert_eq!(frozen.selection.unwrap().base(), 59154);
+}
+
+#[test]
+fn deferred_full_snapshots_keep_old_and_redo_versions_across_a_branch() {
+    let mut e = Editor::new(scene(3));
+    e.add_layer().unwrap();
+    let (old, before) = e.cold_snapshot(0).unwrap();
+    assert!(e.undo());
+    let (redo, after) = e.cold_snapshot(0).unwrap();
+    assert_ne!(old, redo);
+    assert_eq!(e.cold_candidate(0).unwrap().0, redo);
+    set(&mut e, 83);
+    assert!(!e.park(old) && !e.park(redo));
+    assert_eq!(before.into_document().layers.len(), 3);
+    assert_eq!(after.into_document().layers.len(), 4);
+    assert_eq!(current(e.doc()), 83);
+}
+
+#[test]
 fn hibernation_takes_bounded_neighbours_without_releasing_any_live_entry() {
     let mut e = Editor::new(scene(12));
     e.set_history_limit(64 << 20, 32);

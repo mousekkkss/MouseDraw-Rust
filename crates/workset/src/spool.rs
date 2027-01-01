@@ -7,6 +7,7 @@ use mousedraw_canvas::{
     Coord, Document, EDGE, MAX_LAYERS, MAX_SIDE, Selection, SelectionPage, Tile, Tiles,
 };
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fs::{self, File},
     io::{Seek, SeekFrom, Write},
@@ -635,6 +636,13 @@ pub struct Spool {
     recent: Arc<Recent>,
 }
 
+#[derive(Default)]
+struct Previous<'a> {
+    frozen: Option<&'a FrozenDocument>,
+    recent: Option<recall::Restored>,
+    sibling: bool,
+}
+
 impl Spool {
     pub fn new(root: impl AsRef<Path>, limit_bytes: u64) -> Result<Self, String> {
         let root = root.as_ref();
@@ -710,7 +718,7 @@ impl Spool {
     /// Freeze the sparse pixel, layer mask and A16 selection planes. Only
     /// lightweight document metadata and page descriptors are retained in RAM.
     pub fn freeze(&self, doc: &Document, context: &Context) -> Result<FrozenDocument, String> {
-        self.freeze_inner(doc, None, None, false, context)
+        self.freeze_inner(Cow::Borrowed(doc), Previous::default(), None, context)
     }
 
     /// Sum deterministic in-memory representations, never compressed file
@@ -735,13 +743,22 @@ impl Spool {
     pub fn freeze_history(&self, doc: &Document, prior: Option<&FrozenDocument>,
         limit: usize, context: &Context) -> Result<FrozenDocument, String>
     {
-        if let Some(recent) = self.recent.find(doc) {
-            let result = self.freeze_one(doc, Some(Prior::Restored(&recent)), limit, false, context);
-            // An old, damaged segment may itself consume the remaining
-            // quota. Retry once after dropping it and rebuilding from RAM.
-            if !matches!(&result, Err(reason) if reason == FULL) { return result; }
-        }
-        self.freeze_one(doc, prior.map(Prior::Frozen), limit, false, context)
+        self.freeze_one(Cow::Borrowed(doc), Previous {
+            frozen: prior, recent: self.recent.find(doc), sibling: false,
+        }, limit, context)
+    }
+
+    /// Consume a worker's immutable snapshot. Its original document
+    /// remains in the editor until the returned receipt is adopted.
+    /// Transfer the already allocated directory to the archive, including
+    /// on a repeat write after a cached segment exhausts the quota.
+    pub fn freeze_owned_history(&self, doc: Document, prior: Option<&FrozenDocument>,
+        limit: usize, context: &Context) -> Result<FrozenDocument, String>
+    {
+        let recent = self.recent.find(&doc);
+        self.freeze_one(Cow::Owned(doc), Previous {
+            frozen: prior, recent, sibling: false,
+        }, limit, context)
     }
 
     /// Park up to four immutable neighbours as one operation. A sibling
@@ -754,17 +771,20 @@ impl Spool {
         let mut ready = Vec::with_capacity(docs.len());
         for doc in docs {
             let prev = ready.last();
-            let saved = self.freeze_one(doc, prev.or(prior).map(Prior::Frozen), limit, prev.is_some(), context)?;
+            let saved = self.freeze_one(Cow::Borrowed(doc), Previous {
+                frozen: prev.or(prior), recent: None, sibling: prev.is_some(),
+            }, limit, context)?;
             ready.push(saved);
         }
         context.checkpoint()?;
         Ok(ready)
     }
 
-    fn freeze_one(&self, doc: &Document, prior: Option<Prior<'_>>,
-        limit: usize, sibling: bool, context: &Context) -> Result<FrozenDocument, String>
+    fn freeze_one(&self, source: Cow<'_, Document>, previous: Previous<'_>,
+        limit: usize, context: &Context) -> Result<FrozenDocument, String>
     {
         context.checkpoint()?;
+        let doc = source.as_ref();
         let mut charge = doc.selection.as_ref().map_or(0, Selection::bytes);
         let mut tokens = Vec::new();
         tokens.try_reserve_exact(planes(doc).count()).map_err(|_| NO_MEMORY)?;
@@ -776,54 +796,70 @@ impl Spool {
         let restore = if charge > limit {
             alias_charge(doc, limit).ok_or(NO_MEMORY)?
         } else { charge };
-        self.freeze_inner(doc, prior, Some((restore, charge, tokens)), sibling, context)
+        self.freeze_inner(source, previous, Some((restore, charge, tokens)), context)
     }
 
-    fn freeze_inner(&self, doc: &Document, prior: Option<Prior<'_>>,
-        charge: Option<(usize, usize, PlaneCharges)>, sibling: bool, context: &Context) -> Result<FrozenDocument, String>
+    fn freeze_inner(&self, doc: Cow<'_, Document>, previous: Previous<'_>,
+        charge: Option<(usize, usize, PlaneCharges)>, context: &Context) -> Result<FrozenDocument, String>
     {
         context.checkpoint()?;
         doc.validate()?;
-        let mut metadata = doc.clone();
+        let mut metadata = doc.into_owned();
+        // No plane data is retained here. Reuse one empty root for every
+        // metadata slot rather than allocating a new Arc per layer/mask.
+        let empty = Tiles::default();
         let count = planes(&metadata).count();
         let mut planes = Vec::new();
         planes.try_reserve_exact(count).map_err(|_| NO_MEMORY)?;
         for layer in &mut metadata.layers {
-            planes.push(std::mem::take(&mut layer.pixels));
+            planes.push(std::mem::replace(&mut layer.pixels, empty.clone()));
             if let Some(mask) = &mut layer.mask {
-                planes.push(std::mem::take(mask));
+                planes.push(std::mem::replace(mask, empty.clone()));
             }
         }
         for extra in metadata.planes.values_mut() {
-            planes.push(std::mem::take(extra));
+            planes.push(std::mem::replace(extra, empty.clone()));
         }
         let selection = metadata.selection.take();
         if planes.len() > MAX_LAYERS * 2 {
             return Err("暂存图层数量超出上限".into());
         }
-        let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
-        let mut writer = Writer::new(&self.disk, context, pool, &planes);
-        writer.history = charge.is_some();
-        writer.sibling = sibling;
-        let aliases = charge.as_ref().is_some_and(|(n, full, _)| n < full);
-        for (i, plane) in planes.iter().enumerate() {
-            writer.step()?;
-            // A prior plane may reference a different backing block from
-            // another plane with the same live page. Under a shared budget
-            // visit every entry through Writer::alias to unify them.
-            if !aliases && let Some(prev) = prior
-                && prev.matches(i, plane)
-                && writer.unchanged(&prev.pages().0.planes[i])?
-            {
-                continue;
+        let write = |prior: Option<Prior<'_>>| -> Result<Archive, String> {
+            let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
+            let mut writer = Writer::new(&self.disk, context, pool, &planes);
+            writer.history = charge.is_some();
+            writer.sibling = previous.sibling;
+            let aliases = charge.as_ref().is_some_and(|(n, full, _)| n < full);
+            for (i, plane) in planes.iter().enumerate() {
+                writer.step()?;
+                // A prior plane may reference a different backing block from
+                // another plane with the same live page. Under a shared budget
+                // visit every entry through Writer::alias to unify them.
+                if !aliases && let Some(prev) = prior
+                    && prev.matches(i, plane)
+                    && writer.unchanged(&prev.pages().0.planes[i])?
+                {
+                    continue;
+                }
+                let old = prior.as_ref().and_then(|prev| prev.pages().0.planes.get(i)).map(Arc::as_ref);
+                writer.plane(old)?;
             }
-            let old = prior.as_ref().and_then(|prev| prev.pages().0.planes.get(i)).map(Arc::as_ref);
-            writer.plane(old)?;
-        }
-        if let Some(alpha) = &selection {
-            writer.selection(alpha)?;
-        }
-        let pages = writer.finish()?;
+            if let Some(alpha) = &selection {
+                writer.selection(alpha)?;
+            }
+            writer.finish()
+        };
+        let normal = previous.frozen.map(Prior::Frozen);
+        let pages = if let Some(recent) = previous.recent {
+            // On a full disk, release the old candidate and reuse the
+            // original input planes. Never rebuild the document directory.
+            let result = write(Some(Prior::Restored(&recent)));
+            drop(recent);
+            match result {
+                Err(reason) if reason == FULL => write(normal)?,
+                other => other?,
+            }
+        } else { write(normal)? };
         let (restore, references, tokens) = charge
             .unwrap_or_else(|| (pages.raw_bytes(), pages.raw_bytes(), Vec::new()));
         Ok(FrozenDocument(Arc::new(Frozen {

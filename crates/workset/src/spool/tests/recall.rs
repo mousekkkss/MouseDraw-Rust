@@ -116,3 +116,67 @@ fn recall_is_short_and_cannot_be_used_on_another_spool() {
     assert_eq!(spool.expire_history(true).len(), 3);
     assert_eq!(spool.used_bytes(), 0);
 }
+
+#[test]
+fn owned_spill_keeps_the_directory_and_shares_only_empty_placeholders() {
+    let dir = tempdir().unwrap();
+    let disk = Spool::new(dir.path(), 8 << 20).unwrap();
+    let ctx = Context::standalone();
+    let mut doc = version(43);
+    let pixel = Arc::downgrade(doc.current_plane().tile([0,0]).unwrap());
+    for id in 2..=128 {
+        let mut layer = Layer::empty(id, format!("Sheet {id}"));
+        layer.mask = Some(Tiles::default());
+        doc.layers.push(layer);
+    }
+    let pixels = solid(224);
+    doc.planes.insert("aux".into(), pixels);
+    let mut selection = Selection::new(doc.dimensions(), 0);
+    selection.row_mut(12, 1)[0] = 12345;
+    doc.selection = Some(selection);
+    let charge = Spool::restore_charge(&doc);
+    let ptr = doc.layers.as_ptr();
+    let receipt = disk.freeze_owned_history(doc, None, charge, &ctx).unwrap();
+    assert_eq!(ptr, receipt.0.metadata.layers.as_ptr());
+    assert!(pixel.upgrade().is_none());
+    let root = receipt.0.metadata.current_plane().token();
+    assert!(planes(&receipt.0.metadata).all(|plane| plane.is_empty() && root.matches(plane)));
+    assert_eq!(receipt.restore_bytes(), charge);
+    assert!(receipt.thaw_with_limit(&ctx, charge - 1).is_err());
+    let mut restored = receipt.thaw_with_limit(&ctx, charge).unwrap();
+    assert_eq!(restored.current_plane().pixel(8001, 77)[0], 43);
+    assert_eq!(restored.active_layer().mask.as_ref().unwrap().pixel(0, 0)[0], 44);
+    assert_eq!(restored.selection.as_ref().unwrap().value(12, 1), 12345);
+    assert_eq!(restored.planes["aux"].pixel(0, 0)[0], 224);
+    restored.layers[1].pixels.row_mut(0, 0, 8192)[0] = [1, 2, 3, 0];
+    assert!(restored.layers[2].pixels.is_empty());
+    assert!(receipt.thaw(&ctx).unwrap().layers[1].pixels.is_empty());
+}
+
+#[test]
+fn owned_repark_after_corruption_can_reclaim_the_previous_quota() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 16 << 20).unwrap();
+    let ctx = Context::standalone();
+    let (mut live, saved) = round_trip(&spool, 201);
+    let bytes = spool.used_bytes();
+    {
+        let block = &saved.0.pages.0.planes[0][0].1;
+        let mut file = lock(&block.segment.file);
+        file.seek(SeekFrom::Start(block.offset)).unwrap();
+        file.write_all(&[0; 16]).unwrap();
+        file.flush().unwrap();
+    }
+    assert!(saved.thaw(&ctx).is_err());
+    drop(saved);
+    spool.set_limit(bytes);
+    live.active_mut().name = "Latest".into();
+    let ptr = live.layers.as_ptr();
+    let next = spool.freeze_owned_history(live, None, 16 << 20, &ctx).unwrap();
+    assert_eq!(ptr, next.0.metadata.layers.as_ptr());
+    assert_eq!(spool.used_bytes(), bytes);
+    let restored = next.thaw(&ctx).unwrap();
+    assert_eq!(restored.active_layer().name, "Latest");
+    assert_eq!(restored.current_plane().pixel(8000, 0)[0], 201);
+    assert_eq!(restored.active_layer().mask.as_ref().unwrap().pixel(0,0)[0], 202);
+}
