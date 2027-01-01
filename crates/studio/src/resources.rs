@@ -576,11 +576,10 @@ impl Desk {
         let limit = r.limits.bytes();
         // Protect active painting. The historical byte count estimates changed
         // planes; shared current pixels and other process allocations are separate.
-        let hard = if r.limits.scratch == 0 { hot } else { limit };
         if r.limits.scratch == 0 {
-            self.editor.set_history_limit(hard, r.limits.steps as usize);
+            self.editor.set_resident_history_limit(hot, limit, r.limits.steps as usize);
         } else {
-            self.editor.set_spillable_history_limit(hard, r.limits.steps as usize);
+            self.editor.set_spillable_history_limit(limit, r.limits.steps as usize);
         }
         if let Some(req) = &mut r.cold.saving
             // A successful result can be delivered at any point. Keep both

@@ -9,11 +9,33 @@ impl Editor {
     /// Ordinary RAM-only editors keep the original limit contract.
     pub fn set_spillable_history_limit(&mut self, bytes: usize, steps: usize) {
         let steps = steps.max(1);
+        self.reheat_limit = 0;
         if self.spillable && self.steps == steps && self.budget == bytes { return; }
         self.spillable = true;
         self.budget = bytes;
         self.steps = steps;
         self.trim();
+    }
+
+    /// Turning off future scratch writes does not revoke existing reads.
+    /// Keep only the space already used by a returning chain, up to the
+    /// explicit RAM cap. A new edit gets no reservation for an unread step.
+    pub fn set_resident_history_limit(&mut self, hot: usize, cap: usize, steps: usize) {
+        if self.spillable && self.used > hot {
+            self.set_spillable_history_limit(self.used.min(cap), steps);
+        } else {
+            self.set_history_limit(hot.min(cap), steps);
+        }
+        self.reheat_limit = cap;
+    }
+
+    // Only a validated cold key can increase this allowance. Exchange
+    // trims the timeline immediately, before another UI tick is possible.
+    pub(super) fn account_restored_entry(&mut self) {
+        if self.reheat_limit > self.budget && self.used > self.budget {
+            self.budget = self.used.min(self.reheat_limit);
+            self.spillable = true;
+        }
     }
 
     pub(super) fn fits_compact_history(&self) -> bool {
@@ -122,6 +144,38 @@ mod tests {
             assert_eq!(e.history_cursor(), 2);
             e.set_history_limit(128 << 20, 8);
             assert_eq!(e.history_cursor(), 1);
+        }
+    }
+
+    #[test]
+    fn reading_a_verified_jump_cannot_extend_a_new_edit_or_raise_the_ram_cap() {
+        for cap in [128usize, 192] {
+            let mut e = editor();
+            e.set_spillable_history_limit(256 << 20, 8);
+            update(&mut e, 1, false);
+            let (id, first) = e.cold_candidate(0).unwrap();
+            assert!(e.park(id));
+            update(&mut e, 2, false);
+            e.set_resident_history_limit(48 << 20, cap << 20, 8);
+            assert_eq!(e.budget, 80 << 20);
+            assert_eq!(e.history_len(), 3);
+            e.jump_history(0, Some((id, first))).unwrap();
+            assert!(e.doc().current_plane().is_empty());
+            assert_eq!(e.budget, cap.min(160) << 20);
+            e.set_resident_history_limit(48 << 20, cap << 20, 8);
+            assert!(e.budget <= cap << 20);
+            assert!(e.history_bytes() <= cap << 20);
+            assert_eq!(e.history_len(), if cap == 192 { 3 } else { 2 });
+            if cap == 192 {
+                assert!(e.redo() && e.redo());
+                assert_eq!(e.doc().current_plane().pixel(0, 0)[0], 2);
+                assert_eq!(e.budget, 160 << 20);
+                // A later edit does not inherit unused RAM above 160 MiB.
+                update(&mut e, 3, false);
+                assert_eq!(e.history_bytes(), 160 << 20);
+                e.set_resident_history_limit(48 << 20, cap << 20, 1);
+                assert_eq!(e.history_len(), 2);
+            }
         }
     }
 

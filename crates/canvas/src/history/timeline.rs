@@ -59,6 +59,7 @@ impl Editor{
         let index=self.history_index(revision).ok_or(STALE)?;
         let (from,to)=if index<self.undo.len(){(&mut self.undo,&mut self.redo)}else{(&mut self.redo,&mut self.undo)};
         let dest=from.iter_mut().find(|e|e.state==revision).ok_or(STALE)?;
+        let restoring = dest.doc.is_none();
         let replacement=if let Some(doc)=dest.doc.take(){doc.into_document()}else{
             let (key,doc)=loaded.ok_or("该状态需要先从本机暂存区读取")?;
             if dest.key!=key{return Err(STALE.into());}
@@ -80,6 +81,7 @@ impl Editor{
         self.state=revision;
         self.change=Change::All;
         self.recompute_cost();
+        if restoring { self.account_restored_entry(); }
         self.trim();
         Ok(())
     }

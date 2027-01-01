@@ -182,6 +182,7 @@ pub struct Editor {
     saved: Option<u64>,
     change: Change,
     budget: usize,
+    reheat_limit: usize,
     spillable: bool,
     steps: usize,
     used: usize,
@@ -501,6 +502,7 @@ impl Editor {
             state: 0,
             saved: Some(0),
             budget: 384 * 1024 * 1024,
+            reheat_limit: 0,
             spillable: false,
             steps: 128,
             used: 0,
@@ -589,6 +591,7 @@ impl Editor {
     }
     pub fn set_history_limit(&mut self, bytes: usize, steps: usize) {
         self.spillable = false;
+        self.reheat_limit = 0;
         self.budget = bytes;
         self.steps = steps.max(1);
         self.trim();
@@ -719,6 +722,7 @@ impl Editor {
         .unwrap();
         e.doc = Some(Resident::full(doc));
         self.used = self.used.saturating_add(e.cost);
+        self.account_restored_entry();
         Ok(if redo { self.redo() } else { self.undo() })
     }
     pub fn activate(&mut self, id: LayerId) -> bool {

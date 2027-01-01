@@ -20,7 +20,14 @@ impl Desk {
     pub(super) fn precede_wide_read(&mut self, step: Repeat) -> bool {
         let Some((1..=384, 1..=512, _)) = self.memory else { return false; };
         let r = &mut self.resources;
-        if r.limits.scratch == 0 || r.cold.busy() || self.now < r.cold.retry_at
+        // The user can cancel an undo and request it again before the
+        // outstanding write has been polled. Rejoin only this exact pair.
+        let resume = r.cold.reading.is_none() && r.cold.repeat.is_none()
+            && r.cold.saving.as_ref().is_some_and(|write| {
+                write.before_read == Some(step)
+                    && self.editor.cold_snapshot(0).is_some_and(|(id, _)| id == write.id)
+            });
+        if r.limits.scratch == 0 || (r.cold.busy() && !resume) || self.now < r.cold.retry_at
             || self.editor.history_bytes() < 96 * MIB
             || !self.editor.can_undo() || !self.editor.can_redo() || !step.current(&self.editor)
         {
@@ -32,7 +39,7 @@ impl Desk {
         if !r.cold.archive(step.id).is_some_and(|a| fits(a, &self.editor, available)) {
             return false;
         }
-        if let Err(e) = r.begin_spill(&self.editor, &self.data, 0) {
+        if !resume && let Err(e) = r.begin_spill(&self.editor, &self.data, 0) {
             r.cold.retry_at = self.now + if Scheduler::queue_full(&e) { 0.25 } else { 20. };
             r.warning = e;
             return false;
