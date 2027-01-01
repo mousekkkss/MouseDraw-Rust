@@ -54,10 +54,12 @@ impl Mono {
 }
 
 impl Page {
+    #[cfg(test)]
     fn new(dynamic: bool) -> Self {
         Self::for_layer(dynamic, false, None)
     }
 
+    #[cfg(test)]
     fn for_layer(dynamic: bool, shared: bool, ink: Option<Color>) -> Self {
         Self::allocate(dynamic, shared, ink, &crate::StrokeMemory::default()).unwrap()
     }
@@ -501,7 +503,8 @@ impl Raster {
                 let (x, stop) = oval.as_ref().map_or((x, stop), |r| r.clip(y, x, stop));
                 if x < stop {
                     plane.record(surface, x, stop, y, tool, mark, &head, &variants, peaks,
-                        material, fine, wet, !independent);
+                        material, fine, wet, !independent, &self.memory);
+                    if self.memory.refused() { return; }
                 }
             }
             return;

@@ -46,6 +46,12 @@ impl Layers {
     }
 }
 
+#[inline]
+fn ready<T>(slot: &mut Option<T>, create: impl FnOnce() -> Option<T>) -> Option<&mut T> {
+    if slot.is_none() { *slot = create(); }
+    slot.as_mut()
+}
+
 impl Plane {
     /// Look up a page at most once per span. A scatter particle completely
     /// outside a selection or the tip footprint allocates no mask page.
@@ -53,7 +59,7 @@ impl Plane {
     pub(super) fn record(
         &mut self, surface: &impl Surface, mut x: u32, stop: u32, y: u32, tool: Tool,
         mark: Mark, head: &Head<'_>, variants: &[Head<'_>], dynamic: bool,
-        material: bool, fine: bool, wet: bool, single_pull: bool,
+        material: bool, fine: bool, wet: bool, single_pull: bool, mem: &crate::StrokeMemory,
     ) {
         let dab = mark.dab;
         let row = y as usize % SIDE;
@@ -70,7 +76,7 @@ impl Plane {
             assert_ne!(n, 0, "empty surface span");
             let key = (x / SIDE as u32, y / SIDE as u32);
             let mut store = Some(&mut self.pages);
-            let mut cached = None;
+            let mut cached: Option<&mut Masks> = None;
             for i in 0..n {
                 if selection.is_some_and(|m| m[i] == 0) { continue; }
                 let px = (x as usize + i) as f32 + 0.5;
@@ -80,16 +86,18 @@ impl Plane {
                 if amount == 0 && !(fine && dynamic && cover > 0. && !mark.secondary()) {
                     continue;
                 }
-                let masks = cached.get_or_insert_with(|| {
-                    store.take().unwrap().entry(key).or_default()
-                });
+                if let Some(pages) = store.take() {
+                    if !mem.room(pages) { return; }
+                    cached = Some(pages.entry(key).or_default());
+                }
+                let masks = cached.as_deref_mut().unwrap();
                 let k = row * SIDE + column + i;
                 if mark.secondary() || single_pull {
-                    let mask = masks.b.get_or_insert_with(|| vec![0; SIDE * SIDE].into_boxed_slice());
+                    let Some(mask) = ready(&mut masks.b, || mem.words(0, SIDE * SIDE)) else { return; };
                     let prior = mask[k];
                     let mut raised = false;
                     if single_pull && dynamic {
-                        let peaks = masks.ceiling.get_or_insert_with(|| vec![0; SIDE * SIDE].into_boxed_slice());
+                        let Some(peaks) = ready(&mut masks.ceiling, || mem.words(0, SIDE * SIDE)) else { return; };
                         let paper = if material { head.shared_limit(variants, px, py) } else { 1. };
                         let limit = unit(dab.ceiling * paper);
                         raised = peaks[k] < limit;
@@ -103,7 +111,8 @@ impl Plane {
                     }
                     if !raised && prior == mask[k] { continue; }
                 } else {
-                    let page = masks.a.get_or_insert_with(|| Page::new(dynamic));
+                    let Some(page) = ready(&mut masks.a, || Page::allocate(dynamic, false, None, mem))
+                        else { return; };
                     let ink = if tool != Tool::Brush {
                         dab.color
                     } else if variants.is_empty() {
@@ -129,6 +138,10 @@ impl Plane {
                 }
                 masks.rows[row] |= 1 << (column + i);
                 if !masks.listed {
+                    if self.dirty.len() == self.dirty.capacity() && self.dirty.try_reserve(1).is_err() {
+                        mem.refuse();
+                        if mem.refused() { return; }
+                    }
                     self.dirty.push(key);
                     masks.listed = true;
                 }
@@ -154,6 +167,7 @@ impl Raster {
         &mut self, surface: &mut impl Surface, brush: &Brush, tip: Option<&DualTip>,
         tool: Tool, alpha: u16, movement: [f32; 2],
     ) {
+        if self.memory.refused() { self.dual = None; return; }
         let Some(mut layers) = self.dual.take() else { return };
         let transport = tool == Tool::Smudge;
         let mut source = [0.; 2];
@@ -183,6 +197,7 @@ impl Raster {
         };
         let paint = Resolve { tool, brush, tip, mask, locked, cap };
         for plane in &mut layers.planes {
+            if self.memory.refused() { return; }
             if plane.dirty.is_empty() { continue; }
             if transport {
                 let delta = plane.arm.vector(source);
@@ -195,6 +210,7 @@ impl Raster {
                 plane.pages.clear();
             } else {
                 for (i, j) in plane.dirty.drain(..) {
+                    if self.memory.refused() { return; }
                     let masks = plane.pages.get_mut(&(i, j)).unwrap();
                     masks.listed = false;
                     if masks.a.is_some() {
@@ -243,6 +259,7 @@ impl Raster {
         self.drag.begin(paint.brush, diameter, diameter);
         self.drag.lower &= !paint.mask;
         for strip in plane.dirty.chunk_by(|a, b| a.1 == b.1) {
+            if self.memory.refused() { return; }
             for pos in 0..SIDE {
                 let row = if reverse { SIDE - pos - 1 } else { pos };
                 let y = strip[0].1 * SIDE as u32 + row as u32;
