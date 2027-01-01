@@ -5,8 +5,10 @@ use super::*;
 
 #[cfg(test)]
 mod bench;
+#[cfg(test)]
+mod tests;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Run {
     // Pixel at column x is bias + x * slope, modulo 2^16 per channel.
     bias: Color,
@@ -31,6 +33,7 @@ impl Run {
     }
 }
 
+#[derive(Clone, Copy, Default)]
 struct Line([Run; 4]);
 
 impl Line {
@@ -54,17 +57,81 @@ impl Line {
         None
     }
 
+    fn len(&self) -> usize {
+        // Only the encoder constructs a line, always ending at SIDE.
+        if self.0[0].end as usize == SIDE { 1 }
+        else if self.0[1].end as usize == SIDE { 2 }
+        else if self.0[2].end as usize == SIDE { 3 }
+        else { 4 }
+    }
+}
+
+// Some gradients also have a constant per-channel difference between
+// distinct rows. The original Y coordinate need not be evenly spaced.
+#[derive(Clone, Copy, Default)]
+struct Step {
+    base: Run,
+    delta: Color,
+}
+
+impl Step {
     #[inline]
-    fn run(&self, x: usize) -> Run {
-        let [a,b,c,d] = self.0;
-        if x < a.end as usize { a } else if x < b.end as usize { b }
-        else if x < c.end as usize { c } else { d }
+    fn at(self, row: u8) -> Run {
+        let bias = std::array::from_fn(|i| {
+            self.base.bias[i].wrapping_add(self.delta[i].wrapping_mul(u16::from(row)))
+        });
+        Run { bias, ..self.base }
+    }
+
+    fn verified(lines: &[Line]) -> Option<Box<[Self]>> {
+        let mut slots = [Self::default(); 4];
+        let used = &mut slots[..lines[0].len()];
+        for (i, step) in used.iter_mut().enumerate() {
+            step.base = lines[0].0[i];
+            step.delta = std::array::from_fn(|c| {
+                lines[1].0[i].bias[c].wrapping_sub(step.base.bias[c])
+            });
+            // The terminal boundary is included, so matching all these
+            // records proves identical run counts, slopes, biases, wrapping
+            // modes and endpoints for every previously verified sample.
+            for (row, line) in lines.iter().enumerate().skip(1) {
+                if step.at(row as u8) != line.0[i] { return None; }
+            }
+        }
+        let mut steps = Vec::new();
+        steps.try_reserve_exact(used.len()).ok()?;
+        steps.extend_from_slice(used);
+        Some(steps.into_boxed_slice())
+    }
+}
+
+enum Segments {
+    // index[y] points at the first run; the terminal end == SIDE delimits it.
+    Individual(Box<[Run]>),
+    // index[y] is the original distinct-row number.
+    Stepped(Box<[Step]>),
+}
+
+impl Segments {
+    #[inline]
+    fn run(&self, id: u8, x: usize) -> Run {
+        #[inline]
+        fn select<T>(runs: &[T], x: usize, end: impl Fn(&T) -> u8) -> &T {
+            if x < end(&runs[0]) as usize { &runs[0] }
+            else if x < end(&runs[1]) as usize { &runs[1] }
+            else if x < end(&runs[2]) as usize { &runs[2] }
+            else { &runs[3] }
+        }
+        match self {
+            Self::Individual(runs) => *select(&runs[id as usize..], x, |r| r.end),
+            Self::Stepped(steps) => select(steps, x, |s| s.base.end).at(id),
+        }
     }
 
     #[inline]
-    fn span<T>(&self, mut x: usize, mut dst: &mut [T], sample: impl Fn(Run, usize) -> T) {
+    fn span<T>(&self, id: u8, mut x: usize, mut dst: &mut [T], sample: impl Fn(Run, usize) -> T) {
         while !dst.is_empty() {
-            let run = self.run(x);
+            let run = self.run(id, x);
             let n = (run.end as usize - x).min(dst.len());
             let (head, tail) = dst.split_at_mut(n);
             for (j, out) in head.iter_mut().enumerate() {
@@ -78,7 +145,7 @@ impl Line {
 
 pub(super) struct Ramps {
     index: [u8; SIDE],
-    rows: Box<[Line]>,
+    rows: Segments,
 }
 
 impl Ramps {
@@ -87,24 +154,40 @@ impl Ramps {
         // consulted during line detection, only distinct rows already
         // proven byte-for-byte equal by the row encoder.
         if rows.data.len() < 8 * SIDE { return None; }
-        let mut lines = Vec::new();
-        lines.try_reserve_exact(rows.data.len() / SIDE).ok()?;
-        for row in rows.data.chunks_exact(SIDE) {
-            lines.push(Line::encode(row, false).or_else(|| Line::encode(row, true))?);
+        // The row encoder admits at most 64 distinct rows. Stage up to
+        // 4.5 KiB here, then allocate only the records actually retained.
+        let mut scratch = [Line::default(); SIDE / 2];
+        let lines = scratch.get_mut(..rows.data.len() / SIDE)?;
+        for (line, row) in lines.iter_mut().zip(rows.data.chunks_exact(SIDE)) {
+            *line = Line::encode(row, false).or_else(|| Line::encode(row, true))?;
         }
-        Some(Box::new(Self {
-            index: std::array::from_fn(|i| rows.row_id(i) as u8),
-            rows: lines.into_boxed_slice(),
-        }))
+        let mut index = std::array::from_fn(|i| rows.row_id(i) as u8);
+        let rows = if let Some(steps) = Step::verified(lines) {
+            Segments::Stepped(steps)
+        } else {
+            let mut runs = Vec::new();
+            runs.try_reserve_exact(lines.iter().map(Line::len).sum()).ok()?;
+            let mut offsets = [0; SIDE / 2];
+            for (offset, line) in offsets.iter_mut().zip(lines.iter()) {
+                *offset = u8::try_from(runs.len()).ok()?;
+                runs.extend_from_slice(&line.0[..line.len()]);
+            }
+            for id in &mut index { *id = offsets[*id as usize]; }
+            Segments::Individual(runs.into_boxed_slice())
+        };
+        Some(Box::new(Self { index, rows }))
     }
 
     pub(super) fn bytes(&self) -> usize {
-        size_of::<Self>() + std::mem::size_of_val(&*self.rows)
+        size_of::<Self>() + match &self.rows {
+            Segments::Individual(v) => std::mem::size_of_val(&**v),
+            Segments::Stepped(v) => std::mem::size_of_val(&**v),
+        }
     }
 
     #[inline]
     pub(super) fn pixel(&self, y: usize, x: usize) -> Color {
-        self.rows[self.index[y] as usize].run(x).pixel(x)
+        self.rows.run(self.index[y], x).pixel(x)
     }
 
     pub(super) fn fill(&self, start: usize, dst: &mut [Color]) {
@@ -118,7 +201,7 @@ impl Ramps {
                 if let Some((previous, src)) = prior && previous == id {
                     *row = *src;
                 } else {
-                    self.rows[id as usize].span(0, row, Run::pixel);
+                    self.rows.span(id, 0, row, Run::pixel);
                 }
                 prior = Some((id, row));
             }
@@ -132,7 +215,7 @@ impl Ramps {
             if offset >= SIDE && self.index[y-1] == self.index[y] {
                 dst.copy_within(offset - SIDE..offset - SIDE + width, offset);
             } else {
-                self.rows[self.index[y] as usize].span(x, &mut dst[offset..offset+width], Run::pixel);
+                self.rows.span(self.index[y], x, &mut dst[offset..offset+width], Run::pixel);
             }
             offset += width;
         }
@@ -143,7 +226,7 @@ impl Ramps {
         while offset < dst.len() {
             let (y, x) = ((start + offset) / SIDE, (start + offset) % SIDE);
             let width = (SIDE - x).min(dst.len() - offset);
-            self.rows[self.index[y] as usize].span(x, &mut dst[offset..offset+width], Run::alpha);
+            self.rows.span(self.index[y], x, &mut dst[offset..offset+width], Run::alpha);
             offset += width;
         }
     }

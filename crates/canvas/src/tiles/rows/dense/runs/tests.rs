@@ -1,0 +1,100 @@
+use super::*;
+
+fn check(raw: &[Color]) -> Box<Ramps> {
+    let rows = Rows::pack(raw).unwrap();
+    let ramps = Ramps::pack(&rows).unwrap();
+    let mut pixels = vec![CLEAR; PIXELS];
+    let mut alpha = vec![0; PIXELS];
+    for width in [PIXELS, SIDE, SIDE - 3, SIDE * 3 + 17] {
+        pixels.fill([91; 4]);
+        alpha.fill(91);
+        for (i, block) in pixels.chunks_mut(width).enumerate() {
+            ramps.fill(i * width, block);
+        }
+        for (i, block) in alpha.chunks_mut(width).enumerate() {
+            ramps.alpha(i * width, block);
+        }
+        assert!(pixels == raw);
+        assert!(alpha.iter().zip(raw).all(|(&a, p)| a == p[3]));
+    }
+    for (i, &p) in raw.iter().enumerate() {
+        assert_eq!(ramps.pixel(i / SIDE, i % SIDE), p);
+    }
+    ramps
+}
+
+fn word(x: usize, y: usize, count: usize) -> Color {
+    let band = x * count / SIDE;
+    [
+        (15_000 * band + y) as u16,
+        (65_531 + x * (911 + band) + y * 31_177) as u16,
+        (57_000 + band * y * 1951 + x * 37) as u16,
+        if band == 0 { 0 } else { (x * 843 + y * 7309) as u16 },
+    ]
+}
+
+#[test]
+fn stepped_rows_preserve_hidden_rgb_word_wrap_and_nonconsecutive_repeats() {
+    for count in 1..=4 {
+        let raw: Vec<_> = (0..PIXELS).map(|i| {
+            let y = i / SIDE;
+            let row = if y < 16 { y } else { (7 * y + 5) % 16 };
+            word(i % SIDE, row, count)
+        }).collect();
+        let ramps = check(&raw);
+        assert!(matches!(&ramps.rows, Segments::Stepped(v) if v.len() == count));
+        assert_eq!(ramps.bytes(), size_of::<Ramps>() + count * size_of::<Step>());
+        assert!(ramps.bytes() < 16 * size_of::<Line>());
+    }
+}
+
+#[test]
+fn irregular_rows_retain_only_actual_segments_including_the_last_possible_offset() {
+    for kind in 0..=4 {
+        let bands = |y: usize| if kind == 0 { y % 4 + 1 } else { kind };
+        let raw: Vec<_> = (0..PIXELS).map(|i| {
+            let y = i / SIDE / 2;
+            let mut pixel = word(i % SIDE, y, bands(y));
+            pixel[0] = pixel[0].wrapping_add((y * y) as u16);
+            pixel
+        }).collect();
+        let ramps = check(&raw);
+        let count: usize = (0..SIDE / 2).map(bands).sum();
+        assert!(matches!(&ramps.rows, Segments::Individual(v) if v.len() == count));
+        assert_eq!(ramps.bytes(), size_of::<Ramps>() + count * size_of::<Run>());
+        if kind == 4 { assert_eq!(ramps.index[SIDE - 1], 252); }
+    }
+}
+
+#[test]
+fn late_hidden_channel_bias_slope_or_boundary_changes_disallow_a_shared_step() {
+    for change in 0..3 {
+        let raw: Vec<_> = (0..PIXELS).map(|i| {
+            let (x, y) = (i % SIDE, i / SIDE / 8);
+            let mut pixel = word(x, y, 1);
+            if y == 15 {
+                let delta = match change { 0 => 1, 1 => x, _ => usize::from(x == SIDE - 1) };
+                pixel[2] = pixel[2].wrapping_add(delta as u16);
+            }
+            pixel
+        }).collect();
+        let ramps = check(&raw);
+        assert!(matches!(&ramps.rows, Segments::Individual(v)
+            if v.len() == 16 + usize::from(change == 2)));
+    }
+}
+
+#[test]
+fn stepped_byte_wrap_checks_high_bytes_even_under_full_transparency() {
+    let mut raw: Vec<_> = (0..PIXELS).map(|i| {
+        let (x, y) = (i % SIDE, i / SIDE / 8);
+        [x * 107 + y, x * 71 + y, x * 93 + y, 0].map(|v| (v & 255) as u16 * 257)
+    }).collect();
+    let ramps = check(&raw);
+    assert!(matches!(&ramps.rows, Segments::Stepped(v) if v.len() == 1 && v[0].base.bytes));
+    raw[PIXELS - 1][1] ^= 256;
+    let rows = Rows::pack(&raw).unwrap();
+    assert!(Ramps::pack(&rows).is_none());
+    let page = Tile::compact_samples(&raw, true).unwrap();
+    assert!(page.matches_pixels(&raw));
+}
