@@ -13,7 +13,6 @@ mod quad;
 mod timing;
 #[cfg(test)]
 thread_local! {
-    pub(in crate::raster) static FIXED_PEAKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(in crate::raster) static JOINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(in crate::raster) static RECORDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(in crate::raster) static SEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -108,7 +107,7 @@ impl<const N: usize> Line<N> {
     }
 
     #[inline]
-    fn image<const FINE: bool, const PEAK: bool, const COLOR: bool, const INNER: bool, const CELL: bool, const ONCE: bool>(
+    fn image<const FINE: bool, const PEAK: bool, const COLOR: bool, const INNER: bool, const CELL: bool>(
         &mut self, row: &ImageRow<'_>, dab: &Dab, x: u32, indices: std::ops::Range<usize>,
         material: bool, per_tip: bool,
     ) {
@@ -128,7 +127,7 @@ impl<const N: usize> Line<N> {
                     row.mask_group(x + at as u32).map(|amount| (amount, dab.color))
                 };
                 if FINE && PEAK
-                    && self.fine_group::<COLOR, ONCE>(at, samples, dab.flow, dab.ceiling, material, per_tip)
+                    && self.fine_group::<COLOR>(at, samples, dab.flow, dab.ceiling, material, per_tip)
                 {
                     at += 4;
                     continue;
@@ -146,7 +145,7 @@ impl<const N: usize> Line<N> {
                         if w == 0 { continue; }
                         w
                     };
-                    if PEAK && !ONCE {
+                    if PEAK {
                         let factor = if material { self.sheet[i] } else { 1. };
                         self.peak[i] = self.peak[i].max(unit(dab.ceiling * factor));
                     }
@@ -163,7 +162,7 @@ impl<const N: usize> Line<N> {
             if if FINE { coverage == 0. || dab.flow == 0. } else { word == 0 } {
                 continue;
             }
-            if PEAK && !ONCE {
+            if PEAK {
                 let factor = if material { self.sheet[i] } else { 1. };
                 self.peak[i] = self.peak[i].max(unit(dab.ceiling * factor));
             }
@@ -172,12 +171,6 @@ impl<const N: usize> Line<N> {
     }
 
     fn merge<const FINE: bool, const PEAK: bool, const COLOR: bool>(
-        &mut self, runs: &[Run<'_>], x: u32, n: usize, material: bool, per_tip: bool,
-    ) {
-        self.deposit::<FINE, PEAK, COLOR, false>(runs, x, n, material, per_tip);
-    }
-
-    fn deposit<const FINE: bool, const PEAK: bool, const COLOR: bool, const ONCE: bool>(
         &mut self, runs: &[Run<'_>], x: u32, n: usize, material: bool, per_tip: bool,
     ) {
         for run in runs {
@@ -192,12 +185,12 @@ impl<const N: usize> Line<N> {
                         #[cfg(test)]
                         crate::tests::measurement::INTERIOR.with(|v| v.set(v.get() + indices.len()));
                         if COLOR && indices.len() >= 24 && row.repeats_color() {
-                            self.image::<FINE, PEAK, true, true, true, ONCE>(row, dab, x, indices, material, per_tip);
+                            self.image::<FINE, PEAK, true, true, true>(row, dab, x, indices, material, per_tip);
                         } else {
-                            self.image::<FINE, PEAK, COLOR, true, false, ONCE>(row, dab, x, indices, material, per_tip);
+                            self.image::<FINE, PEAK, COLOR, true, false>(row, dab, x, indices, material, per_tip);
                         }
                     } else {
-                        self.image::<FINE, PEAK, COLOR, false, false, ONCE>(row, dab, x, indices, material, per_tip);
+                        self.image::<FINE, PEAK, COLOR, false, false>(row, dab, x, indices, material, per_tip);
                     }
                 }
                 Stamp::Round(row) => {
@@ -217,20 +210,6 @@ impl<const N: usize> Line<N> {
                 }
             }
         }
-    }
-
-    // A fixed paper and identical dab ceilings yield exactly one
-    // possible new peak at each pixel. The touched flag includes
-    // sub-word deposits. Never infer contact from rounded opacity.
-    fn fixed_peak(&mut self, runs: &[Run<'_>], x: u32, n: usize, ceiling: f32) {
-        self.deposit::<true, true, true, true>(runs, x, n, true, false);
-        for i in 0..n {
-            if self.touched[i] {
-                self.peak[i] = self.peak[i].max(unit(ceiling * self.sheet[i]));
-            }
-        }
-        #[cfg(test)]
-        FIXED_PEAKS.set(FIXED_PEAKS.get() + 1);
     }
 
     fn apply(&mut self, runs: &[Run<'_>], x: u32, n: usize, material: bool, per_tip: bool,
@@ -364,9 +343,6 @@ impl Raster {
             let join_stamps = publish && last && fine && color && peak && b.size >= 2048.
                 && sheet.is_some_and(|p| p.material()) && Opening::active();
             let material = sheet.is_some_and(|p| p.material());
-            let fixed = (material && color && fine && peak && group.len() >= 3
-                && group.iter().all(|d| d.ceiling == group[0].ceiling))
-                .then(|| group[0].ceiling);
             let capture = |previous| {
                 Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap, previous)
             };
@@ -523,11 +499,7 @@ impl Raster {
                     crate::tests::measurement::COATED.with(|v| v.set(v.get() + n));
                     #[cfg(feature = "heap-trace")]
                     cost.mark(2);
-                    if let Some(ceiling) = fixed {
-                        line.fixed_peak(&runs, x, n, ceiling);
-                    } else {
-                        line.apply(&runs, x, n, material, sheet.is_some() && !material, fine, peak, color);
-                    }
+                    line.apply(&runs, x, n, material, sheet.is_some() && !material, fine, peak, color);
                     #[cfg(feature = "heap-trace")]
                     cost.mark(3);
                     if share {

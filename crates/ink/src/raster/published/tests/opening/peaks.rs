@@ -2,10 +2,9 @@
 //! preview. Include tiny positive deposits, holes and a changing ceiling.
 use super::*;
 use crate::Dab;
-use crate::raster::coated::FIXED_PEAKS;
 
 #[test]
-fn one_peak_per_touched_pixel_keeps_pressure_holes_and_the_stored_prefix() {
+fn overlapping_packet_keeps_pressure_holes_and_the_stored_prefix() {
     let mut brush = material();
     brush.tip = Texture::colored(97, 89, (0..97*89).map(|i: u16| {
         let word = i.wrapping_mul(2087);
@@ -27,9 +26,7 @@ fn one_peak_per_touched_pixel_keeps_pressure_holes_and_the_stored_prefix() {
             angle: flow, ceiling: if varying && flow == 0.68 { 0.991 } else { 0.53 },
             flow, ..first
         });
-        FIXED_PEAKS.set(0);
         packet.coated_packet(&mut full, &brush, INK, 157, &run, terminal);
-        assert_eq!(FIXED_PEAKS.get() > 0, !varying);
         for (i, dab) in run.iter().enumerate() {
             single.coated_packet(&mut gold, &brush, INK, 157, std::slice::from_ref(dab),
                                  terminal && i + 1 == run.len());

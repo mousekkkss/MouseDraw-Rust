@@ -5,7 +5,7 @@ use super::*;
 
 impl<const N: usize> Line<N> {
     #[inline(always)]
-    pub(super) fn fine_group<const COLOR: bool, const ONCE: bool>(
+    pub(super) fn fine_group<const COLOR: bool>(
         &mut self, at: usize, samples: [(f32, Color); 4],
         flow: f32, ceiling: f32, material: bool, per_tip: bool,
     ) -> bool {
@@ -38,10 +38,8 @@ impl<const N: usize> Line<N> {
             }
         }
         for i in 0..4 {
-            if !ONCE {
-                let factor = if material { self.sheet[at + i] } else { 1. };
-                self.peak[at + i] = self.peak[at + i].max(unit(ceiling * factor));
-            }
+            let factor = if material { self.sheet[at + i] } else { 1. };
+            self.peak[at + i] = self.peak[at + i].max(unit(ceiling * factor));
             result[i][3] = (next[i] + 0.5) as u16;
             pixels[i] = result[i];
         }
@@ -70,7 +68,7 @@ mod tests {
                     let mut reference = Line {
                         paint: line.paint, peak: line.peak, touched: line.touched, sheet: line.sheet,
                     };
-                    let hit = line.fine_group::<COLOR, false>(2, values, flow, 0.72, material, per_tip);
+                    let hit = line.fine_group::<COLOR>(2, values, flow, 0.72, material, per_tip);
                     assert_eq!(hit, amount != 0.);
                     if hit {
                         for (i, (mut a, paint)) in values.into_iter().enumerate() {
@@ -103,7 +101,7 @@ mod tests {
             ];
             line.paint = [[!v, v, 65535, 0], [v, !v, 7, 0], [0, 1, 2, 1], [0, v, !v, 65535]];
             let prior = line.paint;
-            assert!(line.fine_group::<true, false>(0, samples, 0.75, 0.73, true, false));
+            assert!(line.fine_group::<true>(0, samples, 0.75, 0.73, true, false));
             for (i, (amount, ink)) in samples.into_iter().enumerate() {
                 let mut d = Deposit { original: [0; 4], paint: prior[i] };
                 d.add_density([0; 4], ink, f64::from(amount) * 0.75);
