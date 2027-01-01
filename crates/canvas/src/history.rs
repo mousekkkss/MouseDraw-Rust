@@ -769,11 +769,13 @@ impl Editor {
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
-            // Reuse a colour prefix's heap storage during ordinary input.
-            // During an active trim or a retry the image may instead pass
-            // through several owners and outlive that raster thread's heap.
-            transient: live.pack_stroke && live.wide &&
-                (live.retry || live.compact_multiply || live.dirty.is_empty()),
+            // Prefer recycling the colour prefix's heap as bands finish.
+            // On a large existing plane the new material can instead be
+            // handed off to several readers and pin many allocator pages.
+            // Use raw capacity as a cheap upper bound, never decode a page
+            // just to choose an allocator. No cutoff applies to a replay.
+            transient: live.pack_stroke && live.wide && (live.retry || live.dirty.is_empty()
+                || live.compact_multiply && live.before.pixels.len() >= (64 << 20) / tiles::BYTES),
             seal_band: (live.pack_stroke && pending.is_some() && !mask && (eight || live.wide))
                 .then_some((depth, None)),
             retry_multiply: (live.retry || live.compact_multiply) && !eight && pending.is_some() && !mask && !lock
