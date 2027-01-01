@@ -299,7 +299,7 @@ def main():
                 text = source.read_text()
                 if base.startswith("987dde0"):
                     text = text.replace("mds::load_for_editing(", "mds::load_with_limit(")
-                    if name == "memory/profile.rs":
+                    if name in ("memory.rs", "memory/profile.rs"):
                         # The optional quota probe is compiled even when inactive.
                         # All alpha.1 storage variants expose a contiguous row.
                         text = text.replace("let mut buf = [[0; 4]; SIDE];", "")

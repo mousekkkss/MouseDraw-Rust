@@ -77,8 +77,6 @@ fn settle_history(desk: &mut crate::desk::Desk) -> u128 {
     start.elapsed().as_micros()
 }
 
-// Only available on the Linux replay runner. Record working set and the
-// process high-water mark separately, never the memory of fixture creation.
 // Address-space pressure can come from executable mappings and reserved
 // heap arenas even when the pixel payload would easily fit. These are
 // Linux diagnostics only. Never emit file names or address mappings.
@@ -94,6 +92,7 @@ fn trace_space(doc: &Document, stage: &str) {
     eprintln!("lean_step virtual {stage} {counters:?} doc={} active={}", payload >> 10, active >> 10);
 }
 
+// Linux only. The seed runs in a separate process.
 pub(super) fn rss() -> [u64; 2] {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     ["VmRSS:", "VmHWM:"].map(|key| status.lines()
@@ -359,7 +358,7 @@ fn synthetic_layered_brush() {
         }
         for (xy, p) in desk.editor.doc().current_plane().iter() {
             progress.update(bytemuck::bytes_of(&xy));
-            progress.update(bytemuck::cast_slice(p.read_pixels().as_ref()));
+            hash_page(&mut progress, p);
         }
     }
     assert_eq!(desk.paint.backlog(), 0);

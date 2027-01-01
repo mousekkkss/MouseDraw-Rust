@@ -789,7 +789,8 @@ impl Archive {
         // An overflow only costs extra reads. Never carry a successful
         // verification to another request.
         let mut checked = HashSet::<usize>::new();
-        let mut out = Vec::with_capacity(self.plane_count());
+        let mut out = Vec::new();
+        out.try_reserve_exact(self.plane_count()).map_err(|_| NO_MEMORY)?;
         for (i, plane) in self.0.planes.iter().enumerate() {
             if let Some(Some(live)) = shared.get(i) {
                 // Never trust a live directory in lieu of scratch integrity.
@@ -815,12 +816,19 @@ impl Archive {
                     return Err(BAD.into());
                 }
                 let id = Arc::as_ptr(block) as usize;
-                let tile = if let Some(tile) = decoded.get(&id) {
+                // The output planes own each decoded page. The directory
+                // only needs a lookup accelerator for repeated entries.
+                // When full, a fresh check still reuses the exact weak
+                // identity through Block::tile, including after a COW split.
+                let tile = if !self.0.repeated {
+                    block.tile(&mut codec, compact)?
+                } else if let Some(tile) = decoded.get(&id) {
                     Arc::clone(tile)
                 } else {
-                    decoded.try_reserve(1).map_err(|_| NO_MEMORY)?;
                     let tile = block.tile(&mut codec, compact)?;
-                    decoded.insert(id, Arc::clone(&tile));
+                    if decoded.len() < 8192 && decoded.try_reserve(1).is_ok() {
+                        decoded.insert(id, Arc::clone(&tile));
+                    }
                     tile
                 };
                 tiles.set(*coord, Some(tile));

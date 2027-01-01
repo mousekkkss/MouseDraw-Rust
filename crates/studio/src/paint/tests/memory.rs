@@ -100,6 +100,19 @@ pub(crate) fn layered_fixture(edge: u32, layers: u32, depth: Depth, textured: bo
     doc
 }
 
+// Use the same complete pixel stream as before. A diagnostic hash must
+// not need another 128 KiB allocation while a writer is under pressure.
+fn hash_page(target: &mut Sha256, tile: &Tile) {
+    if let Some(raw) = tile.contiguous_pixels() {
+        target.update(bytemuck::cast_slice(raw));
+    } else {
+        let mut buf = [[0; 4]; SIDE];
+        for y in 0..SIDE {
+            target.update(bytemuck::cast_slice(tile.scan(y * SIDE, &mut buf)));
+        }
+    }
+}
+
 fn fingerprint(doc: &Document) -> (String, usize) {
     let mut hash = Sha256::new();
     let mut bytes = 0;
@@ -111,7 +124,7 @@ fn fingerprint(doc: &Document) -> (String, usize) {
             for (xy, tile) in tiles.iter() {
                 hash.update(bytemuck::bytes_of(&xy));
                 bytes += tile.buffer_bytes();
-                hash.update(bytemuck::cast_slice(tile.read_pixels().as_ref()));
+                hash_page(&mut hash, tile);
             }
         }
     }
@@ -211,7 +224,7 @@ fn synthetic_small_device() {
         assert_eq!(d.editor.history_cursor(), i as usize + 1);
         for (key, p) in d.editor.doc().current_plane().iter() {
             ready.update(bytemuck::bytes_of(&key));
-            ready.update(bytemuck::cast_slice(p.read_pixels().as_ref()));
+            hash_page(&mut ready, p);
         }
     }
     assert_eq!((d.paint.committed, d.paint.backlog()), (32, 0));
