@@ -3,6 +3,10 @@ use std::cell::Cell;
 
 mod opening;
 
+thread_local! {
+    pub(super) static DEFER_MOTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const CAP: u16 = 51_773;
 const N: usize = SIDE * SIDE;
 const KEY: (u32, u32) = (0, 0);

@@ -7,6 +7,9 @@ use super::Pigment;
 use std::mem::{size_of, size_of_val};
 use std::sync::{Arc, Weak};
 
+mod stamp;
+pub(super) use stamp::Stored;
+
 #[cfg(test)]
 mod tests;
 
@@ -280,7 +283,7 @@ impl Frozen {
 impl Page {
     #[inline]
     pub(super) fn channels(&self) -> (&[Color], Option<&[u16]>) {
-        if let Some(block) = &self.frozen {
+        if let Some(Stored::Pixels(block)) = &self.frozen {
             (&block.0.colors, block.0.peaks.as_ref().map(|v| &v[..]))
         } else {
             (&self.pigment, self.peaks.as_deref())
@@ -292,7 +295,13 @@ impl Page {
     #[cold]
     pub(super) fn thaw(&mut self, mem: &StrokeMemory) -> Option<()> {
         if mem.refused() { return None; }
-        let frozen = self.frozen.take().expect("published block");
+        let saved = self.frozen.as_ref().expect("published block");
+        if matches!(saved, Stored::Stamp { .. }) {
+            let page = saved.expand(mem)?;
+            *self = page;
+            return Some(());
+        }
+        let Some(Stored::Pixels(frozen)) = self.frozen.take() else { unreachable!() };
         match Arc::try_unwrap(frozen.0) {
             Ok(channels) => {
                 self.pigment = channels.colors;
@@ -302,11 +311,11 @@ impl Page {
                 #[cfg(test)]
                 if !tests::allow_copy(size_of_val(&old.colors[..])) {
                     mem.refuse();
-                    self.frozen = Some(Frozen(old));
+                    self.frozen = Some(Stored::Pixels(Frozen(old)));
                     return None;
                 }
                 let Some(colors) = Pigment::duplicate(mem, &old.colors) else {
-                    self.frozen = Some(Frozen(old));
+                    self.frozen = Some(Stored::Pixels(Frozen(old)));
                     return None;
                 };
                 self.pigment = colors;
@@ -318,7 +327,7 @@ impl Page {
 
     fn freeze(&mut self, mem: &StrokeMemory, cap: u16) -> Option<Frozen> {
         if mem.refused() { return None; }
-        if let Some(v) = &self.frozen {
+        if let Some(Stored::Pixels(v)) = &self.frozen {
             debug_assert_eq!(v.0.cap, cap);
             return Some(v.clone());
         }
@@ -329,7 +338,7 @@ impl Page {
             peaks: self.peaks.take().map(Peaks::publish),
             cap,
         }));
-        self.frozen = Some(block.clone());
+        self.frozen = Some(Stored::Pixels(block.clone()));
         Some(block)
     }
 }
@@ -341,14 +350,21 @@ impl Raster {
         let mut total = [self.pages.len(), self.pages.capacity(), 0, 0, 0];
         for p in self.pages.values() {
             total[2] += p.bytes();
-            if let Some(f) = &p.frozen {
+            if let Some(Stored::Pixels(f)) = &p.frozen {
                 total[3] += usize::from(Arc::strong_count(&f.0) > 1);
             }
             #[cfg(any(target_os = "linux", target_os = "android"))]
             {
-                let pigment = p.frozen.as_ref().map_or(&p.pigment, |f| &f.0.colors);
+                let pigment = match &p.frozen {
+                    Some(Stored::Pixels(f)) => &f.0.colors,
+                    _ => &p.pigment,
+                };
                 total[4] += usize::from(matches!(pigment, Pigment::Direct(_)));
             }
+        }
+        let derived = self.pages.values().filter(|p| matches!(&p.frozen, Some(Stored::Stamp { .. }))).count();
+        if derived != 0 {
+            eprintln!("lean_step exact_motion blocks={derived}");
         }
         total
     }
@@ -366,6 +382,10 @@ impl Raster {
         for (i, slot) in blocks.iter_mut().enumerate() {
             let key = (tx * GRID + i as u32 % GRID, ty * GRID + i as u32 / GRID);
             if let Some(page) = self.pages.get_mut(&key) {
+                if let Some(display) = page.frozen.as_ref().and_then(Stored::display) {
+                    *slot = Some(display);
+                    continue;
+                }
                 let Some(block) = page.freeze(&self.memory, cap) else { return false; };
                 *slot = Some(CoatBlock::display(block, key, opening));
             }

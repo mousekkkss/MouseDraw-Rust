@@ -1,4 +1,6 @@
 use super::*;
+
+mod pressure;
 use crate::{Brush, Contact, InkPoint, Paper, Stroke, Texture, Tool};
 
 const W: usize = EDGE as usize;

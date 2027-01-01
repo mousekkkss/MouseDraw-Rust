@@ -234,6 +234,11 @@ impl Raster {
             && surface.share_coats() && surface.immutable_pickup() && surface.unmasked_layer();
         let replay = std::mem::take(&mut self.opening_replay) && publish && !terminal
             && dabs.len() == 1 && self.pages.is_empty() && b.size >= 2048. && peak && fine;
+        // Just one new motion dab after a recoverable down. If the
+        // address space is tight, its untouched blocks may be replayed
+        // independently. Keep the normal deposit for all overlaps.
+        let extend = self.opening_live && publish && !terminal && !replay
+            && dabs.len() == 1 && peak && fine && self.tight_motion();
         if !dabs.is_empty() { self.opening_live = false; }
         let mut line = Line {
             paint: [[0;4]; WIDTH], peak: [0; WIDTH], touched: [false; WIDTH], sheet: [1.; WIDTH],
@@ -293,6 +298,9 @@ impl Raster {
                 Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
             } else { None };
             if opening.is_some() { self.opening_live = true; }
+            let extension = if extend && material {
+                Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
+            } else { None };
             let mut current_scan = crate::EMPTY_SCAN;
             let mut prior_scan = crate::EMPTY_SCAN;
             for y in top..bottom {
@@ -335,6 +343,14 @@ impl Raster {
                     if peak { line.peak[..n].fill(0); }
                     parts(x, y, n, |key, at, range| {
                         if let Some(page) = self.pages.get(&key) {
+                            if let Some(super::published::Stored::Stamp { source, key }) = &page.frozen {
+                                // Earlier rows in this same impression have
+                                // already reserved the entire 32x32 block.
+                                if !extension.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, source)) {
+                                    source.registers(*key, at, &mut line.paint[range.clone()], &mut line.peak[range]);
+                                }
+                                return;
+                            }
                             let span = at..at + range.len();
                             let (colors, ceilings) = page.channels();
                             if let Some(mono) = &page.mono {
@@ -379,6 +395,8 @@ impl Raster {
                     if !last {
                         parts(x, y, n, |key, at, range| {
                             if !line.touched[range.clone()].contains(&true) { return; }
+                            if let Some(source) = extension.as_ref()
+                                && self.defer_new(key, source) { return; }
                             let Some(page) = Page::prepare(&mut self.pages, key, &self.memory,
                                 peak, true, (!color).then_some(ink)) else { return; };
                             let dst = at..at + range.len();

@@ -34,7 +34,7 @@ pub(crate) struct Deposit {
 #[derive(Clone)]
 struct Page {
     data: Box<[Deposit]>,
-    frozen: Option<published::Frozen>,
+    frozen: Option<published::Stored>,
     pigment: Pigment,
     mono: Option<Mono>,
     peaks: Option<Peaks>,
@@ -166,7 +166,7 @@ impl Page {
 
     fn bytes(&self) -> usize {
         std::mem::size_of_val(&self.data[..])
-            + self.frozen.as_ref().map_or(0, published::Frozen::bytes)
+            + self.frozen.as_ref().map_or(0, published::Stored::bytes)
             + std::mem::size_of_val(&self.pigment[..])
             + self.mono.as_ref().map_or(0, |m| std::mem::size_of_val(&m.alpha[..]))
             + self.peaks.as_ref().map_or(0, Peaks::bytes)

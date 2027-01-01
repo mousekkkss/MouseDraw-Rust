@@ -1,5 +1,5 @@
-//! An optional display-only recipe for the very first mark. No later
-//! contact ever samples it to recover the worker's pigment registers.
+//! Exact recipe for a first display or a previously untouched block of
+//! one subsequent mark. Never invert a projected display into pigment.
 use super::*;
 use crate::head::{OpeningHead, Rectangle};
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -41,15 +41,41 @@ impl Opening {
     }
 
     pub(in crate::raster) fn compose(
-        &self, key: [u16; 2], mut at: usize, mut dst: &mut [Color],
+        &self, key: [u16; 2], at: usize, dst: &mut [Color],
     ) {
-        assert!(at <= SIDE * SIDE && dst.len() <= SIDE * SIDE - at);
+        self.visit(key, at, dst.len(), |offset, paint, peaks| {
+            for ((base, &p), &peak) in dst[offset..].iter_mut().zip(paint).zip(peaks) {
+                *base = over_span(*base, p, mul(p[3], mul(self.cap, peak)));
+            }
+        });
+    }
+
+    /// Both output slices start at zero, including a full block's
+    /// uncovered part. Preserve the independent pressure peak for a
+    /// later overlapping dab even if the resulting ink is invisible.
+    pub(in crate::raster) fn registers(
+        &self, key: [u16; 2], at: usize, paint: &mut [Color], peaks: &mut [u16],
+    ) {
+        debug_assert_eq!(paint.len(), peaks.len());
+        self.visit(key, at, paint.len(), |offset, src, ceiling| {
+            let to = offset..offset + src.len();
+            paint[to.clone()].copy_from_slice(src);
+            peaks[to].copy_from_slice(ceiling);
+        });
+    }
+
+    fn visit(
+        &self, key: [u16; 2], mut at: usize, len: usize,
+        mut apply: impl FnMut(usize, &[Color], &[u16]),
+    ) {
+        assert!(at <= SIDE * SIDE && len <= SIDE * SIDE - at);
         let [ox, oy] = key.map(|v| u32::from(v) * SIDE as u32);
         let [l, top, r, bottom] = self.bounds;
         let head = self.head.bind();
         let sheet = head.texture().expect("fixed material");
-        while !dst.is_empty() {
-            let count = dst.len().min(SIDE - at % SIDE);
+        let mut written = 0;
+        while written < len {
+            let count = (len - written).min(SIDE - at % SIDE);
             let x = ox + (at % SIDE) as u32;
             let y = oy + (at / SIDE) as u32;
             if top <= y && y < bottom {
@@ -71,14 +97,11 @@ impl Opening {
                     let row = head.image_row(y).expect("captured rectangular head");
                     let run = Run { stamp: Stamp::Image(row), dab: &self.dab, left, right };
                     line.merge::<true, true, true>(&[run], left, n, true, false);
-                    for (i, base) in dst[start..start+n].iter_mut().enumerate() {
-                        let p = line.paint[i];
-                        *base = over_span(*base, p, mul(p[3], mul(self.cap, line.peak[i])));
-                    }
+                    apply(written + start, &line.paint[..n], &line.peak[..n]);
                 }
             }
             at += count;
-            dst = &mut dst[count..];
+            written += count;
         }
     }
 }
