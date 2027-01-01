@@ -63,7 +63,20 @@ fn fingerprint(doc: &Document) -> [u8; 32] {
     digest.finalize().into()
 }
 
+fn moment(_name: &str) {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("MD_JOURNAL_TRACE").is_some() {
+        let status = fs::read_to_string("/proc/self/status").unwrap();
+        let kib = |name: &str| status.lines().find_map(|line| {
+            line.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok()
+        }).unwrap();
+        eprintln!("journal_step {_name} vm={} peak={} rss={} hwm={}",
+            kib("VmSize:"), kib("VmPeak:"), kib("VmRSS:"), kib("VmHWM:"));
+    }
+}
+
 fn exercise(scene: Document, pages: u32, changed: u32) {
+    moment("fixture");
     let dir = tempfile::tempdir().unwrap();
     let mut d = Desk::new(dir.path().to_owned(), true, None);
     let pool = Scheduler::new(1, 16, d.resources.limits.bytes()).unwrap();
@@ -78,6 +91,7 @@ fn exercise(scene: Document, pages: u32, changed: u32) {
     d.editor = Editor::new(scene);
     let n = replace(&mut d.editor, pages, 91);
 
+    moment("original");
     let (started, wait) = mpsc::channel();
     let (release, gate) = mpsc::channel();
     let blocker = pool.submit(Priority::Interactive, 1, move |_| {
@@ -100,6 +114,7 @@ fn exercise(scene: Document, pages: u32, changed: u32) {
 
     // The quiet-period delay must not fire during the contact. At nine
     // seconds the main file must queue, even though the log is blocked.
+    moment("journal");
     d.now = 9.99;
     d.tick_writes(&pool);
     assert!(d.projects.current.io.active.is_none());
@@ -123,9 +138,11 @@ fn exercise(scene: Document, pages: u32, changed: u32) {
         assert!(d.editor.committed_unsaved());
     }
     assert!(!log.exists() && !main.exists());
+    moment("queue");
     release.send(()).unwrap();
     blocker.join().unwrap();
     barrier(&pool);
+    moment("old_pair");
     inspect(&log, layer, 1, n, 91, [0; 4]);
     inspect(&main, layer, 1, next, 127, [0; 4]);
 
@@ -144,6 +161,7 @@ fn exercise(scene: Document, pages: u32, changed: u32) {
     inspect(&log, layer, 2, last, 127, ink);
     inspect(&main, layer, 1, next, 127, [0; 4]);
     assert!(d.editor.committed_unsaved());
+    moment("new_log");
     d.now = 19.;
     d.tick_writes(&pool);
     let pending = d.projects.current.io.active.as_ref().unwrap();
@@ -152,16 +170,19 @@ fn exercise(scene: Document, pages: u32, changed: u32) {
     barrier(&pool);
     inspect(&log, layer, 2, last, 127, ink);
     inspect(&main, layer, 2, last, 127, ink);
+    moment("new_main");
     let expected = fingerprint(d.editor.doc());
     // Model losing the render owner after durability but before its next
     // poll can accept the final write and retire the private journal.
     drop(d);
 
+    moment("detached");
     let mut fresh = Desk::new(PathBuf::new(), true, None);
     fresh.resources.pool = Ok(pool);
     for (path, mode) in [(log, ReadMode::Resume), (main, ReadMode::Library)] {
         fresh.read_project(path, mode);
         let opened = fresh.projects.opening.take().unwrap().join().unwrap();
+        moment(if mode == ReadMode::Library { "library" } else { "resume" });
         let binding = opened.base.as_ref().map(|s| s.revision);
         assert_eq!(binding, (mode == ReadMode::Library).then_some(last));
         assert!(!opened.doc.metadata.contains_key("mousedraw.recovery.title"));
@@ -189,6 +210,7 @@ fn layered_journal_overlap() {
     assert!((1..=1536.min((edge / EDGE).pow(2))).contains(&pages));
     let changed = value("MD_JOURNAL_CHANGED", 128.min(pages));
     assert!((1..=pages).contains(&changed));
+    moment("start");
     let at = Instant::now();
     exercise(crate::paint::layered_fixture(edge, layers, Depth::Sixteen, false, 0), pages, changed);
     let status = fs::read_to_string("/proc/self/status").unwrap();
