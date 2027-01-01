@@ -57,7 +57,7 @@ impl CoatTail {
             .and_then(|row| row.unique_page(cx))
             .and_then(Arc::get_mut)
             .expect("exclusive final colour pass");
-        let Storage::Raw(raw) = &mut tile.storage else { unreachable!() };
+        let Some(Storage::Raw(raw)) = tile.storage_mut() else { unreachable!() };
         raw
     }
 

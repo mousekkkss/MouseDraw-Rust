@@ -44,7 +44,8 @@ impl Tile {
     pub(in crate::tiles) fn copy_region_or_clear(
         source: Option<&Self>, mut at: usize, mut out: &mut [Color],
     ) {
-        match source.map(|p| &p.storage) {
+        if let Some(p) = source.and_then(Tile::loaded) { return p.copy(at, out); }
+        match source.and_then(Tile::storage) {
             None => out.fill(CLEAR),
             Some(Storage::Solid(p)) => out.fill(p.value),
             Some(Storage::Raw(raw)) => out.copy_from_slice(&raw[at..at + out.len()]),
@@ -99,7 +100,7 @@ impl Coat {
 
 impl Tile {
     pub(in crate::tiles) fn has_coat(&self) -> bool {
-        let Storage::Dense(page) = &self.storage else { return false; };
+        let Some(Storage::Dense(page)) = self.storage() else { return false; };
         page.opaque.is_none() && matches!(
             &*page.encoded.read().unwrap_or_else(|e| e.into_inner()), Some(Samples::Coat(_)))
     }
@@ -115,13 +116,12 @@ impl Tiles {
             .and_then(|d| d.get_mut(&cy))
             .and_then(|r| r.unique_page(cx))
             .and_then(Arc::get_mut) else { return; };
-        let Storage::Dense(dense) = &mut page.storage else { return; };
+        let Some(Storage::Dense(dense)) = page.storage_mut() else { return; };
         if dense.opaque.is_some() { return; }
         let Some(Samples::Coat(coat)) =
             dense.encoded.get_mut().unwrap_or_else(|e| e.into_inner())
         else { return; };
         coat.blocks.fill(None);
-        page.opaque.take();
     }
 
     /// A complete block table supersedes the preceding preview for this

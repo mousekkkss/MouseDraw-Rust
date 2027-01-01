@@ -18,6 +18,8 @@ fn small_plane_records() {
     println!("record_sizes tile={} storage={} ramp={} raw={} solid={} dense={}",
         size_of::<Tile>(), size_of::<Storage>(), size_of::<Ramp>(), size_of::<RawPage>(),
         size_of::<Solid>(), size_of::<Dense>());
+    let grouping = std::env::var_os("MD_RECORD_GROUP").is_some();
+    let mut bank = ColdBatch::default();
     let mut page = vec![CLEAR; PIXELS];
     let mut layers = Vec::with_capacity(160);
     let (vm, rss) = counters();
@@ -38,12 +40,19 @@ fn small_plane_records() {
                         if x < 5 { 0 } else { (n * 7) as u16 }];
                 }
             }
-            let tile = Tile::compact_samples(&page, true).unwrap();
-            retained += tile.buffer_bytes();
+            let (tile, charge) = if grouping {
+                bank.compact(&page, true).unwrap()
+            } else {
+                let t = Tile::compact_samples(&page, true).unwrap();
+                let c = t.buffer_bytes();
+                (t, c)
+            };
+            retained += charge;
             plane.set([col, z % 16], Some(Arc::new(tile)));
         }
         layers.push(plane);
     }
+    drop(bank);
     let build = t.elapsed().as_micros();
     let (a, b) = counters();
     let t = Instant::now();
@@ -64,6 +73,6 @@ fn small_plane_records() {
     let read = t.elapsed().as_micros();
     assert_eq!(layers.iter().map(Tiles::len).sum::<usize>(), 3200);
     assert_ne!(digest, 0);
-    println!("record_cost kib={} rss={} retained={retained} build_us={build} read_us={read} check={digest}",
+    println!("record_cost grouped={grouping} kib={} rss={} retained={retained} build_us={build} read_us={read} check={digest}",
         a.saturating_sub(vm), b.saturating_sub(rss));
 }

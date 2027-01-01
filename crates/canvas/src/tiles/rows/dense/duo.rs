@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn transient_planes_keep_hidden_words_and_account_for_their_handles() {
         fn metadata(tile: &Tile) -> usize {
-            let Storage::Dense(page) = &tile.storage else { panic!("expected dense page") };
+            let Some(Storage::Dense(page)) = tile.storage() else { panic!("expected dense page") };
             let samples = page.encoded.read().unwrap();
             match samples.as_ref().unwrap() {
                 Samples::Alpha(_, words) => words.metadata_bytes(),

@@ -45,19 +45,18 @@ impl Dense {
 
 pub(super) fn write(tile: &mut Arc<Tile>, rgb: [u16; 3], at: usize, src: &[Color], transient: bool) -> bool {
     if let Some(current) = Arc::get_mut(tile)
-        && let Storage::Dense(page) = &mut current.storage
+        && let Some(Storage::Dense(page)) = current.storage_mut()
         && page.opaque.is_none()
         && let Some(Samples::Pair(order, fixed, data)) =
             page.encoded.get_mut().unwrap_or_else(|e| e.into_inner())
     {
         let Some(lane) = order.channel() else { return false; };
         if !order.accepts(*fixed, src) { return false; }
-        current.opaque.take();
         page.source = None;
         put(data, at, lane, src);
         return true;
     }
-    let Storage::Dense(page) = &tile.storage else { return false; };
+    let Some(Storage::Dense(page)) = tile.storage() else { return false; };
     let Some(next) = page.mixed_copy(rgb, at, src, transient) else { return false; };
     *tile = Arc::new(next);
     true

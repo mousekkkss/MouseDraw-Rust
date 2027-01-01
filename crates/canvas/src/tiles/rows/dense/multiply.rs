@@ -19,7 +19,7 @@ impl Multiply {
 
     #[inline]
     fn base(&self) -> &[Color] {
-        let Storage::Raw(raw) = &self.base.storage else { unreachable!() };
+        let Some(Storage::Raw(raw)) = self.base.storage() else { unreachable!() };
         raw
     }
 
@@ -55,7 +55,7 @@ impl Tiles {
                                  rgb: [u16; 3], weights: &[u16], touched: &[bool]) -> Option<bool> {
         let key @ [cx, cy] = coord(x, y);
         let base = baseline.tile(key)?;
-        let Storage::Raw(raw) = &base.storage else { return None; };
+        let Some(Storage::Raw(raw)) = base.storage() else { return None; };
         let at = offset(x, y);
         if weights.len() != touched.len() || weights.len() > SIDE - at % SIDE { return None; }
         let current = self.tile(key)?;
@@ -98,18 +98,17 @@ impl Tiles {
             .and_then(|band| band.unique_page(cx))
             .and_then(Arc::get_mut)
         {
-            let Storage::Dense(page) = &mut tile.storage else { return None; };
+            let Some(Storage::Dense(page)) = tile.storage_mut() else { return None; };
             let Some(Samples::Multiply(values)) =
                 page.encoded.get_mut().unwrap_or_else(|e| e.into_inner())
             else { return None; };
             if !differs(values)? { return Some(false); }
             patch(&mut values.weights);
-            tile.opaque.take();
             return Some(true);
         }
         let mut data = {
             let current = self.tile(key)?;
-            let Storage::Dense(page) = &current.storage else { return None; };
+            let Some(Storage::Dense(page)) = current.storage() else { return None; };
             let source = page.encoded.read().unwrap_or_else(|e| e.into_inner());
             let Some(Samples::Multiply(values)) = source.as_ref() else { return None; };
             if !differs(values)? { return Some(false); }
@@ -135,7 +134,7 @@ impl Tiles {
                                  rgb: [u16; 3], weights: &[u16]) -> bool {
         let key @ [cx, cy] = coord(x, y);
         let Some(base) = baseline.tile(key) else { return false; };
-        if !matches!(base.storage, Storage::Raw(_)) { return false; }
+        if !matches!(base.storage(), Some(Storage::Raw(_))) { return false; }
         let Some(current) = self.tile(key) else { return false; };
         let at = offset(x, y);
         assert!(weights.len() <= SIDE - at % SIDE);
@@ -154,7 +153,7 @@ impl Tiles {
             .and_then(|band| band.unique_page(cx))
             .and_then(Arc::get_mut)
         else { return false; };
-        let Storage::Dense(page) = &mut tile.storage else { return false; };
+        let Some(Storage::Dense(page)) = tile.storage_mut() else { return false; };
         let Some(Samples::Multiply(values)) =
             page.encoded.get_mut().unwrap_or_else(|e| e.into_inner())
         else { return false; };
@@ -164,7 +163,6 @@ impl Tiles {
         let dst = &mut values.weights[at..at + weights.len()];
         if dst.iter().any(|&a| a != 0) { return false; }
         dst.copy_from_slice(weights);
-        tile.opaque.take();
         true
     }
 }
@@ -185,7 +183,7 @@ impl Dense {
                 return false;
             }
         };
-        let Storage::Raw(mut raw) = base.storage else { unreachable!() };
+        let Body::Ordinary(_, Storage::Raw(mut raw)) = base.body else { unreachable!() };
         for (v, &a) in raw.iter_mut().zip(values.weights.iter()) {
             *v = Multiply::apply(values.rgb, *v, a);
         }
@@ -291,7 +289,7 @@ mod tests {
         p.row_mut(5, 11, 128)[0] = [5; 4];
         assert_ne!(p.pixel(5, 11), fallback.pixel(5, 11));
         assert!(bg.tile([0, 0]).unwrap().matches_pixels(&original));
-        let Storage::Dense(page) = &tile.storage else { unreachable!() };
+        let Some(Storage::Dense(page)) = tile.storage() else { unreachable!() };
         assert!(!page.absorb_multiply());
         drop(bg);
         assert!(page.absorb_multiply());

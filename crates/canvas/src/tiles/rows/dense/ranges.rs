@@ -388,7 +388,7 @@ mod tests {
         assert!(Ranges::pack(&raw).is_none());
         assert!(Tile::compact_mapped_samples(&source).is_none());
         let p = Tile::compact_transient_samples(&source).unwrap();
-        let Storage::Dense(page) = &p.storage else { panic!(); };
+        let Some(Storage::Dense(page)) = p.storage() else { panic!(); };
         assert!(matches!(*page.encoded.read().unwrap(), Some(Samples::Ranges(_))));
         assert!(p.buffer_bytes() < BYTES && p.restore_payload_bytes() >= BYTES);
         let mut pixels = vec![CLEAR; PIXELS];

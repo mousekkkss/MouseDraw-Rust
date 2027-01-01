@@ -150,7 +150,7 @@ mod tests {
         for color in [CLEAR, [65299, 137, 9, 0], [9, 57, 29, 0x0701], [3, 31, 973, 65535]] {
             let mut raw = vec![color; PIXELS];
             let mut p = Tile::compact_samples(&raw, true).unwrap();
-            assert!(matches!(p.storage, Storage::Solid(_)));
+            assert!(matches!(p.storage().unwrap(), Storage::Solid(_)));
             let bytes = p.buffer_bytes();
             assert!(bytes <= 96);
             assert_eq!(p.packed_solid(), Some(color));

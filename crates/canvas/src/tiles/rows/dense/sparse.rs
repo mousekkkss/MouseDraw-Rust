@@ -44,7 +44,7 @@ impl Tiles {
         for (&cx, page) in band {
             if !dirty.contains(&[cx, cy]) { continue; }
             let Some(tile) = Arc::get_mut(page) else { continue; };
-            let Storage::Raw(raw) = &tile.storage else { continue; };
+            let Some(Storage::Raw(raw)) = tile.storage() else { continue; };
             if clear_probes(raw).nth(PROBES / 2 - 1).is_none() || tile.is_empty() { continue; }
             // Use the restore encoder, including its repeated-row priority.
             // The final pack_stroke pass skips already packed pages. Bound
@@ -233,7 +233,7 @@ fn deferred_edges_catch_up_once_and_leave_the_open_band_writable() {
     }
     tiles.row_mut(EDGE, EDGE, size[0])[0] = hidden;
     let held = tiles.tile([1, 1]).unwrap().clone();
-    let raw = |t: &Tiles, key| matches!(t.tile(key).unwrap().storage, Storage::Raw(_));
+    let raw = |t: &Tiles, key| matches!(t.tile(key).unwrap().storage().unwrap(), Storage::Raw(_));
     let mut deferred = None;
     tiles.seal_sparse_bands(&mut deferred, 2, size, &dirty);
     tiles.seal_sparse_bands(&mut deferred, 3, size, &dirty);
@@ -271,7 +271,7 @@ fn sparse_band_leaves_shared_incomplete_empty_and_unmarked_pages_alone() {
     }
     tiles.set([2, 0], Some(Arc::new(Tile::default())));
     tiles.set([3, 0], Some(Arc::new(Tile::from_pixels(vec![[17; 4]; PIXELS]).unwrap())));
-    let raw = |t: &Tiles, key| matches!(t.tile(key).unwrap().storage, Storage::Raw(_));
+    let raw = |t: &Tiles, key| matches!(t.tile(key).unwrap().storage().unwrap(), Storage::Raw(_));
     tiles.seal_sparse_bands(&mut None, 1, size, &dirty);
     assert!(raw(&tiles, [0, 0]));
     dirty.insert([0, 6]);
@@ -325,7 +325,7 @@ fn every_mask_and_mixed_depth_cross_row_layout_keeps_all_words() {
         for i in (0..PIXELS).step_by(11) {
             let n = 73.min(PIXELS-i);
             let mut out = vec![[5;4];n];
-            let Storage::Dense(p) = &page.storage else {panic!()};
+            let Some(Storage::Dense(p)) = page.storage() else {panic!()};
             p.copy(i,&mut out);
             assert_eq!(&out[..],&data[i..i+n]);
             let mut a = vec![3;n];

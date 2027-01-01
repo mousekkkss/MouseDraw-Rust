@@ -110,13 +110,13 @@ impl Tile {
     }
 
     pub(in crate::tiles) fn has_ink_strips(&self) -> bool {
-        let Storage::Dense(page) = &self.storage else { return false; };
+        let Some(Storage::Dense(page)) = self.storage() else { return false; };
         page.opaque.is_none() && matches!(
             &*page.encoded.read().unwrap_or_else(|e| e.into_inner()), Some(Samples::Strips(_)))
     }
 
     fn editable_strips(&mut self) -> Option<&mut Strips> {
-        let Storage::Dense(page) = &mut self.storage else { return None; };
+        let Some(Storage::Dense(page)) = self.storage_mut() else { return None; };
         if page.opaque.is_some() { return None; }
         let Some(Samples::Strips(parts)) = page.encoded.get_mut().unwrap_or_else(|e| e.into_inner())
             else { return None; };
@@ -129,7 +129,6 @@ impl Tile {
     ) -> Option<()> {
         if let Some(current) = Arc::get_mut(tile) && let Some(parts) = current.editable_strips() {
             prepare(parts)?;
-            current.opaque.take();
         } else {
             // Readers, weak archive tokens and cold pages retain their
             // original identity until a complete replacement is ready.

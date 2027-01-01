@@ -13,15 +13,7 @@ impl Tiles {
             let n = (SIDE - (x % EDGE) as usize).min(out.len());
             let (dst, tail) = out.split_at_mut(n);
             let i = offset(x, y);
-            match self.tile(coord(x, y)) {
-                None => dst.fill(CLEAR),
-                Some(t) => match &t.storage {
-                    Storage::Dense(page) => page.copy(i, dst),
-                    Storage::Solid(p) => dst.fill(p.value),
-                    Storage::Ramp(p) => p.copy(i, dst),
-                    _ => dst.copy_from_slice(t.span(i, n)),
-                },
-            }
+            Tile::copy_region_or_clear(self.tile(coord(x, y)).map(AsRef::as_ref), i, dst);
             if tail.is_empty() { break; }
             x = x.checked_add(n as u32).expect("scanline address overflow");
             out = tail;
@@ -95,6 +87,9 @@ mod multiply;
 mod runs;
 mod ramp;
 pub(super) use ramp::Ramp;
+mod batch;
+pub(in crate::tiles) use batch::Body;
+pub use batch::ColdBatch;
 mod palette;
 mod duo;
 mod grid;
@@ -381,7 +376,7 @@ impl Tile {
     /// Try to store a verified, decoded tile without taking ownership of
     /// its reusable input buffer. A raw tile can instead take that buffer.
     pub fn compact_samples(src: &[Color], dense: bool) -> Option<Self> {
-        Self::pack_samples(src, dense, false)
+        Self::pack_samples(src, dense, false, None)
     }
 
     /// Charge one mapping handle to the existing per-page descriptor
@@ -389,8 +384,9 @@ impl Tile {
     /// A subsequent freeze must fit the same limit after a mapped thaw.
     /// Actual live memory estimates still include the mapping handle.
     pub fn restore_payload_bytes(&self) -> usize {
-        match &self.storage {
-            Storage::Dense(page) => page.allocation(false),
+        match self.storage() {
+            None => self.loaded().unwrap().restore_bytes(),
+            Some(Storage::Dense(page)) => page.allocation(false),
             _ => self.buffer_bytes(),
         }
     }
@@ -398,7 +394,7 @@ impl Tile {
     /// Use the usual lossless encodings, but let large history reads
     /// release byte, A16 and two-channel planes independently of the worker heap.
     pub fn compact_mapped_samples(src: &[Color]) -> Option<Self> {
-        Self::pack_samples(src, true, true)
+        Self::pack_samples(src, true, true, None)
     }
 
     /// Exhaust the cheaper formats first. Range encoding reduces the
@@ -410,15 +406,17 @@ impl Tile {
         Some(Self::new(Storage::Dense(Dense::encoded_page(src, encoded))))
     }
 
-    fn pack_samples(src: &[Color], dense: bool, transient: bool) -> Option<Self> {
+    fn pack_samples(src: &[Color], dense: bool, transient: bool, batch: Option<&mut ColdBatch>) -> Option<Self> {
         if src.len() != PIXELS { return None; }
         if let Some(plan) = plan::Plan::inspect(src) {
             if dense && plan.unique().len() == 1 && Rows::constant(&src[..SIDE]) {
+                if let Some(batch) = batch { return Some(batch.solid(src[0])); }
                 return Some(Self::new(Storage::Solid(Box::new(Solid::new(src[0])))));
             }
             if dense && let Some(lines) = runs::Ramps::encode(plan.index, plan.unique()) {
                 let opaque = plan.unique().all(|row| row.iter().all(|p| p[3] == u16::MAX));
                 if lines.is_inline() {
+                    if let Some(batch) = batch { return Some(batch.ramp(lines, opaque)); }
                     return Some(Self::new(Storage::Ramp(Box::new(Ramp::new(lines, opaque)))));
                 }
                 let page = Dense {
@@ -442,16 +440,20 @@ impl Tile {
     /// memory. Reuses a single row buffer for thumbnail and spool passes.
     #[inline]
     pub fn scan<'a>(&'a self, start: usize, scratch: &'a mut [Color]) -> &'a [Color] {
-        if let Storage::Solid(p) = &self.storage {
+        if let Some(p) = self.loaded() {
+            if let Some(full) = p.full() { return &full[start..start + scratch.len()]; }
+            p.copy(start, scratch);
+            scratch
+        } else if let Some(Storage::Solid(p)) = self.storage() {
             assert!(start <= PIXELS && scratch.len() <= PIXELS - start);
             scratch.fill(p.value);
             scratch
-        } else if let Storage::Ramp(p) = &self.storage {
+        } else if let Some(Storage::Ramp(p)) = self.storage() {
             assert!(start <= PIXELS && scratch.len() <= PIXELS - start);
             if let Some(full) = p.full.get() { return &full[start..start + scratch.len()]; }
             p.lines.fill(start, scratch);
             scratch
-        } else if let Storage::Dense(page) = &self.storage {
+        } else if let Some(Storage::Dense(page)) = self.storage() {
             if let Some(pixels) = page.full.get() {
                 return &pixels[start..start + scratch.len()];
             }
@@ -471,15 +473,18 @@ impl Tile {
     ) -> impl Fn(usize) -> Color + 'a {
         assert!(y < SIDE);
         let at = y * SIDE;
-        let values = if let Storage::Solid(p) = &self.storage {
+        let values = if columns.len() <= SIDE / 4 && let Some(p) = self.loaded() {
+            p.sample_row(y, columns, scratch);
+            &scratch[..]
+        } else if let Some(Storage::Solid(p)) = self.storage() {
             p.samples(&mut columns, scratch)
         } else if columns.len() <= SIDE / 4
-            && let Storage::Ramp(p) = &self.storage && p.full.get().is_none()
+            && let Some(Storage::Ramp(p)) = self.storage() && p.full.get().is_none()
         {
             p.lines.sample_row(y, columns, scratch);
             &scratch[..]
         } else if columns.len() <= SIDE / 4
-            && let Storage::Dense(page) = &self.storage
+            && let Some(Storage::Dense(page)) = self.storage()
             && page.full.get().is_none()
         {
             let guard = page.encoded.read().unwrap_or_else(|e| e.into_inner());
@@ -594,11 +599,13 @@ impl Tile {
     #[inline]
     pub fn copy_alpha_span(&self, start: usize, dst: &mut [u16]) {
         assert!(start < PIXELS && dst.len() <= SIDE - start % SIDE);
-        if let Storage::Solid(p) = &self.storage {
+        if let Some(p) = self.loaded() {
+            p.alpha(start, dst);
+        } else if let Some(Storage::Solid(p)) = self.storage() {
             dst.fill(p.value[3]);
-        } else if let Storage::Ramp(p) = &self.storage && p.full.get().is_none() {
+        } else if let Some(Storage::Ramp(p)) = self.storage() && p.full.get().is_none() {
             p.lines.alpha(start, dst);
-        } else if let Storage::Dense(page) = &self.storage && page.full.get().is_none() {
+        } else if let Some(Storage::Dense(page)) = self.storage() && page.full.get().is_none() {
             page.copy_alpha(start, dst);
         } else {
             let src = self.span(start, dst.len());
@@ -612,13 +619,17 @@ impl Tile {
     pub(crate) fn alpha_reader<'a>(
         &'a self, start: usize, count: usize, scratch: &'a mut Vec<u16>,
     ) -> impl Fn(usize) -> u16 + 'a {
-        let values = if count > 1 && let Storage::Ramp(p) = &self.storage
+        let values = if count > 1 && let Some(p) = self.loaded() {
+            scratch.resize(count, 0);
+            p.alpha(start, scratch);
+            Some(&scratch[..])
+        } else if count > 1 && let Some(Storage::Ramp(p)) = self.storage()
             && p.full.get().is_none()
         {
             scratch.resize(count, 0);
             p.lines.alpha(start, scratch);
             Some(&scratch[..])
-        } else if count > 1 && let Storage::Dense(page) = &self.storage
+        } else if count > 1 && let Some(Storage::Dense(page)) = self.storage()
             && page.full.get().is_none()
         {
             scratch.resize(count, 0);
@@ -642,19 +653,29 @@ impl Tile {
         let first = (rows.start * EDGE + columns.start) as usize;
         let width = columns.len();
         let n = width * rows.len();
-        if let Storage::Solid(p) = &self.storage {
+        if let Some(p) = self.loaded() {
+            if (width == SIDE || rows.len() == 1) && let Some(full) = p.full() {
+                return &full[first..first + n];
+            }
+            scratch.resize(n, CLEAR);
+            for (i, line) in scratch.chunks_exact_mut(width).enumerate() {
+                p.copy(first + i * SIDE, line);
+            }
+            return scratch;
+        }
+        if let Some(Storage::Solid(p)) = self.storage() {
             scratch.clear();
             scratch.resize(n, p.value);
             return scratch;
         }
         if width == SIDE || rows.len() == 1 {
             if let Some(buf) = self.contiguous_pixels() { return &buf[first..first + n]; }
-            if let Storage::Ramp(p) = &self.storage {
+            if let Some(Storage::Ramp(p)) = self.storage() {
                 scratch.resize(n, CLEAR);
                 p.lines.fill(first, scratch);
                 return scratch;
             }
-            if let Storage::Dense(page) = &self.storage {
+            if let Some(Storage::Dense(page)) = self.storage() {
                 scratch.resize(n, CLEAR);
                 page.copy(first, scratch);
                 return scratch;
@@ -664,8 +685,8 @@ impl Tile {
         scratch.resize(n, CLEAR);
         for (line, y) in scratch.chunks_exact_mut(width).zip(rows) {
             let at = (y * EDGE + columns.start) as usize;
-            if let Storage::Dense(page) = &self.storage { page.copy(at, line); }
-            else if let Storage::Ramp(p) = &self.storage { p.copy(at, line); }
+            if let Some(Storage::Dense(page)) = self.storage() { page.copy(at, line); }
+            else if let Some(Storage::Ramp(p)) = self.storage() { p.copy(at, line); }
             else { line.copy_from_slice(self.span(at, width)); }
         }
         scratch
@@ -673,7 +694,8 @@ impl Tile {
 
     pub fn copy_pixels(&self, target: &mut [Color]) {
         assert_eq!(target.len(), PIXELS);
-        match &self.storage {
+        let Some(storage) = self.storage() else { return self.loaded().unwrap().copy(0, target); };
+        match storage {
             Storage::Raw(pixels) => target.copy_from_slice(pixels),
             Storage::Solid(p) => target.fill(p.value),
             Storage::Ramp(p) => p.copy(0, target),
@@ -687,8 +709,8 @@ impl Tile {
     }
 
     pub fn same_row(&self, other: &Self, y: usize) -> bool {
-        if !matches!(&self.storage, Storage::Dense(_) | Storage::Solid(_) | Storage::Ramp(_))
-            && !matches!(&other.storage, Storage::Dense(_) | Storage::Solid(_) | Storage::Ramp(_))
+        if matches!(self.storage(), Some(Storage::Raw(_) | Storage::Rows(_)))
+            && matches!(other.storage(), Some(Storage::Raw(_) | Storage::Rows(_)))
         {
             return self.row(y) == other.row(y);
         }

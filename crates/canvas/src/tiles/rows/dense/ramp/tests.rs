@@ -43,19 +43,19 @@ fn inline_page_shrinks_without_growing_tile_or_external_records() {
             assert_eq!(page.restore_payload_bytes(), page.buffer_bytes());
             assert!(page.matches_pixels(&raw));
             if kind <= 2 {
-                let Storage::Ramp(p) = &page.storage else { panic!("expected short gradient") };
+                let Some(Storage::Ramp(p)) = page.storage() else { panic!("expected short gradient") };
                 assert!(p.lines.is_inline());
                 assert_eq!(p.lines.bytes(), size_of::<runs::Ramps>());
                 assert_eq!(page.buffer_bytes(), size_of::<Ramp>());
                 assert!(page.buffer_bytes() < old);
             } else {
-                assert!(matches!(page.storage, Storage::Dense(_)));
+                assert!(matches!(page.storage().unwrap(), Storage::Dense(_)));
                 assert_eq!(page.buffer_bytes(), old);
                 assert_eq!(page.pixels(), &raw);
                 assert_eq!(page.buffer_bytes(), size_of::<Dense>() + BYTES);
             }
         }
-        assert!(matches!(Tile::compact_samples(&raw, false).unwrap().storage, Storage::Rows(_)));
+        assert!(matches!(Tile::compact_samples(&raw, false).unwrap().storage().unwrap(), Storage::Rows(_)));
     }
 }
 

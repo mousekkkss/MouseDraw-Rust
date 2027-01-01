@@ -30,8 +30,11 @@ impl Tile {
             && (dst.len() - x.len()) / stride >= y.len() - 1);
         assert!(x.iter().chain(y).all(|&v| usize::from(v) < SIDE));
         let grid = Grid { x, y, stride, dst };
-        let Storage::Dense(page) = &self.storage else {
-            match &self.storage {
+        let Some(storage) = self.storage() else {
+            return self.loaded().unwrap().grid(x, y, stride, grid.dst);
+        };
+        let Storage::Dense(page) = storage else {
+            match storage {
                 Storage::Raw(raw) => grid.copy(|i| raw[i]),
                 Storage::Solid(p) => grid.copy(|_| p.value),
                 Storage::Ramp(p) => {

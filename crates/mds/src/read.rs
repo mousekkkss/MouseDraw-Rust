@@ -657,6 +657,11 @@ impl<R: Read + Seek> Reader<R> {
                 .chain(self.body.planes.values().copied());
             loader.admit_shared(estimate,budget,planes,local && !repair)?;
         }
+        // Keep the scope of shared cold descriptors inside one verified
+        // local editing load. External streams and repair stay unchanged.
+        if local && !repair && loader.compact {
+            loader.cold_batch = Some(Default::default());
+        }
         let mut doc = self.body.shell();
         if let Some(thumb) = self.body.preview {
             let checked = loader
@@ -757,6 +762,7 @@ struct Loader<'a, R> {
     planes: HashMap<Block, (Tiles, Arc<PlaneState>, bool)>,
     pages_left: usize,
     retained_left: Option<usize>,
+    cold_batch: Option<mousedraw_canvas::tiles::ColdBatch>,
     damaged: HashSet<Block>,
     texts: HashMap<Vec<Block>,(Arc<str>,usize)>,
     cache: Cache,
@@ -781,6 +787,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             planes: HashMap::new(),
             pages_left: usize::MAX,
             retained_left: None,
+            cold_batch: None,
             damaged: HashSet::new(),
             texts: HashMap::new(),
             cache: Cache::default(),
@@ -851,17 +858,29 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         self.remember(block);
         #[cfg(target_endian = "big")]
         for v in self.samples.iter_mut().flatten() { *v = u16::from_le(*v); }
-        let compressed = if self.compact || cold {
-            Tile::compact_samples(&self.samples, self.compact)
+        // Avoid reserving a group for a tiny document or when only
+        // the last few KiB remain available to the layout.
+        let compressed = if self.seen.len() >= 32 && self.retained_left.is_none_or(|v| v >= 4096)
+            && let Some(batch) = &mut self.cold_batch
+        {
+            batch.compact(&self.samples, self.compact)
+        } else if self.compact || cold {
+            Tile::compact_samples(&self.samples, self.compact).map(|page| {
+                let bytes = page.buffer_bytes();
+                (page, bytes)
+            })
         } else { None };
-        let page = match compressed {
-            Some(page) => page,
-            None => Tile::from_pixels(std::mem::take(&mut self.samples)).ok_or(DAMAGED)?,
+        let (page, charge) = match compressed {
+            Some(record) => record,
+            None => (Tile::from_pixels(std::mem::take(&mut self.samples)).ok_or(DAMAGED)?,
+                mousedraw_canvas::tiles::BYTES),
         };
         if let Some(remaining) = &mut self.retained_left {
             // The index reserves the decode workspace and reference maps.
             // Charge a verified representation before retaining any page.
-            *remaining = remaining.checked_sub(page.buffer_bytes()).ok_or(BUDGET)?;
+            // The group owner charges the whole slab once, even if its
+            // last few slots never get used. A repeated block is in seen.
+            *remaining = remaining.checked_sub(charge).ok_or(BUDGET)?;
         }
         let tile = Arc::new(page);
         self.seen.insert(block, tile.clone());

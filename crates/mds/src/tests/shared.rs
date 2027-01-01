@@ -368,3 +368,50 @@ fn local_edit_admission_charges_verified_samples_and_keeps_other_readers_strict(
     assert_eq!(fs::metadata(&other).unwrap().len(), len);
     assert_same(&reloaded, &load_for_editing(&dense, 32 << 20, &ctx).unwrap().0);
 }
+
+#[test]
+fn small_cold_records_survive_local_open_then_shared_mask_copy_and_checkpoint() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("small-pages.mds");
+    let ctx = Context::standalone();
+    let mut doc = Document::new(16_384, 128, Depth::Sixteen).unwrap();
+    let cap = 12 << 20;
+    for col in 0..128 {
+        let n = 17 + 127 * col as u16;
+        for y in 0..128 {
+            let line = doc.active_mut().pixels.row_mut(col * 128, y, 16_384);
+            if col % 3 != 0 {
+                line.fill([n, !n, 3210, n.wrapping_mul(93)]);
+            } else {
+                for (x, v) in line.iter_mut().enumerate() {
+                    let word = n + x as u16 * 3 + (y / 8) as u16;
+                    *v = [n, !n, word, if x < 5 { 0 } else { word.wrapping_mul(7) }];
+                }
+            }
+        }
+    }
+    let original = doc.current_plane().clone();
+    doc.active_mut().mask = Some(original.clone());
+    checkpoint(&path, &doc, None, 1, &ctx).unwrap();
+    assert_eq!(load_with_limit(&path, cap, &ctx).err().as_deref(), Some(BUDGET));
+    let (mut live, stamp) = load_for_editing(&path, cap, &ctx).unwrap();
+    let frozen = live.current_plane().clone();
+    assert!(frozen.same(live.active_layer().mask.as_ref().unwrap()));
+    let mut expanded = 0;
+    for (key, page) in frozen.iter() {
+        assert!(page.same_pixels(original.tile(key).unwrap()));
+        if page.buffer_bytes() >= mousedraw_canvas::tiles::BYTES { expanded += 1; }
+    }
+    assert_eq!(expanded, 0);
+    for col in [39, 40, 71, 126, 127] {
+        live.active_mut().pixels.row_mut(col * 128 + 1, 67, 16_384)[0] = HIDDEN;
+        assert_eq!(live.current_plane().pixel(col * 128 + 1, 67), HIDDEN);
+        assert_ne!(frozen.pixel(col * 128 + 1, 67), HIDDEN);
+    }
+    let next = checkpoint(&path, &live, Some(&stamp), 2, &ctx).unwrap();
+    assert_eq!(next.stats.encoded_tiles, 5);
+    let (again, _) = load_for_editing(&path, cap, &ctx).unwrap();
+    assert_same(&live, &again);
+    assert!(frozen.same(live.active_layer().mask.as_ref().unwrap()));
+    assert_same(&doc, &load_version(&path, 1, &ctx).unwrap());
+}

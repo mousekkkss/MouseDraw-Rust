@@ -19,13 +19,13 @@ mod quantize;
 #[cfg(test)]
 mod directory_bench;
 mod rows;
-use rows::Storage;
+use rows::{Body, Storage};
+pub use rows::ColdBatch;
 mod coat_tail;
 pub(crate) use coat_tail::CoatTail;
 
 pub struct Tile {
-    storage: Storage,
-    opaque: std::sync::OnceLock<bool>,
+    body: Body,
 }
 impl Default for Tile {
     fn default() -> Self {
@@ -34,7 +34,21 @@ impl Default for Tile {
 }
 impl Tile {
     fn new(storage: Storage) -> Self {
-        Self { storage, opaque: Default::default() }
+        Self { body: Body::Ordinary(Default::default(), storage) }
+    }
+
+    #[inline]
+    fn storage(&self) -> Option<&Storage> {
+        if let Body::Ordinary(_, storage) = &self.body { Some(storage) } else { None }
+    }
+
+    #[inline]
+    fn storage_mut(&mut self) -> Option<&mut Storage> {
+        if let Body::Ordinary(proof, storage) = &mut self.body {
+            // Every mutable view invalidates the immutable coverage proof.
+            *proof.get_mut() = 0;
+            Some(storage)
+        } else { None }
     }
 
     fn blank_ink(value: Color, transient: bool, start: usize) -> Option<Self> {
@@ -48,7 +62,7 @@ impl Tile {
     /// fragmented writer keeps its layout across rows and at pen-up.
     #[inline]
     fn prepare_raw(tile: &mut Arc<Self>, transient: bool) -> bool {
-        if matches!(tile.storage, Storage::Raw(_)) && Arc::strong_count(tile) == 1
+        if matches!(tile.storage(), Some(Storage::Raw(_))) && Arc::strong_count(tile) == 1
             && Arc::weak_count(tile) == 0
         {
             return true;

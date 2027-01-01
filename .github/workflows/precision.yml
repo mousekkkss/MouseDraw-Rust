@@ -866,13 +866,7 @@ jobs:
           set -euo pipefail
           python3 tools/public_tree.py
           rustc -Vv
-          for allocator in ordinary separate; do
-            if [[ "$allocator" == separate ]]; then
-              export MALLOC_MMAP_THRESHOLD_=1 MALLOC_ARENA_MAX=1
-            fi
-            cargo test --release --locked --lib -p mousedraw-canvas small_plane_records -- --ignored --nocapture --test-threads=1 2>&1 | tee bank.log
-            grep -q 'test result: ok. 1 passed' bank.log
-          done
+          python3 tools/cold-records.py
       - name: Compare 24, 48 and 128 independent layers at full precision
         if: inputs.suite == 'render-pass'
         run: |

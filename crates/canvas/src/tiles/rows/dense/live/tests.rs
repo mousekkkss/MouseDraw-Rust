@@ -6,7 +6,7 @@ fn pixel(a: u16) -> Color { [INK[0], INK[1], INK[2], a] }
 fn page(data: &Tiles) -> &Arc<Tile> { data.tile([0,0]).unwrap() }
 
 fn check_byte_page(tile: &Tile, channels: usize, handle: usize) {
-    let Storage::Dense(dense) = &tile.storage else { panic!("expected byte page") };
+    let Some(Storage::Dense(dense)) = tile.storage() else { panic!("expected byte page") };
     let metadata = match dense.encoded.read().unwrap().as_ref().unwrap() {
         Samples::Alpha8(_, words) if channels == 1 => words.metadata_bytes(),
         Samples::Rgba8(words) if channels == 4 => words.metadata_bytes(),
@@ -255,7 +255,7 @@ fn mixed_spans_keep_the_requested_backing_and_preserve_visible_prefixes() {
         let values = [pixel(42), [890, 45003, 1111, 0], [451, 7, 11, 1743]];
         assert!(image.deposit_pigment(0, 0, INK, &values, transient));
         let check = |sheet: &Tiles| {
-            let Storage::Raw(raw) = &page(sheet).storage else { panic!("expected RGBA"); };
+            let Storage::Raw(raw) = page(sheet).storage().unwrap() else { panic!("expected RGBA"); };
             if can_map { assert_eq!(raw.metadata_bytes() != 0, transient); }
             assert_eq!(raw[..3], values);
         };

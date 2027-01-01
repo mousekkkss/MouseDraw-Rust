@@ -12,6 +12,8 @@ mod plan;
 mod solid;
 use solid::Solid;
 use dense::{Dense, Ramp};
+pub(super) use dense::Body;
+pub use dense::ColdBatch;
 
 pub(super) enum Storage {
     Raw(RawPage),
@@ -112,7 +114,10 @@ impl Tile {
     /// Compare a committed page to the pre-stroke snapshot without
     /// expanding either page or pinning a full-size allocation on undo.
     pub fn same_pixels(&self, other: &Self) -> bool {
-        match (&self.storage, &other.storage) {
+        let (Some(a), Some(b)) = (self.storage(), other.storage()) else {
+            return (0..SIDE).all(|y| self.same_row(other, y));
+        };
+        match (a, b) {
             (Storage::Raw(a), Storage::Raw(b)) => a == b,
             (Storage::Solid(a), Storage::Solid(b)) => a.value == b.value,
             (Storage::Solid(_), _) | (_, Storage::Solid(_)) => (0..SIDE).all(|y| self.same_row(other, y)),
@@ -141,7 +146,8 @@ impl Tile {
     /// One tile-local pixel by linear offset, with slice bounds semantics.
     #[inline]
     pub fn pixel(&self, index: usize) -> Color {
-        match &self.storage {
+        let Some(storage) = self.storage() else { return self.loaded().unwrap().pixel(index); };
+        match storage {
             Storage::Raw(pixels) => pixels[index],
             Storage::Solid(p) => { assert!(index < PIXELS); p.value }
             Storage::Ramp(p) => p.pixel(index),
@@ -155,25 +161,30 @@ impl Tile {
     }
 
     pub fn compact_rows(&self) -> Option<Self> {
-        let Storage::Raw(source) = &self.storage else { return None; };
+        let Storage::Raw(source) = self.storage()? else { return None; };
         Rows::pack(source).map(|packed| Self::new(Storage::Rows(packed)))
     }
 
     /// The caller can reuse a durable block for the very same page, or
     /// for its lossless row representation until the first writable view.
     pub fn matches_storage(self: &Arc<Self>, prior: &std::sync::Weak<Self>) -> bool {
-        prior.as_ptr() == Arc::as_ptr(self)
-            || matches!(&self.storage, Storage::Dense(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
-            || matches!(&self.storage, Storage::Solid(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
-            || matches!(&self.storage, Storage::Ramp(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
-            || matches!(&self.storage, Storage::Rows(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
+        if prior.as_ptr() == Arc::as_ptr(self) { return true; }
+        let source = match self.storage() {
+            Some(Storage::Dense(r)) => &r.source,
+            Some(Storage::Solid(r)) => &r.source,
+            Some(Storage::Ramp(r)) => &r.source,
+            Some(Storage::Rows(r)) => &r.source,
+            _ => return false,
+        };
+        source.as_ref().is_some_and(|origin| origin.ptr_eq(prior))
     }
 
     /// Only return a solid value already proven during lossless packing.
     /// Never scan an active raster while planning a frame.
     #[inline]
     pub fn packed_solid(&self) -> Option<Color> {
-        match &self.storage {
+        let Some(storage) = self.storage() else { return self.loaded()?.solid().copied(); };
+        match storage {
             Storage::Solid(p) => Some(p.value),
             Storage::Rows(page) if page.solid => Some(page.data[0]),
             _ => None,
@@ -182,7 +193,8 @@ impl Tile {
 
     /// Pixel buffers only, excluding the Arc and the containing sparse map.
     pub fn buffer_bytes(&self) -> usize {
-        match &self.storage {
+        let Some(storage) = self.storage() else { return self.loaded_bytes(); };
+        match storage {
             Storage::Raw(_) => BYTES,
             Storage::Dense(page) => page.bytes(),
             Storage::Solid(page) => page.bytes(),
@@ -198,7 +210,7 @@ impl Tile {
     #[doc(hidden)]
     #[inline]
     pub fn raw_backing_bytes(&self) -> Option<(usize, usize)> {
-        match &self.storage {
+        match self.storage()? {
             Storage::Raw(RawPage::Heap(_)) => Some((BYTES, 0)),
             Storage::Raw(raw @ RawPage::Anonymous(_)) => Some((raw.metadata_bytes(), BYTES)),
             _ => None,
@@ -209,7 +221,8 @@ impl Tile {
     /// one. Encoders can stream rows directly into their output otherwise.
     #[inline]
     pub fn contiguous_pixels(&self) -> Option<&[Color]> {
-        match &self.storage {
+        let Some(storage) = self.storage() else { return self.loaded()?.full(); };
+        match storage {
             Storage::Raw(raw) => Some(raw),
             Storage::Dense(page) => page.full.get().map(AsRef::as_ref),
             Storage::Solid(p) => p.full.get().map(AsRef::as_ref),
@@ -222,7 +235,8 @@ impl Tile {
     /// not pin a 128 KiB expansion on a previously cold tile.
     #[inline]
     pub fn read_pixels(&self) -> Cow<'_, [Color]> {
-        match &self.storage {
+        let Some(storage) = self.storage() else { return self.loaded().unwrap().read(0..PIXELS); };
+        match storage {
             Storage::Raw(raw) => Cow::Borrowed(raw),
             Storage::Dense(page) => page.read(0..PIXELS),
             Storage::Solid(p) => p.read(0..PIXELS),
@@ -240,7 +254,8 @@ impl Tile {
         assert!(range.start <= range.end && range.end <= SIDE);
         if range.is_empty() { return Cow::Borrowed(&[]); }
         let pixels = range.start * SIDE..range.end * SIDE;
-        match &self.storage {
+        let Some(storage) = self.storage() else { return self.loaded().unwrap().read(pixels); };
+        match storage {
             Storage::Raw(raw) => Cow::Borrowed(&raw[pixels]),
             Storage::Dense(page) => page.read(pixels),
             Storage::Solid(p) => p.read(pixels),
@@ -272,7 +287,8 @@ impl Tile {
     /// As with slice indexing, the range must fit inside one tile.
     #[inline]
     pub fn span(&self, start: usize, len: usize) -> &[Color] {
-        match &self.storage {
+        let Some(storage) = self.storage() else { return self.loaded().unwrap().span(start, len); };
+        match storage {
             Storage::Raw(data) => &data[start..start+len],
             Storage::Solid(p) => p.span(start, len),
             Storage::Ramp(_) if len == 0 => { assert!(start <= PIXELS); &[] }
@@ -288,7 +304,8 @@ impl Tile {
     /// of the tile's lifetime. Prefer scan(), pixel() or read_pixels().
     #[inline]
     pub fn pixels(&self) -> &[Color] {
-        match &self.storage {
+        let Some(storage) = self.storage() else { return self.loaded().unwrap().pixels(); };
+        match storage {
             Storage::Raw(raw) => raw,
             Storage::Dense(page) => page.promote(),
             Storage::Solid(p) => p.full.get_or_init(|| p.expand()),
@@ -299,27 +316,31 @@ impl Tile {
 
     #[inline]
     pub(super) fn writable(&mut self) -> &mut [Color] {
-        self.opaque = OnceLock::new();
-        if let Storage::Dense(page) = &mut self.storage {
+        if let Some(page) = self.loaded() {
+            let data = page.read(0..PIXELS).into_owned().into_boxed_slice().into();
+            *self = Self::new(Storage::Raw(data));
+        }
+        let storage = self.storage_mut().unwrap();
+        if let Storage::Dense(page) = storage {
             let data = page.full.take().unwrap_or_else(|| page.read(0..PIXELS).into_owned().into_boxed_slice().into());
-            self.storage = Storage::Raw(data);
+            *storage = Storage::Raw(data);
         }
-        if let Storage::Solid(p) = &mut self.storage {
-            self.storage = Storage::Raw(p.full.take().unwrap_or_else(|| p.expand()).into());
+        if let Storage::Solid(p) = storage {
+            *storage = Storage::Raw(p.full.take().unwrap_or_else(|| p.expand()).into());
         }
-        if let Storage::Ramp(p) = &mut self.storage {
-            self.storage = Storage::Raw(p.full.take().unwrap_or_else(|| p.expand()));
+        if let Storage::Ramp(p) = storage {
+            *storage = Storage::Raw(p.full.take().unwrap_or_else(|| p.expand()));
         }
-        if let Storage::Rows(rows) = &mut self.storage {
+        if let Storage::Rows(rows) = storage {
             let data = rows.full.take().unwrap_or_else(|| rows.expand()).into();
-            self.storage = Storage::Raw(data);
+            *storage = Storage::Raw(data);
         }
-        let Storage::Raw(raw) = &mut self.storage else { unreachable!() };
+        let Storage::Raw(raw) = storage else { unreachable!() };
         raw
     }
 
     fn stored_pixels(&self) -> &[Color] {
-        match &self.storage {
+        match self.storage().unwrap() {
             Storage::Raw(data) => data,
             Storage::Rows(rows) => &rows.data,
             Storage::Solid(p) => std::slice::from_ref(&p.value),
@@ -331,19 +352,32 @@ impl Tile {
     /// Packed tiles only need to inspect their distinct rows. All mutable
     /// access, including quantization and copy-on-write, invalidates the proof.
     pub fn is_opaque(&self) -> bool {
-        if let Storage::Ramp(p) = &self.storage { return p.opaque; }
-        if let Storage::Dense(page) = &self.storage {
-            return page.opaque.unwrap_or_else(|| *self.opaque.get_or_init(|| page.coverage()));
+        use std::sync::atomic::Ordering::Relaxed;
+        let Body::Ordinary(cache, storage) = &self.body else { return self.loaded().unwrap().opaque(); };
+        if let Storage::Ramp(p) = storage { return p.opaque; }
+        if let Storage::Dense(page) = storage && let Some(opaque) = page.opaque { return opaque; }
+        // The proof describes immutable words. Readers can compute the
+        // same result concurrently; only an exclusive writer resets it.
+        match cache.load(Relaxed) {
+            1 => return false,
+            2 => return true,
+            _ => {}
         }
-        *self.opaque.get_or_init(|| self.stored_pixels().iter().all(|p| p[3] == u16::MAX))
+        let opaque = match storage {
+            Storage::Dense(page) => page.coverage(),
+            _ => self.stored_pixels().iter().all(|p| p[3] == u16::MAX),
+        };
+        cache.store(if opaque { 2 } else { 1 }, Relaxed);
+        opaque
     }
 
     pub fn is_empty(&self) -> bool {
         // Cold encoders reject blank tiles. A live A16 write proves at
         // least one nonzero pixel in its most recent span. A writable
         // RGBA strip, like a raw tile, can be erased all the way to zero.
-        if let Storage::Dense(page) = &self.storage { return page.ink_empty(); }
-        !matches!(&self.storage, Storage::Ramp(_))
+        let Some(storage) = self.storage() else { return self.packed_solid() == Some(CLEAR); };
+        if let Storage::Dense(page) = storage { return page.ink_empty(); }
+        !matches!(storage, Storage::Ramp(_))
             && self.stored_pixels().iter().all(|c| *c == CLEAR)
     }
 }
@@ -357,7 +391,7 @@ impl Tiles {
     pub(crate) fn pack_stroke(&mut self, changed: &BTreeSet<Coord>) {
         for &key in changed.iter().take(4 * 1024 * 1024 / BYTES) {
             let Some(tile) = self.tile(key) else { continue };
-            let Storage::Raw(raw) = &tile.storage else { continue };
+            let Some(Storage::Raw(raw)) = tile.storage() else { continue };
             if let Some(rows) = Rows::pack_runs(raw) {
                 self.set(key, Some(Arc::new(Tile::new(Storage::Rows(rows)))));
             }
@@ -395,13 +429,13 @@ impl Tiles {
                 if band.shared() || Arc::strong_count(tile) != 1 {
                     continue;
                 }
-                if let Storage::Dense(d) = &tile.storage
+                if let Some(Storage::Dense(d)) = tile.storage()
                     && d.absorb_multiply()
                 {
                     continue;
                 }
                 if let Some(mut cold) = tile.compact_for_memory() {
-                    match &mut cold.storage {
+                    match cold.storage_mut().expect("standalone idle encoding") {
                         Storage::Dense(d) => d.source = Some(Arc::downgrade(tile)),
                         Storage::Rows(r) => r.source = Some(Arc::downgrade(tile)),
                         Storage::Solid(r) => r.source = Some(Arc::downgrade(tile)),

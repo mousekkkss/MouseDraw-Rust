@@ -77,7 +77,7 @@ impl Tiles {
         let range = start..start + src.len();
         let visible = src.iter().any(|&a| a != 0);
         let fresh = if let Some(tile) = self.tile(key) {
-            let Storage::Dense(page) = &tile.storage else { return None; };
+            let Some(Storage::Dense(page)) = tile.storage() else { return None; };
             if page.opaque.is_some() { return None; }
             let guard = page.encoded.read().unwrap_or_else(|e| e.into_inner());
             let Samples::Alpha(t, data) = guard.as_ref()? else { return None; };
@@ -91,14 +91,13 @@ impl Tiles {
         };
         let tile = self.page_or_new(cx, cy, || fresh)?;
         if Arc::get_mut(tile).is_none() {
-            let Storage::Dense(page) = &tile.storage else { return None; };
+            let Some(Storage::Dense(page)) = tile.storage() else { return None; };
             *tile = Arc::new(page.fork(rgb, transient)?);
         }
         let current = Arc::get_mut(tile)?;
-        let Storage::Dense(page) = &mut current.storage else { return None; };
+        let Some(Storage::Dense(page)) = current.storage_mut() else { return None; };
         let Samples::Alpha(_, data) = page.encoded.get_mut().unwrap_or_else(|e| e.into_inner()).as_mut()?
             else { return None; };
-        current.opaque.take();
         page.source = None;
         data[range].copy_from_slice(src);
         Some(true)
@@ -121,7 +120,7 @@ impl Tiles {
             Some(Arc::new(fresh))
         }) else { return false; };
         if exact && Arc::get_mut(tile).is_none()
-            && let Storage::Dense(page) = &tile.storage
+            && let Some(Storage::Dense(page)) = tile.storage()
             && let Some(next) = page.fork(rgb, transient)
         {
             *tile = Arc::new(next);
@@ -130,18 +129,17 @@ impl Tiles {
         // update storage that can still be read by another owner.
         let range = start..start + src.len();
         if exact && let Some(current) = Arc::get_mut(tile)
-            && let Storage::Dense(page) = &mut current.storage
+            && let Some(Storage::Dense(page)) = current.storage_mut()
             && page.opaque.is_none()
             && let Some(Samples::Alpha(t, data)) = page.encoded.get_mut().unwrap_or_else(|e|e.into_inner())
             && t.rgb == rgb
         {
             debug_assert!(t.clear_zero && page.full.get().is_none());
-            current.opaque.take();
             page.source = None;
             for (a, p) in data[range].iter_mut().zip(src) { *a = p[3]; }
             return true;
         }
-        if matches!(tile.storage, Storage::Dense(_)) && mixed::write(tile, rgb, start, src, transient) {
+        if matches!(tile.storage(), Some(Storage::Dense(_))) && mixed::write(tile, rgb, start, src, transient) {
             return true;
         }
         let Some(target) = Tile::working_span(tile, transient, start, src.len()) else { return false; };
@@ -161,7 +159,7 @@ impl Tile {
     /// eight-bit quantizer. Reusing this page avoids an expansion and
     /// a second conversion after an ordered final pass.
     pub(in crate::tiles) fn stored_rgba8(&self) -> bool {
-        let Storage::Dense(page) = &self.storage else { return false; };
+        let Some(Storage::Dense(page)) = self.storage() else { return false; };
         page.opaque.is_some() && matches!(
             page.encoded.read().unwrap_or_else(|e| e.into_inner()).as_ref(),
             Some(Samples::Rgba8(_)))
@@ -172,7 +170,7 @@ impl Tile {
     /// words only to overwrite them. Skip sparse and uniform candidates
     /// so the ordinary blank or repeated-row encoder remains available.
     pub(in crate::tiles) fn quantized_prefix(&self) -> Option<Self> {
-        let Storage::Raw(src) = &self.storage else { return None; };
+        let Some(Storage::Raw(src)) = self.storage() else { return None; };
         let mut marked = 0;
         let mut varied = 0;
         for y in (2..SIDE).step_by(8) {
@@ -215,7 +213,7 @@ impl Tile {
     /// pigment may quantize to zero but must keep its original rounded
     /// RGB, even when the same tile also contains transparent black.
     pub(in crate::tiles) fn quantized_ink(&self, w: usize, h: usize) -> Option<Self> {
-        let Storage::Dense(page) = &self.storage else { return None; };
+        let Some(Storage::Dense(page)) = self.storage() else { return None; };
         if page.opaque.is_some() { return None; }
         let guard = page.encoded.read().unwrap_or_else(|e| e.into_inner());
         let Samples::Alpha(t, data) = guard.as_ref()? else { return None; };

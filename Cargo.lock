@@ -2049,6 +2049,7 @@ dependencies = [
  "mousedraw-ink",
  "mousedraw-style",
  "mousedraw-tone",
+ "once_cell",
  "serde",
  "serde_json",
 ]
