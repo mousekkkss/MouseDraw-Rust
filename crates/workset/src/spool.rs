@@ -468,6 +468,7 @@ struct Writer<'a> {
     sibling: bool,
     compact_writes: bool,
     work: std::cell::Cell<std::time::Instant>,
+    last_yield: Option<std::cell::Cell<std::time::Instant>>,
     codec: buffers::Workspace,
     created: Pending,
     // All input planes remain borrowed and immutable for the whole operation.
@@ -507,6 +508,7 @@ impl<'a> Writer<'a> {
             sibling: false,
             compact_writes: disk.compact_writes(),
             work: std::cell::Cell::new(std::time::Instant::now()),
+            last_yield: None,
             codec: buffers::Workspace::take(pool.clone()),
             created: Pending::default(),
             inputs,
@@ -582,7 +584,7 @@ impl<'a> Writer<'a> {
         {
             return Ok(());
         }
-        self.context.checkpoint()?;
+        self.context.checkpoint_spill(self.last_yield.as_ref())?;
         self.work.set(std::time::Instant::now());
         Ok(())
     }
@@ -889,6 +891,7 @@ struct Previous<'a> {
     recent: Option<recall::Restored>,
     sibling: bool,
     source: Weak<Document>,
+    large_plane: bool,
 }
 
 impl Spool {
@@ -1017,7 +1020,7 @@ impl Spool {
         limit: usize, context: &Context) -> Result<FrozenDocument, String>
     {
         self.freeze_one(Cow::Borrowed(doc), Previous {
-            frozen: prior, recent: self.recent.find(doc), sibling: false, source: Weak::new(),
+            frozen: prior, recent: self.recent.find(doc), sibling: false, source: Weak::new(), large_plane: false,
         }, limit, context)
     }
 
@@ -1030,7 +1033,7 @@ impl Spool {
     {
         let recent = self.recent.find(&doc);
         self.freeze_one(Cow::Owned(doc), Previous {
-            frozen: prior, recent, sibling: false, source: Weak::new(),
+            frozen: prior, recent, sibling: false, source: Weak::new(), large_plane: false,
         }, limit, context)
     }
 
@@ -1086,7 +1089,7 @@ impl Spool {
         -> Result<FrozenDocument, String>
     {
         self.freeze_one(doc, Previous {
-            frozen: sibling.or(prior), recent: None, sibling: sibling.is_some(), source: Weak::new(),
+            frozen: sibling.or(prior), recent: None, sibling: sibling.is_some(), source: Weak::new(), large_plane: false,
         }, limit, context)
     }
 
@@ -1170,6 +1173,9 @@ impl Spool {
             let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
             let mut writer = Writer::new(&self.disk, context, pool, planes).with_selection(selection);
             writer.history = charge.is_some();
+            if writer.history && previous.large_plane {
+                writer.last_yield = Some(std::cell::Cell::new(writer.work.get()));
+            }
             if writer.history { writer.index = Some(WriteIndex::for_history(planes)); }
             writer.sibling = previous.sibling;
             let aliases = charge.as_ref().is_some_and(|(n, full, _)| n < full);

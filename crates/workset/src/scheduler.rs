@@ -276,6 +276,19 @@ impl Queue {
             || bytes > parallel - self.running_bytes && self.active.iter().any(|&n| n != 0)
     }
 
+    /// A verified undo plane can return memory to the active contact.
+    /// Never remove the normal delay for a busy display, thermal warning,
+    /// foreground read, pending save or any other kind of background job.
+    fn defer_spill_delay(&self, priority: Priority, elapsed: Duration) -> bool {
+        let load = self.load;
+        priority == Priority::Save && elapsed < Duration::from_millis(8)
+            && load.critical_memory() && load.thermal < 2 && !load.gpu_busy
+            && !(load.target_ms.is_finite() && load.target_ms > 0.
+                && load.frame_ms > load.target_ms * 1.05)
+            && self.active[0] == 0 && self.active[1] <= 1
+            && self.jobs[0].is_empty() && self.jobs[1].is_empty()
+    }
+
     fn checkpoint_delay(&self, priority: Priority) -> u64 {
         if priority == Priority::Interactive {
             return 0;
@@ -596,6 +609,10 @@ impl Context {
     }
 
     pub fn checkpoint(&self) -> Result<(), String> {
+        self.checkpoint_spill(None)
+    }
+
+    pub(crate) fn checkpoint_spill(&self, last: Option<&std::cell::Cell<Instant>>) -> Result<(), String> {
         if self.flag.cancelled() {
             return Err(CANCELLED.into());
         }
@@ -606,7 +623,10 @@ impl Context {
         if state.closed {
             return Err(SHUTDOWN.into());
         }
-        let delay = state.checkpoint_delay(self.priority);
+        // A delay is optional. All cancellation, shutdown and progress
+        // checks still happen at the original work interval.
+        let skip = last.is_some_and(|at| state.defer_spill_delay(self.priority, at.get().elapsed()));
+        let delay = if skip { 0 } else { state.checkpoint_delay(self.priority) };
         #[cfg(feature = "heap-trace")]
         let observed = crate::spool::spill_time::checkpoint(self.priority, state.drawing, delay);
         if delay != 0 {
@@ -623,6 +643,7 @@ impl Context {
         if self.flag.cancelled() {
             return Err(CANCELLED.into());
         }
+        if !skip && let Some(at) = last { at.set(Instant::now()); }
         // Coalesce any number of successful checkpoints between owner
         // polls. An unobserved job never writes this flag. The result
         // channel alone orders publication of actual document contents.

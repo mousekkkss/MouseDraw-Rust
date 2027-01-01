@@ -28,6 +28,10 @@ impl Spool {
         #[cfg(feature = "heap-trace")]
         let _timing = spill_time::start(&snapshot);
         context.checkpoint()?;
+        // Only an actual stroke's old plane can unblock the next large
+        // writer as soon as verification completes. Directory backups,
+        // full document snapshots and smaller edits keep ordinary pacing.
+        let large_plane = snapshot.plane_parts().is_some_and(|(_, plane)| plane.len() >= 512);
         let source = snapshot.plane_parts().map_or_else(Weak::new, |(base, _)| Arc::downgrade(base));
         if let Some((base, active)) = snapshot.plane_parts()
             && let Some(same) = prior.filter(|f| f.matches_directory(&snapshot))
@@ -49,7 +53,7 @@ impl Spool {
             handles.try_reserve_exact(charge.2.len()).map_err(|_| KEEP)?;
             handles.extend(roots.cloned());
             let previous = Previous {
-                frozen: prior, recent: self.recent.find_active(active), sibling: false, source,
+                frozen: prior, recent: self.recent.find_active(active), sibling: false, source, large_plane,
             };
             let hints = underlay::Hints::for_plane(base, active);
             // Reuse only the stripped metadata. Validate and write every
@@ -65,7 +69,7 @@ impl Spool {
         }
         let recent = self.recent.find(&doc);
         self.freeze_one(Cow::Owned(doc), Previous {
-            frozen: prior, recent, sibling: false, source,
+            frozen: prior, recent, sibling: false, source, large_plane,
         }, limit, context)
     }
 }

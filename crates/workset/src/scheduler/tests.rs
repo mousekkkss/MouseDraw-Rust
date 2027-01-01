@@ -546,3 +546,47 @@ fn large_history_uses_expensive_ranges_only_when_free_memory_is_tight() {
     pool.adapt(Load { low_memory: true, ..Default::default() });
     assert_eq!(read(), (Heap, Tight));
 }
+
+#[test]
+fn only_a_lone_urgent_history_writer_can_postpone_a_short_delay() {
+    let mut q = Queue::new(2, 8, 100);
+    let brief = Duration::from_millis(2);
+    let can = |q: &Queue| q.defer_spill_delay(Priority::Save, brief);
+    assert!(!can(&q));
+    q.load.available_mib = 192;
+    assert!(!can(&q));
+    q.load.available_mib = 191;
+    q.active[1] = 1;
+    assert!(can(&q));
+    q.load = Load { low_memory: true, target_ms: 8., frame_ms: 8., ..Load::default() };
+    for drawing in [true, false] {
+        q.drawing = drawing;
+        assert!(can(&q));
+        assert!(!q.defer_spill_delay(Priority::Save, Duration::from_millis(8)));
+        for p in [Priority::Background, Priority::Idle, Priority::Interactive] {
+            assert!(!q.defer_spill_delay(p, brief));
+        }
+        assert_eq!(q.checkpoint_delay(Priority::Save), if drawing { 1 } else { 3 });
+        q.load.thermal = 2;
+        assert!(!can(&q));
+        q.load.thermal = 0;
+        q.load.frame_ms = 9.;
+        assert!(!can(&q));
+        q.load.frame_ms = 8.;
+        q.load.gpu_busy = true;
+        assert!(!can(&q));
+        q.load.gpu_busy = false;
+        for p in [Priority::Interactive, Priority::Save] {
+            let i = p as usize;
+            q.active[i] += 1;
+            assert!(!can(&q));
+            q.active[i] -= 1;
+            q.jobs[i].push_back(Job {
+                flag: Arc::new(Flag::default()), priority: p, bytes: 1,
+                run: Box::new(|_| Box::new(|| {})),
+            });
+            assert!(!can(&q));
+            q.jobs[i].pop_front();
+        }
+    }
+}
