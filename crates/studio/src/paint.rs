@@ -972,12 +972,23 @@ impl Paint {
     // This concerns the *previous* committed step, never a speculative
     // copy of the live raster. Require the front contact's actual writer,
     // not the current scheduling hint or a second, still queued contact.
-    pub(crate) fn wide_compact_writer(&self, editor: &Editor) -> bool {
-        self.lane.is_some() && self.trails.front().is_some_and(|t| {
-            t.sent != 0 && t.initial_compact_serial && t.initial_constrained
-                && t.spec.tool == Tool::Brush && t.spec.brush.size >= 4096.
-                && t.history.is_none() && !t.retry
-        }) && editor.doc().depth == mousedraw_canvas::Depth::Sixteen && !editor.doc().edit_mask
+    pub(crate) fn wide_compact_writer(&self, editor: &Editor, total: u32) -> bool {
+        let Some(t) = self.trails.front() else { return false; };
+        if self.lane.is_none() || t.sent == 0 || t.retry || t.history.is_some()
+            || t.spec.tool != Tool::Brush || t.spec.brush.size < 4096.
+            || editor.doc().depth != mousedraw_canvas::Depth::Sixteen || editor.doc().edit_mask
+        {
+            return false;
+        }
+        match total {
+            1..=512 => t.initial_compact_serial && t.initial_constrained,
+            // On a 1 GiB device a split colour writer may be healthy
+            // today but lose its next down to the previous undo plane.
+            // Overlap that verified write, without changing ownership.
+            513..=1024 => self.compact && t.spec.brush.paint_mode == Default::default()
+                && editor.doc().active_layer().pixels.len() >= 768 && compact_coat(editor.doc(), &t.spec),
+            _ => false,
+        }
     }
 
     // The storage worker may borrow the before-image only after a real

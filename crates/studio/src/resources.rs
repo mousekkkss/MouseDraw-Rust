@@ -654,12 +654,11 @@ impl Desk {
                 let trimmed_small = low && (1..=512).contains(&total) && free <= 384;
                 let threshold = if trimmed_small { free.min(192) } else { free };
                 // Three 16-bit planes plus a visible prefix can exhaust
-                // a sub-GiB process even above half free. For an admitted
+                // a small process even above half free. For an admitted
                 // wide writer, apply a second ceiling to the *previous*
                 // committed step. This is independent of free RAM and
                 // never lifts the emergency gate on a cold read.
-                let wide = (1..=512).contains(&total) && resident >= 96 * MIB
-                    && self.paint.wide_compact_writer(&self.editor);
+                let wide = resident >= 96 * MIB && self.paint.wide_compact_writer(&self.editor, total);
                 resident >= limit / 4 || wide || (!os_low && free != 0 && (free < total / 2 || trimmed_small)
                     && resident >= threshold as usize * (MIB / 16))
             });

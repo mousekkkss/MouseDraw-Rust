@@ -181,7 +181,7 @@ fn single_writer_on_one_gib_requires_a_large_existing_colour_plane_and_low_headr
     let tile = Arc::new(Tile::from_pixels(vec![[928, 416, 39, 75]; PIXELS]).unwrap());
     for (pages, total, free, expected) in [
         (767, 1024, 460, false), (768, 1024, 460, true),
-        (768, 1024, 512, true), (768, 1024, 513, false),
+        (768, 1024, 512, true), (768, 1024, 513, false), (768, 1024, 682, false),
         (768, 513, 257, false), (768, 513, 256, true),
         (768, 1025, 460, false), (768, 4096, 460, false),
         (768, 0, 0, false),
@@ -202,6 +202,10 @@ fn single_writer_on_one_gib_requires_a_large_existing_colour_plane_and_low_headr
         assert_eq!(!down.parallel, expected, "{pages} {total} {free}");
         assert_eq!(down.opening == Opening::Shared, expected);
         assert_eq!(paint.trails[0].initial_constrained, expected);
+        // A wide plane may start a previous undo write without changing
+        // the split used for this pen. Include high free-memory reports.
+        assert_eq!(paint.wide_compact_writer(&ui, total),
+            (513..=1024).contains(&total) && pages >= 768);
         assert!(paint.parallel && !paint.shared_opening);
         paint.opening_budget(Some((3000, 4096, false)));
         paint.point(&mut ui, InkPoint::new(130., 42., 0.31, 4167));

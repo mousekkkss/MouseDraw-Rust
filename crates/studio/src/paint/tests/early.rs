@@ -292,7 +292,7 @@ fn the_previous_wide_step_can_park_before_a_second_writer_even_during_an_alarm()
         d.paint.set_workload(false, true, true);
         assert!(d.paint.start(&mut d.editor, spec(), InkPoint::new(701., 832., 0.6, 10)));
         assert!(!work.try_recv().unwrap().end);
-        assert!(d.paint.wide_compact_writer(&d.editor));
+        assert!(d.paint.wide_compact_writer(&d.editor, 512));
         d.paint.trails[0].retry = true;
         d.poll_resources();
         assert!(!d.resources.cold.busy());
