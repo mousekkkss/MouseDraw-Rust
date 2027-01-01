@@ -27,6 +27,34 @@ mod recall;
 use ownership::Account;
 use recall::{Prior, Recent};
 
+// Armed by the synthetic shallow-memory harness before creating its workers.
+// No environment lookups, owned messages or source names on a refusal path.
+#[cfg(feature = "diagnostics")]
+static TRACE_WRITER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+macro_rules! writer_note {
+    ($stage:expr, $($fields:tt)*) => {{
+        #[cfg(feature = "diagnostics")]
+        if TRACE_WRITER.load(Ordering::Relaxed) {
+            let _ = writeln!(std::io::stderr().lock(), "lean_step writer stage={} {}",
+                $stage, format_args!($($fields)*));
+        }
+    }};
+}
+
+// Observe the existing Result before '?' converts it. In particular a
+// scratch allocation can be refused even when the restore charge fits.
+macro_rules! writer_result {
+    ($writer:expr, $stage:literal, $operation:expr) => {{
+        let result = $operation;
+        #[cfg(feature = "diagnostics")]
+        if let Err(reason) = &result {
+            $writer.problem($stage, reason);
+        }
+        result
+    }};
+}
+
 // No counters, environment checks or formatting in ordinary builds.
 macro_rules! trace_decode {
     ($event:expr) => {{
@@ -117,6 +145,7 @@ impl Charge {
                 recent.release();
             }
             if !self.disk.account.reserve(bytes) {
+                writer_note!("quota", "request={} limit={}", bytes, self.disk.account.limit());
                 return Err(FULL.into());
             }
         }
@@ -387,6 +416,8 @@ impl WriteIndex {
     // refusing one, release the optional tables and ask only for the slot.
     fn slot<T>(index: &mut Option<Self>, entries: &mut Vec<T>) -> Result<(), String> {
         if entries.len() == entries.capacity() && entries.try_reserve(1).is_err() {
+            writer_note!("slot_retry", "len={} width={} index={}",
+                entries.len(), size_of::<T>(), index.is_some());
             *index = None;
             entries.try_reserve_exact(1).map_err(|_| NO_MEMORY)?;
         }
@@ -416,6 +447,27 @@ struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
+    #[cfg(feature = "diagnostics")]
+    #[cold]
+    fn problem(&self, stage: &'static str, reason: &str) {
+        let kind = match reason {
+            NO_MEMORY => "memory",
+            "工作内存不足，无法暂存或恢复图块" => "scratch",
+            BAD => "directory",
+            FULL => "quota",
+            WRITE => "write",
+            TOO_LARGE => "page_limit",
+            _ => "other",
+        };
+        writer_note!(stage,
+            "kind={} pages={} planes={} new={} scratch={} index={} local={} aliases={} counted={}",
+            kind, self.directory.pages, self.directory.planes.len(), self.created.len(),
+            self.codec.reserved(), self.index.is_some(),
+            self.index.as_ref().map_or(0, |v| v.local.len()),
+            self.index.as_ref().map_or(0, |v| v.aliases.len()),
+            self.index.as_ref().map_or(0, |v| v.counted.len()));
+    }
+
     fn new(disk: &'a Arc<Disk>, context: &'a Context, pool: Weak<buffers::Pool>, inputs: &'a [Tiles]) -> Self {
         Self {
             disk,
@@ -454,7 +506,10 @@ impl<'a> Writer<'a> {
         // see the same candidate and the same full-byte comparison.
         let local = match &self.index {
             Some(index) => index.local.get(&key).map(|&i| &self.created[i as usize]),
-            None if self.directory.pages >= WriteIndex::SCAN_PAGES => return Err(NO_MEMORY.into()),
+            None if self.directory.pages >= WriteIndex::SCAN_PAGES => {
+                writer_note!("scan_local", "pages={}", self.directory.pages);
+                return Err(NO_MEMORY.into());
+            }
             None => self.created.iter().rev().find(|b| b.header.key == key),
         };
         let candidate = local.cloned().or_else(|| self.disk.find(key));
@@ -478,7 +533,7 @@ impl<'a> Writer<'a> {
                 return Ok(block);
             }
         }
-        let mut header = self.codec.compress(key, self.compact_writes)?;
+        let mut header = writer_result!(self, "compress", self.codec.compress(key, self.compact_writes))?;
         if self
             .files
             .last()
@@ -488,29 +543,31 @@ impl<'a> Writer<'a> {
             // operation can itself move the store out of the fast tier.
             if !self.compact_writes && self.disk.compact_writes() {
                 self.compact_writes = true;
-                header = self.codec.compress(key, true)?;
+                header = writer_result!(self, "recompress", self.codec.compress(key, true))?;
             }
-            WriteIndex::slot(&mut self.index, &mut self.files)?;
-            self.files.push(Segment::open(self.disk)?);
+            writer_result!(self, "segments", WriteIndex::slot(&mut self.index, &mut self.files))?;
+            let segment = writer_result!(self, "segment_open", Segment::open(self.disk))?;
+            self.files.push(segment);
             self.next_slot = 0;
         }
-        WriteIndex::slot(&mut self.index, &mut self.created)?;
+        writer_result!(self, "created", WriteIndex::slot(&mut self.index, &mut self.created))?;
         let segment = Arc::clone(self.files.last().ok_or(WRITE)?);
-        let offset = segment.append(header, &self.codec)?;
+        let offset = writer_result!(self, "append", segment.append(header, &self.codec))?;
         let slot = self.next_slot;
-        segment.records.insert(slot, Record {
+        writer_result!(self, "record_slot", segment.records.insert(slot, Record {
             offset,
             header,
             identity: Identity {
                 proof: self.codec.proof(header),
                 resident: Mutex::new(original),
             },
-        })?;
+        }))?;
         self.next_slot += 1;
         let block = Stored { segment, slot };
         if let Some(index) = &mut self.index
             && !WriteIndex::remember(&mut index.local, key, self.created.len() as u32)
         {
+            writer_note!("local_fallback", "pages={} len={}", self.directory.pages, index.local.len());
             self.index = None;
         }
         self.created.push(block.clone());
@@ -533,8 +590,15 @@ impl<'a> Writer<'a> {
         let id = block.id();
         let first = self.index.as_mut().and_then(|x| WriteIndex::first(&mut x.counted, id));
         let unique = if let Some(first) = first { first } else {
+            #[cfg(feature = "diagnostics")]
+            if self.index.is_some() {
+                writer_note!("counted_fallback", "pages={}", directory.pages);
+            }
             self.index = None;
-            if directory.pages > WriteIndex::SCAN_PAGES { return Err(NO_MEMORY.into()); }
+            if directory.pages > WriteIndex::SCAN_PAGES {
+                writer_note!("scan_counted", "pages={}", directory.pages);
+                return Err(NO_MEMORY.into());
+            }
             // Include the unfinished plane as well as every completed
             // plane and prior selection page. Count block identity, not CRC.
             !directory.planes.iter().flat_map(|p| p.iter())
@@ -563,7 +627,10 @@ impl<'a> Writer<'a> {
             };
             return Ok(Some(entries.get(page as usize).ok_or(BAD)?.1.clone()));
         }
-        if self.directory.pages >= WriteIndex::SCAN_PAGES { return Err(NO_MEMORY.into()); }
+        if self.directory.pages >= WriteIndex::SCAN_PAGES {
+            writer_note!("scan_alias", "pages={}", self.directory.pages);
+            return Err(NO_MEMORY.into());
+        }
         // The block's weak witness can point at another equal page. Use
         // the original COW inputs, so a reduced alias budget remains exact
         // even after all three indexes were discarded mid-plane.
@@ -598,14 +665,15 @@ impl<'a> Writer<'a> {
                 self.step()?;
                 self.page(*coord, block, &shared[..i])?;
             }
-            WriteIndex::slot(&mut self.index, &mut self.directory.planes)?;
+            writer_result!(self, "shared_plane", WriteIndex::slot(&mut self.index, &mut self.directory.planes))?;
             self.directory.planes.push(shared);
             return Ok(());
         }
         let mut plane = Vec::new();
         if plane.try_reserve_exact(n).is_err() {
+            writer_note!("plane_retry", "pages={} len={} index={}", self.directory.pages, n, self.index.is_some());
             self.index = None;
-            plane.try_reserve_exact(n).map_err(|_| NO_MEMORY)?;
+            writer_result!(self, "plane_entries", plane.try_reserve_exact(n).map_err(|_| NO_MEMORY))?;
         }
         let mut prev = prior.into_iter().flatten().peekable();
         for (coord, tile) in tiles.iter() {
@@ -624,19 +692,20 @@ impl<'a> Writer<'a> {
             {
                 old.clone()
             } else {
-                let key = self.codec.pixels(tile)?;
+                let key = writer_result!(self, "scratch_pixels", self.codec.pixels(tile))?;
                 self.stage(key, Resident::Rgba(Arc::downgrade(tile)))?
             };
             let slot = [self.directory.planes.len() as u32, plane.len() as u32];
             if remember && let Some(index) = &mut self.index
                 && !WriteIndex::remember(&mut index.aliases, Arc::as_ptr(tile) as usize, slot)
             {
+                writer_note!("aliases_fallback", "pages={} len={}", self.directory.pages, index.aliases.len());
                 self.index = None;
             }
             self.page(coord, &block, &plane)?;
             plane.push((coord, block));
         }
-        WriteIndex::slot(&mut self.index, &mut self.directory.planes)?;
+        writer_result!(self, "plane_slot", WriteIndex::slot(&mut self.index, &mut self.directory.planes))?;
         self.directory.planes.push(Arc::new(plane));
         Ok(())
     }
@@ -662,7 +731,7 @@ impl<'a> Writer<'a> {
             if self.index.is_none() { self.step()?; }
             self.page(*coord, block, &stored[..i])?;
         }
-        WriteIndex::slot(&mut self.index, &mut self.directory.planes)?;
+        writer_result!(self, "prior_plane", WriteIndex::slot(&mut self.index, &mut self.directory.planes))?;
         self.directory.planes.push(Arc::clone(stored));
         Ok(true)
     }
@@ -670,10 +739,10 @@ impl<'a> Writer<'a> {
     fn selection(&mut self, selection: &Selection) -> Result<(), String> {
         for (coord, page) in selection.shared_pages() {
             self.step()?;
-            let key = self.codec.mask(page.values())?;
+            let key = writer_result!(self, "scratch_selection", self.codec.mask(page.values()))?;
             let block = self.stage(key, Resident::Selection(Arc::downgrade(page)))?;
             self.page(coord, &block, &[])?;
-            WriteIndex::slot(&mut self.index, &mut self.directory.selection)?;
+            writer_result!(self, "selection_slot", WriteIndex::slot(&mut self.index, &mut self.directory.selection))?;
             self.directory.selection.push((coord, block));
         }
         Ok(())
@@ -683,12 +752,12 @@ impl<'a> Writer<'a> {
         self.index = None;
         for file in std::mem::take(&mut self.files) {
             self.step()?;
-            file.sync()?;
+            writer_result!(self, "sync", file.sync())?;
         }
         self.codec.begin_validation();
         for block in &self.created {
             self.step()?;
-            block.load(&mut self.codec)?;
+            writer_result!(self, "readback", block.load(&mut self.codec))?;
         }
         self.context.checkpoint()?;
         self.disk.publish(&self.created);
@@ -714,6 +783,14 @@ struct Previous<'a> {
 }
 
 impl Spool {
+    /// Test harness hook. No writer tracing is compiled into normal builds.
+    #[doc(hidden)]
+    #[inline]
+    pub fn trace_writer(_enabled: bool) {
+        #[cfg(feature = "diagnostics")]
+        TRACE_WRITER.store(_enabled, Ordering::Relaxed);
+    }
+
     pub fn new(root: impl AsRef<Path>, limit_bytes: u64) -> Result<Self, String> {
         let root = root.as_ref();
         if root.as_os_str().is_empty() {
@@ -721,7 +798,9 @@ impl Spool {
         }
         fs::create_dir_all(root).map_err(|_| WRITE)?;
         let root = root.canonicalize().map_err(|_| WRITE)?;
-        let account = Account::open(root, limit_bytes)?;
+        let account = Account::open(root, limit_bytes).inspect_err(|_e| {
+            writer_note!("account", "memory={}", _e == NO_MEMORY);
+        })?;
         let recent = Arc::new(Recent::default());
         Ok(Self {
             buffers: Arc::default(),
@@ -857,14 +936,24 @@ impl Spool {
         let doc = source.as_ref();
         let mut charge = doc.selection.as_ref().map_or(0, Selection::bytes);
         let mut tokens = Vec::new();
-        tokens.try_reserve_exact(planes(doc).count()).map_err(|_| NO_MEMORY)?;
+        let count = planes(doc).count();
+        tokens.try_reserve_exact(count).map_err(|_| {
+            writer_note!("charge_tokens", "planes={} limit={}", count, limit);
+            NO_MEMORY
+        })?;
         for plane in planes(doc) {
             let bytes = plane_charge(plane);
-            charge = charge.checked_add(bytes).ok_or(NO_MEMORY)?;
+            charge = charge.checked_add(bytes).ok_or_else(|| {
+                writer_note!("charge_overflow", "charged={} add={} limit={}", charge, bytes, limit);
+                NO_MEMORY
+            })?;
             tokens.push((plane.token(), bytes));
         }
         let restore = if charge > limit {
-            alias_charge(doc, limit).ok_or(NO_MEMORY)?
+            alias_charge(doc, limit).ok_or_else(|| {
+                writer_note!("history_charge", "full={} limit={} planes={}", charge, limit, count);
+                NO_MEMORY
+            })?
         } else { charge };
         self.freeze_inner(source, previous, Some((restore, charge, tokens)), context)
     }
@@ -880,7 +969,10 @@ impl Spool {
         let empty = Tiles::default();
         let count = planes(&metadata).count();
         let mut planes = Vec::new();
-        planes.try_reserve_exact(count).map_err(|_| NO_MEMORY)?;
+        planes.try_reserve_exact(count).map_err(|_| {
+            writer_note!("plane_roots", "planes={}", count);
+            NO_MEMORY
+        })?;
         for layer in &mut metadata.layers {
             planes.push(std::mem::replace(&mut layer.pixels, empty.clone()));
             if let Some(mask) = &mut layer.mask {
@@ -1075,14 +1167,24 @@ fn alias_charge(doc: &Document, limit: usize) -> Option<usize> {
     let mut count = 0;
     for plane in planes(doc) {
         for (_, page) in plane.iter() {
-            if count == MAX_PAGES { return None; }
+            if count == MAX_PAGES {
+                writer_note!("charge_max_pages", "pages={}", count);
+                return None;
+            }
             let first = if let Some(first) = seen.as_mut()
                 .and_then(|s| WriteIndex::first(s, Arc::as_ptr(page) as usize))
             {
                 first
             } else {
+                #[cfg(feature = "diagnostics")]
+                if seen.is_some() {
+                    writer_note!("charge_fallback", "pages={} charged={} limit={}", count, total, limit);
+                }
                 seen = None;
-                if count >= WriteIndex::SCAN_PAGES { return None; }
+                if count >= WriteIndex::SCAN_PAGES {
+                    writer_note!("charge_scan", "pages={} charged={} limit={}", count, total, limit);
+                    return None;
+                }
                 !planes(doc).flat_map(Tiles::iter).take(count)
                     .any(|(_, prior)| Arc::ptr_eq(page, prior))
             };
@@ -1093,9 +1195,19 @@ fn alias_charge(doc: &Document, limit: usize) -> Option<usize> {
                 // The RGBA buffer is shared, the additional link is not.
                 512
             };
-            total = total.checked_add(bytes)?;
-            if total > limit { return None; }
+            total = total.checked_add(bytes).or_else(|| {
+                writer_note!("alias_overflow", "pages={} charged={} add={}", count, total, bytes);
+                None
+            })?;
+            if total > limit {
+                writer_note!("alias_limit", "pages={} charged={} limit={} unique={}", count, total, limit, first);
+                return None;
+            }
         }
+    }
+    #[cfg(feature = "diagnostics")]
+    if total > limit {
+        writer_note!("selection_limit", "charged={} limit={}", total, limit);
     }
     (total <= limit).then_some(total)
 }

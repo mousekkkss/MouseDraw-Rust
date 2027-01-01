@@ -244,6 +244,8 @@ fn synthetic_layered_brush() {
         digest
     };
     let trace_shallow = arg("MD_TEST_SHALLOW_TRACE", 0) != 0;
+    #[cfg(feature = "heap-trace")]
+    mousedraw_workset::Spool::trace_writer(trace_shallow);
     if trace_shallow { trace_heap("initial"); }
     let mut memory = vec![rss()];
     let mut desk = crate::desk::Desk::new(root.path().to_owned(), true, None);
