@@ -123,7 +123,7 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
             }
             ReadMode::Version(generation) => {
                 title.push_str(&format!(" - 版本 {generation}"));
-                mds::load_version_with_limit(&path, generation, limit, ctx)?
+                mds::load_version_for_editing(&path, generation, limit, ctx)?
             }
             ReadMode::Import | ReadMode::Library | ReadMode::Resume => {
                 let (doc, stamp) = mds::load_for_editing(&path, limit, ctx)?;

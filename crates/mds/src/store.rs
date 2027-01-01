@@ -289,8 +289,25 @@ pub fn load_version_with_limit(
     budget: usize,
     ctx: &Context,
 ) -> Result<Document> {
+    load_generation(path.as_ref(), generation, budget, ctx, false)
+}
+
+/// Open a user-selected local revision as an independent, editable copy.
+/// Traverse the verified chain just as a strict version reader does. Only
+/// the selected body may use the current editor's lossless representation.
+pub fn load_version_for_editing(
+    path: impl AsRef<Path>,
+    generation: u64,
+    budget: usize,
+    ctx: &Context,
+) -> Result<Document> {
+    load_generation(path.as_ref(), generation, budget, ctx, true)
+}
+
+fn load_generation(
+    path: &Path, generation: u64, budget: usize, ctx: &Context, local: bool,
+) -> Result<Document> {
     ctx.checkpoint()?;
-    let path=path.as_ref();
     let mut input = File::open(path).map_err(io)?;
     let before=info(&input)?;
     let head = Head::read(&mut input)?;
@@ -298,7 +315,7 @@ pub fn load_version_with_limit(
     for _ in 0..HISTORY_LIMIT {
         ctx.checkpoint()?;
         if reader.head.version.generation == generation {
-            let doc=reader.document(budget,ctx)?;
+            let doc = reader.materialize_checked(budget, false, ctx, local)?.0;
             drop(reader);
             check_path(path,&input)?;
             if info(&input)?!=before||Head::read(&mut input)?!=head{return Err(CONFLICT.into());}

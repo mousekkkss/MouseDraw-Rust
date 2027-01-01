@@ -342,6 +342,12 @@ fn local_edit_admission_charges_verified_samples_and_keeps_other_readers_strict(
     let (again, _) = load_for_editing(&path, cap, &ctx).unwrap();
     assert_same(&reloaded, &again);
     assert_eq!(again.current_plane().pixel(48, 0), ink);
+    for (generation, expected) in [(1, &doc), (2, &reloaded)] {
+        assert_eq!(load_version_with_limit(&path,generation,cap,&ctx).err().as_deref(), Some(BUDGET));
+        assert_same(expected, &load_version_for_editing(&path, generation, cap, &ctx).unwrap());
+    }
+    let stop = Context::from_stop(Arc::new(AtomicBool::new(true)));
+    assert!(load_version_for_editing(&path, 1, cap, &stop).is_err());
     // Single-column variation, including hidden RGB, fits in sparse rows.
     let other = tmp.path().join("raw.mds");
     for x in 0..128u32 {
@@ -365,6 +371,7 @@ fn local_edit_admission_charges_verified_samples_and_keeps_other_readers_strict(
     }
     checkpoint(&dense,&reloaded,None,1,&ctx).unwrap();
     assert_eq!(load_for_editing(&dense,cap,&ctx).err().as_deref(),Some(BUDGET));
+    assert_eq!(load_version_for_editing(&dense,1,cap,&ctx).err().as_deref(),Some(BUDGET));
     assert_eq!(fs::metadata(&other).unwrap().len(), len);
     assert_same(&reloaded, &load_for_editing(&dense, 32 << 20, &ctx).unwrap().0);
 }
