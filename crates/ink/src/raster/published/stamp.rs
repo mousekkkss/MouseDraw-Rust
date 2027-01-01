@@ -50,7 +50,6 @@ impl Stored {
 // pigment and 2 KiB of peaks. Leave a sixth of the probe for directory
 // growth and the next destination band. This only selects equivalent
 // representations, and is bounded independently of the document size.
-#[cfg(any(test, target_os = "linux", target_os = "android"))]
 fn motion_probe(pages: usize, wide: bool) -> usize {
     let (bytes, max) = if wide { (6, 48) } else { (4, 16) };
     pages.saturating_mul(SIDE * SIDE * bytes).clamp(4 << 20, max << 20)
@@ -81,7 +80,6 @@ impl Page {
 // One wide, non-aligned impression can cover one extra block at the
 // right. Probe the entire next band before starting it, plus directory,
 // display and pressure-plane headroom. Mapping never touches the pages.
-#[cfg(any(test, target_os = "linux", target_os = "android"))]
 fn band_probe(left: u32, right: u32) -> usize {
     let cols = right.div_ceil(SIDE as u32).saturating_sub(left / SIDE as u32);
     let bytes = SIDE * SIDE * (size_of::<Color>() + size_of::<u16>());
@@ -99,6 +97,27 @@ fn first_band_probe_counts_both_partial_columns_and_exact_boundaries() {
     assert_eq!(band_probe(3, u32::MAX), (4 << 20) + 257 * 4 * page);
 }
 
+// The smallest working target used by a pressured worker. This is
+// an advisory bound on pigment and pressure registers only, independent
+// of the layer, history and the allocator. Once a suffix is deferred the
+// page count deliberately overestimates at first motion.
+fn over_opening_budget(pages: usize, next: usize) -> bool {
+    const BLOCK: usize = SIDE * SIDE * (size_of::<Color>() + size_of::<u16>());
+    pages.saturating_mul(BLOCK).saturating_add(next) > 48 << 20
+}
+
+#[test]
+fn pressure_hint_reserves_bands_and_the_next_motion_without_address_exhaustion() {
+    let band = band_probe(0, 4096);
+    assert!(!over_opening_budget(3072, band));
+    assert!(over_opening_budget(4096, band));
+    assert!(over_opening_budget(7424, motion_probe(7424, true)));
+    assert!(!over_opening_budget(1024, motion_probe(1024, true)));
+    assert!(!over_opening_budget(0, 48 << 20));
+    assert!(over_opening_budget(0, (48 << 20) + 1));
+    assert!(over_opening_budget(usize::MAX, 1));
+}
+
 impl Raster {
     /// A medium opening retains its original one-shot probe. A wide RGB
     /// impression can itself outgrow the remaining address space. Visit
@@ -112,6 +131,15 @@ impl Raster {
             if super::tests::DEFER_FIRST.get() { return Some(true); }
             let after = super::tests::DEFER_AFTER_Y.get();
             if after != u32::MAX { return (_y >= after).then_some(true); }
+        }
+        if self.budget_opening && let Some((left, right)) = _wide {
+            if over_opening_budget(self.pages.len(), band_probe(left, right)) {
+                return Some(true);
+            }
+            // Keep consulting the physical target at following bands
+            // on platforms without a virtual address probe.
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            return None;
         }
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
@@ -139,6 +167,9 @@ impl Raster {
     pub(in crate::raster) fn tight_motion(&self, _wide: bool) -> bool {
         #[cfg(test)]
         if super::tests::DEFER_MOTION.get() { return true; }
+        if _wide && self.budget_opening
+            && over_opening_budget(self.pages.len(), motion_probe(self.pages.len(), true))
+        { return true; }
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if self.pages.len() >= 256 && self.memory.direct_pages() {
             let spare = motion_probe(self.pages.len(), _wide);

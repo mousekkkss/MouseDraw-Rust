@@ -395,6 +395,9 @@ pub(crate) struct Raster {
     pub capture: bool,
     pub scalar: bool,
     pub(crate) opening_replay: bool,
+    // Only set before an eligible first mark. Never reconfigure an
+    // existing projection in response to a later platform event.
+    pub(crate) budget_opening: bool,
     // A fixed dry material can publish its A16 union and pressure
     // registers as the live projection. No recovered display recipes.
     pub(crate) shared_material: bool,

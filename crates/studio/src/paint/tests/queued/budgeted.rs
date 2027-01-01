@@ -1,0 +1,140 @@
+//! Observe the exact init packet without running a raster worker or probing RAM.
+use super::*;
+use crate::Event;
+use mousedraw_ink::Texture;
+
+fn writer(single: bool, compact: bool) -> (Paint, Receiver<Batch>) {
+    let (tx, inbox) = sync_channel(2);
+    let (_reply, rx) = sync_channel(2);
+    let mut paint = Paint::with_lane(Some(Lane { tx, rx, redirect: None }));
+    paint.set_workload(false, single, compact);
+    (paint, inbox)
+}
+
+fn rgb() -> StrokeSpec {
+    StrokeSpec {
+        brush: Brush {
+            size: 4096., opacity: 0.76, stabilization: 0.,
+            tip: Texture::colored(2, 2, vec![
+                [13, 21, 55, 0], [0, 733, 4777, 32767], [65535, 0, 8, 1], [302, 8, 210, 65535],
+            ]),
+            ..Brush::studio_default(Tool::Brush)
+        },
+        tool: Tool::Brush, color: [109, 745, 912, 65535], seed: 37,
+    }
+}
+
+#[test]
+fn budgeted_opening_observes_memory_events_between_frames_without_changing_workers() {
+    for mobile in [false, true] {
+        let mut desk = crate::desk::Desk::new(Default::default(), mobile, None);
+        desk.editor = Editor::new(Document::new(64, 32, Depth::Sixteen).unwrap());
+        let (paint, inbox) = writer(true, true);
+        desk.paint = paint;
+        // No resource poll or thermal callback between a report and a new down.
+        let frame = desk.frame_count;
+        for (total_mib, available_mib, low, expected) in [
+            (8192, 191, false, Opening::Budgeted),
+            (8192, 192, false, Opening::Off),
+            (8192, 0, false, Opening::Budgeted),
+            (0, 0, true, Opening::Off),
+            (8192, 256, true, Opening::Budgeted),
+            (8192, 257, true, Opening::Off),
+            (8192, 0, true, Opening::Budgeted),
+            (32768, 2048, true, Opening::Off),
+            (512, 225, false, Opening::Off),
+        ] {
+            desk.event(Event::MemoryBudget { available_mib, total_mib, low });
+            assert!(desk.paint.start(&mut desk.editor, rgb(), InkPoint::new(7., 6., 0.8, 100)));
+            let batch = inbox.try_recv().unwrap();
+            assert_eq!(batch.opening, expected, "{mobile} {total_mib} {available_mib} {low}");
+            assert!(batch.compact && !batch.parallel && !batch.retry && batch.init.is_some());
+            assert!(!desk.paint.shared_opening && !desk.paint.trails[0].initial_constrained);
+            desk.paint.cancel(&mut desk.editor);
+            assert_eq!(inbox.try_recv().unwrap().opening, Opening::Off);
+        }
+        assert_eq!(desk.frame_count, frame);
+    }
+}
+
+#[test]
+fn budgeted_opening_keeps_ordinary_and_shared_paths_for_other_materials_and_targets() {
+    let doc = Document::new(64, 32, Depth::Sixteen).unwrap();
+    let first = |doc: Document, spec: StrokeSpec, single, compact, shared, history| {
+        let (mut paint, inbox) = writer(single, compact);
+        let budget = (160, if shared { 512 } else { 8192 }, false);
+        paint.opening_budget(Some(budget));
+        paint.observe_opening_pressure(budget.0, budget.1, budget.2);
+        let mut ui = Editor::new(doc);
+        let down = InkPoint::new(6., 7., 0.6, 99);
+        if history {
+            let source = HistoryInk::plain(Tiles::default(), ui.doc().dimensions());
+            assert!(paint.start_history(&mut ui, spec, down, source));
+        } else {
+            assert!(paint.start(&mut ui, spec, down));
+        }
+        let batch = inbox.try_recv().unwrap();
+        assert_eq!((batch.parallel, batch.compact), (!single, compact));
+        batch.opening
+    };
+    for shared in [false, true] {
+        let unchanged = if shared { Opening::Shared } else { Opening::Off };
+        let serial = |d, s| first(d, s, true, true, shared, false);
+        assert_eq!(serial(doc.clone(), rgb()), Opening::Budgeted);
+        assert_eq!(first(doc.clone(), rgb(), false, true, shared, false), Opening::Off);
+        assert_eq!(first(doc.clone(), rgb(), true, false, shared, false), Opening::Off);
+        assert_eq!(first(doc.clone(), rgb(), true, true, shared, true), unchanged);
+        assert_eq!(serial(Document::new(64, 32, Depth::Eight).unwrap(), rgb()), unchanged);
+        for size in [1024., 2048., 4095.] {
+            let mut smaller = rgb();
+            smaller.brush.size = size;
+            assert_eq!(serial(doc.clone(), smaller), unchanged);
+        }
+        let mut mono = rgb();
+        mono.brush.tip = Texture::new(2, 2, vec![65535, 0, 3, 14]);
+        assert_eq!(serial(doc.clone(), mono), unchanged);
+        let mut clear = rgb();
+        clear.brush.paint_mode = mousedraw_ink::PaintMode::Clear;
+        assert_eq!(serial(doc.clone(), clear), unchanged);
+        let mut masked = doc.clone();
+        masked.active_mut().mask = Some(Tiles::default());
+        assert_eq!(serial(masked.clone(), rgb()), unchanged);
+        masked.edit_mask = true;
+        assert_eq!(serial(masked, rgb()), unchanged);
+        let mut locked = doc.clone();
+        locked.active_mut().alpha_lock = true;
+        assert_eq!(serial(locked, rgb()), unchanged);
+        let mut selected = doc.clone();
+        selected.selection = Some(mousedraw_canvas::Selection::rectangle([64, 32], [3, 5], [15, 9]));
+        assert_eq!(serial(selected, rgb()), unchanged);
+    }
+}
+
+#[test]
+fn budgeted_opening_never_reconfigures_a_motion_or_a_retry() {
+    for initial in [160, 512] {
+        let (mut paint, inbox) = writer(true, true);
+        let mut ui = Editor::new(Document::new(64, 32, Depth::Sixteen).unwrap());
+        let down = InkPoint::new(17., 10., 0.63, 100);
+        let motion = InkPoint::new(29., 9., 0.81, 4300);
+        let up = InkPoint::new(31., 8., 0., 8600);
+        paint.observe_opening_pressure(initial, 8192, false);
+        assert!(paint.start(&mut ui, rgb(), down));
+        paint.observe_opening_pressure(if initial == 160 { 512 } else { 160 }, 8192, false);
+        let start = inbox.try_recv().unwrap();
+        assert_eq!(start.opening, if initial == 160 { Opening::Budgeted } else { Opening::Off });
+        paint.point(&mut ui, motion);
+        paint.dispatch(&ui);
+        let next = inbox.try_recv().unwrap();
+        assert!(next.init.is_none() && next.opening == Opening::Off && !next.end);
+        paint.observe_opening_pressure(0, 8192, true);
+        paint.allocation_refused(&mut ui);
+        assert_eq!(inbox.try_recv().unwrap().opening, Opening::Off);
+        paint.release_at(&mut ui, up, Instant::now());
+        let retry = inbox.try_recv().unwrap();
+        assert!(retry.retry && retry.end && retry.init.is_some());
+        assert_eq!(retry.opening, Opening::Off);
+        assert_eq!(retry.points, [down, motion]);
+        assert_eq!(retry.up, Some(up));
+    }
+}

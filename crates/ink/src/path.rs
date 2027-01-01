@@ -302,6 +302,16 @@ impl Stroke {
         }
     }
 
+    /// Count the first dry colour footprint even on systems with ample
+    /// virtual address space. No allocation or change to sample handling.
+    pub fn budget_opening_pages(&mut self) {
+        if self.raster.opening_replay && self.cursor.point.is_none()
+            && self.brush.size == 4096. && self.live_color()
+        {
+            self.raster.budget_opening = true;
+        }
+    }
+
     /// A large, already started contact may finish without another
     /// full group. Do not change isolated taps or the start of a gap.
     pub fn large_tail(&self) -> bool {

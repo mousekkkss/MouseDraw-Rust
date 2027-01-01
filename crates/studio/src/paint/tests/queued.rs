@@ -2,6 +2,8 @@
 use super::*;
 use std::sync::{Arc, mpsc};
 
+mod budgeted;
+
 #[test]
 fn first_contact_observes_heat_and_recovers_after_idle_before_the_next_frame() {
     use crate::{App, Event, Phase, Pointer, Source};

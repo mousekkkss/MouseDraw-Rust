@@ -57,6 +57,15 @@ impl Editor {
         }
     }
 
+    /// A low system-memory report may precede address-space exhaustion.
+    /// Respect the same eligibility checks as an ordinary opening.
+    pub fn enable_budgeted_opening(&mut self) {
+        self.enable_opening_replay();
+        if let Some(live) = &mut self.live {
+            live.stroke.budget_opening_pages();
+        }
+    }
+
     /// A complete replay after a failed allocation. This hint cannot turn
     /// an incomplete preview into a final stroke or suppress any samples.
     pub fn recover_on_release(&mut self) {

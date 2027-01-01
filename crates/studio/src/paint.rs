@@ -270,6 +270,27 @@ fn commit(editor: &mut Editor, up: Option<InkPoint>) -> bool {
 fn begin(editor:&mut Editor,spec:StrokeSpec,history:Option<HistoryInk>)->bool{
     match history{None=>editor.begin(spec),Some(source)=>editor.begin_history(spec,source)}
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    Off,
+    Shared,
+    Budgeted,
+}
+
+fn budgeted_rgb(doc: &Document, spec: &StrokeSpec) -> bool {
+    let brush = &spec.brush;
+    if brush.size != 4096. || doc.depth != mousedraw_canvas::Depth::Sixteen
+        || spec.tool != Tool::Brush || doc.edit_mask || doc.selection.is_some()
+        || brush.paint_mode != Default::default()
+        || !brush.tip.as_ref().is_some_and(|tip| tip.rgb().is_some())
+    {
+        return false;
+    }
+    let layer = doc.active_layer();
+    layer.mask.is_none() && !layer.alpha_lock && brush.supports_coated_packets(spec.color)
+}
+
 struct Batch {
     offer: Option<lift::Offer>,
     retry: bool,
@@ -277,7 +298,7 @@ struct Batch {
     owner_handoff: bool,
     parallel: bool,
     compact: bool,
-    shared_opening: bool,
+    opening: Opening,
     return_partitions: bool,
     submitted: Instant,
     id: u64,
@@ -332,7 +353,7 @@ impl Lane {
             owner_handoff: false,
             parallel: false,
             compact: false,
-            shared_opening: false,
+            opening: Opening::Off,
             return_partitions: false,
             submitted: Instant::now(),
             id: 0, ticket: std::sync::Weak::new(), redirect: None,
@@ -396,7 +417,11 @@ impl Lane {
                                 if batch.owner_handoff { editor.use_owner_handoff(); }
                             } else if batch.compact && !batch.parallel {
                                 editor.pack_large_on_release();
-                                if batch.shared_opening { editor.enable_opening_replay(); }
+                                match batch.opening {
+                                    Opening::Off => {}
+                                    Opening::Shared => editor.enable_opening_replay(),
+                                    Opening::Budgeted => editor.enable_budgeted_opening(),
+                                }
                             }
                             else if batch.compact { editor.pack_on_release(); }
                             active = Some((batch.id, editor));
@@ -604,6 +629,7 @@ pub struct Paint {
     parallel: bool,
     compact: bool,
     shared_opening: bool,
+    scarce_memory: bool,
     // Only the visible frame can arm this one-shot deadline. A stationary
     // pen without predicted dabs needs no extra frame.
     retract: Cell<Option<Instant>>,
@@ -662,6 +688,7 @@ impl Paint {
             parallel: true,
             compact: false,
             shared_opening: false,
+            scarce_memory: false,
             retract: Cell::new(None),
             serial: 0,
             committed: 0,
@@ -683,6 +710,12 @@ impl Paint {
         self.shared_opening = memory.is_some_and(|(free, total, low)| {
             (1..=512).contains(&total) || low && (1..=256).contains(&free)
         });
+    }
+
+    // An OS budget can arrive between frames. It can limit the next RGB
+    // prefix, but must not change the writer, lift window or retry policy.
+    pub(crate) fn observe_opening_pressure(&mut self, free: u32, total: u32, low: bool) {
+        self.scarce_memory = total > 0 && (free < 192 || low && free <= 256);
     }
 
     pub(crate) fn set_workload(&mut self, urgent: bool, single_worker: bool, compact: bool) {
@@ -957,6 +990,17 @@ impl Paint {
         let compact_serial = self.compact && !self.parallel && !t.retry;
         let constrained = self.shared_opening && editor.doc().depth == mousedraw_canvas::Depth::Sixteen;
         let offer = lift::Offer::queued(t, compact_serial, end, constrained);
+        let opening = if compact_serial && !end && let Some((doc, spec, history)) = init.as_deref() {
+            if self.scarce_memory && history.is_none() && budgeted_rgb(doc, spec) {
+                Opening::Budgeted
+            } else if self.shared_opening {
+                Opening::Shared
+            } else {
+                Opening::Off
+            }
+        } else {
+            Opening::Off
+        };
         let batch = Batch {
             offer: offer.clone(),
             // Read only with init. A thermal event must never split or
@@ -966,7 +1010,7 @@ impl Paint {
             owner_handoff: t.retry && t.handoff.is_some(),
             parallel: self.parallel && !t.retry,
             compact: self.compact || t.retry,
-            shared_opening: self.shared_opening && compact_serial && init.is_some() && !end,
+            opening,
             // At 2048 px the first two writers can recycle enough heap
             // for the next contact. Returning both partitions at that
             // size instead forces new mappings into a tight RGB prefix.
