@@ -16,6 +16,11 @@ else:
     os.environ.pop("MD_MEASURE_SINGLES", None)
 
 
+if "--rounds" in sys.argv:
+    BASE = "061ed6520ca05e0fac20479516715801be2fc8f0"
+    os.environ["MD_MEASURE_DRY_ROUNDS"] = "1"
+
+
 def main(paired):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)

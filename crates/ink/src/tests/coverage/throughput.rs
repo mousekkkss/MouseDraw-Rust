@@ -30,11 +30,17 @@ fn add(hash: &mut Sha256, pixels: &[Color]) {
 #[ignore = "paired immutable bitmap packets on a hosted runner"]
 fn bitmap_material_cost() {
     let singles = std::env::var_os("MD_MEASURE_SINGLES").is_some();
+    let dry = std::env::var_os("MD_MEASURE_DRY_ROUNDS").is_some();
+    let kinds = if dry { ["blank", "painted", "first", "solo"] }
+        else { ["mask", "paper", "rgb", "multiply"] };
     let points = packet_fixture();
+    let clear = Layer(Field { pixels: vec![[0; 4]; WIDTH * HEIGHT], writes: 0 });
     let original = Layer(Field { pixels: (0..WIDTH * HEIGHT).map(pigment).collect(), writes: 0 });
     for size in [256u32, 512, 1024, 2048, 4096] {
         for high in [false, true] {
-            for kind in ["mask", "paper", "rgb", "multiply"] {
+            for kind in kinds {
+                let singles = singles || matches!(kind, "first" | "solo");
+                let original = if matches!(kind, "blank" | "first") { &clear } else { &original };
                 let mut b = crate::tests::round::brush(size as f32, true);
                 b.opacity = 0.76;
                 b.stabilization = 0.;
@@ -58,9 +64,18 @@ fn bitmap_material_cost() {
                 if kind == "multiply" {
                     b.paint_mode = PaintMode::Color(crate::blend::Blend::Multiply);
                 }
+                if dry {
+                    b.tip = None;
+                    b.ratio = 1.;
+                    b.angle = 0.;
+                    b.hardness = 0.63;
+                    b.texture = Some(Texture::new(67, 59,
+                        (0..67 * 59).map(|i| pigment(i)[3]).collect()).unwrap());
+                    b.texture_strength = 0.81;
+                }
                 let mut pen = Stroke::new(b.for_precision(high), Tool::Brush, INK, 181);
                 assert!(pen.can_batch_layer());
-                let mut image = Painting { original: &original, immutable: true,
+                let mut image = Painting { original, immutable: true,
                     current: Layer(Field { pixels: original.0.pixels.clone(), writes: 0 }) };
                 assert!(image.immutable_pickup() && image.unmasked_layer());
                 use crate::tests::measurement::{COATED, INTERIOR};
@@ -96,7 +111,12 @@ fn bitmap_material_cost() {
                 assert_ne!(image.current.0.writes, 0);
                 let (packed, inside) = (COATED.get(), INTERIOR.get());
                 println!("coat_visits {kind} {size} {high} {packed} {inside}");
-                assert_eq!(packed == 0, singles, "wrong path for the benchmark");
+                if dry {
+                    assert!(pen.can_batch());
+                    assert_eq!(packed, 0);
+                } else {
+                    assert_eq!(packed == 0, singles, "wrong path for the benchmark");
+                }
                 assert!(marks > 1);
                 println!("coat_case {kind} {size} {high} {marks} {total} {:x}", hash.finalize());
             }
