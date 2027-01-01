@@ -4,6 +4,7 @@
 use super::*;
 use mousedraw_ink::{Paper, Program, Texture};
 mod blocked;
+mod close;
 
 fn contact(paper: bool) -> StrokeSpec {
     let mut brush = Brush {

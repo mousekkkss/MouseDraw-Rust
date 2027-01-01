@@ -539,8 +539,11 @@ impl Desk {
         if std::mem::take(&mut self.paint.trim_after_shortage) {
             self.event(Event::MemoryPressure);
         }
-        if std::mem::take(&mut self.paint.refused_contact) {
-            self.message = "内存不足，已撤回未完成的笔画。请先保存，关闭其他工程后重试。".into();
+        // A queued close or tab switch can run before this frame is shown.
+        // Leave the signal available to those guards through UI dispatch.
+        let refusal = self.paint.refused_contact.then_some(self.paint.last_refused_id);
+        if refusal.is_some() {
+            self.message = Self::REFUSED_STROKE.into();
         }
         self.poll_resources();
         self.tick_lan();
@@ -616,6 +619,9 @@ impl Desk {
             }
             self.save_preferences(false);
         });
+        if refusal == Some(self.paint.last_refused_id) && self.message == Self::REFUSED_STROKE {
+            self.paint.refused_contact = false;
+        }
         self.prepare_selected_brush();
         self.input.palette_packets.clear();
         let profile = self.controls.profile.platform_code();

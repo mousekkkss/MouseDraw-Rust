@@ -311,6 +311,20 @@ impl Desk {
         p.preferences_open = open;
     }
     fn project_close_dialog(&mut self, ctx: &Context) {
+        if self.projects.refused_on_leave {
+            let acknowledged = egui::Modal::new("refused-stroke".into()).show(ctx, |ui| {
+                ui.set_width((ctx.screen_rect().width() - 54.).clamp(200., 430.));
+                ui.heading("有笔画未能保留");
+                ui.strong(&self.projects.current.title);
+                ui.label(Self::REFUSED_STROKE);
+                ui.label("已保留当前工程。请检查画面后再决定是否关闭或切换。");
+                ui.button("返回画布").clicked()
+            });
+            if acknowledged.inner {
+                self.cancel_close();
+            }
+            return;
+        }
         let mut save = false;
         let mut discard = false;
         let mut cancel = false;

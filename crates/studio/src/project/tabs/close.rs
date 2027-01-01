@@ -27,6 +27,10 @@ pub(super) struct Batch {
     verifying: Option<Verification>,
 }
 impl Desk {
+    pub(in crate::project) fn stop_close_batch(&mut self) {
+        self.projects.tabs_ui.close = None;
+    }
+
     // Suspended editors are only created from committed, clean documents.
     // Check both that invariant and the saved file before dropping a spool.
     fn parked_commit(&self, id: u64) -> Option<(PathBuf, Stamp)> {
@@ -93,6 +97,9 @@ impl Desk {
         let Some(mut batch) = self.projects.tabs_ui.close.take() else {
             return;
         };
+        if self.guard_refused_stroke() {
+            return;
+        }
         let p = &self.projects;
         // An explicit application exit or a newly opened file supersedes the
         // queue. A newer project can never be included in this operation.

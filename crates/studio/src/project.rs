@@ -144,6 +144,9 @@ pub struct Projects {
     pub picking: Option<(u64, SaveKind)>,
     pub closing: Option<Closing>,
     pub leaving: Option<Closing>,
+    // A rejected final stroke has no revision to trigger the dirty prompt.
+    // Never turn its acknowledgement into a save, discard or close decision.
+    refused_on_leave: bool,
     activate: Option<u64>,
     blank: bool,
 }
@@ -188,6 +191,7 @@ impl Projects {
             picking: None,
             closing: None,
             leaving: None,
+            refused_on_leave: false,
             activate: None,
             blank: true,
         }
@@ -388,6 +392,7 @@ impl Desk {
         if !self.can_leave_fill()||!self.selection_finish()||!self.actions_finish(){return;}
         if self.keep_canvas_draft() { return; }
         self.finish_ink();
+        if self.guard_refused_stroke() { return; }
         if all {
             if self.close_embedded_first(){return;}
         }else{
@@ -472,6 +477,7 @@ impl Desk {
             tab.file.io.discard = None;
         }
         self.close = false;
+        self.projects.refused_on_leave = false;
         self.projects.closing = None;
         self.projects.leaving = None;
     }
@@ -491,6 +497,13 @@ impl Desk {
         self.tick_projects();
     }
     pub fn tick_projects(&mut self) {
+        // A close or activation requested while the worker was still
+        // running must not consume a clean editor on the final refusal.
+        if self.paint.refused_contact
+            && (self.close || self.projects.leaving.is_some() || self.projects.awaiting_open())
+        {
+            self.guard_refused_stroke();
+        }
         let Ok(pool) = self.resources.queue() else {
             return;
         };

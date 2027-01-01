@@ -4,6 +4,34 @@
 use super::*;
 
 impl Desk {
+    pub(crate) const REFUSED_STROKE: &'static str =
+        "内存不足，已撤回未完成的笔画。请先保存，关闭其他工程后重试。";
+
+    /// A terminal worker refusal can arrive inside finish_ink, before any
+    /// frame can display its normal status. Keep the current editor and let
+    /// the user check it before asking for a new close or switch.
+    pub(crate) fn guard_refused_stroke(&mut self) -> bool {
+        if self.projects.refused_on_leave {
+            return true;
+        }
+        if !std::mem::take(&mut self.paint.refused_contact) {
+            return false;
+        }
+        self.cancel_close();
+        self.stop_close_batch();
+        if let Some(key) = self.projects.activate.take()
+            && self.projects.tabs_ui.visible_key() != Some(key)
+            && let Some(tab) = self.projects.tabs.iter_mut().find(|t| t.file.key == key)
+        {
+            tab.cancel_hydrate();
+        }
+        self.projects.refused_on_leave = true;
+        self.close = true;
+        self.message = Self::REFUSED_STROKE.into();
+        self.context.request_repaint();
+        true
+    }
+
     pub(crate) fn pending_canvas_draft(&self) -> Option<&'static str> {
         if self.typography.modal() {
             Some("请先应用或取消文字编辑")

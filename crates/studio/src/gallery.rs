@@ -854,6 +854,7 @@ impl Desk {
         if !self.can_leave_fill() || !self.selection_finish() || !self.actions_finish()
             || self.keep_canvas_draft() { return; }
         self.finish_ink();
+        if self.guard_refused_stroke() { return; }
         self.interrupt();
         self.flush_projects();
         self.focus = false;

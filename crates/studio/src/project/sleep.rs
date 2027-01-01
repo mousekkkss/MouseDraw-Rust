@@ -283,6 +283,7 @@ impl Desk {
         if !self.projects.tabs.iter().any(|t| t.file.key == key) {
             return;
         }
+        if self.guard_refused_stroke() { return; }
         for t in &mut self.projects.tabs {
             if t.file.key != key {
                 t.reading = None;
