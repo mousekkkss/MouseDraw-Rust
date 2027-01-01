@@ -1,5 +1,5 @@
 //! Last-resort two-byte multiply weights over the exact pre-stroke page.
-//! Only an immutable raw RGBA16 base may be referenced, never a chain.
+//! Only self-contained immutable bases may be referenced, never a chain.
 //! No replayed brush state, saved settings or extra on-disk representation.
 use super::*;
 use mousedraw_ink::blend::{Blend, blend};
@@ -13,14 +13,28 @@ pub(super) struct Multiply {
 impl Multiply {
     pub(super) fn bytes(&self) -> usize {
         // Conservative while the undo entry also holds the same base.
-        // A cold reload is charged the full raw page, not just the weights.
-        BYTES + std::mem::size_of_val(&*self.weights) + self.weights.metadata_bytes() + size_of::<Self>()
+        // A cold reload needs a full page. A legacy borrower can also pin
+        // an expansion alongside a row directory after we took the base.
+        BYTES.max(self.base.buffer_bytes()) + std::mem::size_of_val(&*self.weights)
+            + self.weights.metadata_bytes() + size_of::<Self>()
     }
 
+    // Check only on the first write. Existing weights are bound to the
+    // same immutable Arc even if a reader subsequently requests pixels().
+    // The compact types below own their words and never read another tile.
     #[inline]
-    fn base(&self) -> &[Color] {
-        let Some(Storage::Raw(raw)) = self.base.storage() else { unreachable!() };
-        raw
+    fn accepts(base: &Tile) -> bool {
+        if matches!(base.storage(), Some(Storage::Raw(_))) { return true; }
+        if base.contiguous_pixels().is_some() { return false; }
+        match &base.body {
+            Body::Solid(..) | Body::Ramp(..)
+            | Body::Ordinary(_, Storage::Solid(_) | Storage::Rows(_) | Storage::Ramp(_)) => true,
+            Body::Ordinary(_, Storage::Dense(page)) if page.opaque.is_some() => {
+                let Ok(guard) = page.encoded.try_read() else { return false; };
+                matches!(&*guard, Some(Samples::Sparse(_) | Samples::Ramps(_)))
+            }
+            _ => false,
+        }
     }
 
     #[inline]
@@ -30,18 +44,36 @@ impl Multiply {
     }
 
     pub(super) fn pixel(&self, i: usize) -> Color {
-        Self::apply(self.rgb, self.base()[i], self.weights[i])
+        Self::apply(self.rgb, self.base.pixel(i), self.weights[i])
     }
 
     pub(super) fn fill(&self, at: usize, out: &mut [Color]) {
-        let data = &self.base()[at..at + out.len()];
-        for ((to, &from), &a) in out.iter_mut().zip(data).zip(&self.weights[at..]) {
-            *to = Self::apply(self.rgb, from, a);
+        if let Some(Storage::Raw(raw)) = self.base.storage() {
+            let data = &raw[at..at + out.len()];
+            for ((to, &from), &a) in out.iter_mut().zip(data).zip(&self.weights[at..]) {
+                *to = Self::apply(self.rgb, from, a);
+            }
+        } else {
+            Tile::copy_region_or_clear(Some(self.base.as_ref()), at, out);
+            for (to, &a) in out.iter_mut().zip(&self.weights[at..]) {
+                *to = Self::apply(self.rgb, *to, a);
+            }
         }
     }
 
     pub(super) fn alpha(&self, at: usize, out: &mut [u16]) {
-        for (i, a) in out.iter_mut().enumerate() { *a = self.pixel(at + i)[3]; }
+        if let Some(Storage::Raw(raw)) = self.base.storage() {
+            for (i, a) in out.iter_mut().enumerate() {
+                *a = Self::apply(self.rgb, raw[at + i], self.weights[at + i])[3];
+            }
+            return;
+        }
+        // Decode a sparse base once per strip.
+        let mut line = [CLEAR; SIDE];
+        for (y, dst) in out.chunks_mut(SIDE).enumerate() {
+            self.fill(at + y * SIDE, &mut line[..dst.len()]);
+            for (a, p) in dst.iter_mut().zip(&line) { *a = p[3]; }
+        }
     }
 }
 
@@ -55,7 +87,8 @@ impl Tiles {
                                  rgb: [u16; 3], weights: &[u16], touched: &[bool]) -> Option<bool> {
         let key @ [cx, cy] = coord(x, y);
         let base = baseline.tile(key)?;
-        let Some(Storage::Raw(raw)) = base.storage() else { return None; };
+        #[cfg(test)]
+        if compact::raw_only(base) { return None; }
         let at = offset(x, y);
         if weights.len() != touched.len() || weights.len() > SIDE - at % SIDE { return None; }
         let current = self.tile(key)?;
@@ -70,9 +103,10 @@ impl Tiles {
             }
         };
         if Arc::ptr_eq(base, current) {
+            if !Multiply::accepts(base) { return None; }
             let changed = weights.iter().zip(touched).enumerate().any(|(i, (&a, &mark))| {
                 if !mark || a == 0 { return false; }
-                let input = raw[at+i];
+                let input = base.pixel(at + i);
                 Multiply::apply(rgb, input, a) != input
             });
             if !changed { return Some(false); }
@@ -87,7 +121,7 @@ impl Tiles {
                 if !mark { return false; }
                 let old = values.weights[at+i];
                 if old == a { return false; }
-                let input = raw[at+i];
+                let input = base.pixel(at + i);
                 Multiply::apply(rgb, input, old) != Multiply::apply(rgb, input, a)
             }))
         };
@@ -134,11 +168,13 @@ impl Tiles {
                                  rgb: [u16; 3], weights: &[u16]) -> bool {
         let key @ [cx, cy] = coord(x, y);
         let Some(base) = baseline.tile(key) else { return false; };
-        if !matches!(base.storage(), Some(Storage::Raw(_))) { return false; }
+        #[cfg(test)]
+        if compact::raw_only(base) { return false; }
         let Some(current) = self.tile(key) else { return false; };
         let at = offset(x, y);
         assert!(weights.len() <= SIDE - at % SIDE);
         if Arc::ptr_eq(base, current) {
+            if !Multiply::accepts(base) { return false; }
             // The original and the confirmed edit often leave the worker
             // together. Drop the exact weights independently of its heap.
             let Some(mut data) = RawPage::<u16>::zeroed(true) else { return false; };
@@ -173,7 +209,10 @@ impl Dense {
     pub(in crate::tiles::rows) fn absorb_multiply(&self) -> bool {
         if self.opaque.is_some() || self.full.get().is_some() { return false; }
         let Ok(mut state) = self.encoded.try_write() else { return false; };
-        if !matches!(&*state, Some(Samples::Multiply(_))) { return false; }
+        // Only a raw page has an owned flat buffer we can take over.
+        if !matches!(&*state, Some(Samples::Multiply(v)) if matches!(v.base.storage(), Some(Storage::Raw(_)))) {
+            return false;
+        }
         let Some(Samples::Multiply(mut values)) = state.take() else { unreachable!() };
         let base = match Arc::try_unwrap(values.base) {
             Ok(tile) => tile,
@@ -191,6 +230,9 @@ impl Dense {
         true
     }
 }
+
+#[cfg(test)]
+mod compact;
 
 #[cfg(test)]
 mod tests {
