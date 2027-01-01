@@ -424,6 +424,11 @@ impl Raster {
                             if !line.touched[range.clone()].contains(&true) { return; }
                             if let Some(source) = extension.as_ref()
                                 && self.defer_new(key, source) { return; }
+                            #[cfg(any(test, feature = "heap-trace"))]
+                            if share && !color && peak {
+                                super::published::trace::span(&self.pages, key, at, ink, cap,
+                                    &line.paint[range.clone()], &line.peak[range.clone()]);
+                            }
                             let Some(page) = Page::prepare(&mut self.pages, key, &self.memory,
                                 peak, true, (!color).then_some(ink)) else { return; };
                             let dst = at..at + range.len();

@@ -462,6 +462,7 @@ impl Lane {
                     });
                     #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
                     if trace {
+                        mousedraw_ink::CoatBlock::trace_writer_packet();
                         let [blocks, capacity, bytes, shared, direct] = editor.live_blocks();
                         eprintln!("lean_step writer_packet id={id} offset={} through={ack} end={} retry={} refused={} dabs={} blocks={blocks} capacity={capacity} bytes={bytes} readers={shared} direct={direct}",
                             batch.offset, batch.end, batch.retry, editor.stroke_refused(), dabs.len());

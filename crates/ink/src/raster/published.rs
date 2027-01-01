@@ -10,6 +10,9 @@ use std::sync::{Arc, Weak};
 mod stamp;
 pub(super) use stamp::Stored;
 
+#[cfg(any(test, feature = "heap-trace"))]
+pub(super) mod trace;
+
 #[cfg(test)]
 mod tests;
 
@@ -78,6 +81,8 @@ impl Peaks {
                     words[dst].copy_from_slice(src);
                 } else {
                     let mut words: Words = duplicate(mem, &v[..])?.try_into().ok()?;
+                    #[cfg(any(test, feature = "heap-trace"))]
+                    trace::copied_peak();
                     words[dst].copy_from_slice(src);
                     *self = Self::Owned(words);
                 }
@@ -379,10 +384,14 @@ impl Page {
                 channels.peaks
             }
             Stored::Mono(block) => {
-                let channels = block.detach(|old| Some(Mono {
-                    tint: old.tint,
-                    alpha: duplicate(mem, &old.alpha)?,
-                })).map_err(|old| self.frozen = Some(Stored::Mono(old))).ok()?;
+                #[cfg(any(test, feature = "heap-trace"))]
+                trace::thaw(&block);
+                let channels = block.detach(|old| {
+                    let alpha = duplicate(mem, &old.alpha)?;
+                    #[cfg(any(test, feature = "heap-trace"))]
+                    trace::copied_alpha();
+                    Some(Mono { tint: old.tint, alpha })
+                }).map_err(|old| self.frozen = Some(Stored::Mono(old))).ok()?;
                 self.mono = Some(channels.colors);
                 channels.peaks
             }
@@ -400,6 +409,8 @@ impl Page {
                 if mono.alpha.len() != SIDE * SIDE || !self.pigment.is_empty() {
                     return None;
                 }
+                #[cfg(any(test, feature = "heap-trace"))]
+                trace::freeze(true, self.peaks.as_ref());
                 Stored::Mono(Frozen(Arc::new(Channels {
                     colors: self.mono.take()?,
                     peaks: self.peaks.take().map(Peaks::publish),
@@ -407,6 +418,8 @@ impl Page {
                 })))
             } else {
                 if self.pigment.len() != SIDE * SIDE { return None; }
+                #[cfg(any(test, feature = "heap-trace"))]
+                trace::freeze(false, self.peaks.as_ref());
                 Stored::Pixels(Frozen(Arc::new(Channels {
                     colors: std::mem::take(&mut self.pigment),
                     peaks: self.peaks.take().map(Peaks::publish),
