@@ -6,6 +6,8 @@ use super::*;
 #[cfg(test)]
 mod bench;
 #[cfg(test)]
+mod grid_bench;
+#[cfg(test)]
 mod tests;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -126,6 +128,60 @@ enum Segments {
 }
 
 impl Segments {
+    // Row samples use the original X as the scratch index. Grid samples
+    // instead occupy consecutive output slots, including repeated columns.
+    #[inline(always)]
+    fn emit<const SCATTER: bool>(xs: &[u8], dst: &mut [Color], sample: impl Fn(usize) -> Color) {
+        if SCATTER {
+            for &col in xs {
+                let x = usize::from(col);
+                dst[x] = sample(x);
+            }
+        } else {
+            for (p, &col) in dst.iter_mut().zip(xs) { *p = sample(usize::from(col)); }
+        }
+    }
+
+    // Resolve the row's record range and vertical differences once.
+    // Dispatch on its exact width outside the inner loop. The requested
+    // columns need not be unique, ordered, or cover a complete output row.
+    fn gather<const SCATTER: bool>(&self, id: u8, xs: &[u8], dst: &mut [Color]) {
+        let mut line;
+        let runs = match self {
+            Self::Individual(width, data) => {
+                let tail = &data[usize::from(id)..];
+                let len = if *width == 0 {
+                    tail.iter().take(4).position(|r| usize::from(r.end) == SIDE)
+                        .expect("complete ramp row") + 1
+                } else { usize::from(*width) };
+                &tail[..len]
+            }
+            Self::Stepped(steps) => {
+                line = [Run::default(); 4];
+                for (r, s) in line.iter_mut().zip(steps.iter()) { *r = s.at(id); }
+                &line[..steps.len()]
+            }
+        };
+        match runs {
+            [a] => Self::emit::<SCATTER>(xs, dst, |x| a.pixel(x)),
+            [a, b] => Self::emit::<SCATTER>(xs, dst, |x| {
+                let run = if x < a.end as usize { a } else { b };
+                run.pixel(x)
+            }),
+            [a, b, c] => Self::emit::<SCATTER>(xs, dst, |x| {
+                let run = if x < a.end as usize { a } else if x < b.end as usize { b } else { c };
+                run.pixel(x)
+            }),
+            [a, b, c, d] => Self::emit::<SCATTER>(xs, dst, |x| {
+                let run = if x < b.end as usize {
+                    if x < a.end as usize { a } else { b }
+                } else if x < c.end as usize { c } else { d };
+                run.pixel(x)
+            }),
+            _ => unreachable!("a complete ramp row has one to four segments"),
+        }
+    }
+
     #[inline(always)]
     fn point(&self, id: u8, x: usize) -> Color {
         // Fixed-size groups are complete: a two-way selection is safe
@@ -235,6 +291,24 @@ impl Ramps {
     #[inline(always)]
     pub(super) fn pixel(&self, y: usize, x: usize) -> Color {
         self.rows.point(self.index[y], x)
+    }
+
+    pub(super) fn sample_row(&self, y: usize, columns: &[u8], scratch: &mut [Color; SIDE]) {
+        self.rows.gather::<true>(self.index[y], columns, scratch);
+    }
+
+    pub(super) fn copy_grid(&self, xs: &[u8], ys: &[u8], stride: usize, dst: &mut [Color]) {
+        let mut prior: Option<(u8, &[Color])> = None;
+        for (&y, out) in ys.iter().zip(dst.chunks_mut(stride)) {
+            let row = &mut out[..xs.len()];
+            let id = self.index[usize::from(y)];
+            if let Some((previous, source)) = prior && previous == id {
+                row.copy_from_slice(source);
+            } else {
+                self.rows.gather::<false>(id, xs, row);
+            }
+            prior = Some((id, row));
+        }
     }
 
     pub(super) fn fill(&self, start: usize, dst: &mut [Color]) {

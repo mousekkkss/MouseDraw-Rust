@@ -485,9 +485,13 @@ impl Tile {
                     &scratch[..]
                 }
                 Some(Samples::Ramps(v)) => {
-                    for &col in columns {
-                        let x = usize::from(col);
-                        scratch[x] = v.pixel(y, x);
+                    if columns.len() <= 2 {
+                        for &col in columns {
+                            let x = usize::from(col);
+                            scratch[x] = v.pixel(y, x);
+                        }
+                    } else {
+                        v.sample_row(y, columns, scratch);
                     }
                     &scratch[..]
                 }

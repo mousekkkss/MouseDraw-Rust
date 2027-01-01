@@ -33,6 +33,50 @@ fn word(x: usize, y: usize, count: usize) -> Color {
     ]
 }
 
+fn check_sparse_reads(raw: &[Color]) {
+    let page = Tile::compact_samples(raw, true).unwrap();
+    let bytes = page.buffer_bytes();
+    let ys = [127u8, 126, 127, 0, 0, 1, 3, 62, 97, 19, 20, 1, 0];
+    let blank = [7319; 4];
+    for n in [1usize, 2, 3, 4, 8, 16, 31, 32, 33, 64, 128, 139] {
+        let xs: Vec<_> = (0..n).map(|i| match i % 8 {
+            0 | 2 => 127,
+            1 => 0,
+            _ => ((i * 71 + 19) % SIDE) as u8,
+        }).collect();
+        let stride = n + 5;
+        // No trailing guard after the last requested pixel.
+        let mut grid = vec![blank; (ys.len() - 1) * stride + n];
+        page.copy_grid(&xs, &ys, stride, &mut grid);
+        for (&y, values) in ys.iter().zip(grid.chunks(stride)) {
+            let mut scratch = [blank; SIDE];
+            let sample = page.sample_row(usize::from(y), &xs, &mut scratch);
+            for (i, &x) in xs.iter().enumerate() {
+                let expected = raw[usize::from(y) * SIDE + usize::from(x)];
+                assert_eq!(sample(i), expected);
+                assert_eq!(values[i], expected);
+            }
+            assert!(values[n..].iter().all(|&p| p == blank));
+        }
+    }
+    assert!(page.contiguous_pixels().is_none());
+    assert_eq!(page.buffer_bytes(), bytes);
+}
+
+#[test]
+fn sparse_grid_and_row_reads_preserve_stride_order_repeats_and_word_wrap() {
+    for kind in 0..=8 {
+        let raw: Vec<_> = (0..PIXELS).map(|i| {
+            let (x, y) = (i % SIDE, i / SIDE / 2);
+            let count = if kind == 0 { y % 4 + 1 } else { (kind - 1) % 4 + 1 };
+            let mut p = word(x, y, count);
+            if kind > 4 { p[0] = p[0].wrapping_add((y * y) as u16); }
+            p
+        }).collect();
+        check_sparse_reads(&raw);
+    }
+}
+
 #[test]
 fn stepped_rows_preserve_hidden_rgb_word_wrap_and_nonconsecutive_repeats() {
     for count in 1..=4 {
@@ -116,6 +160,7 @@ fn stepped_byte_wrap_checks_high_bytes_even_under_full_transparency() {
     }).collect();
     let ramps = check(&raw);
     assert!(matches!(&ramps.rows, Segments::Stepped(v) if v.len() == 1 && v[0].base.bytes));
+    check_sparse_reads(&raw);
     raw[PIXELS - 1][1] ^= 256;
     let rows = Rows::pack(&raw).unwrap();
     assert!(Ramps::pack(&rows).is_none());
