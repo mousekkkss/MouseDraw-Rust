@@ -103,9 +103,9 @@ enum Samples {
     Ramps(Box<runs::Ramps>),
     Sparse(Box<Sparse>),
     Palette(Box<Palette>),
-    Pair(duo::Order, [u16; 2], Box<[[u16; 2]]>),
+    Pair(duo::Order, [u16; 2], RawPage<[u16; 2]>),
     Rgba8(Box<[[u8; 4]]>),
-    Alpha(Tint, Box<[u16]>),
+    Alpha(Tint, RawPage<u16>),
     Alpha8(Tint, Box<[u8]>),
     // Never infer alpha from depth or opacity metadata. Even a transparent
     // hidden channel and a non-8-bit fixed alpha must round-trip exactly.
@@ -130,7 +130,7 @@ impl Samples {
                 return Some(Self::Alpha8(tint, packed_words(src, |p| p[3] as u8)?));
             }
             if let Some(page) = Sparse::pack(src, PIXELS*2, false) { return Some(Self::Sparse(page)); }
-            return Some(Self::Alpha(tint, packed_words(src, |p| p[3])?));
+            return Some(Self::Alpha(tint, packed_words(src, |p| p[3])?.into()));
         }
         let alpha = src[0][3];
         if src.iter().all(|p| p[3] == alpha) {
@@ -160,7 +160,7 @@ impl Samples {
                 if let Some((order, fixed)) = glaze {
                     let lane = order.channel()?;
                     let pairs = packed_words(src, |p| [p[lane], p[3]])?;
-                    return Some(Self::Pair(order, fixed, pairs));
+                    return Some(Self::Pair(order, fixed, pairs.into()));
                 }
                 duo::Order::pack(src)
             })

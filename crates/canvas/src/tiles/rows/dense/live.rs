@@ -15,24 +15,19 @@ impl Dense {
         })
     }
 
-    fn new_ink(rgb: [u16; 3], copy: Option<&[u16]>) -> Option<Tile> {
-        let mut a = Vec::new();
-        a.try_reserve_exact(PIXELS).ok()?;
-        if let Some(values) = copy {
-            a.extend_from_slice(values);
-        } else {
-            a.resize(PIXELS, 0);
-        }
-        let data = Samples::Alpha(Tint { rgb, clear_zero: true }, a.into_boxed_slice());
+    fn new_ink(rgb: [u16; 3], copy: Option<&[u16]>, transient: bool) -> Option<Tile> {
+        let mut a: RawPage<u16> = RawPage::zeroed(transient)?;
+        if let Some(values) = copy { a.copy_from_slice(values); }
+        let data = Samples::Alpha(Tint { rgb, clear_zero: true }, a);
         Some(Tile::new(Storage::Dense(Self::pigment(data, None))))
     }
 
-    fn fork(&self, rgb: [u16; 3]) -> Option<Tile> {
+    fn fork(&self, rgb: [u16; 3], transient: bool) -> Option<Tile> {
         if self.opaque.is_some() { return None; }
         let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
         let Samples::Alpha(t, src) = guard.as_ref()? else { return None; };
         if t.rgb != rgb { return None; }
-        Self::new_ink(rgb, Some(src))
+        Self::new_ink(rgb, Some(src), transient)
     }
 
     pub(in crate::tiles::rows) fn coverage(&self) -> bool {
@@ -66,7 +61,12 @@ impl Tiles {
     /// A direct normal packet with no pre-stroke page can publish the
     /// exact visible alpha. No RGB reconstruction or post-hoc comparison
     /// is needed. Decline for a different color, raw or promoted page.
+    #[cfg(test)]
     pub(crate) fn write_levels(&mut self, x: u32, y: u32, rgb: [u16;3], src: &[u16]) -> Option<bool> {
+        self.deposit_levels(x, y, rgb, src, false)
+    }
+
+    pub(crate) fn deposit_levels(&mut self, x: u32, y: u32, rgb: [u16;3], src: &[u16], transient: bool) -> Option<bool> {
         let key @ [cx,cy] = coord(x, y);
         let start = offset(x,y);
         assert!(src.len() <= SIDE - start % SIDE);
@@ -83,7 +83,7 @@ impl Tiles {
             None
         } else {
             if !visible { return Some(false); }
-            Some(Arc::new(Dense::new_ink(rgb, None)?))
+            Some(Arc::new(Dense::new_ink(rgb, None, transient)?))
         };
         let band = Arc::make_mut(&mut self.0).entry(cy).or_default();
         let pages = Arc::make_mut(band);
@@ -94,7 +94,7 @@ impl Tiles {
         };
         if Arc::strong_count(tile) > 1 {
             let Storage::Dense(page) = &tile.storage else { return None; };
-            *tile = Arc::new(page.fork(rgb)?);
+            *tile = Arc::new(page.fork(rgb, transient)?);
         }
         let current = Arc::make_mut(tile);
         let Storage::Dense(page) = &mut current.storage else { return None; };
@@ -107,7 +107,12 @@ impl Tiles {
     }
 
     /// The history writer splits spans at tile boundaries before calling.
+    #[cfg(test)]
     pub(crate) fn write_pigment(&mut self, x: u32, y: u32, rgb: [u16; 3], src: &[Color]) -> bool {
+        self.deposit_pigment(x, y, rgb, src, false)
+    }
+
+    pub(crate) fn deposit_pigment(&mut self, x: u32, y: u32, rgb: [u16; 3], src: &[Color], transient: bool) -> bool {
         use std::collections::btree_map::Entry;
         let [cx, cy] = coord(x, y);
         let start = offset(x, y);
@@ -118,14 +123,14 @@ impl Tiles {
         let tile = match pages.entry(cx) {
             Entry::Occupied(p) => p.into_mut(),
             Entry::Vacant(p) => {
-                let Some(fresh) = (if exact { Dense::new_ink(rgb, None) }
+                let Some(fresh) = (if exact { Dense::new_ink(rgb, None, transient) }
                     else { Tile::blank_ink(CLEAR) }) else { return false; };
                 p.insert(Arc::new(fresh))
             }
         };
         if exact && Arc::strong_count(tile) > 1
             && let Storage::Dense(page) = &tile.storage
-            && let Some(next) = page.fork(rgb)
+            && let Some(next) = page.fork(rgb, transient)
         {
             *tile = Arc::new(next);
         }
@@ -145,7 +150,7 @@ impl Tiles {
             for (a, p) in data[range].iter_mut().zip(src) { *a = p[3]; }
             return true;
         }
-        if matches!(tile.storage, Storage::Dense(_)) && mixed::write(tile, rgb, start, src) {
+        if matches!(tile.storage, Storage::Dense(_)) && mixed::write(tile, rgb, start, src, transient) {
             return true;
         }
         let Some(target) = Tile::ink_mut(tile) else { return false; };

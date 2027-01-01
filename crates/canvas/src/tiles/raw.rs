@@ -6,23 +6,40 @@ use super::*;
 use memmap2::MmapMut;
 use std::ops::{Deref, DerefMut};
 
-pub(super) enum RawPage {
-    Heap(Box<[Color]>),
+pub(super) enum RawPage<T = Color> {
+    Heap(Box<[T]>),
     Anonymous(MmapMut),
 }
 
-impl From<Box<[Color]>> for RawPage {
-    fn from(data: Box<[Color]>) -> Self { Self::Heap(data) }
+impl<T> From<Box<[T]>> for RawPage<T> {
+    fn from(data: Box<[T]>) -> Self { Self::Heap(data) }
 }
 
-impl RawPage {
+impl<T: bytemuck::Pod> RawPage<T> {
     fn anonymous() -> Option<Self> {
-        let map = MmapMut::map_anon(BYTES).ok()?;
+        let size = PIXELS.checked_mul(size_of::<T>())?;
+        if size == 0 { return None; }
+        let map = MmapMut::map_anon(size).ok()?;
         // Catch alignment or layout differences before publishing the map.
-        if bytemuck::try_cast_slice::<u8, Color>(&map).ok()?.len() != PIXELS { return None; }
+        if bytemuck::try_cast_slice::<u8, T>(&map).ok()?.len() != PIXELS { return None; }
         Some(Self::Anonymous(map))
     }
 
+    // These planes change ownership from the pen worker to history and
+    // may be released from another thread. Return their address space
+    // promptly without forcing small brushes to use separate mappings.
+    pub(super) fn zeroed(transient: bool) -> Option<Self> {
+        if transient && let Some(data) = Self::anonymous() {
+            return Some(data);
+        }
+        let mut data = Vec::new();
+        data.try_reserve_exact(PIXELS).ok()?;
+        data.resize(PIXELS, T::zeroed());
+        Some(Self::Heap(data.into_boxed_slice()))
+    }
+}
+
+impl RawPage {
     pub(super) fn blank(color: Color, transient: bool) -> Option<Self> {
         if transient && let Some(mut data) = Self::anonymous() {
             if color != CLEAR { data.fill(color); }
@@ -51,10 +68,10 @@ impl RawPage {
     }
 }
 
-impl Deref for RawPage {
-    type Target = [Color];
+impl<T: bytemuck::Pod> Deref for RawPage<T> {
+    type Target = [T];
     #[inline]
-    fn deref(&self) -> &[Color] {
+    fn deref(&self) -> &[T] {
         match self {
             Self::Heap(data) => data,
             Self::Anonymous(map) => bytemuck::cast_slice(map),
@@ -62,9 +79,9 @@ impl Deref for RawPage {
     }
 }
 
-impl DerefMut for RawPage {
+impl<T: bytemuck::Pod> DerefMut for RawPage<T> {
     #[inline]
-    fn deref_mut(&mut self) -> &mut [Color] {
+    fn deref_mut(&mut self) -> &mut [T] {
         match self {
             Self::Heap(data) => data,
             Self::Anonymous(map) => bytemuck::cast_slice_mut(map),

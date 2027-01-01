@@ -92,7 +92,7 @@ impl Order {
         let fixed = [src[0][U], src[0][V]];
         if !src.iter().all(|p| [p[U], p[V]] == fixed) { return None; }
         let words = packed_words(src, |p| [p[X], p[Y]])?;
-        Some(Samples::Pair(self, fixed, words))
+        Some(Samples::Pair(self, fixed, words.into()))
     }
 
     #[inline]

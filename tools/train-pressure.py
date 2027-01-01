@@ -33,6 +33,11 @@ if "--transient" in sys.argv:
     BASE = "60fba0ca6a7d255e7f258dd91f785edcd66fc49b"
 
 
+if "--planes" in sys.argv:
+    assert ROW_FINAL and not RECOVER
+    BASE = "c6e98fae9fb445e8484ec86a1fb1814dc95b1bb4"
+
+
 if "--bands16" in sys.argv:
     assert ROW_FINAL and not RECOVER
     BASE = "86a50d429c7d63bbd8be23bfce9c6746077734c1"

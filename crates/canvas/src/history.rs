@@ -254,7 +254,7 @@ impl Surface for Target<'_> {
         if let Some(rgb) = self.pigment {
             let n = tiles::span(x, self.size[0]).min(src.len());
             if self.memory.refused() { return n; }
-            if !self.pixels.write_pigment(x, y, rgb, &src[..n]) {
+            if !self.pixels.deposit_pigment(x, y, rgb, &src[..n], self.transient) {
                 self.memory.refuse();
                 return n;
             }
@@ -280,7 +280,7 @@ impl Surface for Target<'_> {
         for (v, &a) in line.iter_mut().zip(&coverage[..n]) {
             *v = crate::mul(a, cap);
         }
-        let Some(changed) = self.pixels.write_levels(x, y, [r,g,b], &line[..n]) else {
+        let Some(changed) = self.pixels.deposit_levels(x, y, [r,g,b], &line[..n], self.transient) else {
             return 0;
         };
         if changed {

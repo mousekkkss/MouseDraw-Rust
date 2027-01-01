@@ -148,3 +148,23 @@ fn colored_prefix_keeps_every_channel_bin_and_preserves_historical_padding() {
         assert_eq!(cropped[i], if i / SIDE < SIDE-3 && i % SIDE < SIDE-2 { expected } else { original });
     }
 }
+
+#[test]
+fn temporary_alpha_and_two_word_buffers_preserve_published_spans() {
+    for transient in [false, true] {
+        let mut tiles = Tiles::default();
+        let color = [141, 963, 5001];
+        let second = [141, 773, 5001];
+        assert_eq!(tiles.deposit_levels(0, 0, color, &[0, 7, 123], transient), Some(true));
+        let alpha = tiles.clone();
+        assert!(tiles.deposit_pigment(1, 0, second, &[[141, 112, 5001, 5599]], transient));
+        let mixed = tiles.clone();
+        assert!(tiles.deposit_pigment(2, 0, second, &[[141, 812, 5001, 65535]], transient));
+        assert_eq!(alpha.pixel(1, 0), [141, 963, 5001, 7]);
+        assert_eq!(mixed.pixel(1, 0), [141, 112, 5001, 5599]);
+        assert_eq!(mixed.pixel(2, 0), [141, 963, 5001, 123]);
+        assert_eq!(tiles.pixel(2, 0), [141, 812, 5001, 65535]);
+        assert_eq!(tiles.pixel(0, 0), CLEAR);
+        assert_eq!(tiles.pixel(EDGE - 1, EDGE - 1), CLEAR);
+    }
+}
