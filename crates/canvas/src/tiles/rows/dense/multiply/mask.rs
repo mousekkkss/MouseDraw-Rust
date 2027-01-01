@@ -65,7 +65,7 @@ impl First {
 
 // A weak directory or a weak page identity also forces COW, but dropping
 // that particular writer's reference can release the old storage outright.
-fn held(image: &Tiles, current: &Arc<Tile>, y: u32) -> bool {
+pub(super) fn held(image: &Tiles, current: &Arc<Tile>, y: u32) -> bool {
     Arc::strong_count(&image.0) > 1 || Arc::strong_count(current) > 1
         || image.0.range(y..=y).any(|(_, row)| row.shared())
 }
@@ -105,6 +105,9 @@ fn reconstruct(
     (at, src, touched): (usize, &[u16], &[bool]),
 ) -> Option<RawPage<u16>> {
     let Storage::Dense(page) = base.storage()? else { return None; };
+    // A long terminal run can outlive the disk reader that was still
+    // present during the initial scan. Try once at this page's detach.
+    if page.full.get().is_none() && !base.settle_previous_multiply() { return None; }
     let input = page.full.get()?;
     if !Multiply::accepts(base) { return None; }
     let rgb = mask.rgb();

@@ -159,3 +159,30 @@ fn a_weak_identity_or_sole_owner_never_reconstructs_an_rgba_prefix() {
     assert!(token.matches(&raw));
     assert!(raw.tile(KEY).unwrap().matches_storage(&page));
 }
+
+#[test]
+fn archive_retired_after_terminal_scan_is_detected_at_the_first_held_change() {
+    let _reset = Reset;
+    for has_mask in [false, true] {
+        let (doc, archive, mut raw, mask, _) = fixture();
+        let reader = raw.clone();
+        let old = reader.tile(KEY).unwrap().read_pixels().into_owned();
+        let input = doc.current_plane();
+        let before = input.tile(KEY).unwrap();
+        let unchanged = before.read_pixels().into_owned();
+        let keys = std::collections::BTreeSet::from([KEY]);
+        assert_eq!(raw.settle_multiply_prefix(input, &keys), 0);
+        assert!(!Multiply::accepts(before));
+        drop(archive);
+        if has_mask {
+            assert_eq!(patch(&mut raw, input, &mask), Some(true));
+            assert_eq!(table(raw.tile(KEY).unwrap())[AT + 1], PATCH[1]);
+        } else {
+            assert!(!raw.write_multiply(input, 159, 145, mask.rgb(), &PATCH));
+            assert!(raw.same(&reader));
+        }
+        assert!(Multiply::accepts(before));
+        assert!(before.matches_pixels(&unchanged));
+        assert!(reader.tile(KEY).unwrap().matches_pixels(&old));
+    }
+}

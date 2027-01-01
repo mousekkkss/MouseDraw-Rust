@@ -461,6 +461,14 @@ impl Tiles {
             if installed { trace::installed(base); }
             return installed;
         }
+        if matches!(current.storage(), Some(Storage::Raw(_))) {
+            // The altered span is about to take a real RGBA copy. A
+            // previous archive can finish after the prefix scan even
+            // without a usable first-impression mask. Retire its exact
+            // A16 weights only if the old input really became private.
+            if mask::held(self, current, cy) { base.settle_previous_multiply(); }
+            return false;
+        }
         // Any prefix already drawn into a different image, shared snapshot,
         // promotion or ordinary edit forces the normal RGBA writer instead.
         let Some(tile) = Arc::get_mut(&mut self.0)
