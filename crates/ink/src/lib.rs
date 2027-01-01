@@ -89,6 +89,11 @@ pub trait Surface {
     #[inline]
     fn finish_scanline(&mut self, _y: u32) {}
 
+    /// The first row past the final ordered pass. No later write will
+    /// touch the last band, even when the pass ended inside it.
+    #[inline]
+    fn finish_terminal_band(&mut self, _bottom: u32) {}
+
     /// Optional recovery path. A final, disjoint span over the exact
     /// original image can be represented by one full-precision weight per
     /// pixel. False leaves the normal RGBA write intact.

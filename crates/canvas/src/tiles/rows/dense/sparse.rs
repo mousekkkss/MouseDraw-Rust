@@ -15,12 +15,28 @@ fn clear_probes(src: &[Color]) -> impl Iterator<Item = usize> + '_ {
 }
 
 impl Tiles {
+    /// `end` counts only completed bands. Remember the first one until
+    /// the stroke reaches the threshold, then catch up exactly once,
+    /// even if the current scanline is still inside the next band.
+    pub(crate) fn seal_sparse_bands(
+        &mut self, deferred: &mut Option<u32>, end: u32, size: Coord, dirty: &BTreeSet<Coord>,
+    ) {
+        let Some(last) = end.checked_sub(1) else { return; };
+        if dirty.len() < 48 {
+            deferred.get_or_insert(last);
+            return;
+        }
+        for cy in deferred.take().unwrap_or(last)..end {
+            self.seal_sparse_band(cy, size, dirty);
+        }
+    }
+
     /// A wide terminal packet will not revisit this band. Reclaim private
     /// edge tiles one at a time without detaching a published prefix.
-    pub(crate) fn seal_sparse_band(
+    fn seal_sparse_band(
         &mut self, cy: u32, [width, height]: Coord, dirty: &BTreeSet<Coord>,
     ) {
-        if dirty.len() < 48 || cy >= height / EDGE { return; }
+        if cy >= height / EDGE { return; }
         let Some(band) = Arc::get_mut(&mut self.0)
             .and_then(|rows| rows.get_mut(&cy))
             .and_then(Arc::get_mut)
@@ -207,6 +223,44 @@ fn sealed_edges_keep_hidden_words_and_the_cold_restore_footprint() {
 }
 
 #[test]
+fn deferred_edges_catch_up_once_and_leave_the_open_band_writable() {
+    let size = [16 * EDGE, 5 * EDGE];
+    let mut dirty = (0..47).map(|i| [i % 16, 1 + i / 16]).collect::<BTreeSet<_>>();
+    let mut tiles = Tiles::default();
+    let hidden = [5, 0, 997, 0];
+    for y in 1..=3 {
+        tiles.row_mut(0, y * EDGE, size[0])[0] = hidden;
+    }
+    tiles.row_mut(EDGE, EDGE, size[0])[0] = hidden;
+    let held = tiles.tile([1, 1]).unwrap().clone();
+    let raw = |t: &Tiles, key| matches!(t.tile(key).unwrap().storage, Storage::Raw(_));
+    let mut deferred = None;
+    tiles.seal_sparse_bands(&mut deferred, 2, size, &dirty);
+    tiles.seal_sparse_bands(&mut deferred, 3, size, &dirty);
+    assert_eq!(deferred, Some(1));
+    assert!(raw(&tiles, [0, 1]) && raw(&tiles, [0, 2]));
+
+    // The 48th dirty page arrives while band 3 is still being painted.
+    dirty.insert([15, 3]);
+    tiles.seal_sparse_bands(&mut deferred, 3, size, &dirty);
+    assert_eq!(deferred, None);
+    assert!(!raw(&tiles, [0, 1]) && !raw(&tiles, [0, 2]));
+    assert!(raw(&tiles, [0, 3]));
+    assert!(Arc::ptr_eq(&held, tiles.tile([1, 1]).unwrap()));
+    drop(held);
+
+    // A partial last band is now final. Do not revisit the shared prefix.
+    let bottom = 3 * EDGE + 11;
+    let last = [1025, 32766, 8129, 65534];
+    tiles.row_mut(0, bottom - 1, size[0])[0] = last;
+    tiles.seal_sparse_bands(&mut deferred, bottom.div_ceil(EDGE), size, &dirty);
+    assert!(!raw(&tiles, [0, 3]) && raw(&tiles, [1, 1]));
+    for y in 1..=3 { assert_eq!(tiles.pixel(0, y * EDGE), hidden); }
+    assert_eq!(tiles.pixel(0, bottom - 1), last);
+    assert_eq!(tiles.pixel(0, bottom), CLEAR);
+}
+
+#[test]
 fn sparse_band_leaves_shared_incomplete_empty_and_unmarked_pages_alone() {
     let size = [8 * EDGE - 1, 7 * EDGE - 1];
     let mut dirty = (0..48).map(|i| [i % 8, i / 8]).collect::<BTreeSet<_>>();
@@ -218,7 +272,7 @@ fn sparse_band_leaves_shared_incomplete_empty_and_unmarked_pages_alone() {
     tiles.set([2, 0], Some(Arc::new(Tile::default())));
     tiles.set([3, 0], Some(Arc::new(Tile::from_pixels(vec![[17; 4]; PIXELS]).unwrap())));
     let raw = |t: &Tiles, key| matches!(t.tile(key).unwrap().storage, Storage::Raw(_));
-    tiles.seal_sparse_band(0, size, &dirty);
+    tiles.seal_sparse_bands(&mut None, 1, size, &dirty);
     assert!(raw(&tiles, [0, 0]));
     dirty.insert([0, 6]);
     let snapshot = tiles.clone();

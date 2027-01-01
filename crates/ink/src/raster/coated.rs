@@ -357,6 +357,7 @@ impl Raster {
                 }
                 if last { surface.finish_scanline(y); }
             }
+            if last { surface.finish_terminal_band(bottom); }
         }
     }
 }

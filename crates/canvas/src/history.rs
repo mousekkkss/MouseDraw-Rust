@@ -160,7 +160,8 @@ impl Suspended {
     }
 }
 struct Target<'a> {
-    seal_band: Option<Depth>,
+    // Only the terminal packet can defer completed bands until it is wide enough.
+    seal_band: Option<(Depth, Option<u32>)>,
     retry_multiply: bool,
     transient: bool,
     memory: &'a mousedraw_ink::StrokeMemory,
@@ -189,12 +190,21 @@ impl Surface for Target<'_> {
     }
 
     fn finish_scanline(&mut self, y: u32) {
-        let Some(depth) = self.seal_band else { return; };
-        if (y + 1) % tiles::EDGE != 0 || self.memory.refused() { return; }
-        let band = y / tiles::EDGE;
+        let Some((depth, deferred)) = &mut self.seal_band else { return; };
+        let bottom = y + 1;
+        if bottom % tiles::EDGE != 0 && deferred.is_none() { return; }
+        if self.memory.refused() { return; }
         match depth {
-            Depth::Eight => self.pixels.seal_byte_band(band, self.size, self.dirty),
-            Depth::Sixteen => self.pixels.seal_sparse_band(band, self.size, self.dirty),
+            Depth::Eight => self.pixels.seal_byte_band(y / tiles::EDGE, self.size, self.dirty),
+            Depth::Sixteen => self.pixels.seal_sparse_bands(deferred, bottom / tiles::EDGE, self.size, self.dirty),
+        }
+    }
+
+    fn finish_terminal_band(&mut self, bottom: u32) {
+        if bottom % tiles::EDGE != 0 && let Some((Depth::Sixteen, deferred)) = &mut self.seal_band
+            && !self.memory.refused()
+        {
+            self.pixels.seal_sparse_bands(deferred, bottom.div_ceil(tiles::EDGE), self.size, self.dirty);
         }
     }
 
@@ -744,7 +754,7 @@ impl Editor {
             // pass releases them, instead of growing a second arena.
             transient: live.pack_stroke && live.wide && (live.retry || live.dirty.is_empty()),
             seal_band: (live.pack_stroke && pending.is_some() && !mask && (eight || live.wide))
-                .then_some(depth),
+                .then_some((depth, None)),
             retry_multiply: (live.retry || live.compact_multiply) && !eight && pending.is_some() && !mask && !lock
                 && live.before.base.selection.is_none() && live.lower.is_none() && live.restore.is_none(),
             memory: &self.memory, discarded: &mut live.discarded,

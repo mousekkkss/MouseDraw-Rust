@@ -268,6 +268,7 @@ impl Raster {
                 }
                 if last { surface.finish_scanline(y); }
             }
+            if last { surface.finish_terminal_band(bottom); }
         }
     }
 
@@ -528,6 +529,8 @@ mod retirement {
         base: Arc<[Color]>,
         lines: Vec<Arc<[Color]>>,
         immutable: bool,
+        last_scan: Option<u32>,
+        bottom: Option<u32>,
     }
     impl Surface for Rows {
         fn size(&self) -> [u32; 2] { [self.base.len() as u32, self.lines.len() as u32] }
@@ -539,6 +542,14 @@ mod retirement {
         }
         fn immutable_pickup(&self) -> bool { self.immutable }
         fn unmasked_layer(&self) -> bool { true }
+        fn finish_scanline(&mut self, y: u32) {
+            assert!(self.bottom.is_none());
+            self.last_scan = Some(y);
+        }
+        fn finish_terminal_band(&mut self, bottom: u32) {
+            assert_eq!(self.last_scan.map(|y| y + 1), Some(bottom));
+            assert!(self.bottom.replace(bottom).is_none());
+        }
         fn baseline_row(&self, x: u32, _: u32) -> Option<&[Color]> {
             self.immutable.then(|| &self.base[x as usize..])
         }
@@ -548,7 +559,10 @@ mod retirement {
 
     fn paint(kind: &str, hold: bool, edge: usize, count: usize) -> Rows {
         let base: Arc<[Color]> = vec![[341, 1179, 9326, 21863]; edge].into();
-        let mut dst = Rows { lines: vec![base.clone(); edge], base, immutable: kind != "full" };
+        let mut dst = Rows {
+            lines: vec![base.clone(); edge], base, immutable: kind != "full",
+            last_scan: None, bottom: None,
+        };
         let mut brush = Brush {
             size: edge as f32, opacity: 0.76, flow: 0.52, hardness: 0.64,
             spacing: 0.085, stabilization: 0., ..Brush::studio_default(Tool::Brush)
@@ -575,6 +589,7 @@ mod retirement {
             else { r.packet(s, &brush, INK, 923, d, last); }
         };
         run(&mut raster, &mut dst, &[at(0.31, 0.38), at(0.43, 0.5)], false);
+        assert!(dst.last_scan.is_none() && dst.bottom.is_none());
         let prefix = dst.lines.clone();
         let bytes = |r: &Raster| { let (a, b) = r.coverage_bytes(); a + b };
         let initial = bytes(&raster);
@@ -589,6 +604,7 @@ mod retirement {
         run(&mut raster, &mut dst, &tail, true);
         let us = start.elapsed().as_micros();
         HOLD.set(false);
+        assert!(dst.bottom.is_some());
         assert!(dst.lines != prefix);
         let final_bytes = bytes(&raster);
         assert_eq!(final_bytes == 0, !hold);
