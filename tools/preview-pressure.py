@@ -15,6 +15,11 @@ FRAME = 64 * 64 * 4
 
 
 def prepare(root, binary):
+    # A worktree checkout can give the baseline shader a newer timestamp.
+    # Invalidate this package explicitly before building each test binary.
+    subprocess.run(["cargo", "clean", "--manifest-path", str(root / "Cargo.toml"),
+                    "--target-dir", str(Path("target").resolve()), "--release",
+                    "-p", "mousedraw-preview"], check=True)
     command = ["cargo", "test", "--locked", "--manifest-path", str(root / "Cargo.toml"),
                "--release", "-p", "mousedraw-preview", "--test", "impressions", "--no-run",
                "--target-dir", str(Path("target").resolve()), "--message-format=json"]
@@ -58,6 +63,7 @@ with tempfile.TemporaryDirectory() as folder:
         shutil.copy2(TEST, prior / TEST)
         prepare(prior, work / "prior")
         prepare(Path.cwd(), work / "current")
+        assert not filecmp.cmp(work / "prior", work / "current", shallow=False)
         first = None
         for i, kind in enumerate(("prior", "current", "current", "prior", "current", "prior")):
             path = run(work, kind, i)
