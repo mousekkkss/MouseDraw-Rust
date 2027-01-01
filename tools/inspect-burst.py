@@ -41,7 +41,8 @@ if mode == "deposit":
 
 liquid = "../../preview/src/dabs/liquid.wgsl"
 if mode == "unbound":
-    change(shader, "pass.set_bind_group(2, &source.bind, &[]);", "let _ = source;")
+    change(shader, "pass.set_pipeline(&state.programs.liquid);\n            pass.set_bind_group(2, &source.bind, &[]);",
+           "pass.set_pipeline(&state.programs.liquid); let _ = source;")
     change(shader, "pass.set_bind_group(1, &slot.paint.bind, &[]);",
            "pass.set_bind_group(1, &slot.paint.bind, &[]); if self.substrate.is_some() { pass.set_bind_group(2, &slot.source.as_ref().unwrap().bind, &[]); }")
 if mode == "unit":
