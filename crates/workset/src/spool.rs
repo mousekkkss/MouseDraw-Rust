@@ -383,14 +383,8 @@ struct Directory {
 
 // These indexes accelerate the writer, but none is the owner of an input,
 // a staged block, or its charge. Drop all three together if growth fails.
-#[derive(Default)]
-struct WriteIndex {
-    // Both vectors are append-only. A position avoids two additional
-    // strong handles for each local block and each original tile.
-    local: HashMap<Key, u32>,
-    aliases: HashMap<usize, [u32; 2]>,
-    counted: HashSet<usize>,
-}
+mod buckets;
+use buckets::WriteIndex;
 
 impl WriteIndex {
     // Match the reader's bounded lookup size. Never trade a refused
@@ -478,9 +472,9 @@ impl<'a> Writer<'a> {
             "kind={} pages={} planes={} new={} scratch={} index={} local={} aliases={} counted={}",
             kind, self.directory.pages, self.directory.planes.len(), self.created.len(),
             self.codec.reserved(), self.index.is_some(),
-            self.index.as_ref().map_or(0, |v| v.local.len()),
-            self.index.as_ref().map_or(0, |v| v.aliases.len()),
-            self.index.as_ref().map_or(0, |v| v.counted.len()));
+            self.index.as_ref().map_or(0, |v| v.entries(|g| g.local.len())),
+            self.index.as_ref().map_or(0, |v| v.entries(|g| g.aliases.len())),
+            self.index.as_ref().map_or(0, |v| v.entries(|g| g.counted.len())));
     }
 
     fn new(disk: &'a Arc<Disk>, context: &'a Context, pool: Weak<buffers::Pool>, inputs: &'a [Tiles]) -> Self {
@@ -515,7 +509,7 @@ impl<'a> Writer<'a> {
     #[cold]
     fn reclaim_index(&mut self, _stage: &'static str) -> bool {
         let Some(index) = &self.index else { return false; };
-        if (index.local.is_empty() && index.aliases.is_empty() && index.counted.is_empty())
+        if index.is_empty()
             || self.directory.pages >= WriteIndex::SCAN_PAGES || self.context.cancelled()
         {
             return false;
@@ -525,7 +519,7 @@ impl<'a> Writer<'a> {
             return false;
         }
         writer_note!(_stage, "pages={} local={} aliases={} counted={} scratch={}",
-            self.directory.pages, index.local.len(), index.aliases.len(), index.counted.len(),
+            self.directory.pages, index.entries(|g| g.local.len()), index.entries(|g| g.aliases.len()), index.entries(|g| g.counted.len()),
             self.codec.reserved());
         self.index = None;
         true
@@ -563,7 +557,7 @@ impl<'a> Writer<'a> {
         // The table stores the newest block for a key. A collision must
         // see the same candidate and the same full-byte comparison.
         let local = match &self.index {
-            Some(index) => index.local.get(&key).map(|&i| &self.created[i as usize]),
+            Some(index) => index.get(&key).local.get(&key).map(|&i| &self.created[i as usize]),
             None if self.directory.pages >= WriteIndex::SCAN_PAGES => {
                 writer_note!("scan_local", "pages={}", self.directory.pages);
                 return Err(NO_MEMORY.into());
@@ -623,9 +617,9 @@ impl<'a> Writer<'a> {
         self.next_slot += 1;
         let block = Stored { segment, slot };
         if let Some(index) = &mut self.index
-            && !WriteIndex::remember(&mut index.local, key, self.created.len() as u32)
+            && !WriteIndex::remember(&mut index.edit(&key).local, key, self.created.len() as u32)
         {
-            writer_note!("local_fallback", "pages={} len={}", self.directory.pages, index.local.len());
+            writer_note!("local_fallback", "pages={} len={}", self.directory.pages, index.entries(|g| g.local.len()));
             self.index = None;
         }
         self.created.push(block.clone());
@@ -646,7 +640,7 @@ impl<'a> Writer<'a> {
             .checked_add(block.header.key.kind.length())
             .ok_or(TOO_LARGE)?;
         let id = block.id();
-        let first = self.index.as_mut().and_then(|x| WriteIndex::first(&mut x.counted, id));
+        let first = self.index.as_mut().and_then(|x| WriteIndex::first(&mut x.edit(&id).counted, id));
         let unique = if let Some(first) = first { first } else {
             #[cfg(feature = "diagnostics")]
             if self.index.is_some() {
@@ -673,7 +667,8 @@ impl<'a> Writer<'a> {
 
     fn alias(&self, tile: &Arc<Tile>, prefix: &Plane) -> Result<Option<Stored>, String> {
         if let Some(index) = &self.index {
-            let Some(&[plane, page]) = index.aliases.get(&(Arc::as_ptr(tile) as usize)) else {
+            let id = Arc::as_ptr(tile) as usize;
+            let Some(&[plane, page]) = index.get(&id).aliases.get(&id) else {
                 return Ok(None);
             };
             // The unfinished plane moves into this exact slot at completion.
@@ -755,10 +750,11 @@ impl<'a> Writer<'a> {
                 self.stage(key, Resident::Rgba(Arc::downgrade(tile)))?
             };
             let slot = [self.directory.planes.len() as u32, plane.len() as u32];
+            let id = Arc::as_ptr(tile) as usize;
             if remember && let Some(index) = &mut self.index
-                && !WriteIndex::remember(&mut index.aliases, Arc::as_ptr(tile) as usize, slot)
+                && !WriteIndex::remember(&mut index.edit(&id).aliases, id, slot)
             {
-                writer_note!("aliases_fallback", "pages={} len={}", self.directory.pages, index.aliases.len());
+                writer_note!("aliases_fallback", "pages={} len={}", self.directory.pages, index.entries(|g| g.aliases.len()));
                 self.index = None;
             }
             self.page(coord, &block, &plane)?;
@@ -780,7 +776,7 @@ impl<'a> Writer<'a> {
             // preceding them in the same call. No trust crosses calls.
             if !Arc::ptr_eq(&block.segment.charge.disk, self.disk)
                 || (!self.sibling && !self.index.as_ref().is_some_and(|x|
-                    x.counted.contains(&block.id()))
+                    x.get(&block.id()).counted.contains(&block.id()))
                     && block.verify(&mut self.codec).is_err())
             {
                 return Ok(false);
@@ -1098,6 +1094,7 @@ impl Spool {
             let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
             let mut writer = Writer::new(&self.disk, context, pool, &planes).with_selection(selection.as_ref());
             writer.history = charge.is_some();
+            if writer.history { writer.index = Some(WriteIndex::for_history(&planes)); }
             writer.sibling = previous.sibling;
             let aliases = charge.as_ref().is_some_and(|(n, full, _)| n < full);
             for (i, plane) in planes.iter().enumerate() {

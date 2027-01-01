@@ -246,3 +246,35 @@ fn scratch_retry_counts_future_planes_and_selection_before_discarding_indexes() 
     drop(writer);
     assert_eq!(disk.used_bytes(), 0);
 }
+
+#[test]
+fn segmented_history_grows_in_small_groups_and_retains_the_same_bounded_scan() {
+    let mut doc = Document::new(4096, 4096, Depth::Sixteen).unwrap();
+    let key = |i: usize| [(i % 32) as u32, (i / 32) as u32];
+    let value = |i: usize| if i.is_multiple_of(11) { 0 } else { (i % 61) as u16 };
+    let shared = page(0);
+    for i in 0..520usize {
+        let p = if i.is_multiple_of(11) { shared.clone() } else { page(value(i)) };
+        doc.active_mut().pixels.set(key(i), Some(p));
+    }
+    let ctx = Context::standalone();
+    let cap = Spool::restore_charge(&doc);
+    for segmented_failure in [false, true] {
+        let dir = tempdir().unwrap();
+        let disk = Spool::new(dir.path(), 1 << 20).unwrap();
+        let save = || disk.freeze_history(&doc, None, cap, &ctx).unwrap();
+        let archive = if segmented_failure { limited(17, save) } else { save() };
+        assert_eq!(disk.index_fallbacks(), usize::from(segmented_failure));
+        assert_eq!(archive.0.pages.page_count(), 520);
+        assert_eq!(disk.used_bytes(), 61 * (HEADER + 8) as u64);
+        let next = archive.thaw_with_limit(&ctx, cap).unwrap();
+        let tiles = next.current_plane();
+        for i in 0..520usize {
+            let tile = tiles.tile(key(i)).unwrap();
+            assert_eq!(tile.pixel(8297), [value(i) + 1, 405, 1317, 0]);
+            if value(i) == 0 { assert!(Arc::ptr_eq(tile, tiles.tile(key(0)).unwrap())); }
+        }
+        drop((archive, next));
+        assert_eq!(disk.used_bytes(), 0);
+    }
+}
