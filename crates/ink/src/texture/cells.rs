@@ -54,34 +54,60 @@ impl Cell {
         &mut self, view: View<'_>, input: [[f32; 2]; N], ink: Color,
     ) -> [(f32, Color); N] {
         let mut out = [(0., ink); N];
-        let points = input.map(|[u, v]| [u * view.w as f32 - 0.5, v * view.h as f32 - 0.5]);
-        let [col, row] = points[0].map(|v| v as u32);
         let mut xx = [0.; N];
         let mut yy = [0.; N];
-        let mut shared = true;
-        for p in 0..N {
-            xx[p] = points[p][0] - col as f32;
-            yy[p] = points[p][1] - row as f32;
-            // Interior texel indices (at most 4095) are exact in f32.
-            // Subtraction at either integer boundary is exact. A phase
-            // below zero has its sign bit set, and one at or above 1
-            // cannot round below 1. Check every lane, even on a reversal.
-            shared &= (xx[p].to_bits() < 1f32.to_bits()) & (yy[p].to_bits() < 1f32.to_bits());
-        }
-        if !shared {
-            // Keep the original projections, including their low bits.
-            // A lane across the seam needs its own address and phase.
-            for (p, [x, y]) in points.into_iter().enumerate() {
-                let (col, row) = (x as u32, y as u32);
-                let index = (row * view.w + col) as usize;
-                if index != self.index { self.update(view, index); }
-                let one = self.interpolate(x - col as f32, y - row as f32);
-                out[p] = (one.coverage, one.ink(ink));
+        // x86 benefits from avoiding the extra saturating conversions.
+        // AArch64 handles those directly, including on crossing cells.
+        if cfg!(target_arch = "x86_64") {
+            let points = input.map(|[u, v]| [u * view.w as f32 - 0.5, v * view.h as f32 - 0.5]);
+            let [col, row] = points[0].map(|v| v as u32);
+            let mut shared = true;
+            for p in 0..N {
+                xx[p] = points[p][0] - col as f32;
+                yy[p] = points[p][1] - row as f32;
+                // Interior texel indices (at most 4095) are exact in f32.
+                // Subtraction at either integer boundary is exact. A phase
+                // below zero has its sign bit set, and one at or above 1
+                // cannot round below 1. Check every lane, even on a reversal.
+                shared &= (xx[p].to_bits() < 1f32.to_bits()) & (yy[p].to_bits() < 1f32.to_bits());
             }
-            return out;
+            if !shared {
+                // Keep the original projections, including their low bits.
+                // A lane across the seam needs its own address and phase.
+                for (p, [x, y]) in points.into_iter().enumerate() {
+                    let (col, row) = (x as u32, y as u32);
+                    let index = (row * view.w + col) as usize;
+                    if index != self.index { self.update(view, index); }
+                    let one = self.interpolate(x - col as f32, y - row as f32);
+                    out[p] = (one.coverage, one.ink(ink));
+                }
+                return out;
+            }
+            let index = (row * view.w + col) as usize;
+            if self.index != index { self.update(view, index); }
+        } else {
+            let mut index = [0; N];
+            for p in 0..N {
+                let x = input[p][0] * view.w as f32 - 0.5;
+                let y = input[p][1] * view.h as f32 - 0.5;
+                let (col, row) = (x as u32, y as u32);
+                index[p] = (row * view.w + col) as usize;
+                xx[p] = x - col as f32;
+                yy[p] = y - row as f32;
+            }
+            if index.iter().any(|&i| i != index[0]) {
+                // A boundary breaks shared interpolation, but the per-lane
+                // address and both subpixel phases are already exact. Keep
+                // the original lane order and update the cache at each seam.
+                for p in 0..N {
+                    if index[p] != self.index { self.update(view, index[p]); }
+                    let one = self.interpolate(xx[p], yy[p]);
+                    out[p] = (one.coverage, one.ink(ink));
+                }
+                return out;
+            }
+            if self.index != index[0] { self.update(view, index[0]); }
         }
-        let index = (row * view.w + col) as usize;
-        if self.index != index { self.update(view, index); }
         let [a, dx, b, dy] = self.alpha;
         let mut top = [0.; N];
         let mut bottom = [0.; N];

@@ -22,16 +22,18 @@ impl<const N: usize> Line<N> {
         if COLOR && old != [0.; 4] {
             // At zero alpha the first deposit must replace even hidden
             // RGB. A unit gain is exact here: both channels and their
-            // difference are small integers. Decide once per pixel so all
-            // three channels follow the same ordered arithmetic.
+            // difference are small integers. x86 handles the choice
+            // once per pixel. ARM is faster skipping hidden channels.
             let gain: [f64; 4] = std::array::from_fn(|i| {
-                if old[i] == 0. { 1. } else { 65535. * density[i] / next[i].max(1.) }
+                if cfg!(target_arch = "x86_64") && old[i] == 0. { 1. } else { 65535. * density[i] / next[i].max(1.) }
             });
             for c in 0..3 {
                 for i in 0..4 {
-                    let before = f64::from(pixels[i][c]);
-                    let target = f64::from(result[i][c]);
-                    result[i][c] = (before + (target - before) * gain[i] + 0.5) as u16;
+                    if cfg!(target_arch = "x86_64") || old[i] != 0. {
+                        let before = f64::from(pixels[i][c]);
+                        let target = f64::from(result[i][c]);
+                        result[i][c] = (before + (target - before) * gain[i] + 0.5) as u16;
+                    }
                 }
             }
         }
