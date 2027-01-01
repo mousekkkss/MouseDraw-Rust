@@ -1,6 +1,7 @@
 use super::*;
 use mousedraw_canvas::{Brush,Depth,Document,Editor};
 use mousedraw_rulers::{Guide,Hatching,Lazy,Line};
+mod pending;
 
 fn desk()->Desk{
     let mut d=Desk::new(Default::default(),false,None);
