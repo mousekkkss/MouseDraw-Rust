@@ -58,6 +58,18 @@ pub fn admission(stats: mousedraw_workset::Stats) {
     }
 }
 
+// Keep timings in memory until after the frame has been handed to the surface.
+// No device wait or readback on the measured path.
+static DRAW: OnceLock<([Instant; 7], Option<mousedraw_composite_gpu::Stats>)> = OnceLock::new();
+
+pub(super) fn drawing(at: [Instant; 7], stats: Option<mousedraw_composite_gpu::Stats>) {
+    if TRACE.get().is_some_and(|t| t.installed.load(Ordering::Acquire)
+        && !t.shown.load(Ordering::Relaxed))
+    {
+        let _ = DRAW.set((at, stats));
+    }
+}
+
 pub fn presented(desk: &crate::desk::Desk, rendered: Instant, submitted: Instant) {
     let Some(t) = TRACE.get() else { return };
     if desk.gallery.open {
@@ -70,6 +82,28 @@ pub fn presented(desk: &crate::desk::Desk, rendered: Instant, submitted: Instant
     if !t.shown.swap(true, Ordering::Relaxed) {
         let flipped = Instant::now();
         if let Ok(mut out) = t.sink.lock() {
+            if let Some((times, stats)) = DRAW.get() {
+                let names = ["view_ready", "textures", "tessellated", "refined", "buffers", "encoded", "enqueued"];
+                for (name, stamp) in names.into_iter().zip(times) {
+                    let _ = writeln!(out, "{name} {}", stamp.duration_since(t.start).as_micros());
+                }
+                if let Some(s) = stats {
+                    for (name, value) in [
+                        ("visible", u64::from(s.visible_tiles)),
+                        ("composed", u64::from(s.composited_tiles)),
+                        ("samples", s.composited_pixels),
+                        ("reused", u64::from(s.reused_tiles)),
+                        ("uploads", u64::from(s.uploaded_tiles)),
+                        ("uploaded_kib", s.upload_bytes >> 10),
+                        ("atlas_kib", s.atlas_bytes >> 10),
+                        ("resident_kib", s.resident_bytes >> 10),
+                        ("batches", u64::from(s.batches)),
+                        ("level", u64::from(s.level)),
+                    ] {
+                        let _ = writeln!(out, "{name} {value}");
+                    }
+                }
+            }
             for (label, at) in [("widgets", rendered), ("submitted", submitted), ("presented", flipped)] {
                 let _ = writeln!(out, "{label} {}", at.duration_since(t.start).as_micros());
             }

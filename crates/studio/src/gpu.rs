@@ -169,6 +169,8 @@ impl Gpu {
         view: &TextureView,
         size: [u32; 2],
     ) {
+        #[cfg(feature = "open-probe")]
+        let view_ready = std::time::Instant::now();
         let desc = ScreenDescriptor {
             size_in_pixels: size,
             pixels_per_point: frame.pixels_per_point,
@@ -177,16 +179,24 @@ impl Gpu {
             self.renderer
                 .update_texture(&self.device, &self.queue, *id, delta);
         }
+        #[cfg(feature = "open-probe")]
+        let textures = std::time::Instant::now();
         let jobs = ctx.tessellate(frame.shapes, frame.pixels_per_point);
+        #[cfg(feature = "open-probe")]
+        let tessellated = std::time::Instant::now();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
         self.refine.paint(&self.device,&self.queue,&mut encoder,ctx);
+        #[cfg(feature = "open-probe")]
+        let refined = std::time::Instant::now();
         let before =
             self.renderer
                 .update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &desc);
+        #[cfg(feature = "open-probe")]
+        let buffers = std::time::Instant::now();
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("desk"),
@@ -210,8 +220,15 @@ impl Gpu {
             self.renderer
                 .render(&mut pass.forget_lifetime(), &jobs, &desc);
         }
+        #[cfg(feature = "open-probe")]
+        let encoded = std::time::Instant::now();
         self.queue
             .submit(before.into_iter().chain(std::iter::once(encoder.finish())));
+        #[cfg(feature = "open-probe")]
+        crate::open_probe::drawing(
+            [view_ready, textures, tessellated, refined, buffers, encoded, std::time::Instant::now()],
+            mousedraw_composite_gpu::stats(&self.renderer),
+        );
         self.submissions = self.submissions.wrapping_add(1);
         for id in frame.textures_delta.free {
             self.renderer.free_texture(&id);
