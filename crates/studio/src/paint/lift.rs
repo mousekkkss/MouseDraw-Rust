@@ -23,6 +23,7 @@ enum State {
         published: Instant,
     },
     Started,
+    PrefixOnly,
 }
 
 #[derive(Clone)]
@@ -108,9 +109,17 @@ impl Offer {
             #[cfg(feature = "diagnostics")]
             published: Instant::now(),
         };
+        drop(slot);
+        // Until a long handoff is taken, the next FIFO reply might be
+        // the terminal one. A declined handoff can be consumed in layout.
+        if input.len() > MAX_POINTS { t.offer = Some(offer); }
         t.sent = t.points.len();
         t.seal_sent = true;
         true
+    }
+
+    pub(super) fn prefix_only(&self) -> bool {
+        self.0.try_lock().is_ok_and(|slot| matches!(*slot, State::PrefixOnly))
     }
 
     #[cfg(test)]
@@ -123,7 +132,12 @@ impl Offer {
         let mut lift_suffix = None;
         let payload = batch.offer.take().map(|offer| {
             let mut slot = offer.0.lock().unwrap_or_else(|e| e.into_inner());
-            std::mem::replace(&mut *slot, State::Started)
+            let next = if !moved && matches!(&*slot, State::Extended { points, .. }
+                if points.len() > MAX_POINTS)
+            {
+                State::PrefixOnly
+            } else { State::Started };
+            std::mem::replace(&mut *slot, next)
         });
         if let Some(State::Extended {
             points,

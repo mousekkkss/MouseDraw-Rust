@@ -1044,6 +1044,7 @@ impl Paint {
             debug_assert!(t.released.is_some() && p.ack <= t.sent);
             t.sent = p.ack;
             t.seal_sent = false;
+            t.offer = None;
         }
         t.display.trim(p.ack);
         #[cfg(feature="diagnostics")]
@@ -1159,7 +1160,7 @@ impl Paint {
         let Some(t) = self.trails.front() else { return; };
         let Some(lane) = &self.lane else { return; };
         if t.in_flight == 0 { return; }
-        if t.seal_sent {
+        if t.seal_sent && !t.offer.as_ref().is_some_and(lift::Offer::prefix_only) {
             // At most two batches, one FIFO reply per batch. Even when
             // both are ready only the first may be adopted in layout.
             // A refused prefix redirects the mailbox, so stop after it.
@@ -1420,6 +1421,7 @@ pub(crate) use tests::memory::layered_fixture;
 mod tests {
     mod queued;
     mod lift;
+    mod lift_safety;
     #[cfg(target_os = "linux")]
     mod refusal;
     pub(super) mod memory;
