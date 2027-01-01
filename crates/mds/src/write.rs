@@ -439,8 +439,9 @@ impl<W: Write> Writer<'_, W> {
             self.cache.planes.insert(key,state.clone());
             return Ok(state.plane);
         }
-        let mut index = buffer(tiles.len().checked_mul(ENTRY).ok_or(LOW_MEMORY)?)?;
-        let mut pages = BTreeMap::new();
+        let count = tiles.len();
+        let mut index = buffer(count.checked_mul(ENTRY).ok_or(LOW_MEMORY)?)?;
+        let mut pages = crate::PageIndex::new(count, LOW_MEMORY)?;
         for (coord, tile) in tiles.iter() {
             self.pulse()?;
             let old = prior.as_ref().and_then(|p| p.pages.get(&coord));
@@ -477,7 +478,7 @@ impl<W: Write> Writer<'_, W> {
                 block
             };
             record(&mut index, coord, block);
-            pages.insert(coord, (Arc::downgrade(tile), block));
+            pages.append(coord, (Arc::downgrade(tile), block));
         }
         let plane = self.index(&index)?;
         let state=Arc::new(PlaneState{token:tiles.token(),plane,pages});
@@ -954,10 +955,7 @@ impl Repack {
             })
         };
         for (axis, old) in &source.planes {
-            let mut pages = BTreeMap::new();
-            for (coord, (token, block)) in &old.pages {
-                pages.insert(*coord, (token.clone(), translate(block)?));
-            }
+            let pages = old.pages.rebind(&translate)?;
             self.cache.planes.insert(
                 axis.clone(),
                 Arc::new(PlaneState {

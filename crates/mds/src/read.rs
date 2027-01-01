@@ -947,13 +947,13 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         let before=self.warning_bytes;
         let faults=self.faults;
         let entries = self.entries(plane, RGBA, &label)?;
-        let mut pages = BTreeMap::new();
+        let mut pages = crate::PageIndex::new(entries.len(), BUDGET)?;
         let mut tiles = Tiles::default();
         for ([x, y], block) in entries {
             self.pulse()?;
             match self.page(block, cold) {
                 Ok(tile) => {
-                    pages.insert([x, y], (Arc::downgrade(&tile), block));
+                    pages.append([x, y], (Arc::downgrade(&tile), block));
                     tiles.set([x, y], Some(tile));
                 }
                 Err(e) if e==BUDGET=>return Err(e),

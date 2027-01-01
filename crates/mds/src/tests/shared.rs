@@ -4,6 +4,74 @@ use std::sync::atomic::{AtomicBool,Ordering};
 const CAP:usize=8<<20;
 const HIDDEN:[u16;4]=[37,65_101,15_953,0];
 
+#[test]
+fn small_plane_stamp_matches_wire_order_and_weak_pages_across_rebinding() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("stamp.mds");
+    let ctx = Context::standalone();
+    let mut doc = Document::new(768, 768, Depth::Sixteen).unwrap();
+    // Scrambled insertion and a partially occupied last row. Lexicographic
+    // [x, y] and canonical [y, x] differ for both lookups and rebinding.
+    for i in (0..32u32).rev() {
+        let x = (5 * i + 1) % 6;
+        let y = i / 6;
+        doc.active_mut().pixels.row_mut(x * 128, y * 128, 768)[0] =
+            [i as u16 + 11, 61009, 357, 0];
+    }
+    let pixels = doc.current_plane().clone();
+    doc.active_mut().mask = Some(pixels.clone());
+    doc.planes.insert("extra".into(), pixels);
+    let first = checkpoint(&path, &doc, None, 1, &ctx).unwrap();
+    let check = |stamp: &Stamp, doc: &Document| {
+        let state = &stamp.cache.as_ref().unwrap().planes[&Axis::Pixels(doc.active)];
+        let pixels = doc.current_plane();
+        assert!(state.token.matches(pixels));
+        assert_eq!(state.pages.len(), pixels.len());
+        assert_eq!(matches!(&state.pages, PageIndex::Flat(_)), pixels.len() <= 32);
+        let mut reader = Reader::open(&path).unwrap();
+        let plane = reader.body.layers[0].pixels;
+        let records = plane.entries(&mut reader.input, [6, 6], RGBA).unwrap();
+        assert_eq!(records.len(), pixels.len());
+        for ((coord, page), (position, raw)) in pixels.iter().zip(records) {
+            assert_eq!(coord, position);
+            let (token, cached) = state.pages.get(&coord).unwrap();
+            assert_eq!(token.as_ptr(), Arc::as_ptr(page));
+            assert_eq!(*cached, raw);
+        }
+        assert!(state.pages.get(&[5, 5]).is_none());
+    };
+    check(&first.stamp, &doc);
+    let (mut reopened, base) = load(&path, &ctx).unwrap();
+    check(&base, &reopened);
+    assert!(reopened.current_plane().same(&reopened.planes["extra"]));
+    let before = reopened.clone();
+    let untouched = Arc::downgrade(before.current_plane().tile([0, 0]).unwrap());
+    reopened.active_mut().pixels.row_mut(256, 384, 768)[0] = HIDDEN;
+    assert_ne!(before.current_plane().pixel(256, 384), HIDDEN);
+    assert!(reopened.active_layer().mask.as_ref().unwrap().same(before.current_plane()));
+    let saved = checkpoint(&path, &reopened, Some(&base), 2, &ctx).unwrap();
+    assert_eq!(saved.stats.encoded_tiles, 1);
+    assert_eq!(saved.stats.shared_tiles, 95);
+    check(&saved.stamp, &reopened);
+    let packed = compact(&path, &saved.stamp, 2, &ctx).unwrap();
+    check(&packed.stamp, &reopened);
+    assert_same(&before, &load_version(&path, 1, &ctx).unwrap());
+    reopened.active_mut().pixels.row_mut(512, 640, 768)[0] = [9, 6, 31, 174];
+    let wide = checkpoint(&path, &reopened, Some(&packed.stamp), 3, &ctx).unwrap();
+    assert_eq!(wide.stats.encoded_tiles, 1);
+    check(&wide.stamp, &reopened);
+    let wide = compact(&path, &wide.stamp, 1, &ctx).unwrap();
+    check(&wide.stamp, &reopened);
+    reopened.active_mut().pixels.set([1, 5], None);
+    let small = checkpoint(&path, &reopened, Some(&wide.stamp), 4, &ctx).unwrap();
+    assert_eq!(small.stats.encoded_tiles, 0);
+    check(&small.stamp, &reopened);
+    assert_same(&reopened, &load(&path, &ctx).unwrap().0);
+    drop((before, reopened));
+    assert!(untouched.upgrade().is_none());
+    assert_eq!(small.stamp.generation, 4);
+}
+
 fn repeated()->Document{
     let mut doc=Document::new(16_384,8192,Depth::Sixteen).unwrap();
     let mut row=Tiles::default();
