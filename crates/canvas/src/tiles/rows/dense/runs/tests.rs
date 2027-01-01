@@ -78,6 +78,40 @@ fn sparse_grid_and_row_reads_preserve_stride_order_repeats_and_word_wrap() {
 }
 
 #[test]
+fn small_stepped_grids_project_unsorted_columns_before_byte_and_word_wrapping() {
+    let xs = [127u8, 0, 65, 127, 33, 32, 91, 1];
+    let ys = [127u8, 0, 127, 3, 45, 45, 97, 31];
+    let blank = [7913; 4];
+    for count in 0..=4 {
+        let raw: Vec<_> = (0..PIXELS).map(|i| {
+            let (x, y) = (i % SIDE, i / SIDE / 8);
+            if count == 0 {
+                [x*107 + y, x*71 + y, x*93 + y, 0].map(|v| (v & 255) as u16 * 257)
+            } else {
+                word(x, y, count)
+            }
+        }).collect();
+        let ramps = Ramps::pack(&Rows::pack(&raw).unwrap()).unwrap();
+        assert!(matches!(&ramps.rows, Segments::Stepped(v) if v.len() == count.max(1)));
+        let page = Tile::compact_samples(&raw, true).unwrap();
+        for n in 2..=8 {
+            for m in 2..=8 {
+                let stride = n + 3;
+                let mut out = vec![blank; (m - 1) * stride + n];
+                page.copy_grid(&xs[..n], &ys[..m], stride, &mut out);
+                for (block, &y) in out.chunks(stride).zip(&ys[..m]) {
+                    for (i, &x) in xs[..n].iter().enumerate() {
+                        assert_eq!(block[i], raw[usize::from(y) * SIDE + usize::from(x)]);
+                    }
+                    assert!(block[n..].iter().all(|&c| c == blank));
+                }
+            }
+        }
+        assert!(page.contiguous_pixels().is_none());
+    }
+}
+
+#[test]
 fn stepped_rows_preserve_hidden_rgb_word_wrap_and_nonconsecutive_repeats() {
     for count in 1..=4 {
         let raw: Vec<_> = (0..PIXELS).map(|i| {

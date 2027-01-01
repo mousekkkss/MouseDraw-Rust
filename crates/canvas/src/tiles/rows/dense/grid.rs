@@ -49,7 +49,12 @@ impl Tile {
             Some(Samples::Strips(v)) => grid.copy(|i| v.pixel(i)),
             Some(Samples::Ranges(v)) => grid.copy(|i| v.pixel(i)),
             Some(Samples::Multiply(v)) => grid.copy(|i| v.pixel(i)),
-            Some(Samples::Ramps(v)) if x.len() <= 2 => grid.copy(|i| v.pixel(i / SIDE, i % SIDE)),
+            Some(Samples::Ramps(v)) if x.len() == 1 => {
+                let col = usize::from(x[0]);
+                for (&row, out) in y.iter().zip(grid.dst.chunks_mut(stride)) {
+                    out[0] = v.pixel(usize::from(row), col);
+                }
+            }
             Some(Samples::Ramps(v)) => v.copy_grid(x, y, stride, grid.dst),
             Some(Samples::Sparse(v)) => grid.copy(|i| v.pixel(i / SIDE, i % SIDE)),
             Some(Samples::Alpha(t, a)) => grid.copy(|i| t.pixel(a[i])),

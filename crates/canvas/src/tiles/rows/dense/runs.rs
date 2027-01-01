@@ -142,11 +142,35 @@ impl Segments {
         }
     }
 
-    // Resolve the row's record range and vertical differences once.
-    // Dispatch on its exact width outside the inner loop. The requested
-    // columns need not be unique, ordered, or cover a complete output row.
+    // One or two segments need neither a four-record scratch array nor
+    // another dispatch on its initialized length. Keep both projections
+    // local so a sample can use a selected run directly.
     fn gather<const SCATTER: bool>(&self, id: u8, xs: &[u8], dst: &mut [Color]) {
-        let mut line;
+        let [a, b] = match self {
+            Self::Individual(1, data) => {
+                let a = data[usize::from(id)];
+                return Self::emit::<SCATTER>(xs, dst, |x| a.pixel(x));
+            }
+            Self::Individual(2, data) => data.as_chunks::<2>().0[usize::from(id) / 2],
+            Self::Stepped(steps) => match &**steps {
+                [s] => {
+                    let a = s.at(id);
+                    return Self::emit::<SCATTER>(xs, dst, |x| a.pixel(x));
+                }
+                [a, b] => [a.at(id), b.at(id)],
+                _ => return self.gather_other::<SCATTER>(id, xs, dst),
+            },
+            _ => return self.gather_other::<SCATTER>(id, xs, dst),
+        };
+        Self::emit::<SCATTER>(xs, dst, |x| {
+            if x < usize::from(a.end) { a.pixel(x) } else { b.pixel(x) }
+        });
+    }
+
+    // Mixed-width rows still use the exact terminal boundary. The three-
+    // and four-step cases project each vertical difference only once.
+    fn gather_other<const SCATTER: bool>(&self, id: u8, xs: &[u8], dst: &mut [Color]) {
+        let line;
         let runs = match self {
             Self::Individual(width, data) => {
                 let tail = &data[usize::from(id)..];
@@ -157,8 +181,11 @@ impl Segments {
                 &tail[..len]
             }
             Self::Stepped(steps) => {
-                line = [Run::default(); 4];
-                for (r, s) in line.iter_mut().zip(steps.iter()) { *r = s.at(id); }
+                line = match &**steps {
+                    [a, b, c] => [a.at(id), b.at(id), c.at(id), Run::default()],
+                    [a, b, c, d] => [a.at(id), b.at(id), c.at(id), d.at(id)],
+                    _ => unreachable!("short stepped rows handled in gather"),
+                };
                 &line[..steps.len()]
             }
         };
@@ -183,31 +210,32 @@ impl Segments {
     }
 
     #[inline(always)]
-    fn point(&self, id: u8, x: usize) -> Color {
+    fn pick<T>(group: &[T], x: usize, end: impl Fn(&T) -> u8) -> &T {
         // Fixed-size groups are complete: a two-way selection is safe
         // even at the very last pixel of the very last distinct line.
-        #[inline(always)]
-        fn pick<T>(group: &[T], x: usize, end: impl Fn(&T) -> u8) -> &T {
-            match group {
-                [a] => a,
-                [a, b] => if x < end(a) as usize { a } else { b },
-                [a, b, c] => if x < end(a) as usize { a } else if x < end(b) as usize { b } else { c },
-                [a, b, c, d] => if x < end(b) as usize {
-                    if x < end(a) as usize { a } else { b }
-                } else if x < end(c) as usize { c } else { d },
-                _ => unreachable!("a complete ramp row has one to four segments"),
-            }
+        match group {
+            [a] => a,
+            [a, b] => if x < end(a) as usize { a } else { b },
+            [a, b, c] => if x < end(a) as usize { a } else if x < end(b) as usize { b } else { c },
+            [a, b, c, d] => if x < end(b) as usize {
+                if x < end(a) as usize { a } else { b }
+            } else if x < end(c) as usize { c } else { d },
+            _ => unreachable!("a complete ramp row has one to four segments"),
         }
+    }
+
+    #[inline(always)]
+    fn point(&self, id: u8, x: usize) -> Color {
         let at = usize::from(id);
         let run = match self {
             Self::Stepped(steps) => {
-                let step = pick(steps, x, |s| s.base.end);
+                let step = Self::pick(steps, x, |s| s.base.end);
                 return step.base.point(x, id, step.delta);
             }
             Self::Individual(1, runs) => &runs[at],
-            Self::Individual(2, runs) => pick(&runs.as_chunks::<2>().0[at / 2], x, |r| r.end),
-            Self::Individual(3, runs) => pick(&runs.as_chunks::<3>().0[at / 3], x, |r| r.end),
-            Self::Individual(4, runs) => pick(&runs.as_chunks::<4>().0[at / 4], x, |r| r.end),
+            Self::Individual(2, runs) => Self::pick(&runs.as_chunks::<2>().0[at / 2], x, |r| r.end),
+            Self::Individual(3, runs) => Self::pick(&runs.as_chunks::<3>().0[at / 3], x, |r| r.end),
+            Self::Individual(4, runs) => Self::pick(&runs.as_chunks::<4>().0[at / 4], x, |r| r.end),
             Self::Individual(_, _) => return self.run(id, x).pixel(x),
         };
         run.point(x, 0, [0; 4])
@@ -303,6 +331,24 @@ impl Ramps {
     }
 
     pub(super) fn copy_grid(&self, xs: &[u8], ys: &[u8], stride: usize, dst: &mut [Color]) {
+        // In a small stepped grid each column has the same segment on
+        // every row. Project its horizontal term once and step vertically.
+        // Keep the original byte mode until both integer terms are added.
+        if xs.len() <= 8 && (2..=8).contains(&ys.len())
+            && let Segments::Stepped(steps) = &self.rows
+        {
+            for (i, &x) in xs.iter().enumerate() {
+                let step = Segments::pick(steps, usize::from(x), |s| s.base.end);
+                let bias = std::array::from_fn(|c| {
+                    step.base.bias[c].wrapping_add(step.base.slope[c].wrapping_mul(u16::from(x)))
+                });
+                let column = Run { bias, slope: step.delta, ..step.base };
+                for (&y, out) in ys.iter().zip(dst.chunks_mut(stride)) {
+                    out[i] = column.pixel(usize::from(self.index[usize::from(y)]));
+                }
+            }
+            return;
+        }
         let mut prior: Option<(u8, &[Color])> = None;
         for (&y, out) in ys.iter().zip(dst.chunks_mut(stride)) {
             let row = &mut out[..xs.len()];
