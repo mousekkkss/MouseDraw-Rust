@@ -85,3 +85,70 @@ impl OpeningHead {
         }
     }
 }
+
+impl Paper<'_> {
+    /// The opening captured one fixed, gradient-free paper. Sample the
+    /// entire absolute-coordinate span with a single address mode. Keep
+    /// the interpolation and tone transfer in their original f32 order.
+    /// No mutable stroke cache or new allocation belongs to a late reader.
+    pub(crate) fn opening_row(&self, x: u32, y: u32, row: &mut [f32]) {
+        debug_assert!(self.stationary() && self.gradient.is_none());
+        if row.len() < 4 {
+            for (i, dst) in row.iter_mut().enumerate() {
+                *dst = self.factor((x + i as u32) as f32 + 0.5, y as f32 + 0.5);
+            }
+            return;
+        }
+        let py = y as f32 + 0.5;
+        let mut fill = |address| {
+            for (i, dst) in row.iter_mut().enumerate() {
+                let px = (x + i as u32) as f32 + 0.5;
+                *dst = self.view.sample(
+                    px * self.u[0] + py * self.u[1],
+                    px * self.v[0] + py * self.v[1], address,
+                );
+            }
+        };
+        match self.address {
+            Address::Repeat => fill(Address::Repeat),
+            Address::RepeatPowerOfTwo => fill(Address::RepeatPowerOfTwo),
+            other => fill(other),
+        }
+        for dst in row { *dst = self.modulate(*dst); }
+    }
+}
+
+#[test]
+fn opening_spans_match_direct_paper_at_negative_seams_and_clipped_edges() {
+    for (w, h) in [(1, 1), (1, 79), (64, 32), (67, 59), (97, 89)] {
+        let data = (0..w*h).map(|i: u32| (i.wrapping_mul(432113) >> 2) as u16).collect();
+        let texture = crate::Texture::new(w, h, data).unwrap();
+        let view = texture.view(1.);
+        for address in [Address::Clamp, Address::Repeat, view.repeat_mode(false)] {
+            for transfer in [
+                Transfer::PerTip, Transfer::Filtered,
+                Transfer::Material { depth: 0.83, invert: true },
+                Transfer::Material { depth: 0.02, invert: false },
+            ] {
+                for (u, v) in [
+                    ([0.125, 0.], [0., -0.0625]),
+                    ([-0.01127, 0.04751], [0.01721, -0.0373]),
+                ] {
+                    let sheet = Paper {
+                        view, address, transfer, u, v, anchor: None, strength: 0.81, gradient: None,
+                    };
+                    for (x, y, n) in [(0, 0, 1), (5, 0, 3), (7, 33, 4),
+                                      (128, 999, 13), (127, 61, 64), (65408, 65535, 128)] {
+                        let mut span = [f32::NAN; 128];
+                        sheet.opening_row(x, y, &mut span[..n]);
+                        for (i, value) in span[..n].iter().enumerate() {
+                            let want = sheet.factor((x + i as u32) as f32 + 0.5, y as f32 + 0.5);
+                            assert_eq!(value.to_bits(), want.to_bits());
+                        }
+                        assert!(span[n..].iter().all(|v| v.is_nan()));
+                    }
+                }
+            }
+        }
+    }
+}

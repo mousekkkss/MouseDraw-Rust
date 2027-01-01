@@ -282,9 +282,7 @@ impl Opening {
             paint: [[0; 4]; WIDTH], peak: [0; WIDTH],
             touched: [false; WIDTH], sheet: [1.; WIDTH],
         };
-        for (i, v) in line.sheet[..n].iter_mut().enumerate() {
-            *v = sheet.factor((x + i as u32) as f32 + 0.5, y as f32 + 0.5);
-        }
+        sheet.opening_row(x, y, &mut line.sheet[..n]);
         // seed_row validates the paper of every member before depositing.
         // Never touch the caller's pixels until validation has succeeded.
         if !self.seed_row(Some(sheet), x, y, 0..n, &mut line) { return false; }
@@ -322,9 +320,7 @@ impl Opening {
                 let left = x.max(a);
                 let right = (x + count as u32).min(b);
                 if left < right {
-                    for col in left..right {
-                        line.sheet[(col - x) as usize] = sheet.factor(col as f32 + 0.5, y as f32 + 0.5);
-                    }
+                    sheet.opening_row(left, y, &mut line.sheet[(left - x) as usize..(right - x) as usize]);
                     let row = head.image_row(y).expect("captured rectangular head");
                     let run = Run { stamp: Stamp::Image(row), dab: &self.dab, left, right };
                     line.merge::<true, true, true>(&[run], x, count, true, false);
@@ -369,9 +365,7 @@ impl Opening {
                 paint: [[0; 4]; SIDE], peak: [0; SIDE],
                 touched: [false; SIDE], sheet: [1.; SIDE],
             };
-            for (i, v) in line.sheet[..n].iter_mut().enumerate() {
-                *v = sheet.factor((x + i as u32) as f32 + 0.5, y as f32 + 0.5);
-            }
+            sheet.opening_row(x, y, &mut line.sheet[..n]);
             assert!(self.seed_row(Some(sheet), x, y, 0..n, &mut line));
             apply(written, &line.paint[..n], &line.peak[..n]);
             written += n;
@@ -413,11 +407,7 @@ impl Opening {
                         paint: [[0; 4]; SIDE], peak: [0; SIDE],
                         touched: [false; SIDE], sheet: [1.; SIDE],
                     };
-                    // The direct factor is exactly the uncached stationary
-                    // sample. A reader never prepares a mutable repeat table.
-                    for (i, value) in line.sheet[..n].iter_mut().enumerate() {
-                        *value = sheet.factor((left + i as u32) as f32 + 0.5, y as f32 + 0.5);
-                    }
+                    sheet.opening_row(left, y, &mut line.sheet[..n]);
                     let row = head.image_row(y).expect("captured rectangular head");
                     let run = Run { stamp: Stamp::Image(row), dab: &self.dab, left, right };
                     if self.head.is_mask() {

@@ -124,6 +124,9 @@ if ADJACENT:
         assert "--wide-budget" in sys.argv
         BASE = "b736e8837d43d6b4096520154eea625666d18726"
         os.environ["MD_TEST_ROW_READ"] = "1"
+    if "--paper-reader" in sys.argv:
+        assert "--row-read" in sys.argv
+        BASE = "5ff26ecda11971992685ddf1ed5adf354ea859ae"
     if "--fixed-peak" in sys.argv:
         BASE = "febddf0f525f7266b9263d6400a1fe582cd37c8e"
     if "--quad-paint" in sys.argv:
