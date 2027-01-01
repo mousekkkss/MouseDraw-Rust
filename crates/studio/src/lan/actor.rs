@@ -453,7 +453,7 @@ impl Worker {
             Cmd::PumpCount(sender) => {
                 let _ = sender.send(self.ping);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "peer-trial"))]
             Cmd::Break => {
                 for &peer in self.links.keys() {
                     self.endpoint.disconnect(peer);

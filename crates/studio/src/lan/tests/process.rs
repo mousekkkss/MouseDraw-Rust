@@ -6,7 +6,7 @@ use egui::{Rect, pos2, vec2};
 use std::{io::Write, process::Stdio};
 
 mod bridge;
-mod direct;
+pub(crate) mod direct;
 
 const GUEST: &str = "lan::tests::process::replica";
 const SIZE: [u32; 2] = [2048, 1536];
@@ -64,9 +64,9 @@ fn proof(d: &Desk) -> String {
     format!("synchronized {:?}", mousedraw_delta::digest(doc).unwrap())
 }
 
-#[test]
-#[ignore = "child of the isolated loopback host"]
-fn replica() {
+#[cfg_attr(test, test)]
+#[cfg_attr(test, ignore = "child of the isolated loopback host")]
+pub fn replica() {
     let mut invite = String::new();
     std::io::stdin().read_line(&mut invite).unwrap();
     assert!(invite.starts_with("mdraw-lan-v1|127.0.0.1:"));
@@ -122,9 +122,9 @@ impl Drop for Child {
     }
 }
 
-#[test]
-#[ignore = "separate native processes, optionally through hosted Android reverse transport"]
-fn separate_host() {
+#[cfg_attr(test, test)]
+#[cfg_attr(test, ignore = "separate native processes, optionally through hosted Android reverse transport")]
+pub fn separate_host() {
     let avd = std::env::var("MD_CI_AVD_PAIR").as_deref() == Ok("1");
     let mut d = source(IpAddr::from([127, 0, 0, 1]));
     let endpoint = d.lan.invitation.split('|').nth(1).unwrap()

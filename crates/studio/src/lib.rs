@@ -20,6 +20,15 @@ mod input;
 mod layout_input;
 mod interchange;
 mod lan;
+
+// Explicit opt-in for the isolated peer test executable only. The
+// workbench and offline drawing trial never enable this feature.
+#[cfg(all(feature = "peer-trial", not(test)))]
+#[doc(hidden)]
+pub mod synthetic_peer {
+    pub use crate::lan::tests::process::{replica, separate_host};
+    pub use crate::lan::tests::process::direct::{receive_direct, source_peer};
+}
 mod materials;
 mod paint;
 mod dry;

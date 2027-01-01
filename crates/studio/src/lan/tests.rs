@@ -3,9 +3,12 @@
 //! Panel interaction tests only inspect in-memory labels. No invitations,
 //! keys or screenshots are saved by these sessions.
 use super::*;
+#[cfg(test)]
 mod handoff;
+#[cfg(test)]
 mod idle;
-mod process;
+pub(crate) mod process;
+#[cfg(test)]
 mod simultaneous;
 use mousedraw_canvas::{Brush, Depth, Editor, InkPoint, StrokeSpec, Tool};
 use std::{path::PathBuf, thread};
@@ -16,6 +19,7 @@ fn scene(android: bool) -> Desk {
     d.lan.open = true;
     d
 }
+#[cfg(test)]
 pub(super) fn poll(desks: &mut [Desk], done: impl Fn(&[Desk]) -> bool) {
     let start = Instant::now();
     loop {
@@ -51,9 +55,11 @@ pub(super) fn poll(desks: &mut [Desk], done: impl Fn(&[Desk]) -> bool) {
 fn state(d: &Desk) -> &Status {
     &d.lan.session.as_ref().unwrap().status
 }
+#[cfg(test)]
 fn connected(n: usize, policy: Policy) -> Vec<Desk> {
     connected_at(n, policy, None)
 }
+#[cfg(test)]
 pub(super) fn connected_at(
     n: usize,
     policy: Policy,
@@ -62,6 +68,7 @@ pub(super) fn connected_at(
     connected_with(n,policy,folder,None)
 }
 
+#[cfg(test)]
 fn connected_with(n:usize, policy:Policy, folder:Option<&std::path::Path>, host:Option<Document>)->Vec<Desk>{
     let mut desks: Vec<_> = (0..=n).map(|i| scene(i != 0)).collect();
     if let Some(doc)=host{desks[0].editor=Editor::new(doc);}
@@ -116,6 +123,7 @@ fn ink_with_tool(d: &mut Desk, tool: Tool, y: f32, color: [u16; 4]) {
     d.finish_ink();
     d.submit_lan();
 }
+#[cfg(test)]
 fn converged(ds: &[Desk], revision: u64) -> bool {
     ds.iter()
         .all(|d| state(d).stats.revision == revision && state(d).stats.pending == 0)

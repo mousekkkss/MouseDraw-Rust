@@ -9,8 +9,8 @@ mod history;
 mod packet;
 mod panel;
 mod rat;
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, feature = "peer-trial"))]
+pub(crate) mod tests;
 mod workbench;
 
 use crate::desk::Desk;
@@ -105,7 +105,7 @@ enum Cmd {
     Compute(u64, Task),
     Cancel,
     Kick(Peer),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "peer-trial"))]
     Break,
     #[cfg(test)]
     PumpCount(mpsc::Sender<u64>),

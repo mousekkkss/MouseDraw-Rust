@@ -26,9 +26,9 @@ fn line(input: &mut BufReader<TcpStream>) -> String {
     text
 }
 
-#[test]
-#[ignore = "controlled child only, never invoked by the UI"]
-fn source_peer() {
+#[cfg_attr(test, test)]
+#[cfg_attr(test, ignore = "controlled child only, never invoked by the UI")]
+pub fn source_peer() {
     // The parent selects a single private interface of the already
     // authorized tablet. All hosted and ordinary desktop runs use loopback.
     let mut config = String::new();
@@ -60,9 +60,9 @@ fn source_peer() {
     writeln!(channel.get_mut(), "{initial} {sent} {received}").unwrap();
 }
 
-#[test]
-#[ignore = "isolated native replica with provisioned local control channel"]
-fn receive_direct() {
+#[cfg_attr(test, test)]
+#[cfg_attr(test, ignore = "isolated native replica with provisioned local control channel")]
+pub fn receive_direct() {
     let physical = std::env::var("MD_PEER_BRIDGE").as_deref() == Ok("isolated");
     let ip = if physical {
         // bridge::guest independently validates the executable, session
