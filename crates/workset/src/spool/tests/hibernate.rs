@@ -108,8 +108,10 @@ fn hibernation_cost() {
         let mut restore = 0;
         for (snapshot, &hash) in archive.iter().zip(&expected).rev() {
             let start = Instant::now();
-            let doc = snapshot.thaw_with_limit(&ctx, CAP).unwrap();
+            let doc = snapshot.thaw_with_limit(&ctx, snapshot.restore_bytes()).unwrap();
             restore += start.elapsed().as_micros();
+            assert!(Spool::restore_charge(&doc) <= snapshot.restore_bytes());
+            assert!(snapshot.thaw_with_limit(&ctx, snapshot.restore_bytes() - 1).is_err());
             assert_eq!(checksum(&doc), hash);
         }
         let digest = crc32fast::hash(bytemuck::cast_slice(&expected));

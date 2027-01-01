@@ -64,8 +64,10 @@ fn adjacent_history_cost() {
         }
         drop(doc);
         let now=Instant::now();
-        let loaded = a.thaw_with_limit(&ctx,CAP).unwrap();
+        let loaded = a.thaw_with_limit(&ctx,a.restore_bytes()).unwrap();
         let cold=now.elapsed().as_micros();
+        assert!(Spool::restore_charge(&loaded) <= a.restore_bytes());
+        assert!(a.thaw_with_limit(&ctx, a.restore_bytes() - 1).is_err());
         for layer in &loaded.layers {
             for (_,page) in layer.pixels.iter(){
                 check.update(bytemuck::cast_slice(page.read_pixels().as_ref()));

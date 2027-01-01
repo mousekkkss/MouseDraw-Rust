@@ -31,6 +31,7 @@ def main(paired):
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), folder / "current.bin", "workset")
         reference = {}
+        charges = {}
         for i, rev in enumerate(order):
             run = subprocess.run([folder / (rev + ".bin"), case, "--ignored",
                                   "--nocapture", "--test-threads=1"], stdout=subprocess.PIPE,
@@ -42,8 +43,19 @@ def main(paired):
             assert len(rows) == 4
             for row in rows:
                 mode, size, charge, digest, *_ = row.split()
-                assert reference.setdefault(mode, (size, charge, digest)) == (size, charge, digest)
                 print("adjacent_result", i, rev, row, flush=True)
+                assert reference.setdefault(mode, (size, digest)) == (size, digest)
+                # Identical archives can now decode to smaller exact row
+                # representations. The Rust probe also checks the actual
+                # restored storage against each reservation, version by version.
+                charge = int(charge)
+                assert charge > 0 and charges.setdefault((mode, rev), charge) == charge
+                if rev == "current" and paired:
+                    prior = charges[mode, "prior"]
+                    if int(mode) < 2:
+                        assert charge <= prior, (mode, prior, charge)
+                    else:
+                        assert charge == prior, (mode, prior, charge)
             assert len(reference) == 4
 
 
