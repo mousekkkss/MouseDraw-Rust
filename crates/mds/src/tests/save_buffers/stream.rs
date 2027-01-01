@@ -131,12 +131,46 @@ fn fragments_and_interruption_preserve_shifted_offsets_digest_and_readback_check
 
     let dir = tempdir().unwrap();
     let absent = dir.path().join("not-created");
-    for plan in [capture(START - 1, None), capture(u64::MAX - PNG as u64 + 1, None),
-                 capture(START, Some(&absent))] {
+    for (case, plan) in [
+        ("offset overlapping a commit slot", capture(START - 1, None)),
+        ("overflowing cover end", capture(u64::MAX - PNG as u64 + 1, None)),
+        ("missing staging directory", capture(START, Some(&absent))),
+    ] {
         let mut dst = Vec::new();
         let (status, _) = limited(0, || write::stage(&mut dst, &doc, plan, &ctx));
-        assert!(status.is_err() && dst.is_empty());
+        assert!(status.is_err(), "accepted {case}");
+        assert!(dst.is_empty(), "wrote {} bytes before rejecting {case}", dst.len());
     }
+}
+
+#[test]
+fn staging_checks_the_actual_directory_before_writing_a_tile_or_streaming_a_cover() {
+    let dir = tempdir().unwrap();
+    let ctx = Context::standalone();
+    let mut doc = Document::new(53, 19, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels.row_mut(0, 0, 53)[0] = [727, 101, 311, 451];
+    let existing = dir.path().join("ordinary-file");
+    fs::write(&existing, b"unchanged").unwrap();
+    let missing = dir.path().join("missing");
+    let stage = |path: &Path| {
+        let mut dst = Vec::new();
+        let (status, attempts) = limited(0, ||
+            write::stage(&mut dst, &doc, capture(START, Some(path)), &ctx));
+        (status, attempts, dst)
+    };
+    for (case, path) in [("missing", &missing), ("regular file", &existing)] {
+        let (status, attempts, dst) = stage(path);
+        assert!(status.is_err(), "accepted {case} as staging directory");
+        assert!(dst.is_empty(), "wrote a tile for {case}");
+        assert!(attempts.is_empty(), "reached the cover for {case}");
+    }
+    assert!(!missing.try_exists().unwrap());
+    assert_eq!(fs::read(&existing).unwrap(), b"unchanged");
+    let (status, attempts, dst) = stage(dir.path());
+    let staged = status.unwrap();
+    assert_eq!(attempts, [19 * (53 * 4 + 6) + 63]);
+    assert_eq!(staged.stats.encoded_tiles, 1);
+    staged.verify(&mut Cursor::new(dst), START, &ctx).unwrap();
 }
 
 #[test]

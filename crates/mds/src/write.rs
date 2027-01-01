@@ -566,6 +566,14 @@ pub(crate) fn stage(
         cover,
         disk,
     } = capture;
+    // A volume can report free space on Windows even for a missing
+    // descendant. Check the staging directory once before any payload,
+    // independently of the periodic space checks on individual blocks.
+    if let Some(dir) = disk
+        && !std::fs::metadata(dir).map_err(io)?.is_dir()
+    {
+        return Err(io(std::io::ErrorKind::NotADirectory.into()));
+    }
     let mut w = Writer {
         out: output,
         next: at,
