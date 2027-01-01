@@ -849,6 +849,20 @@ pub(crate) struct Repack {
     mapped: HashMap<Block, Block>,
 }
 
+// Both callers have already ruled out a hit. The directory budget does
+// not guarantee one contiguous allocation while the old buckets are live.
+fn remember_move(mapped: &mut HashMap<Block, Block>, old: Block, new: Block) -> Result<()> {
+    if mapped.len() == mapped.capacity() {
+        #[cfg(test)]
+        let growth = crate::tests::repack_map::request(old.kind, mapped.len());
+        #[cfg(not(test))]
+        let growth = 1;
+        mapped.try_reserve(growth).map_err(|_| LOW_MEMORY)?;
+    }
+    mapped.insert(old, new);
+    Ok(())
+}
+
 impl<W: Write> Writer<'_, W> {
     fn relocate(
         &mut self,
@@ -869,7 +883,8 @@ impl<W: Write> Writer<'_, W> {
             thumbnail::validate(&bytes)?;
         }
         let new = self.put(old.kind, &bytes)?;
-        mapped.insert(old, new);
+        drop(bytes);
+        remember_move(mapped, old, new)?;
         Ok(new)
     }
     fn move_plane(
@@ -894,7 +909,8 @@ impl<W: Write> Writer<'_, W> {
             record(&mut bytes, coord, self.relocate(source, block, mapped)?);
         }
         let new = self.put(INDEX, &bytes)?;
-        mapped.insert(old, new);
+        drop(bytes);
+        remember_move(mapped, old, new)?;
         plane.index = Some(new);
         Ok(())
     }
