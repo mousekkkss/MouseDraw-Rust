@@ -138,3 +138,39 @@ fn budgeted_opening_never_reconfigures_a_motion_or_a_retry() {
         assert_eq!(retry.up, Some(up));
     }
 }
+
+#[test]
+fn only_a_second_wide_colour_material_changes_ownership_and_only_at_down() {
+    use mousedraw_canvas::{PIXELS, Tile};
+    let tile = Arc::new(Tile::from_pixels(vec![[1, 2, 0, 19]; PIXELS]).unwrap());
+    for (pages, total, size, paper, expected) in [
+        (511, 512, 4096., true, false), (512, 512, 4096., true, true),
+        (512, 1024, 4096., true, false), (512, 512, 2048., true, false),
+        (512, 512, 4096., false, false),
+    ] {
+        let mut doc = Document::new(4096, 4096, Depth::Sixteen).unwrap();
+        for i in 0..pages {
+            doc.active_mut().pixels.set([i % 32, i / 32], Some(tile.clone()));
+        }
+        let mut ui = Editor::new(doc);
+        let mut spec = rgb();
+        spec.brush.size = size;
+        spec.brush.texture = Texture::new(2, 2, vec![42, 91, 716, 150]);
+        spec.brush.texture_strength = 0.7;
+        spec.brush.paper = paper.then_some(mousedraw_ink::Paper { depth: 0.61, stretch: 1.25 });
+        let (mut paint, inbox) = writer(false, true);
+        paint.opening_budget(Some((352, total, false)));
+        assert!(paint.start(&mut ui, spec, InkPoint::new(91., 21., 0.75, 1)));
+        let first = inbox.try_recv().unwrap();
+        assert_eq!(!first.parallel, expected, "{pages} {total} {size} {paper}");
+        assert_eq!(first.opening == Opening::Shared, expected);
+        assert!(paint.parallel);
+        paint.opening_budget(Some((800, 4096, false)));
+        paint.point(&mut ui, InkPoint::new(130., 42., 0.31, 4167));
+        paint.dispatch(&ui);
+        let next = inbox.try_recv().unwrap();
+        assert!(next.init.is_none());
+        assert_eq!(!next.parallel, expected);
+        assert_eq!(next.opening, Opening::Off);
+    }
+}

@@ -548,6 +548,9 @@ struct Trail {
     // The worker chooses its writer only when it accepts the init batch.
     // Subsequent pressure hints cannot turn a split contact into a serial one.
     initial_compact_serial: bool,
+    // A wide RGB layer can already consume both partition workspaces.
+    // The first accepted batch alone determines physical ownership.
+    single_rgb: bool,
     initial_constrained: bool,
     retry: bool,
     id: u64,
@@ -758,6 +761,7 @@ impl Paint {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             handoff: None,
             initial_compact_serial: false,
+            single_rgb: false,
             initial_constrained: false,
             retry: false,
             id: self.serial,
@@ -838,7 +842,7 @@ impl Paint {
                 return;
             }
         }
-        if self.shared_opening && self.compact && !self.parallel && t.offer.is_some()
+        if self.shared_opening && self.compact && (!self.parallel || t.single_rgb) && t.offer.is_some()
             && editor.doc().depth == mousedraw_canvas::Depth::Sixteen
         {
             lift::Offer::first_motion(t, editor.doc().dimensions());
@@ -895,7 +899,10 @@ impl Paint {
             self.retained += usize::from(up.is_some());
             t.up = up;
             t.display.seal(up);
-            if let Some(raw) = up { lift::Offer::seal(t, raw, self.compact && !self.parallel); }
+            if let Some(raw) = up {
+                let single = self.compact && (!self.parallel || t.single_rgb);
+                lift::Offer::seal(t, raw, single);
+            }
         }
         self.check_recovery(editor);
         self.dispatch(editor);
@@ -942,6 +949,7 @@ impl Paint {
             }
             t.offer = None;
             t.initial_compact_serial = false;
+            t.single_rgb = false;
             t.initial_constrained = false;
             t.ack = 0;
             t.sent = 0;
@@ -987,8 +995,19 @@ impl Paint {
         let end = !more && t.released.is_some();
         let init = (t.sent == 0).then(|| Box::new((editor.raster_source(),t.spec.clone(),t.history.clone())));
         let gaps = t.gaps.partition_point(|&i| i < t.sent)..t.gaps.partition_point(|&i| i < through);
-        let compact_serial = self.compact && !self.parallel && !t.retry;
         let constrained = self.shared_opening && editor.doc().depth == mousedraw_canvas::Depth::Sixteen;
+        // Two independent partitions cannot lend an exact initial RGB
+        // projection to the renderer. On a constrained 16-bit writer a
+        // second full pigment + ceiling copy can collide with the seal.
+        // Restrict the exception to a large existing plane (>=64 MiB of
+        // logical tiles) and a recoverable, stationary material.
+        let single_rgb = t.single_rgb || constrained && self.parallel && self.compact && !t.retry && !end
+            && init.as_deref().is_some_and(|(doc, spec, history)| {
+                history.is_none() && budgeted_rgb(doc, spec) && spec.brush.paper_enabled()
+                    && doc.active_layer().pixels.len() >= 512
+            });
+        let parallel = self.parallel && !single_rgb;
+        let compact_serial = self.compact && !parallel && !t.retry;
         let offer = lift::Offer::queued(t, compact_serial, end, constrained);
         let opening = if compact_serial && !end && let Some((doc, spec, history)) = init.as_deref() {
             if self.scarce_memory && history.is_none() && budgeted_rgb(doc, spec) {
@@ -1008,13 +1027,13 @@ impl Paint {
             retry: t.retry,
             #[cfg(any(target_os = "linux", target_os = "android"))]
             owner_handoff: t.retry && t.handoff.is_some(),
-            parallel: self.parallel && !t.retry,
+            parallel: parallel && !t.retry,
             compact: self.compact || t.retry,
             opening,
             // At 2048 px the first two writers can recycle enough heap
             // for the next contact. Returning both partitions at that
             // size instead forces new mappings into a tight RGB prefix.
-            return_partitions: constrained && self.parallel && self.compact && !t.retry
+            return_partitions: constrained && parallel && self.compact && !t.retry
                 && init.is_some() && t.spec.brush.size >= 4096.,
             id: t.id,
             ticket: std::sync::Arc::downgrade(&t.ticket),
@@ -1050,6 +1069,7 @@ impl Paint {
             Ok(()) => {
                 if t.sent == 0 {
                     t.initial_compact_serial = compact_serial;
+                    t.single_rgb = single_rgb;
                     t.initial_constrained = constrained;
                 }
                 t.offer = offer;
@@ -1099,6 +1119,7 @@ impl Paint {
             t.retry = true;
             t.offer = None;
             t.initial_compact_serial = false;
+            t.single_rgb = false;
             t.initial_constrained = false;
             t.display = DisplayInk::default();
             t.ack = 0;
