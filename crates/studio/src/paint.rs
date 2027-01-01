@@ -895,6 +895,11 @@ impl Paint {
         t.ticket = std::sync::Arc::new(());
         if let Some(lane) = &mut self.lane { lane.abandon(); }
         self.retract.set(None);
+        #[cfg(test)]
+        if std::env::var_os("MD_TEST_RECOVERY_COUNTS").is_some() {
+            if t.retry { eprintln!("contact_replay_refused"); }
+            else { eprintln!("contact_replay_start"); }
+        }
         if !t.retry {
             t.retry = true;
             t.display = DisplayInk::default();

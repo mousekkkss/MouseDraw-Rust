@@ -169,6 +169,9 @@ def run(binary, label, case, seq, seed, single):
                 if "trace_pages" in line or "trace_final " in line:
                     print(line[line.index("trace_"):], flush=True)
         print("profile", label, case, seq, process.returncode, usage.ru_maxrss, flush=True)
+        if env.get("MD_TEST_RECOVERY_COUNTS"):
+            print("pressure_counts", label, case, seq, result.count("contact_replay_start"),
+                  result.count("contact_replay_refused"), flush=True)
         if tracing:
             for line in result.splitlines():
                 if "lean_step " in line:
@@ -336,7 +339,7 @@ def main():
             assert not args.compare and (args.case.startswith("repeat") or args.case in ("h2", "h4"))
             os.environ["MD_TEST_RELEASE_IDLE"] = "1"
         if args.proof:
-            assert args.case.startswith("repeat") and not args.compare and not args.mapping
+            assert args.case.startswith(("repeat", "shallow")) and not args.compare and not args.mapping
             order = ["current"] * 6
         if args.repark or args.duet:
             os.environ["MD_TEST_HISTORY_TRACE"] = "1"
@@ -372,7 +375,7 @@ def main():
             os.environ["MD_TEST_BURST"] = "1"
         for ix, case in enumerate(CASES[args.case]):
             if args.case.startswith("shallow"):
-                os.environ.update(MD_TEST_FREE=str(case[1]), MD_TEST_BURST="1")
+                os.environ.update(MD_TEST_FREE=str(case[1]), MD_TEST_BURST="1", MD_TEST_RECOVERY_COUNTS="1")
             # Keep the 5-contact, all-history stress separate. The unmodified
             # release cannot spill the 4,096px series within its restore cap.
             single = args.case.startswith("cross") or (args.case == "wide" and case[5] == 4096)
