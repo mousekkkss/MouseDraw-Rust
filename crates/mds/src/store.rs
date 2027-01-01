@@ -399,6 +399,9 @@ fn submit(
     cover: Cover,
     ctx: &Context,
 ) -> Result<Saved> {
+    #[cfg(feature = "save-trace")]
+    let profile = (matches!(cover, Cover::Generate)
+        && std::env::var_os("MD_TEST_CYCLES").is_some()).then(std::time::Instant::now);
     ctx.checkpoint()?;
     let dir = directory(path);
     if let Some(base) = base {
@@ -430,6 +433,8 @@ fn submit(
         },
         ctx,
     )?;
+    #[cfg(feature = "save-trace")]
+    let prepared = profile.map(|t| t.elapsed().as_micros()).unwrap_or(0);
     temp.flush().map_err(io)?;
     if let Some(base) = base {
         append(path, base, temp.as_file_mut(), &mut staged, ctx)?;
@@ -449,6 +454,10 @@ fn submit(
         sync_parent(dir)?;
     }
     staged.publish();
+    #[cfg(feature = "save-trace")]
+    if let Some(t) = profile {
+        eprintln!("cycle_commit {revision} {prepared} {}", t.elapsed().as_micros() - prepared);
+    }
     after(path, staged.head, staged.cache, staged.stats)
 }
 

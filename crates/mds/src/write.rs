@@ -593,6 +593,9 @@ pub(crate) fn stage(
     capture: Capture<'_>,
     ctx: &Context,
 ) -> Result<Staged> {
+    #[cfg(feature = "save-trace")]
+    let profile = (matches!(capture.cover, Cover::Generate)
+        && std::env::var_os("MD_TEST_CYCLES").is_some()).then(std::time::Instant::now);
     ctx.checkpoint()?;
     doc.validate()?;
     fields::preflight(doc)?;
@@ -671,10 +674,14 @@ pub(crate) fn stage(
     drop(originals);
     cover.release_packed(&mut w.packed);
     let journal=matches!(cover,Cover::Journal);
+    #[cfg(feature = "save-trace")]
+    let planes_us = profile.map(|t| t.elapsed().as_micros()).unwrap_or(0);
     let preview = match cover {
         Cover::Generate => w.cover(doc)?,
         Cover::Skip|Cover::Journal => None,
     };
+    #[cfg(feature = "save-trace")]
+    let rendered = profile.map(|t| t.elapsed().as_micros()).unwrap_or(0);
     let manifest = Manifest {
         version,
         previous: previous.map(|p| p.root),
@@ -705,6 +712,12 @@ pub(crate) fn stage(
         slot: previous.map_or(0, |h| 1 - h.slot),
     };
     ctx.checkpoint()?;
+    #[cfg(feature = "save-trace")]
+    if let Some(t) = profile {
+        eprintln!("cycle_stage {} {} {} {} {} {} {} {}", version.revision, planes_us,
+            rendered - planes_us, t.elapsed().as_micros() - rendered, w.stats.encoded_tiles,
+            w.stats.shared_tiles, w.stats.written_bytes, w.stats.shared_planes);
+    }
     Ok(Staged {
         head,
         cache: w.cache,

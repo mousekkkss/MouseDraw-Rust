@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+save-trace = []
+
 [dependencies]
 mousedraw-canvas = { path = "../canvas" }
 mousedraw-workset = { path = "../workset" }

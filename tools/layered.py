@@ -232,6 +232,28 @@ def run(binary, label, case, seq, seed, single):
                 assert info["groups"] == int(env["MD_TEST_CYCLES"])
             assert info["pens"] == info["groups"] * 8 and info["samples"] == info["groups"] * 426
             assert info["sleeps"] and info["memory"] == mem
+            if "MD_TEST_SAVE_COST" in env:
+                # Keep the capture order. A separate key/revision can be active
+                # during a tab switch, outside the measured autosave window.
+                import re
+                costs = []
+                pending = None
+                for kind, values in re.findall(r"cycle_(saving|stage|commit|cost) ([0-9 ]+)", result):
+                    fields = list(map(int, values.split()))
+                    if kind == "saving":
+                        assert pending is None and fields[0] == len(costs)
+                        pending = {"key": fields}
+                    elif pending is not None and kind in ("stage", "commit"):
+                        if fields[0] == pending["key"][1]:
+                            pending.setdefault(kind, []).append(fields[1:])
+                    elif kind == "cost":
+                        assert fields[:2] == pending["key"]
+                        costs.append([*fields[2:], pending.get("stage", []), pending.get("commit", [])])
+                        pending = None
+                assert len(costs) == info["groups"] and pending is None
+                assert any(x[-1] and x[-2] for x in costs)
+                for index, row in enumerate(costs):
+                    print("cycle_trace", index, json.dumps(row, separators=(",", ":")))
             info.update(limit_mib=limit, peak_kib=usage.ru_maxrss, rev=label, seq=seq)
             print("a2_cycle", json.dumps(info, separators=(",", ":")), flush=True)
             return (info["final"],)
@@ -282,6 +304,7 @@ def main():
     cli.add_argument("--texture-base", action="store_true")
     cli.add_argument("--locality", action="store_true")
     cli.add_argument("--hour-baseline", action="store_true")
+    cli.add_argument("--cycle-cost", action="store_true")
     cli.add_argument("--trace-limit", action="store_true")
     cli.add_argument("--arenas", action="store_true")
     cli.add_argument("--long", action="store_true")
@@ -402,8 +425,13 @@ def main():
         # Keep profiling code out of ordinary capped runs, including the
         # repeated acceptance sweep. Only the explicit trace asks the
         # workset crate to count reuse and allocation attempts per read.
-        prepare(Path.cwd(), path / "current.bin",
-                features="mousedraw-workset/diagnostics,heap-trace" if args.trace_limit else None)
+        features = "mousedraw-workset/diagnostics,heap-trace" if args.trace_limit else None
+        if args.cycle_cost:
+            assert args.case.startswith("cycle") and args.long and not args.compare
+            assert not args.hour and not args.trace_limit
+            features = "save-trace"
+            os.environ["MD_TEST_SAVE_COST"] = "1"
+        prepare(Path.cwd(), path / "current.bin", features=features)
         failures = []
         if args.trace_limit or variant != "normal":
             assert args.case.startswith("shallow") and not args.compare

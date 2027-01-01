@@ -175,6 +175,8 @@ fn constrained_session() {
         assert!(log.starts_with(root.path()));
         assert_eq!(mds::stamp(log).unwrap().revision, rev);
         d.now += 0.66;
+        #[cfg(feature = "save-trace")]
+        eprintln!("cycle_saving {group} {rev}");
         save.push(until(&mut d, "automatic save", ready));
         let path = d.projects.current.path.as_ref().unwrap();
         assert!(path.starts_with(root.path()));
@@ -222,6 +224,15 @@ fn constrained_session() {
         let scratch = d.resources.spool.as_ref().map_or(0, |(_, disk)| disk.used_bytes() as u64);
         peak_scratch = peak_scratch.max(scratch);
         peak_history = peak_history.max(d.editor.history_cursor());
+        #[cfg(all(feature = "save-trace", target_os = "linux", target_env = "gnu"))]
+        {
+            // SAFETY. Read-only allocator counters, no addresses or client data.
+            let h = unsafe { libc::mallinfo2() };
+            eprintln!("cycle_cost {group} {rev} {} {} {} {} {} {} {} {} {} {} {}",
+                save[group], reopen[group], settle[group], current[0], current[1],
+                d.editor.history_bytes() >> 10, scratch >> 10, h.uordblks >> 10,
+                h.fordblks >> 10, h.hblkhd >> 10, h.ordblks);
+        }
         if !hour || group % 8 == 0 || finished {
             memory.push(current[0]);
         }
