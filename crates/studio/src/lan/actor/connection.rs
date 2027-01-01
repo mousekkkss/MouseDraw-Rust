@@ -58,6 +58,7 @@ impl Worker {
             Event::Connected { peer } => {
                 let mut link = Link::new(peer, self.policy, self.budget);
                 if let State::Guest(r) = &mut self.state {
+                    link.begin_guest();
                     self.retry_at = None;
                     if let Err(e) = link
                         .send(&r.connect(), self.budget)
@@ -202,9 +203,6 @@ impl Worker {
                 if !r.ready() {
                     return Ok(());
                 }
-                if first && !l.policy.continuous() {
-                    l.forced = false;
-                }
             }
         }
         #[cfg(feature="diagnostics")]
@@ -251,6 +249,8 @@ impl Worker {
                 l.forced = true;
             }
             Note::PlaceReady if !self.state.host() => {
+                // Enqueued after any opening policy echo by pump_link.
+                l.awaiting_policy = false;
                 l.handoff = handoff::Capability::Ready;
                 self.report = true;
             }
@@ -295,7 +295,16 @@ impl Worker {
                     self.io.wake.notify();
                 }
             }
-            Note::Ping(seq) => l.signal(Note::Pong(seq))?,
+            Note::Ping(seq) => {
+                // A split read can deliver the guest policy and its
+                // heartbeat in the same poll. Keep the confirmation
+                // ahead of the reply even before the next pump.
+                if self.state.host() && l.confirm_policy {
+                    l.send_policy(l.policy, true)?;
+                    l.confirm_policy = false;
+                }
+                l.signal(Note::Pong(seq))?;
+            }
             Note::Pong(seq) => l.pong(seq),
             Note::Compute {
                 nonce,

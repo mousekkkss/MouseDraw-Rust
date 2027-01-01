@@ -237,7 +237,7 @@ impl Worker {
         }
         for l in self.links.values() {
             due = due.min(l.next_heartbeat());
-            if l.device.is_none() {
+            if l.device.is_none() || l.awaiting_policy {
                 continue;
             }
             if l.policy.mode == Mode::Interval {
@@ -456,7 +456,7 @@ impl Worker {
                 for l in self
                     .links
                     .values_mut()
-                    .filter(|l| l.policy.mode == Mode::Live && l.device.is_some())
+                    .filter(|l| !l.awaiting_policy && l.policy.mode == Mode::Live && l.device.is_some())
                 {
                     let _ = l.signal(Note::Point(self.id, p));
                 }

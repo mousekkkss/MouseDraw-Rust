@@ -63,6 +63,9 @@ pub(super) struct Link {
     pub due: Instant,
     pub forced: bool,
     pub announced: bool,
+    // A document ACK can be delivered before the host has even read
+    // the following policy packet. Control traffic must still flow.
+    pub awaiting_policy: bool,
     // The host reconciles the first automatic policy exactly once. A
     // guest that explicitly changed its policy ignores a late opening echo.
     pub opening_policy: bool,
@@ -92,6 +95,7 @@ impl Link {
             due: now + policy.interval(),
             forced: true,
             announced: false,
+            awaiting_policy: false,
             opening_policy: true,
             confirm_policy: false,
             through: None,
@@ -108,7 +112,14 @@ impl Link {
         self.policy = policy.sane();
         self.due = Instant::now() + self.policy.interval();
     }
+    pub fn begin_guest(&mut self) {
+        // The host needs the initial forced delivery. The guest sends
+        // its hello explicitly and must not force its offline edits.
+        self.forced = false;
+        self.awaiting_policy = true;
+    }
     pub fn activate(&mut self, now: Instant) -> bool {
+        if self.awaiting_policy { return self.forced; }
         if self.policy.mode == Mode::Interval && now >= self.due {
             self.due = now + self.policy.interval();
             self.forced = true;
@@ -224,6 +235,10 @@ impl Link {
         if let Some((id, t)) = self.last_ping
             && id == seq
         {
+            // A matching heartbeat was sent after the guest's hello,
+            // policy and first document. This also supports older hosts
+            // with no optional PlaceReady capability.
+            self.awaiting_policy = false;
             self.latency = Some(t.elapsed());
         }
     }
@@ -251,6 +266,25 @@ mod tests {
         enum Legacy { Policy(Policy) }
         let Legacy::Policy(old) = serde_json::from_slice(bytes).unwrap();
         assert_eq!(old, policy);
+    }
+
+    #[test]
+    fn guest_keeps_due_timers_behind_the_first_matching_heartbeat() {
+        for mode in [Mode::Manual, Mode::Once, Mode::Interval, Mode::Live] {
+            let mut link = Link::new(1, Policy::default(), 8 << 20);
+            link.begin_guest();
+            link.device = Some(2);
+            let now = link.started;
+            assert!(!link.activate(now));
+            link.change(Policy { mode, seconds: 1 });
+            let later = now + Duration::from_secs(30);
+            link.heartbeat(now, 17).unwrap();
+            link.pong(16);
+            assert!(link.awaiting_policy && !link.activate(later));
+            link.pong(17);
+            assert!(!link.awaiting_policy);
+            assert_eq!(link.activate(later), matches!(mode, Mode::Live | Mode::Interval));
+        }
     }
 
     #[test]
