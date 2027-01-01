@@ -339,6 +339,8 @@ impl Cache {
 }
 
 #[cfg(test)]
+mod admission;
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

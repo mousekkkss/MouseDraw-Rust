@@ -1193,9 +1193,12 @@ impl Paint {
 }
 
 #[cfg(test)]
+pub(crate) use tests::memory::layered_fixture;
+
+#[cfg(test)]
 mod tests {
     mod queued;
-    mod memory;
+    pub(super) mod memory;
     use super::*;
     use mousedraw_canvas::Depth;
     use mousedraw_ink::Brush;

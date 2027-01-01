@@ -18,7 +18,7 @@ fn fixture(edge: u32, layers: u32, depth: Depth, textured: bool) -> Document {
     layered_fixture(edge, layers, depth, textured, 0)
 }
 
-fn layered_fixture(edge: u32, layers: u32, depth: Depth, textured: bool, full: u32) -> Document {
+pub(crate) fn layered_fixture(edge: u32, layers: u32, depth: Depth, textured: bool, full: u32) -> Document {
     assert!(full <= 4 && full + 1 < layers && (full == 0 || edge <= 4096));
     let mut doc = Document::new(edge, edge, depth).unwrap();
     let active = doc.layers.pop().unwrap();
