@@ -145,6 +145,10 @@ def run(binary, label, case, seq, seed, single):
             digest = result.stdout.split("seed_digest ", 1)[1].splitlines()[0]
             assert len(digest) == 64
             (seed / "digest").write_text(digest)
+            if env.get("MD_TEST_SERIAL_TRUTH"):
+                truth = result.stdout.split("serial_truth ", 1)[1].splitlines()[0].split()
+                assert len(truth) == 3 and all(len(word) == 64 for word in truth)
+                (seed / "serial").write_text(" ".join(truth))
     env["MD_TEST_SEED_DIGEST"] = (seed / "digest").read_text()
 
     def restrict():
@@ -205,6 +209,14 @@ def run(binary, label, case, seq, seed, single):
             return (info["final"],)
         info = json.loads("{" + result.split("layered_brush {", 1)[1].splitlines()[0])
         assert len(info["samples"]) >= 1
+        if env.get("MD_TEST_SERIAL_TRUTH"):
+            expected = (seed / "serial").read_text().split()
+            history, verify_us = result.split("history_check ", 1)[1].splitlines()[0].split()
+            if [info["painted"], info["progress"], history] != expected:
+                raise RuntimeError(f"ordinary point replay or history mismatch in {case} {seq}")
+            assert len(info["samples"]) * 2 == len(info["switch_us"])
+            info.update(history_verified=True, history_verify_us=int(verify_us))
+            print("serial_exact", case, seq, len(info["samples"]), len(info["switch_us"]), flush=True)
         info.update(rev=label, seq=seq, limit_mib=limit, rss_kib=usage.ru_maxrss)
         print("a2_layer", json.dumps(info, separators=(",", ":")), flush=True)
         return tuple(info[k] for k in ("initial", "painted", "progress"))
@@ -341,6 +353,9 @@ def main():
         if args.proof:
             assert args.case.startswith(("repeat", "shallow")) and not args.compare and not args.mapping
             order = ["current"] * 6
+            # Compute independent expected image and order on the fixture
+            # side only. Timed processes retain the original AS limit.
+            os.environ["MD_TEST_SERIAL_TRUTH"] = "1"
         if args.repark or args.duet:
             os.environ["MD_TEST_HISTORY_TRACE"] = "1"
         if args.case in ("idle8", "idle16"):

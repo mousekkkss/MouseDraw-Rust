@@ -62,6 +62,60 @@ pub(super) fn preset(kind: &str, size: u32) -> Brush {
     b
 }
 
+fn contact(name: &str, size: u32, edge: u32, i: usize) -> (StrokeSpec, impl Fn(u64) -> InkPoint + use<>) {
+    let spec = StrokeSpec {
+        brush: preset(name, size),
+        seed: 4001 + i as u64,
+        color: [1751, 32133, (12345 + 3913 * i) as u16, 65535],
+        tool: Tool::Brush,
+    };
+    let point = move |t: u64| {
+        let mid = edge as f32 * 0.5;
+        InkPoint::new(
+            mid - 768. + 48. * t as f32,
+            mid + ((t as i32 % 16 - 8).abs() - 4) as f32 * 28. + (i % 6) as f32 * 33.,
+            0.6 + (t % 7) as f32 * 0.063,
+            i as u64 * 200_000 + t * 4167,
+        )
+    };
+    (spec, point)
+}
+
+fn record_plane(hash: &mut Sha256, doc: &Document) {
+    for (xy, p) in doc.current_plane().iter() {
+        hash.update(bytemuck::bytes_of(&xy));
+        hash_page(hash, p);
+    }
+}
+
+fn plane_digest(doc: &Document) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    record_plane(&mut hash, doc);
+    hash.finalize().into()
+}
+
+// Runs only in the unmeasured fixture process. Deliver the same 33
+// hardware events individually, with no worker packets, split tiles,
+// compact prefix, pressure hint, archive or automatic replay.
+fn reference(doc: Document, names: &str, size: u32, edge: u32) {
+    let mut states = vec![plane_digest(&doc)];
+    let mut editor = Editor::new(doc);
+    let mut progress = Sha256::new();
+    for (i, name) in names.split(',').enumerate() {
+        let (spec, point) = contact(name, size, edge, i);
+        assert!(editor.begin(spec));
+        for t in 0..32 { let _ = editor.push(point(t)); }
+        assert!(editor.end_at(point(32)) && !editor.stroke_refused());
+        record_plane(&mut progress, editor.doc());
+        states.push(plane_digest(editor.doc()));
+    }
+    let mut history = Sha256::new();
+    for state in states[..states.len()-1].iter().rev().chain(&states[1..]) {
+        history.update(state);
+    }
+    eprintln!("serial_truth {} {:x} {:x}", fingerprint(editor.doc()).0, progress.finalize(), history.finalize());
+}
+
 // Let the real history spool complete between large contacts. Waiting for
 // disk is outside the measured contact, and is timed separately.
 fn settle_history(desk: &mut crate::desk::Desk) -> u128 {
@@ -120,6 +174,7 @@ fn synthetic_layered_brush() {
         .unwrap_or_else(|_| "grain,paper,mono,color,multiply".to_string());
     assert!((1..=4096).contains(&size) && (2..=256).contains(&layers));
     assert!((2048..=16384).contains(&edge) && edge % EDGE == 0);
+    let verify = std::env::var_os("MD_TEST_SERIAL_TRUTH").is_some();
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("ink.mds");
     let ctx = Context::standalone();
@@ -137,6 +192,7 @@ fn synthetic_layered_brush() {
             let mut file = std::fs::File::create_new("generated.mds").unwrap();
             std::io::copy(&mut std::fs::File::open(path).unwrap(), &mut file).unwrap();
             eprintln!("seed_digest {digest}");
+            if verify { reference(doc, &names, size, edge); }
             return;
         }
         digest
@@ -243,21 +299,7 @@ fn synthetic_layered_brush() {
     let trace_shallow = arg("MD_TEST_SHALLOW_TRACE", 0) != 0;
     if trace_shallow { trace_space(desk.editor.doc(), "open"); eprintln!("lean_step open {:?} {loaded_bytes} cap={cap}", rss()); }
     for (i, name) in names.split(',').enumerate() {
-        let spec = StrokeSpec {
-            brush: preset(name, size),
-            seed: 4001 + i as u64,
-            color: [1751, 32133, (12345 + 3913 * i) as u16, 65535],
-            tool: Tool::Brush,
-        };
-        let point = |t: u64| {
-            let mid = edge as f32 * 0.5;
-            InkPoint::new(
-                mid - 768. + 48. * t as f32,
-                mid + ((t as i32 % 16 - 8).abs() - 4) as f32 * 28. + (i % 6) as f32 * 33.,
-                0.6 + (t % 7) as f32 * 0.063,
-                i as u64 * 200_000 + t * 4167,
-            )
-        };
+        let (spec, point) = contact(name, size, edge, i);
         let start = Instant::now();
         assert!(desk.paint.start(&mut desk.editor, spec, point(0)));
         dispatch.push(start.elapsed().as_micros());
@@ -356,10 +398,7 @@ fn synthetic_layered_brush() {
             idle_us += settle_history(&mut desk);
             profile::layers(&desk, i + 1);
         }
-        for (xy, p) in desk.editor.doc().current_plane().iter() {
-            progress.update(bytemuck::bytes_of(&xy));
-            hash_page(&mut progress, p);
-        }
+        record_plane(&mut progress, desk.editor.doc());
     }
     assert_eq!(desk.paint.backlog(), 0);
     assert_eq!(desk.paint.committed as usize, samples.len());
@@ -378,6 +417,8 @@ fn synthetic_layered_brush() {
     if trace_shallow { trace_space(desk.editor.doc(), "ready"); }
     let restore = Instant::now();
     let mut steps = Vec::new();
+    let mut switched = Sha256::new();
+    let mut verify_us = 0u128;
     let mut jump = |desk: &mut crate::desk::Desk, redo: bool, i: usize| {
         let start = Instant::now();
         let parked = desk.editor.waiting_for(redo).is_some();
@@ -404,6 +445,11 @@ fn synthetic_layered_brush() {
         let drained_us = if cold { settle_history(desk) } else { 0 };
         sample(desk);
         steps.push((parked, switched_us, drained_us));
+        if verify {
+            let at = Instant::now();
+            switched.update(plane_digest(desk.editor.doc()));
+            verify_us += at.elapsed().as_micros();
+        }
     };
     for i in (0..samples.len()).rev() {
         jump(&mut desk, false, i);
@@ -413,6 +459,7 @@ fn synthetic_layered_brush() {
         jump(&mut desk, true, i);
     }
     let restore_us = restore.elapsed().as_micros();
+    if verify { eprintln!("history_check {:x} {verify_us}", switched.finalize()); }
     let scratch = desk.resources.spool.as_ref().map_or(0, |(_, disk)| disk.used_bytes());
     if trace { eprintln!("trace_final {scratch}"); }
     let mut after_idle = None;
