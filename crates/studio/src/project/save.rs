@@ -24,15 +24,16 @@ fn snapshot(editor: &Editor) -> Option<(u64, Document)> {
 struct Admission {
     slots: usize,
     pause_tidy: bool,
+    wait_for_cursor: bool,
 }
 impl Admission {
     fn unrestricted(pause_tidy: bool) -> Self {
-        Self { slots: usize::MAX, pause_tidy }
+        Self { slots: usize::MAX, pause_tidy, wait_for_cursor: false }
     }
     fn background(tabs: &[Tab], constrained: bool, android: bool) -> Self {
         let limit: usize = if constrained { 1 } else if android { 2 } else { 4 };
         let outstanding = tabs.iter().map(|t| t.file.io.snapshots()).sum();
-        Self { slots: limit.saturating_sub(outstanding), pause_tidy: constrained }
+        Self { slots: limit.saturating_sub(outstanding), pause_tidy: constrained, wait_for_cursor: false }
     }
 }
 impl Projects {
@@ -788,6 +789,11 @@ impl Project {
         admission: &mut Admission,
     ) -> Feedback {
         let mut out = Feedback::default();
+        // A cold undo can still be waiting for its preceding spill, or
+        // its read can be done but not yet applied. Leave the explicit
+        // destination queue intact in either case. Journal work, completed
+        // jobs, forced checkpoints and other tabs still make progress.
+        let dispatch = !controlled && !admission.wait_for_cursor;
         if self.io.discard.is_some() && !self.io.discarding(editor) {
             self.io.discard = None;
         }
@@ -817,7 +823,7 @@ impl Project {
                 // A successful in-flight write can also satisfy that flush,
                 // but never consume a request for newer or in-progress ink.
                 if followed_by_flush && result.is_ok() && job.revision == editor.revision()
-                    && !controlled && !editor.drawing()
+                    && dispatch && !editor.drawing()
                 {
                     self.io.queued.pop_front();
                 }
@@ -861,24 +867,25 @@ impl Project {
             self.io.last_seen = Some(editor.revision());
         }
         if self.io.active.is_none() && self.io.discard.is_none() {
+            let delayed_save = dispatch || (!controlled && self.io.queued.is_empty());
             let due = dirty
                 && !self.io.embedded
                 && enabled
                 && (now - self.io.first >= FORCE_AFTER
-                    || !controlled && now - self.io.last >= delay as f64 / 1000.)
+                    || delayed_save && now - self.io.last >= delay as f64 / 1000.)
                 && self.io.library_ready(now, editor.revision(),
                     self.path.is_some() && self.base.is_some(), pool);
             if self.io.reissue.is_some() && controlled {
                 return out;
             }
-            if (due || self.io.reissue.is_some() || !controlled && !self.io.queued.is_empty())
+            if (due || self.io.reissue.is_some() || dispatch && !self.io.queued.is_empty())
                 && !pool.save_slot_available()
             {
                 return out;
             }
             let request = if let Some(pending) = &self.io.reissue {
                 Some(pending.kind.clone())
-            } else if !controlled {
+            } else if dispatch {
                 self.io.queued.pop_front()
             } else {
                 None
@@ -942,6 +949,10 @@ impl Desk {
     }
 
     pub(super) fn tick_writes(&mut self, pool: &Scheduler) {
+        self.pump_writes(pool, self.resources.cold.pending_step());
+    }
+
+    pub(super) fn pump_writes(&mut self, pool: &Scheduler, wait_for_cursor: bool) {
         let enabled = self.data.is_absolute();
         let controlled = self.save_controlled();
         let low = self.low_memory();
@@ -958,6 +969,8 @@ impl Desk {
                 Ok(())
             }).ok();
         }
+        let mut foreground = Admission::unrestricted(constrained);
+        foreground.wait_for_cursor = wait_for_cursor;
         let feedback = p.current.process(
             &mut self.editor,
             pool,
@@ -966,7 +979,7 @@ impl Desk {
             enabled,
             controlled,
             &p.journal_cache,
-            &mut Admission::unrestricted(constrained),
+            &mut foreground,
         );
         if let Some(s) = feedback.alert {
             self.message = s;

@@ -494,9 +494,14 @@ impl Desk {
                 tab.file.io.request(Destination::Library);
             }
         }
-        self.tick_projects();
+        // The platform may stop producing frames immediately. Save the
+        // visible revision without waiting for another history poll.
+        self.poll_projects(true);
     }
     pub fn tick_projects(&mut self) {
+        self.poll_projects(false);
+    }
+    fn poll_projects(&mut self, flushing: bool) {
         // A close or activation requested while the worker was still
         // running must not consume a clean editor on the final refusal.
         if self.paint.refused_contact
@@ -508,7 +513,11 @@ impl Desk {
             return;
         };
         self.poll_loads(&pool);
-        self.tick_writes(&pool);
+        if flushing {
+            self.pump_writes(&pool, false);
+        } else {
+            self.tick_writes(&pool);
+        }
         self.tick_hibernation(&pool);
         self.poll_close();
     }

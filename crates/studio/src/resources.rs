@@ -130,7 +130,11 @@ impl ColdHistory {
         }
     }
     pub fn busy(&self) -> bool {
-        self.reading.is_some() || self.saving.is_some() || self.repeat.is_some()
+        self.pending_step() || self.saving.is_some()
+    }
+    /// A spill by itself cannot change the visible revision.
+    pub(crate) fn pending_step(&self) -> bool {
+        self.reading.is_some() || self.repeat.is_some()
     }
     fn take_expired(&mut self, editor: &Editor) -> Vec<FrozenDocument> {
         let mut expired = Vec::new();
@@ -749,7 +753,7 @@ impl Desk {
             // The scheduler publishes the ticket, then wakes the host.
             // Poll quickly on a host without callbacks. Otherwise keep
             // a watchdog for suspended views and dropped notifications.
-            let reading = self.resources.cold.reading.is_some() || self.resources.cold.repeat.is_some();
+            let reading = self.resources.cold.pending_step();
             let delay = match (self.wake.active(), reading) {
                 (true, true) => 96,
                 (true, false) => 320,
