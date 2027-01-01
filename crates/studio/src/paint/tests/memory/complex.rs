@@ -133,7 +133,9 @@ fn settle_history(desk: &mut crate::desk::Desk) -> u128 {
     start.elapsed().as_micros()
 }
 
-const RECOVERED_FREE_MIB: u32 = 2048;
+fn recovered_mib(total: u32) -> u32 {
+    (total.saturating_mul(2) / 3).min(2048)
+}
 
 // Count submissions even when an already running job finishes during the
 // check. A refusal before the scheduler must not admit *or* reject a job.
@@ -175,9 +177,9 @@ fn refuse_cold_undo(desk: &mut crate::desk::Desk, target: usize, total: u32) -> 
     // Only the platform report changes. Do not expire trim, reconfigure a
     // quota, pump a resource frame or move the history cursor ourselves.
     desk.event(crate::Event::MemoryBudget {
-        total_mib: total, available_mib: RECOVERED_FREE_MIB, low: false,
+        total_mib: total, available_mib: recovered_mib(total), low: false,
     });
-    assert_eq!(desk.memory, Some((RECOVERED_FREE_MIB, total, false)));
+    assert_eq!(desk.memory, Some((recovered_mib(total), total, false)));
     assert_eq!(desk.editor.waiting_for(false), Some(id));
     assert_eq!(desk.editor.history_cursor(), cursor);
     assert_eq!(submissions(desk), jobs);
@@ -611,7 +613,7 @@ fn synthetic_layered_brush() {
             assert!(parked && index < samples.len());
             serde_json::json!({
                 "undo":index + 1, "target":target, "refused_us":refused_us,
-                "check_and_recover_us":delay_us - refused_us, "recovered_free_mib":RECOVERED_FREE_MIB,
+                "check_and_recover_us":delay_us - refused_us, "recovered_free_mib":recovered_mib(total_mib),
                 "switch_us":switch_us, "drain_us":drain_us,
             })
         });

@@ -2,11 +2,11 @@
 from contextlib import redirect_stdout
 from hashlib import sha256
 from io import StringIO
+import argparse
 import json
 from pathlib import Path
 import os
 import subprocess
-import sys
 import tempfile
 
 from layered import STREAKS, prepare, run
@@ -47,7 +47,7 @@ def measure(binary, build, case, seq, seed, free, low):
         return None
     row, = [json.loads(line.removeprefix("a2_layer ")) for line in output.getvalue().splitlines()
             if line.startswith("a2_layer ")]
-    assert row["history_verified"] and row["limit_mib"] == row["total_mib"] == 8192
+    assert row["history_verified"] and (row["total_mib"], row["limit_mib"]) == case[:2]
     assert len(row["samples"]) == 5 and len(row["switch_us"]) == 10
     report = row["history_signal"]
     assert (report["free_mib"], report["low"]) == (free, bool(low))
@@ -56,7 +56,7 @@ def measure(binary, build, case, seq, seed, free, low):
     retry = report["retry"]
     if delayed:
         assert 1 <= retry["undo"] <= 5 and retry["target"] == 5 - retry["undo"]
-        assert retry["recovered_free_mib"] == 2048
+        assert retry["recovered_free_mib"] == min(2048, case[0] * 2 // 3)
         assert row["switch_us"][retry["undo"] - 1] == [True, retry["switch_us"], retry["drain_us"]]
     else:
         assert retry is None
@@ -65,7 +65,7 @@ def measure(binary, build, case, seq, seed, free, low):
     return result
 
 
-def main(base=None):
+def main(base=None, tier=None):
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     os.environ.update(CARGO_PROFILE_RELEASE_LTO="thin", MD_TEST_SERIAL_TRUTH="1",
                       MD_TEST_PACED_PAINT="1", MD_TEST_RECOVERY_COUNTS="1",
@@ -75,6 +75,11 @@ def main(base=None):
     # should be refused. Change only the platform's reported budget.
     case = (8192, 8192, 4096, 48, 16, 4096, 0, 0)
     signals = [(191, 0), (192, 0), (0, 1), (256, 1), (2048, 0)]
+    if tier is not None:
+        # Stack the same reports on actual address limits. Use the same
+        # five 4096 px RGB contacts, save and full cold-history checks.
+        case = (tier, CAPS[tier], *case[2:])
+        signals[-1] = (min(2048, tier * 2 // 3), 0)
     order = ["current"] * 2
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -104,5 +109,11 @@ def main(base=None):
         assert not failures, failures
 
 
+CAPS = {512: 352, 1024: 460, 2048: 768, 3072: 1024, 4096: 1408}
+
+
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("base", nargs="?")
+    parser.add_argument("--tier", type=int, choices=CAPS.keys())
+    main(**vars(parser.parse_args()))
