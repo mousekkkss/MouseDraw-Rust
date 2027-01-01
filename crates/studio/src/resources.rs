@@ -496,7 +496,6 @@ impl Desk {
         self.projection.background.set_limit(if low { 0 } else if self.resources.compact() {
             1
         } else if self.resources.adaptive.limited() { 2 } else { 4 });
-        self.paint.set_lift_pressure(low, self.memory.map_or(0, |m| m.0));
         self.paint.set_workload(
             self.resources.adaptive.urgent(),
             self.resources.adaptive.single_worker(load),
