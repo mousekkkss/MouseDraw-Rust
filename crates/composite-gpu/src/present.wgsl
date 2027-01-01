@@ -16,30 +16,48 @@ fn show_vertex(@builtin(vertex_index) index:u32)->@builtin(position) vec4f {
     return project(corner(index));
 }
 
-fn tap(point:vec2i)->vec4f {
-    let side=projection.shape.z;
-    let block=projection.shape.w;
-    let last=(projection.shape.xy-vec2u(1u))/vec2u(block);
-    let p=vec2u(clamp(point,vec2i(0),vec2i(last)));
-    let index=textureLoad(grid,vec2i(p/vec2u(side)),0).r;
-    if index==0u {return vec4f(0.0);}
-    let slot=address(index-1u,side);
-    let xy=vec2i(slot.xy+(p%vec2u(side)));
-    let color=vec4f(textureLoad(merged,xy,i32(slot.z),0))/ONE;
+fn atlas_color(xy:vec2u,layer:u32)->vec4f {
+    let color=vec4f(textureLoad(merged,vec2i(xy),i32(layer),0))/ONE;
     return vec4f(color.rgb*color.a,color.a);
 }
 
+fn tap(p:vec2u)->vec4f {
+    let side=projection.shape.z;
+    let index=textureLoad(grid,vec2i(p/vec2u(side)),0).r;
+    if index==0u {return vec4f(0.0);}
+    let slot=address(index-1u,side);
+    return atlas_color(slot.xy+(p & vec2u(side-1u)),slot.z);
+}
+
 fn sample_projection(point:vec2f)->vec4f {
-    let uv=point/f32(projection.shape.w)-vec2f(0.5);
+    let side=projection.shape.z;
+    let block=projection.shape.w;
+    let uv=point/f32(block)-vec2f(0.5);
     let p=vec2i(floor(uv));
     let t=fract(uv);
-    let a=tap(p);
-    if all(t==vec2f(0.0)) {return a;}
-    // Every tap independently resolves its logical neighbour. Physical
-    // atlas adjacency is irrelevant and no copied border goes stale.
-    let b=tap(p+vec2i(1,0));
-    let c=tap(p+vec2i(0,1));
-    let d=tap(p+vec2i(1,1));
+    let last=vec2i((projection.shape.xy-vec2u(1u))/vec2u(block));
+    let lo=vec2u(clamp(p,vec2i(0),last));
+    if all(t==vec2f(0.0)) {return tap(lo);}
+    let hi=vec2u(clamp(p+vec2i(1),vec2i(0),last));
+    // side = 128 >> level. If only the low coordinate bits differ,
+    // all four clamped taps share one logical page, possibly a hole.
+    if all((lo ^ hi)<vec2u(side)) {
+        let index=textureLoad(grid,vec2i(lo/vec2u(side)),0).r;
+        if index==0u {return vec4f(0.0);}
+        let slot=address(index-1u,side);
+        let first=slot.xy+(lo & vec2u(side-1u));
+        let next=first+(hi-lo);
+        let a=atlas_color(first,slot.z);
+        let b=atlas_color(vec2u(next.x,first.y),slot.z);
+        let c=atlas_color(vec2u(first.x,next.y),slot.z);
+        let d=atlas_color(next,slot.z);
+        return mix(mix(a,b,t.x),mix(c,d,t.x),t.y);
+    }
+    // Across a seam even a missing first page can have visible neighbours.
+    let a=tap(lo);
+    let b=tap(vec2u(hi.x,lo.y));
+    let c=tap(vec2u(lo.x,hi.y));
+    let d=tap(hi);
     return mix(mix(a,b,t.x),mix(c,d,t.x),t.y);
 }
 
