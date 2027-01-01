@@ -66,7 +66,9 @@ def measure(binary, build, case, seq, seed, free, low):
     return result
 
 
-def main(base=None, tier=None, trace=False):
+def main(base=None, tier=None, trace=False, pattern="color4"):
+    if pattern != "color4":
+        assert tier is not None and base is None
     if trace:
         assert tier is not None and base is None
         os.environ["MD_TEST_SHALLOW_TRACE"] = "1"
@@ -74,14 +76,15 @@ def main(base=None, tier=None, trace=False):
     os.environ.update(CARGO_PROFILE_RELEASE_LTO="thin", MD_TEST_SERIAL_TRUTH="1",
                       MD_TEST_PACED_PAINT="1", MD_TEST_RECOVERY_COUNTS="1",
                       MD_TEST_BURST="1", MD_TEST_SYNTHETIC_TRIM="0", MD_TEST_PRESSURE_SIGNALS="1",
-                      MD_TEST_BRUSHES=STREAKS["shallow-color4"][1])
+                      MD_TEST_BRUSHES=STREAKS["shallow-" + pattern][1])
     # Substantial address headroom on every run. No anonymous reservation
     # should be refused. Change only the platform's reported budget.
     case = (8192, 8192, 4096, 48, 16, 4096, 0, 0)
     signals = [(191, 0), (192, 0), (0, 1), (256, 1), (2048, 0)]
     if tier is not None:
         # Stack the same reports on actual address limits. Use the same
-        # five 4096 px RGB contacts, save and full cold-history checks.
+        # five 4096 px contacts, save and full cold-history checks.
+        print("signal_pattern", pattern, flush=True)
         case = (tier, CAPS[tier], *case[2:])
         signals[-1] = (min(2048, tier * 2 // 3), 0)
     order = ["current"] * 2
@@ -120,5 +123,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("base", nargs="?")
     parser.add_argument("--tier", type=int, choices=CAPS.keys())
+    parser.add_argument("--pattern", choices=["color4", "cross4", "mul4"], default="color4")
     parser.add_argument("--trace", action="store_true")
     main(**vars(parser.parse_args()))

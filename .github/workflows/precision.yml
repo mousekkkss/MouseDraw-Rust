@@ -8,7 +8,7 @@ on:
         default: image
       workload:
         type: choice
-        description: Additional scale or pressure case for shallow-extra only
+        description: Extra scale or pressure case, or mul4 / cross4 for shallow-signal
         options: [budget, scale, dense, rgb4, huge, giant, smaller, mul4, color4, cross4, cross8, cross16]
         default: budget
       trace_extra:
@@ -95,6 +95,11 @@ jobs:
           if [[ "$SUITE" == repeat-proof ]]; then opts+=(--proof); fi
           if [[ "$SUITE" == shallow-signal ]]; then
             if [[ "${{ inputs.trace_extra }}" == true ]]; then opts+=(--trace); fi
+            case "${{ inputs.workload }}" in
+              mul4|cross4) opts+=(--pattern "${{ inputs.workload }}") ;;
+              budget|color4|'') ;;  # default 4K RGB train
+              *) exit 2 ;;
+            esac
             python3 -u tools/pressure-signals.py --tier "${CASE#shallow}" "${opts[@]}"
             exit 0
           fi
