@@ -1,6 +1,8 @@
 use super::*;
 use egui::{Align2,FontId,Sense,TextureHandle,TextureOptions};
 use std::io::{self,Cursor,Seek,SeekFrom};
+#[cfg(test)]
+mod checks;
 #[cfg(all(test, target_os = "linux"))]
 mod reserve;
 
@@ -19,8 +21,21 @@ struct Ready{
 struct Limited{file:Cursor<Vec<u8>>,cap:usize}
 impl Write for Limited{
     fn write(&mut self,buf:&[u8])->io::Result<usize>{
-        if self.file.position().saturating_add(buf.len() as u64)>self.cap as u64{
+        let end=self.file.position().saturating_add(buf.len() as u64);
+        if end>self.cap as u64{
             return Err(io::Error::other("校样文件超出预览预算，请直接导出"));
+        }
+        // Cursor's normal doubling can exceed the cap even for a legal
+        // write. Reserve before it can fill a seek gap or change any bytes.
+        let end=end as usize;
+        let data=self.file.get_mut();
+        if end>data.capacity(){
+            let target=data.capacity().saturating_mul(2).max(8).max(end).min(self.cap);
+            let len=data.len();
+            if data.try_reserve_exact(target-len).is_err()
+                &&(target==end||data.try_reserve_exact(end-len).is_err()){
+                return Err(io::ErrorKind::OutOfMemory.into());
+            }
         }
         self.file.write(buf)
     }
@@ -48,6 +63,7 @@ fn work(doc:Document,key:Key,budget:usize,ctx:&Work)->Result<Shot>{
         length=Some(data.file.get_ref().len());
         ctx.checkpoint()?;
         let imported=mousedraw_interchange::from_bytes(data.file.get_ref(),budget/2,ctx)?;
+        drop(data);
         output::preview(&imported.doc,&Settings::default(),key.edge,budget/4,ctx)?
     }else{
         output::preview(&item.doc,&s,key.edge,budget*3/4,ctx)?
