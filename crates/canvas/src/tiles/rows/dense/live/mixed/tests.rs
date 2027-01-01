@@ -44,7 +44,9 @@ fn two_pigments_share_exact_channels_through_cow_and_cold_reload() {
             page.copy_pixels(&mut colors);
             assert_eq!(colors, expected);
             let mut values = [0; SIDE + 8];
-            page.copy_alpha_span(9, &mut values);
+            let (first, next) = values.split_at_mut(SIDE - 9);
+            page.copy_alpha_span(9, first);
+            page.copy_alpha_span(SIDE, next);
             assert!(values.iter().zip(&expected[9..]).all(|(&a,p)| a == p[3]));
             assert!(page.contiguous_pixels().is_none());
         }
