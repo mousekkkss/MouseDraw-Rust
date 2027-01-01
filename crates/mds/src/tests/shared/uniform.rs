@@ -4,6 +4,8 @@ use super::*;
 use mousedraw_canvas::{Color, PIXELS, Tile};
 use std::{sync::Arc, time::Instant};
 
+mod limits;
+
 fn tint(i: u16) -> Color {
     [i, i.wrapping_mul(5913), !i, if i.is_multiple_of(7) { 0 } else { 17 + i }]
 }
