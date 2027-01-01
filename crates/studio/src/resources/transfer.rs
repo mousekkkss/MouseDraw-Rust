@@ -20,11 +20,16 @@ impl Desk {
     pub(super) fn precede_wide_read(&mut self, step: Repeat) -> bool {
         let Some((1..=384, 1..=512, _)) = self.memory else { return false; };
         let r = &mut self.resources;
-        // The user can cancel an undo and request it again before the
-        // outstanding write has been polled. Rejoin only this exact pair.
+        // A frame between keys may already have started the outgoing
+        // spill. Claim its unadopted receipt instead of reading over the
+        // resident it can release. A cancelled pair can also rejoin its
+        // own write. Even two hot swaps back to the same revision change
+        // the history ID, so neither path can rely on the cursor alone.
         let resume = r.cold.reading.is_none() && r.cold.repeat.is_none()
             && r.cold.saving.as_ref().is_some_and(|write| {
-                write.before_read == Some(step)
+                let between = write.before_read.is_none() && write.expedited
+                    && !write.early && r.cold.notice().is_some();
+                (between || write.before_read == Some(step))
                     && self.editor.cold_snapshot(0).is_some_and(|(id, _)| id == write.id)
             });
         if r.limits.scratch == 0 || (r.cold.busy() && !resume) || self.now < r.cold.retry_at
