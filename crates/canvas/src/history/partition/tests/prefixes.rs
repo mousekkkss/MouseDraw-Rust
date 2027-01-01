@@ -2,6 +2,8 @@
 //! can do. The byte counter de-duplicates pages, and excludes the oracle.
 //! Timings exclude pixel comparisons and the post-stroke history checks.
 use super::*;
+
+mod trains;
 use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},

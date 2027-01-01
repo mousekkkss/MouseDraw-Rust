@@ -18,7 +18,7 @@ def main(paired):
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", old, base], check=True)
             path = Path("crates/canvas/src/history/partition/tests/prefixes.rs")
-            (old / path).write_bytes(path.read_bytes())
+            (old / path).write_bytes(path.read_bytes().replace(b"mod trains;\n", b""))
             module = old / "crates/canvas/src/history/partition.rs"
             text = module.read_text(encoding="utf-8")
             assert text.count("    mod materials;") == 1
