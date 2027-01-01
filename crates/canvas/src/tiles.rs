@@ -20,6 +20,8 @@ mod quantize;
 mod directory_bench;
 mod rows;
 use rows::Storage;
+mod coat_tail;
+pub(crate) use coat_tail::CoatTail;
 
 pub struct Tile {
     storage: Storage,

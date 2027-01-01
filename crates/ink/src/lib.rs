@@ -107,6 +107,12 @@ pub trait Surface {
     fn share_coats(&self) -> bool { false }
     fn publish_coat(&mut self, _tile: [u32; 2], _blocks: [Option<CoatBlock>; 16]) -> bool { false }
 
+    /// The final ordered pass will replace this entire span with the
+    /// projection of all its pigment, including untouched prefix pixels.
+    /// A tiled owner may supply the pre-stroke colors in the destination.
+    /// It must retain and fill gaps up to each finish_scanline/band fence.
+    fn project_coat(&mut self, _x: u32, _y: u32, _n: usize) -> Option<&mut [Color]> { None }
+
     #[inline]
     fn write_multiply(&mut self, _x: u32, _y: u32, _rgb: [u16; 3], _weights: &[u16]) -> bool { false }
 

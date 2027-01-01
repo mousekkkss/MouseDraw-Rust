@@ -20,9 +20,11 @@ fn pressure(fail: usize, work: impl FnOnce()) -> Pressure {
     PRESSURE.get().unwrap()
 }
 impl Tile {
-    pub(in crate::tiles::rows::dense) fn with_fragmented_ink(fail: usize, work: impl FnOnce()) {
+    pub(in crate::tiles) fn with_fragmented_ink(fail: usize, work: impl FnOnce()) {
         pressure(fail, work);
     }
+
+    pub(in crate::tiles) fn reserve_test_slot() -> Option<()> { slot() }
 
     pub(in crate::tiles) fn reject_ink_plane() -> bool {
         let Some(mut p) = PRESSURE.get() else { return false; };

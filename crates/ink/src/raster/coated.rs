@@ -274,7 +274,7 @@ impl Raster {
                         end = end.min((cell + 1).saturating_mul(edge));
                         if (((cell ^ (y / edge)) & 1) != 0) != odd { x = end; continue; }
                     }
-                    if share { end = end.min(x.saturating_add(EDGE - x % EDGE)); }
+                    if publish { end = end.min(x.saturating_add(EDGE - x % EDGE)); }
                     let n = surface.coated_span(x, y).unwrap_or_else(|| {
                         let before = surface.scan_baseline(x, y, &mut prior_scan).expect("immutable deposit");
                         let current = surface.scan(x, y, &mut current_scan);
@@ -348,6 +348,25 @@ impl Raster {
                         }
                         x += n as u32;
                         continue;
+                    }
+                    if last && publish {
+                        if self.memory.refused() { return; }
+                        if !line.touched[..n].contains(&true) {
+                            x += n as u32;
+                            continue;
+                        }
+                        // A previously published color tile keeps its own
+                        // immutable preview for holes. Overwrite this span
+                        // once from the unprojected prefix plus final marks.
+                        if let Some(target) = surface.project_coat(x, y, n) {
+                            for (i, dst) in target.iter_mut().enumerate() {
+                                let p = line.paint[i];
+                                let a = if peak { mul(cap, line.peak[i]) } else { cap };
+                                *dst = over_span(*dst, p, mul(p[3], a));
+                            }
+                            x += n as u32;
+                            continue;
+                        }
                     }
                     // The entire coverage row is already available. A compatible
                     // writer can patch it after finding one real pixel change,

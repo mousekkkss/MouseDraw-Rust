@@ -188,6 +188,7 @@ struct Target<'a> {
     seal_band: Option<(Depth, Option<u32>)>,
     retry_multiply: bool,
     share_coats: bool,
+    tail: tiles::CoatTail,
     transient: bool,
     memory: &'a mousedraw_ink::StrokeMemory,
     discarded: &'a mut [Color; tiles::SIDE],
@@ -216,6 +217,15 @@ impl Surface for Target<'_> {
         self.change.mark(key);
         self.dirty.insert(key);
         true
+    }
+
+    fn project_coat(&mut self, x: u32, y: u32, n: usize) -> Option<&mut [Color]> {
+        if !self.share_coats || self.memory.refused() { return None; }
+        let row = self.tail.project(self.pixels, self.baseline, x, y, n)?;
+        let key = tiles::coord(x, y);
+        debug_assert!(self.dirty.contains(&key));
+        self.change.mark(key);
+        Some(row)
     }
 
     fn coated_span(&self, x: u32, _: u32) -> Option<usize> {
@@ -247,8 +257,9 @@ impl Surface for Target<'_> {
     }
 
     fn finish_scanline(&mut self, y: u32) {
-        let Some((depth, deferred)) = &mut self.seal_band else { return; };
         let bottom = y + 1;
+        if self.share_coats && bottom.is_multiple_of(tiles::EDGE) { self.tail.finish(self.pixels); }
+        let Some((depth, deferred)) = &mut self.seal_band else { return; };
         if bottom % tiles::EDGE != 0 && deferred.is_none() { return; }
         if self.memory.refused() { return; }
         match depth {
@@ -258,6 +269,7 @@ impl Surface for Target<'_> {
     }
 
     fn finish_terminal_band(&mut self, bottom: u32) {
+        if self.share_coats && !bottom.is_multiple_of(tiles::EDGE) { self.tail.finish(self.pixels); }
         if bottom % tiles::EDGE != 0 && let Some((Depth::Sixteen, deferred)) = &mut self.seal_band
             && !self.memory.refused()
         {
@@ -746,6 +758,7 @@ impl Editor {
             transient: live.pack_stroke && live.wide,
             seal_band: None,
             retry_multiply: live.compact_wide && self.doc.depth == Depth::Sixteen,
+            tail: tiles::CoatTail::default(),
             share_coats: live.compact_wide && live.stroke.live_color(),
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
@@ -776,6 +789,7 @@ impl Editor {
             transient: live.pack_stroke && live.wide,
             seal_band: None,
             retry_multiply: false,
+            tail: tiles::CoatTail::default(),
             share_coats: false,
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
@@ -844,6 +858,7 @@ impl Editor {
                 || live.compact_wide && live.before.pixels.len() >= (64 << 20) / tiles::BYTES),
             seal_band: (live.pack_stroke && pending.is_some() && !mask && (eight || live.wide))
                 .then_some((depth, None)),
+            tail: tiles::CoatTail::default(),
             share_coats: pending.is_some() && live.compact_wide && live.stroke.live_color(),
             retry_multiply: (live.retry || live.compact_wide) && !eight && pending.is_some() && !mask && !lock
                 && live.before.base.selection.is_none() && live.lower.is_none() && live.restore.is_none(),

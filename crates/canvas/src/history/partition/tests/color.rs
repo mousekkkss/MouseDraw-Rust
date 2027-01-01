@@ -53,9 +53,7 @@ fn run(depth: Depth, size: f32, fine: bool, way: u8) {
     let mut snapshots = Vec::new();
     let first = point(0);
     plain.push(first);
-    if !ed.try_push_batch_into(&[first], &mut dabs) {
-        ed.push_into(first, &mut dabs);
-    }
+    assert!(ed.try_push_batch_into(&[first], &mut dabs));
     assert!(!dabs.is_empty());
     same(ed.doc().current_plane(), plain.doc().current_plane());
     snapshots.push((ed.doc().current_plane().clone(), plain.doc().current_plane().clone()));
@@ -75,9 +73,7 @@ fn run(depth: Depth, size: f32, fine: bool, way: u8) {
         if way == 2 { p.pressure = 0.; }
         plain.push(p);
         dabs.clear();
-        if !ed.try_push_batch_into(&[p], &mut dabs) {
-            ed.push_into(p, &mut dabs);
-        }
+        assert!(ed.try_push_batch_into(&[p], &mut dabs));
         same(ed.doc().current_plane(), plain.doc().current_plane());
         snapshots.push((ed.doc().current_plane().clone(), plain.doc().current_plane().clone()));
         next += 1;

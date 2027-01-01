@@ -35,9 +35,16 @@ impl Coat {
         let (slot, local) = Self::address(at);
         self.blocks[slot].as_ref().map_or(base, |b| b.pixel(local, base))
     }
+}
 
-    fn original(&self, mut at: usize, mut out: &mut [Color]) {
-        match self.base.as_deref().map(|p| &p.storage) {
+impl Tile {
+    /// Decode an interval directly into the destination. It can span
+    /// multiple rows of the old preview, even while a reader promotes it.
+    #[inline]
+    pub(in crate::tiles) fn copy_region_or_clear(
+        source: Option<&Self>, mut at: usize, mut out: &mut [Color],
+    ) {
+        match source.map(|p| &p.storage) {
             None => out.fill(CLEAR),
             Some(Storage::Solid(p)) => out.fill(p.value),
             Some(Storage::Raw(raw)) => out.copy_from_slice(&raw[at..at + out.len()]),
@@ -54,11 +61,13 @@ impl Coat {
             }
         }
     }
+}
 
+impl Coat {
     pub(super) fn fill(&self, mut at: usize, mut out: &mut [Color]) {
         assert!(at <= PIXELS && out.len() <= PIXELS - at);
         if out.len() == 1 { out[0] = self.pixel(at); return; }
-        self.original(at, out);
+        Tile::copy_region_or_clear(self.base.as_deref(), at, out);
         while !out.is_empty() {
             let n = out.len().min(BLOCK - at % BLOCK);
             let (slot, local) = Self::address(at);
@@ -89,7 +98,7 @@ impl Coat {
 }
 
 impl Tile {
-    fn has_coat(&self) -> bool {
+    pub(in crate::tiles) fn has_coat(&self) -> bool {
         let Storage::Dense(page) = &self.storage else { return false; };
         page.opaque.is_none() && matches!(
             &*page.encoded.read().unwrap_or_else(|e| e.into_inner()), Some(Samples::Coat(_)))
