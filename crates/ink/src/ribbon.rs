@@ -9,7 +9,7 @@ use crate::liquid::{Liquid, Originals};
 use crate::raster::Deposit;
 use crate::sequence::Picker;
 use crate::symmetry::{Arm, Plan, Projection};
-use crate::texture::View;
+use crate::texture::{Address, View};
 use crate::{Brush, Color, Dab, DualStroke, InkPoint, Surface, Tool, finite};
 use serde::{Deserialize, Serialize, de};
 use std::collections::HashMap;
@@ -532,14 +532,18 @@ impl Sheet {
                 let br = vertex(arm, z, last, 1., stop);
                 let bl = vertex(arm, z, last, -1., stop);
                 for triangle in [[tl, tr, br], [tl, br, bl]] {
-                    self.triangle(pen, b, dst, &pr, id, image, triangle);
+                    if pen.tool == Tool::Brush && image.colored() {
+                        self.triangle::<true>(pen, b, dst, &pr, id, image, triangle);
+                    } else {
+                        self.triangle::<false>(pen, b, dst, &pr, id, image, triangle);
+                    }
                 }
             }
         });
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn triangle(&mut self, pen: &Pen, b: &Brush, dst: &mut impl Surface, pr: &Projection<'_>,
+    fn triangle<const RGB: bool>(&mut self, pen: &Pen, b: &Brush, dst: &mut impl Surface, pr: &Projection<'_>,
         id: u8, image: View<'_>, mut triangle: [Vertex; 3])
     {
         let [w,h] = dst.size();
@@ -568,10 +572,16 @@ impl Sheet {
                 // A coloured strip needs the very same four texels for the
                 // alpha and its premultiplied pigment. Preserve the f32 alpha
                 // interpolation, then the ordered f64 colour weights.
-                let stamp = image.stamp(u, v);
-                let density = f64::from(stamp.coverage()) * fringe * q.flow;
-                if density <= 0. { return None; }
-                let color = if pen.tool == Tool::Brush { stamp.ink(tint) } else { tint };
+                let (density, color) = if RGB {
+                    let stamp = image.stamp(u, v);
+                    let density = f64::from(stamp.coverage()) * fringe * q.flow;
+                    if density <= 0. { return None; }
+                    (density, stamp.ink(tint))
+                } else {
+                    let density = f64::from(image.sample(u, v, Address::Clamp)) * fringe * q.flow;
+                    if density <= 0. { return None; }
+                    (density, tint)
+                };
                 Some(Sample { density, color, peak: (65535. * q.limit).round() as u16 })
             });
         }
