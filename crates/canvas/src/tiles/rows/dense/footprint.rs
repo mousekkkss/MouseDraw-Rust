@@ -95,6 +95,18 @@ fn generate(k: u32, seed: u32) -> Vec<Color> {
             40 => [p[2], p[0], (p[0] & 255) | (p[2] & 0xff00), 517],
             41 => [p[0], p[0] ^ u16::from(i == PIXELS-1), p[1], 11],
             42 => [byte()[0], byte()[1], byte()[2], 65535],
+            // Cold history of wide coloured dabs. Exercise a narrow
+            // ramp, partial-coverage edges and incompressible controls.
+            43 => [p[0] & 4095, p[1] & 4095, 45000 + p[2] % 100, p[3]],
+            44 => [p[0], p[1], p[2], p[3]],
+            45 if diagonal < 48 => CLEAR,
+            45 => p,
+            46 => [p[0] & 255, p[1] & 4095, p[2] & 4095, 65520 + (p[3] & 15)],
+            47 => [p[0], p[1], p[2], if x < 95 { 65535 } else { p[3] }],
+            48 => [p[0], p[1], (i / 16) as u16, p[3]],
+            49 => [p[0], 1723, p[2], 1801],
+            50 => [57, 19, 45, p[3]],
+            51 => p.map(|v| ((x as u16)*371).wrapping_add(v & 0xff)),
             _ => CLEAR,
         }
     }).collect()
@@ -103,14 +115,21 @@ fn generate(k: u32, seed: u32) -> Vec<Color> {
 #[test]
 #[ignore="inspect exact compact representations and bounded row readers"]
 fn cold_line_footprint() {
-    let range = if std::env::var_os("MD_COMPONENTS").is_some() { 33..43 }
+    let ranges = std::env::var_os("MD_RANGES").is_some();
+    let range = if ranges { 43..52 }
+        else if std::env::var_os("MD_COMPONENTS").is_some() { 33..43 }
         else if std::env::var_os("MD_RUNS").is_some() { 26..33 }
         else if std::env::var_os("MD_CHANNEL_PAIR").is_some() { 0..26 } else { 0..18 };
     for k in range {
         let src: Vec<_> = (0..192).map(|i| generate(k,i)).collect();
         let raw: Vec<_> = src.iter().map(|s|Tile::from_pixels(s.clone()).unwrap()).collect();
         let start = Instant::now();
-        let pages: Vec<_> = raw.into_iter().map(|t| t.compact_for_memory().unwrap_or(t)).collect();
+        let pages: Vec<_> = raw.into_iter().map(|t| {
+            let compact = if ranges {
+                Tile::compact_transient_samples(t.contiguous_pixels().unwrap())
+            } else { t.compact_for_memory() };
+            compact.unwrap_or(t)
+        }).collect();
         let cost = start.elapsed().as_nanos();
         let charge = || pages.iter().map(Tile::buffer_bytes).sum::<usize>();
         let bytes = charge();

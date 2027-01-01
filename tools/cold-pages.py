@@ -25,6 +25,11 @@ if "--components" in sys.argv:
     os.environ["MD_COMPONENTS"] = "1"
 
 
+if "--ranges" in sys.argv:
+    BASE = "c239dabe3e4319b805f8676fddbd61b797cdbfc6"
+    os.environ["MD_RANGES"] = "1"
+
+
 def main(paired):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -35,7 +40,13 @@ def main(paired):
             subprocess.run(["git", "worktree", "add", "--detach", old, BASE], check=True)
             test = Path("crates/canvas/src/tiles/rows/dense/footprint.rs")
             (old / test).parent.mkdir(parents=True, exist_ok=True)
-            (old / test).write_bytes(test.read_bytes())
+            probe = test.read_text(encoding="utf-8")
+            if "--ranges" not in sys.argv:
+                # The general cold layout probes also target revisions
+                # before the transient history entry point was added.
+                probe = probe.replace("Tile::compact_transient_samples(t.contiguous_pixels().unwrap())",
+                                      "t.compact_for_memory()")
+            (old / test).write_text(probe, encoding="utf-8")
             dense = old / test.parent.with_suffix(".rs")
             if "mod footprint;" not in dense.read_text(encoding="utf-8"):
                 with dense.open("a", encoding="utf-8") as f:
@@ -57,6 +68,8 @@ def main(paired):
             indices = range(26, 33) if "--runs" in sys.argv else range(count)
             if "--components" in sys.argv:
                 indices = range(33, 43)
+            if "--ranges" in sys.argv:
+                indices = range(43, 52)
             assert len(cases) == len(indices)
             sizes = {int(k): int(n) for k,n,*_ in (s.split() for s in cases)}
             assert set(sizes) == set(indices)
