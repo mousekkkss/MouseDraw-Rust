@@ -166,7 +166,25 @@ fn heap_kib() -> usize {
     }).unwrap_or(0)
 }
 
+// Only built in the opt-in Linux diagnostic harness. Inspect counts
+// already maintained by the allocator. Do not walk or retain a second
+// copy of the application graph, record addresses or change any settings.
+fn trace_heap(stage: &str) {
+    #[cfg(all(target_os = "linux", target_env = "gnu", feature = "heap-trace"))]
+    {
+        // SAFETY. glibc mallinfo2 has no pointer arguments. Its counters
+        // are returned by value on the synthetic Linux runner.
+        let info = unsafe { libc::mallinfo2() };
+        let [vm, data, workers] = counters(["VmSize:", "VmData:", "Threads:"]);
+        eprintln!("lean_step arena {stage} vm={vm} data={data} workers={workers} arena={} used={} free={} maps={} holes={} main_tail={}",
+            info.arena >> 10, info.uordblks >> 10, info.fordblks >> 10, info.hblkhd >> 10,
+            info.ordblks, info.keepcost >> 10);
+    }
+    let _ = stage;
+}
+
 fn trace_space(doc: &Document, stage: &str) {
+    trace_heap(stage);
     let counters = counters(["VmSize:", "VmData:", "VmExe:", "VmLib:", "VmStk:", "VmPeak:", "Threads:"]);
     let payload = doc.layers.iter()
         .flat_map(|l| std::iter::once(&l.pixels).chain(l.mask.iter()))
@@ -223,8 +241,11 @@ fn synthetic_layered_brush() {
         }
         digest
     };
+    let trace_shallow = arg("MD_TEST_SHALLOW_TRACE", 0) != 0;
+    if trace_shallow { trace_heap("initial"); }
     let mut memory = vec![rss()];
     let mut desk = crate::desk::Desk::new(root.path().to_owned(), true, None);
+    if trace_shallow { trace_heap("desk"); }
     desk.event(crate::Event::MemoryBudget {
         total_mib,
         available_mib: arg("MD_TEST_FREE", total_mib * 2 / 3),
@@ -247,12 +268,15 @@ fn synthetic_layered_brush() {
         .join()
         .unwrap()
     };
+    if trace_shallow { trace_heap("before_read"); }
     let start = Instant::now();
     let (doc, base) = open();
     let open_us = start.elapsed().as_micros();
+    if trace_shallow { trace_heap("loaded"); }
     memory.push(rss());
     assert_eq!(doc.layers.len(), layers as usize);
     let (before, loaded_bytes) = fingerprint(&doc);
+    if trace_shallow { trace_heap("checked"); }
     let audit = |doc: &Document| {
         if full == 0 {return [0; 5];}
         let mut unique = std::collections::HashSet::new();
@@ -322,7 +346,6 @@ fn synthetic_layered_brush() {
         checkpoints.push([bytes as u64 / 1024, other as u64 / 1024, on_disk / 1024, rss()[0]]);
     };
     sample(&desk);
-    let trace_shallow = arg("MD_TEST_SHALLOW_TRACE", 0) != 0;
     if trace_shallow { trace_space(desk.editor.doc(), "open"); eprintln!("lean_step open {:?} {loaded_bytes} cap={cap}", rss()); }
     for (i, name) in names.split(',').enumerate() {
         let (spec, point) = contact(name, size, edge, i);
@@ -526,6 +549,7 @@ fn synthetic_layered_brush() {
         .flat_map(|layer| layer.pixels.iter().map(|(_, t)| Arc::downgrade(t)))
         .collect::<Vec<_>>());
     drop(desk);
+    if trace_shallow { trace_heap("dropped"); }
     let mut churn = Vec::new();
     let mut retaining = [0; 2];
     if let Some(tracked) = tracked {

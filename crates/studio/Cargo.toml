@@ -7,6 +7,7 @@ publish = false
 [features]
 open-probe = []
 peer-trial = []
+heap-trace = ["dep:libc"]
 device-trial = ["diagnostics"]
 diagnostics = ["mousedraw-preview/diagnostics", "mousedraw-coop/diagnostics", "dep:windows-sys", "dep:libc"]
 

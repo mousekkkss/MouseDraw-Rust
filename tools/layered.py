@@ -338,7 +338,7 @@ def main():
         # repeated acceptance sweep. Only the explicit trace asks the
         # workset crate to count reuse and allocation attempts per read.
         prepare(Path.cwd(), path / "current.bin",
-                features="mousedraw-workset/diagnostics" if args.trace_limit else None)
+                features="mousedraw-workset/diagnostics,heap-trace" if args.trace_limit else None)
         failures = []
         if args.trace_limit:
             assert args.case.startswith("shallow") and not args.compare
