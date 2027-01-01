@@ -1,155 +1,179 @@
-//! A sparse layer can have thousands of rows with only one entry. Keep
-//! that column and page in the outer directory. Snapshots still share the
-//! plane, and copying its root takes one Arc increment per occupied row.
-use super::{Arc, BTreeMap, Tile, Tiles};
-use std::{collections::btree_map::Entry, ops::RangeBounds};
+//! Keep a single entry inside the plane root. Wider rows share sorted
+//! slots. A valid 65536 px plane is at most 512 columns, and all window
+//! scans borrow contiguous slots without a branch for every visited page.
+use super::{Arc, Tile, Tiles};
+use std::{collections::btree_map::Entry, ops::{Bound, RangeBounds}};
 
 #[cfg(test)]
 mod tests;
 
-type Pages = BTreeMap<u32, Arc<Tile>>;
+type Slot = (u32, Arc<Tile>);
 
 #[derive(Clone)]
 pub(super) enum Band {
-    One(u32, Arc<Tile>),
-    Tree(Arc<Pages>),
+    One(Slot),
+    Shared(Arc<Vec<Slot>>),
 }
 
-enum Scan<T, I> {
-    One(Option<T>),
-    Tree(I),
+// Index of a column or the insertion position in a sorted, unique row.
+// In a filled run (including runs starting at a nonzero origin) the
+// distance from the first entry is the exact slot. Holes remain sparse.
+#[inline]
+fn lower(pages: &[Slot], x: u32) -> usize {
+    let Some((first, _)) = pages.first() else { return 0; };
+    if x <= *first { return 0; }
+    let last = pages.last().unwrap().0;
+    if x > last { return pages.len(); }
+    if (last - *first) as usize == pages.len() - 1 { return (x - *first) as usize; }
+    pages.partition_point(|p| p.0 < x)
 }
 
-impl<T, I: Iterator<Item = T>> Iterator for Scan<T, I> {
-    type Item = T;
-
-    #[inline]
-    fn next(&mut self) -> Option<T> {
-        match self {
-            Self::One(page) => page.take(),
-            Self::Tree(it) => it.next(),
-        }
-    }
-
-    fn fold<B, F: FnMut(B, T) -> B>(self, acc: B, mut f: F) -> B {
-        match self {
-            Self::One(Some(item)) => f(acc, item),
-            Self::One(None) => acc,
-            Self::Tree(it) => it.fold(acc, f),
-        }
-    }
+#[inline]
+fn position(pages: &[Slot], x: u32) -> Result<usize, usize> {
+    let i = lower(pages, x);
+    if pages.get(i).is_some_and(|p| p.0 == x) { Ok(i) } else { Err(i) }
 }
 
 impl Band {
-    pub(super) fn len(&self) -> usize {
+    #[inline]
+    fn slots(&self) -> &[Slot] {
         match self {
-            Self::One(..) => 1,
-            Self::Tree(v) => v.len(),
+            Self::One(p) => std::slice::from_ref(p),
+            Self::Shared(v) => v,
         }
     }
 
     #[inline]
+    pub(super) fn len(&self) -> usize { self.slots().len() }
+
+    #[inline]
     pub(super) fn get(&self, x: &u32) -> Option<&Arc<Tile>> {
-        match self {
-            Self::One(k, p) => (k == x).then_some(p),
-            Self::Tree(v) => v.get(x),
-        }
+        let slots = self.slots();
+        Some(&slots[position(slots, *x).ok()?].1)
     }
 
     pub(super) fn get_mut(&mut self, x: &u32) -> Option<&mut Arc<Tile>> {
         match self {
-            Self::One(k, p) => (*k == *x).then_some(p),
-            Self::Tree(v) => Arc::make_mut(v).get_mut(x),
+            Self::One((k, p)) => (*k == *x).then_some(p),
+            Self::Shared(v) => {
+                let i = position(v, *x).ok()?;
+                Some(&mut Arc::make_mut(v)[i].1)
+            }
         }
     }
 
-    // These accesses must never fork a row. Callers separately check
-    // the ownership of the plane and of the page, including weak tokens.
-    pub(super) fn unique_page(&mut self, x: u32) -> Option<&mut Arc<Tile>> {
+    // For in-place updates the plane, row and page must all be unique.
+    #[inline]
+    fn unique(&mut self) -> Option<&mut [Slot]> {
         match self {
-            Self::One(k, p) => (*k == x).then_some(p),
-            Self::Tree(v) => Arc::get_mut(v)?.get_mut(&x),
+            Self::One(p) => Some(std::slice::from_mut(p)),
+            Self::Shared(v) => Some(Arc::get_mut(v)?.as_mut_slice()),
         }
+    }
+
+    pub(super) fn unique_page(&mut self, x: u32) -> Option<&mut Arc<Tile>> {
+        let slots = self.unique()?;
+        Some(&mut slots[position(slots, x).ok()?].1)
     }
 
     pub(super) fn shared(&self) -> bool {
-        matches!(self, Self::Tree(v) if Arc::strong_count(v) != 1)
+        matches!(self, Self::Shared(v) if Arc::strong_count(v) != 1)
     }
 
     pub(super) fn within(&self, columns: u32) -> bool {
-        match self {
-            Self::One(x, _) => *x < columns,
-            Self::Tree(v) => v.last_key_value().is_none_or(|(&x, _)| x < columns),
-        }
+        self.slots().last().is_none_or(|p| p.0 < columns)
     }
 
+    #[inline]
     pub(super) fn range(&self, r: impl RangeBounds<u32>) -> impl Iterator<Item = (&u32, &Arc<Tile>)> {
-        match self {
-            Self::One(x, p) => Scan::One(r.contains(x).then_some((x, p))),
-            Self::Tree(v) => Scan::Tree(v.range(r)),
-        }
+        let slots = self.slots();
+        let after = |x: u32| x.checked_add(1).map_or(slots.len(), |v| lower(slots, v));
+        let start = match r.start_bound() {
+            Bound::Unbounded => 0,
+            Bound::Included(x) => lower(slots, *x),
+            Bound::Excluded(x) => after(*x),
+        };
+        let end = match r.end_bound() {
+            Bound::Unbounded => slots.len(),
+            Bound::Included(x) => after(*x),
+            Bound::Excluded(x) => lower(slots, *x),
+        };
+        slots[start..end.max(start)].iter().map(|(x, p)| (x, p))
     }
 
+    #[inline]
     pub(super) fn iter(&self) -> impl Iterator<Item = (&u32, &Arc<Tile>)> {
-        match self {
-            Self::One(x, p) => Scan::One(Some((x, p))),
-            Self::Tree(v) => Scan::Tree(v.iter()),
-        }
+        self.slots().iter().map(|(x, p)| (x, p))
     }
 
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (&u32, &mut Arc<Tile>)> {
-        match self {
-            Self::One(x, p) => Scan::One(Some((&*x, p))),
-            Self::Tree(v) => Scan::Tree(Arc::make_mut(v).iter_mut()),
-        }
+        let slots = match self {
+            Self::One(p) => std::slice::from_mut(p),
+            Self::Shared(v) => Arc::make_mut(v).as_mut_slice(),
+        };
+        slots.iter_mut().map(|(x, p)| (&*x, p))
     }
 
     pub(super) fn unique_before(&mut self, end: u32)
         -> Option<impl Iterator<Item = (&u32, &mut Arc<Tile>)>>
     {
-        Some(match self {
-            Self::One(x, p) => Scan::One((*x < end).then_some((&*x, p))),
-            Self::Tree(v) => Scan::Tree(Arc::get_mut(v)?.range_mut(..end)),
-        })
+        let slots = self.unique()?;
+        let n = lower(slots, end);
+        Some(slots[..n].iter_mut().map(|(x,p)| (&*x, p)))
     }
 
+    fn pair(old: &Slot, x: u32, page: Arc<Tile>) -> Self {
+        let pair = if old.0 < x { vec![old.clone(), (x, page)] }
+            else { vec![(x, page), old.clone()] };
+        Self::Shared(Arc::new(pair))
+    }
+
+    #[inline]
     fn add(&mut self, x: u32, make: impl FnOnce() -> Option<Arc<Tile>>) -> Option<&mut Arc<Tile>> {
-        if let Self::One(k, p) = self && *k != x {
-            // Do not promote an occupied row until a second page exists.
-            let fresh = make()?;
-            *self = Self::Tree(Arc::new(BTreeMap::from([(*k, p.clone()), (x, fresh)])));
+        if let Self::One(p) = self && p.0 != x {
+            *self = Self::pair(p, x, make()?);
             return self.get_mut(&x);
         }
         match self {
-            Self::One(_, p) => Some(p),
-            Self::Tree(v) => Some(match Arc::make_mut(v).entry(x) {
-                Entry::Occupied(e) => e.into_mut(),
-                Entry::Vacant(e) => e.insert(make()?),
-            }),
+            Self::One(p) => Some(&mut p.1),
+            Self::Shared(v) => {
+                let slots = Arc::make_mut(v);
+                let i = match position(slots, x) {
+                    Ok(i) => i,
+                    Err(i) => {
+                        let fresh = make()?;
+                        slots.try_reserve(1).ok()?;
+                        slots.insert(i, (x, fresh));
+                        i
+                    }
+                };
+                Some(&mut slots[i].1)
+            }
         }
     }
 
     pub(super) fn insert(&mut self, x: u32, page: Arc<Tile>) {
         match self {
-            Self::One(k, p) if *k == x => *p = page,
-            Self::One(k, p) => {
-                *self = Self::Tree(Arc::new(BTreeMap::from([(*k, p.clone()), (x, page)])));
+            Self::One(p) if p.0 == x => p.1 = page,
+            Self::One(p) => *self = Self::pair(p, x, page),
+            Self::Shared(v) => {
+                let slots = Arc::make_mut(v);
+                match position(slots, x) {
+                    Ok(i) => slots[i].1 = page,
+                    Err(i) => slots.insert(i, (x, page)),
+                }
             }
-            Self::Tree(v) => { Arc::make_mut(v).insert(x, page); }
         }
     }
 
     // Return true only when the parent should remove the entire row.
     pub(super) fn remove(&mut self, x: u32) -> bool {
         match self {
-            Self::One(k, _) => *k == x,
-            Self::Tree(v) => {
-                if v.len() == 2 {
-                    if let Some((k, p)) = v.get_key_value(&x).and_then(|_| v.iter().find(|(k, _)| **k != x)) {
-                        *self = Self::One(*k, p.clone());
-                    }
-                } else {
-                    Arc::make_mut(v).remove(&x);
+            Self::One(p) => p.0 == x,
+            Self::Shared(v) => {
+                if let Ok(i) = position(v, x) {
+                    if v.len() == 2 { *self = Self::One(v[1 - i].clone()); }
+                    else { Arc::make_mut(v).remove(i); }
                 }
                 false
             }
@@ -165,7 +189,7 @@ impl Tiles {
         match Arc::make_mut(&mut self.0).entry(y) {
             Entry::Occupied(row) => row.into_mut().add(x, make),
             Entry::Vacant(row) => {
-                let Band::One(_, p) = row.insert(Band::One(x, make()?)) else { unreachable!() };
+                let Band::One((_, p)) = row.insert(Band::One((x, make()?))) else { unreachable!() };
                 Some(p)
             }
         }

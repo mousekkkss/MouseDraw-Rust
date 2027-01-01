@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 use crate::tiles::{PIXELS, EDGE};
 
 fn page(n: u16) -> Arc<Tile> {
@@ -12,9 +13,9 @@ fn singleton_promotions_preserve_tokens_and_snapshot_pages() {
     assert!(t.is_empty());
     let original = page(127);
     t.set([3, 4], Some(original.clone()));
-    assert!(matches!(t.0.get(&4), Some(Band::One(3, _))));
+    assert!(matches!(t.0.get(&4), Some(Band::One((3, _)))));
     assert!(t.page_or_new(7, 4, || None).is_none());
-    assert!(matches!(t.0.get(&4), Some(Band::One(3, _))));
+    assert!(matches!(t.0.get(&4), Some(Band::One((3, _)))));
     let token = t.token();
     let before = t.clone();
     t.row_mut(EDGE * 3, EDGE * 4, EDGE * 16)[0] = [7; 4];
@@ -22,13 +23,13 @@ fn singleton_promotions_preserve_tokens_and_snapshot_pages() {
     assert!(!token.matches(&t));
     let single = t.clone();
     t.row_mut(EDGE * 8, EDGE * 4, EDGE * 16)[0] = [8; 4];
-    assert!(matches!(t.0.get(&4), Some(Band::Tree(_))));
+    assert!(matches!(t.0.get(&4), Some(Band::Shared(_))));
     assert!(Arc::ptr_eq(single.tile([3, 4]).unwrap(), t.tile([3, 4]).unwrap()));
     let both = t.clone();
     t.set([4, 4], None);
     assert_eq!(t.len(), 2);
     t.set([3, 4], None);
-    assert!(matches!(t.0.get(&4), Some(Band::One(8, _))));
+    assert!(matches!(t.0.get(&4), Some(Band::One((8, _)))));
     t.set([3, 4], None);
     assert_eq!(t.len(), 1);
     t.set([8, 4], None);
@@ -71,4 +72,24 @@ fn mixed_rows_preserve_order_inclusive_exclusive_edges_and_missing_keys() {
         assert_eq!(clipped(true), t.window([a,b], [c,d]).map(key).collect::<Vec<_>>());
         assert_eq!(clipped(false), t.iter_rect([a,b], [c,d]).map(key).collect::<Vec<_>>());
     }
+}
+
+#[test]
+fn shifted_dense_runs_holes_and_max_column_use_the_same_ordered_bounds() {
+    let first = u32::MAX - 511;
+    let mut t = Tiles::default();
+    let common = page(88);
+    for i in 0..512 { t.set([first + ((i * 23) % 512), 8], Some(common.clone())); }
+    let copy = t.clone();
+    assert_eq!(t.window([first, 8], [u32::MAX, 8]).count(), 512);
+    assert_eq!(t.iter_rect([first, 8], [u32::MAX, 9]).count(), 511);
+    for x in (first..=u32::MAX).step_by(3) { t.set([x, 8], None); }
+    for x in first..=u32::MAX {
+        let want = (x - first) % 3 != 0;
+        assert_eq!(t.tile([x, 8]).is_some(), want);
+        assert_eq!(t.window([x, 8], [x, 8]).count(), usize::from(want));
+        assert!(Arc::ptr_eq(copy.tile([x, 8]).unwrap(), &common));
+    }
+    assert_eq!(t.window([u32::MAX, 8], [u32::MAX, 8]).count(), 1);
+    assert_eq!(t.iter_rect([u32::MAX, 8], [u32::MAX, 9]).count(), 0);
 }

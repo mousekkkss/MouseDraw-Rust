@@ -127,7 +127,7 @@ impl Tiles {
         if let Some(t) = tile {
             use std::collections::btree_map::Entry;
             match rows.entry(y) {
-                Entry::Vacant(row) => { row.insert(Band::One(x, t)); }
+                Entry::Vacant(row) => { row.insert(Band::One((x, t))); }
                 Entry::Occupied(mut row) => row.get_mut().insert(x, t),
             }
         } else if rows.get_mut(&y).is_some_and(|b| b.remove(x)) {
