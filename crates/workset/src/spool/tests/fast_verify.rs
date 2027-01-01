@@ -52,6 +52,8 @@ fn shared_segment_only_trusts_a_still_live_page_after_rechecking_disk() {
     let stored = &first.0.planes[1][0].1;
     let offset = stored.offset;
     let prior = stored.id();
+    let prior_segment = Arc::downgrade(&stored.segment);
+    let key = stored.header.key;
     let original_witness = std::ptr::from_ref(&stored.identity);
     let segment = Arc::clone(&stored.segment);
     let used = spool.used_bytes();
@@ -80,7 +82,9 @@ fn shared_segment_only_trusts_a_still_live_page_after_rechecking_disk() {
     assert_eq!(fixed.restore(&ctx).unwrap()[0].pixel(0,0), [37,19,4,0]);
     drop((sibling, fixed, segment));
     spool.collect();
-    assert!(prior.upgrade().is_none());
+    assert!(prior_segment.upgrade().is_none());
+    assert!(spool.disk.find(key).is_none());
+    assert!(lock(&spool.disk.blocks).is_empty());
     assert_eq!(spool.used_bytes(), 0);
 }
 
