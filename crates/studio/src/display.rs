@@ -28,6 +28,9 @@ pub(crate) fn in_proof(p:Color,lut:Option<&Lut>)->Color{
 struct Cached {
     image: TextureHandle,
     dirty: bool,
+    // A dirty tile with zero parts needs a full image. Otherwise the
+    // low nine bits represent the changed centres in the 3x3 footprint.
+    parts: u16,
     used: u64,
 }
 #[derive(Default)]
@@ -190,7 +193,7 @@ impl Projection {
                 if self.tiles.is_empty() || keys.is_empty() { return; }
                 let radius=1+self.style_padding.div_ceil(EDGE);
                 if self.style_global||radius>8||keys.len()>1024{
-                    for entry in self.tiles.values_mut(){entry.dirty=true;}
+                    for entry in self.tiles.values_mut(){entry.dirty=true;entry.parts=0;}
                     return;
                 }
                 // A close-up can own very few display textures while one
@@ -198,9 +201,15 @@ impl Projection {
                 // textures once instead of hashing every halo at seven LODs.
                 if self.tiles.len() <= keys.len() * (2 * radius as usize + 1).pow(2) {
                     for (&([cx, cy], _), entry) in &mut self.tiles {
-                        let mut xs = cx.saturating_sub(radius)..=cx.saturating_add(radius);
+                        let xs = cx.saturating_sub(radius)..=cx.saturating_add(radius);
                         let (lo, hi) = (cy.saturating_sub(radius), cy.saturating_add(radius));
-                        entry.dirty |= xs.any(|x| keys.range([x, lo]..=[x, hi]).next().is_some());
+                        for x in xs {
+                            for &src in keys.range([x, lo]..=[x, hi]) {
+                                entry.mark([cx, cy], src, self.style_padding == 0);
+                                if entry.parts == 0 { break; }
+                            }
+                            if entry.dirty && entry.parts == 0 { break; }
+                        }
                     }
                     return;
                 }
@@ -209,7 +218,7 @@ impl Projection {
                         for cx in x.saturating_sub(radius)..=x.saturating_add(radius) {
                             for level in 0..=6 {
                                 if let Some(v) = self.tiles.get_mut(&([cx, cy], level)) {
-                                    v.dirty = true;
+                                    v.mark([cx, cy], [x, y], self.style_padding == 0);
                                 }
                             }
                         }
@@ -393,18 +402,22 @@ impl Projection {
                     level: u32) -> &TextureHandle {
         use std::collections::hash_map::Entry;
         let matte=self.board.as_ref().map(|b|b.matte);
-        let mut bitmap = || frame.image(key, level, self.lut.as_ref(), matte);
         let tile = match self.tiles.entry((key, level)) {
             Entry::Vacant(e) => e.insert(Cached {
-                image: ctx.load_texture("canvas", bitmap(), TextureOptions::LINEAR),
+                image: ctx.load_texture("canvas", frame.image(key, level, self.lut.as_ref(), matte), TextureOptions::LINEAR),
                 dirty: false,
+                parts: 0,
                 used: self.tick,
             }),
             Entry::Occupied(e) => {
                 let t = e.into_mut();
                 if t.dirty {
-                    t.image.set(bitmap(), TextureOptions::LINEAR);
+                    if self.style_global || self.style_padding > 0 ||
+                        !frame.patch(t, key, level, self.lut.as_ref(), matte) {
+                        t.image.set(frame.image(key, level, self.lut.as_ref(), matte), TextureOptions::LINEAR);
+                    }
                     t.dirty = false;
+                    t.parts = 0;
                 }
                 t
             }
@@ -651,7 +664,7 @@ mod tests {
                     for y in 0..side {
                         for level in 0..=6 {
                             projection.tiles.insert(([x * 2, y * 2], level), Cached {
-                                image: image.clone(), dirty: level == 3, used: 0,
+                                image: image.clone(), dirty: level == 3, parts: 0, used: 0,
                             });
                         }
                     }

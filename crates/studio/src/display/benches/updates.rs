@@ -89,6 +89,30 @@ fn oblique_border_edits_match_a_cold_view_everywhere() {
 }
 
 #[test]
+fn proofed_seams_at_inside_corners_keep_every_lod_and_skip_nonlocal_effects() {
+    let mut d = Document::new(3 * EDGE + 15, 3 * EDGE + 41, Depth::Sixteen).unwrap();
+    d.paper = None;
+    let mut check = Check::default();
+    check.projection.lut = Some((0..33 * 33 * 33).map(|v: u32| {
+        let slot = |i: u32| ((i * 65535 + 16) / 32) as u16;
+        [slot(v / 1089), !slot(v % 33), slot(v / 33 % 33), 65535]
+    }).collect::<Vec<_>>().into());
+    let keys = [[2,1],[2,2],[1,1],[1,2],[3,2],[3,3],[0,2]];
+    for level in 0..=6 {
+        check.frame(&d, &keys, level, true);
+        alter(&mut d, &mut check, [3, 3], level as usize);
+        alter(&mut d, &mut check, [1, 1], 99 + level as usize);
+        assert!(check.projection.tiles[&([2,2], level)].parts.count_ones() == 2);
+        check.frame(&d, &keys, level, true);
+        check.projection.style_padding = 1;
+        alter(&mut d, &mut check, [2,2], 42 + level as usize);
+        assert!(check.projection.tiles[&([2,2], level)].parts == 0);
+        check.frame(&d, &keys, level, true);
+        check.projection.style_padding = 0;
+    }
+}
+
+#[test]
 #[ignore = "CPU rendering without a native graphics adapter"]
 fn warm_grid() {
     for (size, layers, dense) in [(4096, 48, false), (8192, 128, false),
@@ -104,9 +128,26 @@ fn warm_grid() {
             let mut check = Check::default();
             check.frame(&doc, &keys, level, false);
             check.costs.clear();
+            let mut whole = Check::default();
+            whole.frame(&doc, &keys, level, false);
+            whole.costs.clear();
             for i in 0..7 {
                 alter(&mut doc, &mut check, [c, c], i);
-                check.frame(&doc, &keys, level, i == 0 || i == 6);
+                whole.projection.invalidate(Change::Tiles([[c, c]].into()));
+                for tile in whole.projection.tiles.values_mut() { tile.parts = 0; }
+                if i % 2 == 0 {
+                    check.frame(&doc, &keys, level, i == 0 || i == 6);
+                    whole.frame(&doc, &keys, level, false);
+                } else {
+                    whole.frame(&doc, &keys, level, false);
+                    check.frame(&doc, &keys, level, false);
+                }
+                for key in &keys {
+                    let old = whole.projection.tiles[&(*key, level)].image.id();
+                    let new = check.projection.tiles[&(*key, level)].image.id();
+                    assert!(whole.shadow[&old].pixels == check.shadow[&new].pixels);
+                }
+                assert!(check.costs.last().unwrap()[1] < whole.costs.last().unwrap()[1]);
             }
             let mut content = std::collections::hash_map::DefaultHasher::new();
             use std::hash::{Hash, Hasher};
@@ -114,7 +155,7 @@ fn warm_grid() {
                 let id = check.projection.tiles[&(*key, level)].image.id();
                 check.shadow[&id].pixels.hash(&mut content);
             }
-            println!("warm_grid {size} {layers} {dense} {level} {} {:?}", content.finish(), check.costs);
+            println!("warm_grid {size} {layers} {dense} {level} {} {:?} {:?}", content.finish(), whole.costs, check.costs);
         }
     }
 }

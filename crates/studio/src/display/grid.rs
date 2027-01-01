@@ -5,6 +5,8 @@
 //! these centers after the immutable borrow ends.
 use super::*;
 
+mod patch;
+
 pub(super) struct Frame<'a> {
     doc: &'a Document,
     level: u32,
@@ -27,7 +29,7 @@ impl<'a> Frame<'a> {
 
     pub(super) fn image(&mut self, key: Coord, level: u32, lut: Option<&Lut>, matte: Option<LayerMatte>) -> ColorImage {
         let doc = self.doc;
-        if level != self.level || !self.slots.contains_key(&key) {
+        if level < 2 || level != self.level || !self.slots.contains_key(&key) {
             return texture(doc, key, level, lut, matte);
         }
         let block = 1usize << level;
@@ -88,10 +90,16 @@ fn center(doc: &Document, key: Coord, block: usize) -> Box<[Color]> {
             row[w..].fill(last);
         }
     }
+    if block == 1 {
+        for y in h..SIDE {
+            data.copy_within((h-1)*SIDE..h*SIDE, y*SIDE);
+        }
+        return data.into_boxed_slice();
+    }
     let n = SIDE/block;
     let mut out = Vec::with_capacity(n*n);
     for y in 0..n {
-        let mut sums = [[0u64;4]; SIDE/4];
+        let mut sums = [[0u64;4]; SIDE/2];
         for dy in 0..block {
             let i = (y*block+dy).min(h-1)*SIDE;
             for (sum, pixels) in sums.iter_mut().zip(data[i..i+SIDE].chunks_exact(block)) {
