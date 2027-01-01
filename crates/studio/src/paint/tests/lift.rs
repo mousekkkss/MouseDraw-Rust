@@ -181,7 +181,14 @@ fn same(a: &Tiles, b: &Tiles) {
 }
 
 fn check_lift(depth: Depth, queued: usize, moves: usize) {
-    let (mut paint, mut ui, inbox) = opening(depth, 1024., true, true);
+    check_feedback(depth, queued, moves, 1024., false, 0, moves <= 4);
+}
+
+fn check_feedback(depth: Depth, queued: usize, moves: usize, size: f32,
+                  low: bool, available_mib: u32, joined: bool)
+{
+    let (mut paint, mut ui, inbox) = opening(depth, size, true, true);
+    paint.set_lift_pressure(low, available_mib);
     let samples: Vec<_> = (0..=moves).map(|i| point(i as u64)).collect();
     let mut up = point((moves + 1) as u64);
     up.pressure = 0.;
@@ -195,7 +202,6 @@ fn check_lift(depth: Depth, queued: usize, moves: usize) {
     assert_eq!(next.offset, 1);
     assert!(next.offer.is_some());
     for &p in &samples[queued+1..] { paint.point(&mut ui, p); }
-    let joined = moves <= 4;
     paint.release_at(&mut ui, up, Instant::now());
     assert_eq!(paint.backlog(), moves + 2);
     assert_eq!(paint.trails[0].in_flight, 2);
@@ -282,6 +288,42 @@ fn a_lift_that_arrives_first_retains_every_sample_one_undo_and_the_original_pref
         ] {
             check_lift(depth, queued, moves);
         }
+    }
+}
+
+#[test]
+fn a_short_completed_color_contact_can_avoid_copying_a_second_pressure_plane() {
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        for (moves, size, low, free, join) in [
+            (31, 2048., true, 224, true),
+            (48, 4096., true, 256, true),
+            (49, 4096., true, 192, false),
+            (11, 2048., false, 224, false),
+            (11, 2048., true, 0, false),
+            (11, 2048., true, 257, false),
+            (11, 1024., true, 192, false),
+        ] {
+            check_feedback(depth, 4, moves, size, low, free, join);
+        }
+    }
+}
+
+#[test]
+fn real_motion_or_a_started_color_pass_keeps_its_own_reply_even_under_pressure() {
+    for already_started in [false, true] {
+        let (mut paint, mut ui, first, mut packet) = fixture(Depth::Sixteen, 2048., true, true);
+        paint.set_lift_pressure(true, 112);
+        for i in 4..12 { paint.point(&mut ui, point(i)); }
+        if already_started {
+            Offer::start(&mut packet);
+        } else {
+            let down = report(&mut ui, &first, None);
+            paint.acknowledge(&mut ui, &mut Timing::default(), down);
+        }
+        paint.release_at(&mut ui, point(12), Instant::now());
+        if !already_started { Offer::start(&mut packet); }
+        assert!(!packet.end && packet.up.is_none());
+        assert_eq!(packet.points, [point(1), point(2), point(3)]);
     }
 }
 

@@ -745,6 +745,14 @@ impl Editor {
             && live.stroke.can_batch_layer() && !self.doc.active_layer().alpha_lock
     }
 
+    /// The same eligibility check as a multi-point terminal packet.
+    /// The receiving editor has not yet published any worker pixels.
+    pub fn live_color_prefix(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| live.stroke.live_color()
+            && live.restore.is_none() && live.lower.is_none() && live.before.base.selection.is_none())
+            && !self.doc.edit_mask && !self.doc.active_layer().alpha_lock
+    }
+
     /// Only for a disposable worker whose owner commits via raster_update.
     /// Applies to this contact alone. Keep all rollback data until sealing.
     pub fn publish_raster_only(&mut self) {

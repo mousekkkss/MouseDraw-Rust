@@ -559,6 +559,9 @@ pub struct Paint {
     urgent: bool,
     parallel: bool,
     compact: bool,
+    // A real pressure warning and a small, known free-memory reading.
+    // Do not use a thermal single-writer decision as a proxy for RAM.
+    tight_lift: bool,
     // Only the visible frame can arm this one-shot deadline. A stationary
     // pen without predicted dabs needs no extra frame.
     retract: Cell<Option<Instant>>,
@@ -614,6 +617,7 @@ impl Paint {
             urgent: false,
             parallel: true,
             compact: false,
+            tight_lift: false,
             retract: Cell::new(None),
             serial: 0,
             committed: 0,
@@ -625,6 +629,10 @@ impl Paint {
     }
 }
 impl Paint {
+    pub(crate) fn set_lift_pressure(&mut self, low: bool, free_mib: u32) {
+        self.tight_lift = low && (1..=256).contains(&free_mib);
+    }
+
     pub(crate) fn set_refresh(&mut self, hz: f32) {
         self.prefix_us = pacing::prefix_us(hz);
     }
@@ -798,7 +806,11 @@ impl Paint {
             self.retained += usize::from(up.is_some());
             t.up = up;
             t.display.seal(up);
-            if let Some(raw) = up { lift::Offer::seal(t, raw, self.compact && !self.parallel); }
+            if let Some(raw) = up {
+                lift::Offer::seal(t, raw, self.compact && !self.parallel, || {
+                    self.tight_lift && editor.live_color_prefix()
+                });
+            }
         }
         self.dispatch(editor);
     }

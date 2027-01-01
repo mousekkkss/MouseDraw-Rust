@@ -5,10 +5,13 @@
 use super::{Batch, InkPoint, Tool, Trail, pacing::Work};
 use std::{sync::{Arc, Mutex}, time::Instant};
 
-// A queued first motion prefix is the only feedback for a large bitmap
-// brush. Never bury it under a whole stroke. Match Paint::point's four
-// moves, including those already queued. The hardware up is separate.
+// Ordinary motion keeps Paint::point's four-sample limit. If the pen
+// has already lifted during a very large down stamp under severe memory
+// pressure, a *still queued* color pass can consume a bounded suffix.
+// The down stamp is always delivered first. No in-progress packet,
+// confirmed motion, long input log or lifted interval is eligible.
 const MAX_POINTS: usize = 4;
+const TIGHT_COLOR_POINTS: usize = 48;
 
 enum State {
     Queued(usize),
@@ -40,7 +43,8 @@ impl Offer {
 
     // Never wait on the worker. If ink has already started, memory is
     // tight, or a pen resumed after a lifted interval, use normal dispatch.
-    pub(super) fn seal(t: &mut Trail, up: InkPoint, compact_serial: bool) -> bool {
+    pub(super) fn seal(t: &mut Trail, up: InkPoint, compact_serial: bool,
+                       tight_color: impl FnOnce() -> bool) -> bool {
         let Some(offer) = t.offer.take() else { return false; };
         if !compact_serial || t.in_flight == 0 || t.seal_sent || t.retry || !t.gaps.is_empty() { return false; }
         let start = {
@@ -49,7 +53,12 @@ impl Offer {
             start
         };
         let input = &t.points[start..];
-        if input.len() > MAX_POINTS { return false; }
+        if input.len() > MAX_POINTS && !(input.len() <= TIGHT_COLOR_POINTS
+            && start == 1 && t.ack == 0 && t.in_flight == 2
+            && t.spec.brush.size >= 2048. && tight_color())
+        {
+            return false;
+        }
         let mut points = Vec::new();
         if points.try_reserve_exact(input.len()).is_err() { return false; }
         points.extend_from_slice(input);
