@@ -16,6 +16,8 @@ static EMPTY: [Color; SIDE] = [CLEAR; SIDE];
 mod raw;
 use raw::RawPage;
 mod quantize;
+#[cfg(test)]
+mod directory_bench;
 mod rows;
 use rows::Storage;
 
