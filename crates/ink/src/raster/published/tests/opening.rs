@@ -207,12 +207,54 @@ fn a_reader_that_won_the_upgrade_keeps_just_its_original_block() {
 }
 
 #[test]
+fn reader_copy_refusal_never_replaces_the_first_display_and_retry_is_exact() {
+    let (mut stroke, mut screen) = start(material(), down());
+    let mem = stroke.track_memory();
+    let old = screen.table.clone();
+    let expected = screen.pixels.clone();
+    let DisplayBlock::First { registers, .. } = &old[3].as_ref().unwrap().0
+        else { unreachable!() };
+    // Three earlier blocks can already have returned their buffers to
+    // the worker when it encounters a reader holding the fourth block.
+    let reader = registers.upgrade().unwrap();
+    assert_eq!(copies(1, || {
+        stroke.push_batch_into(&[moved()], &mut screen, &mut Vec::new());
+    }), [1, 0]);
+    assert!(mem.refused());
+    assert!(screen.pixels == expected);
+    assert!(render(&screen.original, &screen.table) == expected);
+    drop(reader);
+    drop(stroke);
+    screen.reset_to_baseline();
+    stale(&old, &screen.original, &expected);
+
+    let mut retry = Stroke::new(material(), Tool::Brush, INK, 157);
+    let fresh = retry.track_memory();
+    retry.enable_opening_replay();
+    for point in [down(), moved()] {
+        retry.push_batch_into(&[point], &mut screen, &mut Vec::new());
+    }
+    let mut reference = Stroke::new(material(), Tool::Brush, INK, 157).scalar_reference();
+    let mut truth = Sheet::new();
+    reference.push(down(), &mut truth);
+    reference.push(moved(), &mut truth);
+    assert!(mem.refused() && !fresh.refused());
+    assert!(screen.pixels == truth.pixels);
+    stale(&old, &screen.original, &expected);
+}
+
+#[test]
 fn ordinary_or_ambiguous_openings_remain_strong() {
-    for case in 0..5 {
+    for case in 0..6 {
         let mut b = material();
         if case == 1 { b.contact = Contact::Standard; }
         if case == 2 { b.size = 1024.; }
         if case == 3 { b.paper = None; }
+        if case == 5 {
+            // The selected paper level is not the native source.
+            b.texture_scale = 0.02;
+            b.texture = Texture::new(193, 191, vec![19313; 193 * 191]);
+        }
         let mut stroke = Stroke::new(b, Tool::Brush, INK, 157);
         let mut sheet = Sheet::new();
         if case != 0 { stroke.enable_opening_replay(); }
