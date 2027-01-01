@@ -2,12 +2,17 @@
 //! same writer can consume that packet and the final suffix in one pass.
 //! The down packet is never eligible. There are still at most two replies.
 //! The immutable input log remains with the producer until acknowledgement.
-use super::{Batch, InkPoint, Tool, Trail};
-use std::sync::{Arc, Mutex};
+use super::{Batch, InkPoint, Tool, Trail, pacing::Work};
+use std::{sync::{Arc, Mutex}, time::Instant};
 
 enum State {
     Queued(usize),
-    Final(Vec<InkPoint>, InkPoint),
+    Final {
+        points: Vec<InkPoint>,
+        up: InkPoint,
+        #[cfg(feature = "diagnostics")]
+        published: Instant,
+    },
     Started,
 }
 
@@ -45,20 +50,36 @@ impl Offer {
         // No allocation or copying occurs under the worker's gate.
         let Ok(mut slot) = offer.0.try_lock() else { return false; };
         if !matches!(*slot, State::Queued(_)) { return false; }
-        *slot = State::Final(points, up);
+        *slot = State::Final {
+            points,
+            up,
+            #[cfg(feature = "diagnostics")]
+            published: Instant::now(),
+        };
         t.sent = t.points.len();
         t.seal_sent = true;
         true
     }
 
-    pub(super) fn start(batch: &mut Batch) {
-        let Some(offer) = batch.offer.take() else { return; };
-        let mut slot = offer.0.lock().unwrap_or_else(|e| e.into_inner());
-        let payload = std::mem::replace(&mut *slot, State::Started);
-        drop(slot);
-        if let State::Final(points, up) = payload {
+    pub(super) fn start(batch: &mut Batch) -> Work {
+        #[cfg(feature = "diagnostics")]
+        let mut lift_suffix = None;
+        let payload = batch.offer.take().map(|offer| {
+            let mut slot = offer.0.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *slot, State::Started)
+        });
+        if let Some(State::Final {
+            points,
+            up,
+            #[cfg(feature = "diagnostics")]
+            published,
+        }) = payload {
             debug_assert!(!batch.end && batch.offset > 0 && batch.gaps.is_empty());
             debug_assert!(points.len() >= batch.points.len());
+            #[cfg(feature = "diagnostics")]
+            if points.len() > batch.points.len() {
+                lift_suffix = Some((batch.offset + batch.points.len(), published));
+            }
             batch.points = points;
             batch.end = true;
             batch.up = Some(up);
@@ -66,6 +87,12 @@ impl Offer {
             if std::env::var_os("MD_TEST_RECOVERY_COUNTS").is_some() {
                 eprintln!("contact_joined_lift");
             }
+        }
+        Work {
+            submitted: batch.submitted,
+            started: Instant::now(),
+            #[cfg(feature = "diagnostics")]
+            lift_suffix,
         }
     }
 }

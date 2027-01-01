@@ -361,8 +361,7 @@ impl Lane {
                         wake.notify();
                         continue;
                     }
-                    lift::Offer::start(&mut batch);
-                    let work = Some(pacing::Work { submitted: batch.submitted, started: Instant::now() });
+                    let work = Some(lift::Offer::start(&mut batch));
                     if let Some(next) = batch.redirect { out = next; }
                     if let Some(init) = batch.init {
                         let (doc, spec, history) = *init;

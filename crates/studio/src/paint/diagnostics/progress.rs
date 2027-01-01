@@ -3,6 +3,7 @@
 //! and a batch can consume points without changing any tile. This queue
 //! therefore has an independent lifetime from the presentation probes.
 use super::{Lane, WAITERS};
+use crate::paint::pacing::Work;
 use std::{collections::VecDeque, time::Instant};
 
 struct Receipt {
@@ -31,15 +32,25 @@ impl Progress {
     // is one past a point's zero-based index; do not time an unrelated gap
     // or let a no-movement seal account for its last point twice.
     pub(super) fn dispatched(&self, row: &mut Lane, covered: &std::ops::Range<usize>,
-                             submitted: Instant, started: Instant, completed: Instant) {
-        if submitted > started || started > completed || covered.is_empty() {
+                             work: Work, completed: Instant) {
+        if work.submitted > work.started || work.started > completed || covered.is_empty() {
             return;
         }
         for p in &self.0 {
             if p.through > covered.end { break; }
-            if covered.start < p.through && p.received <= submitted {
+            if p.through <= covered.start { continue; }
+            // The writer starts once. Only receipts beyond the originally
+            // queued prefix use the successful publication of the lift tail.
+            let submitted = match work.lift_suffix {
+                Some((through, at)) if p.through > through => {
+                    if at < work.submitted || at > work.started { break; }
+                    at
+                }
+                _ => work.submitted,
+            };
+            if p.received <= submitted {
                 row.point_dispatch.measure(p.received, submitted);
-                row.point_start.measure(p.received, started);
+                row.point_start.measure(p.received, work.started);
             }
         }
     }

@@ -116,7 +116,11 @@ fn delayed(legacy: bool, gaps: bool, lifted: bool, both: bool) -> [u64; 5] {
         for i in offset..through {
             latencies.push(shown - i as u64 * PERIOD);
         }
-        let work = Some(Work { submitted: started, started });
+        let work = Some(Work {
+            submitted: started, started,
+            #[cfg(feature = "diagnostics")]
+            lift_suffix: None,
+        });
         let packet = Packet { refused: false, id: batch.id, ack: through, work, sealed,
             pixels: worker.doc().current_plane().clone(), change: worker.take_change(),
             completed: origin + Duration::from_micros(now) };

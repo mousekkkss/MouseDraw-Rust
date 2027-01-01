@@ -270,7 +270,7 @@ impl Monitor{
                        covered:std::ops::Range<usize>, seal:bool) {
         if let Some(s)=self.session()&&let Some(t)=s.tracks.iter().find(|t|t.serial==id){
             let row=&mut s.stats.lanes[t.lane];
-            t.progress.dispatched(row, &covered, work.submitted, work.started, done);
+            t.progress.dispatched(row, &covered, work, done);
             row.batch_queue.measure(work.submitted, work.started);
             row.batch_compute.measure(work.started, done);
             row.batch_delivery.measure(done, Instant::now());

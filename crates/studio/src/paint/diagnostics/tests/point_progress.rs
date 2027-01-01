@@ -1,9 +1,59 @@
 //! Isolated synthetic clocks and packet prefixes. No sleeping or adapter.
 use super::*;
+use crate::paint::pacing::Work;
 
 fn receipt(received:Instant)->Sample{
     // Check that worker progress is not backdated to the device clock.
     Sample{received,device:received.checked_sub(Duration::from_micros(12))}
+}
+
+#[test]
+fn joined_lift_keeps_both_publication_times_and_one_queue_interval_per_packet() {
+    let mut monitor = Monitor::default();
+    monitor.begin();
+    let origin = Instant::now();
+    let at = |us| origin + Duration::from_micros(us);
+    let session = monitor.session().unwrap();
+    let row = &mut session.stats.lanes[0];
+    let mut track = Contact::new(73, 7, Source::Pen);
+    track.receive(row, Phase::Down, 1, receipt(at(1)));
+    for (through, received) in [(2, 10), (3, 12), (4, 17), (5, 20)] {
+        track.receive(row, Phase::Move, through, receipt(at(received)));
+    }
+    track.receive(row, Phase::Up, 5, receipt(at(30)));
+    session.tracks.push_back(track);
+    monitor.work(73, Work { submitted: at(2), started: at(4), lift_suffix: None },
+                 at(8), 0..1, false);
+    let session = monitor.session().unwrap();
+    session.tracks.front_mut().unwrap().adopt(&mut session.stats.lanes[0],
+        1, 1, None, true, at(8), at(9));
+    monitor.work(73, Work { submitted: at(14), started: at(40), lift_suffix: Some((3, at(31))) },
+                 at(45), 1..5, true);
+    let session = monitor.session().unwrap();
+    let row = &mut session.stats.lanes[0];
+    session.tracks.front_mut().unwrap().adopt(row, 5, 2, Some(true), true, at(45), at(47));
+    // Dispatch delays are 1, 4, 2, 14 and 11 us. The up has its own timer.
+    assert_eq!((row.point_dispatch.n, row.point_dispatch.us(50), row.point_dispatch.max), (5, Some(4), 14));
+    assert_eq!((row.point_start.n, row.point_start.us(50), row.point_start.max), (5, Some(23), 30));
+    assert_eq!((row.point_worker.n, row.point_adoption.n, row.point_progress_dropped), (5, 5, 0));
+    assert_eq!((row.batch_queue.n, row.batch_queue.max, row.batch_points_max), (2, 26, 4));
+    assert_eq!((row.worker_batches, row.batch_compute.n, row.batch_seal_compute.n), (2, 2, 1));
+    assert_eq!((row.lift_worker.n, row.lift_worker.max), (1, 15));
+}
+
+#[test]
+fn joined_lift_uses_log_indices_for_equal_receipts_and_rejects_invalid_suffix_clocks() {
+    let origin = Instant::now();
+    let at = |us| origin + Duration::from_micros(us);
+    for (published, n, max) in [(17, 2, 7), (11, 1, 2), (21, 1, 2)] {
+        let mut t = Contact::new(2, 1, Source::Pen);
+        let mut row = Lane::default();
+        t.receive(&mut row, Phase::Down, 1, receipt(at(10)));
+        t.receive(&mut row, Phase::Move, 2, receipt(at(10)));
+        let work = Work { submitted: at(12), started: at(20), lift_suffix: Some((1, at(published))) };
+        t.progress.dispatched(&mut row, &(0..2), work, at(24));
+        assert_eq!((row.point_dispatch.n, row.point_start.n, row.point_dispatch.max), (n, n, max));
+    }
 }
 
 #[test]
@@ -12,20 +62,21 @@ fn owner_hold_and_worker_queue_have_independent_clocks_even_with_a_previous_prev
     let mut row = Lane::default();
     let origin = Instant::now();
     let at = |us| origin + Duration::from_micros(us);
+    let work = |sent, started| Work { submitted: at(sent), started: at(started), lift_suffix: None };
     t.receive(&mut row, Phase::Down, 1, receipt(at(2)));
     t.receive(&mut row, Phase::Move, 3, receipt(at(8)));
     t.receive(&mut row, Phase::Move, 4, receipt(at(10)));
     t.outstanding.clear();
-    t.progress.dispatched(&mut row, &(0..3), at(11), at(15), at(22));
+    t.progress.dispatched(&mut row, &(0..3), work(11, 15), at(22));
     t.adopt(&mut row, 3, 9, None, true, at(22), at(25));
     assert_eq!((row.point_dispatch.n, row.point_dispatch.max), (2, 9));
     assert_eq!((row.point_start.n, row.point_start.max), (2, 13));
     assert_eq!((row.point_worker.n, row.point_worker.max), (2, 20));
-    t.progress.dispatched(&mut row, &(0..3), at(27), at(28), at(29));
-    t.progress.dispatched(&mut row, &(3..3), at(31), at(31), at(31));
-    t.progress.dispatched(&mut row, &(3..4), at(36), at(34), at(39));
+    t.progress.dispatched(&mut row, &(0..3), work(27, 28), at(29));
+    t.progress.dispatched(&mut row, &(3..3), work(31, 31), at(31));
+    t.progress.dispatched(&mut row, &(3..4), work(36, 34), at(39));
     assert_eq!((row.point_dispatch.n, row.point_start.n), (2, 2));
-    t.progress.dispatched(&mut row, &(3..4), at(41), at(48), at(54));
+    t.progress.dispatched(&mut row, &(3..4), work(41, 48), at(54));
     t.adopt(&mut row, 4, 10, Some(true), true, at(54), at(57));
     assert_eq!((row.point_dispatch.n, row.point_dispatch.max), (3, 31));
     assert_eq!((row.point_start.n, row.point_start.max), (3, 38));

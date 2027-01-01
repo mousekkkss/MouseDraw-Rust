@@ -48,6 +48,31 @@ fn report(worker: &mut Editor, batch: &Batch, sealed: Option<bool>) -> Packet {
         completed: Instant::now() }
 }
 
+#[cfg(feature = "diagnostics")]
+#[test]
+fn diagnostics_lift_handoff_publishes_only_the_added_suffix_at_release() {
+    for joined in [false, true] {
+        let (mut paint, mut ui, _, mut batch) = fixture(Depth::Sixteen, 1024., true, true);
+        let through = batch.offset + batch.points.len();
+        let submitted = batch.submitted;
+        assert!(through > batch.offset && through < paint.trails[0].points.len());
+        let before = Instant::now();
+        if joined { paint.release_at(&mut ui, point(29), before); }
+        let after = Instant::now();
+        let work = Offer::start(&mut batch);
+        assert_eq!(work.submitted, submitted);
+        assert_eq!(batch.end, joined);
+        if joined {
+            let (original, published) = work.lift_suffix.unwrap();
+            assert_eq!(original, through);
+            assert!(submitted <= before && before <= published && published <= after);
+            assert!(after <= work.started);
+        } else {
+            assert!(work.lift_suffix.is_none());
+        }
+    }
+}
+
 #[test]
 fn a_lift_that_arrives_first_retains_every_sample_one_undo_and_the_original_prefix() {
     for depth in [Depth::Eight, Depth::Sixteen] {
@@ -106,7 +131,7 @@ fn a_started_packet_a_break_or_a_long_suffix_cannot_steal_the_real_lift() {
         assert!(batch.offer.is_some());
         let sent = paint.trails[0].sent;
         match variant {
-            0 => Offer::start(&mut batch),
+            0 => { Offer::start(&mut batch); }
             1 => paint.resume_segment(&mut ui, point(29)),
             _ => for i in 29..271 { paint.point(&mut ui, point(i)); },
         }
