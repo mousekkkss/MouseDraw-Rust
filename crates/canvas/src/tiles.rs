@@ -35,24 +35,35 @@ impl Tile {
         Self { storage, opaque: Default::default() }
     }
 
-    fn blank_ink(value: Color, transient: bool) -> Option<Self> {
-        Some(Self::new(Storage::Raw(RawPage::blank(value, transient)?)))
-    }
-
-    #[inline]
-    fn ink_mut(tile: &mut Arc<Self>) -> Option<&mut [Color]> {
-        Self::working_copy(tile, false)
-    }
-
-    /// Keep the old page (and any visible prefix) intact until the
-    /// replacement is complete. Arc::make_mut alone clones infallibly.
-    #[inline]
-    fn working_copy(tile: &mut Arc<Self>, transient: bool) -> Option<&mut [Color]> {
-        if Arc::strong_count(tile) > 1 || !matches!(tile.storage, Storage::Raw(_)) {
-            let data = RawPage::copy(tile, transient)?;
-            *tile = Arc::new(Self::new(Storage::Raw(data)));
+    fn blank_ink(value: Color, transient: bool, start: usize) -> Option<Self> {
+        if let Some(data) = RawPage::blank(value, transient) {
+            return Some(Self::new(Storage::Raw(data)));
         }
-        Some(Arc::make_mut(tile).writable())
+        Self::blank_strips(value, start)
+    }
+
+    /// Try the ordinary heap/mapping policies once per detachment. A
+    /// fragmented writer keeps its layout across rows and at pen-up.
+    #[inline]
+    fn prepare_raw(tile: &mut Arc<Self>, transient: bool) -> bool {
+        if matches!(tile.storage, Storage::Raw(_)) && Arc::strong_count(tile) == 1
+            && Arc::weak_count(tile) == 0
+        {
+            return true;
+        }
+        if tile.has_ink_strips() { return false; }
+        let Some(data) = RawPage::copy(tile, transient) else { return false; };
+        *tile = Arc::new(Self::new(Storage::Raw(data)));
+        true
+    }
+
+    #[inline]
+    fn working_span(tile: &mut Arc<Self>, transient: bool, start: usize, n: usize) -> Option<&mut [Color]> {
+        debug_assert!(start < PIXELS && n <= SIDE - start % SIDE);
+        if Self::prepare_raw(tile, transient) {
+            return Some(&mut Arc::get_mut(tile)?.writable()[start..start + n]);
+        }
+        Self::strip_span(tile, start, n)
     }
 
     pub fn from_pixels(pixels: Vec<Color>) -> Option<Self> {
@@ -163,11 +174,11 @@ impl Tiles {
     pub(crate) fn transient_row(&mut self, x: u32, y: u32, width: u32, blank: Color,
                                 transient: bool) -> Option<&mut [Color]> {
         let [cx, cy] = coord(x, y);
-        let tile = self.page_or_new(cx, cy, || {
-            Some(Arc::new(Tile::new(Storage::Raw(RawPage::blank(blank, transient)?))))
-        })?;
         let i = offset(x, y);
-        Some(&mut Tile::working_copy(tile, transient)?[i..i + span(x, width)])
+        let tile = self.page_or_new(cx, cy, || {
+            Some(Arc::new(Tile::blank_ink(blank, transient, i)?))
+        })?;
+        Tile::working_span(tile, transient, i, span(x, width))
     }
 
     pub fn row_mut_with(&mut self, x: u32, y: u32, width: u32, blank: Color) -> &mut [Color] {

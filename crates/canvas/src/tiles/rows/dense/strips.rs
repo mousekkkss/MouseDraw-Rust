@@ -1,15 +1,28 @@
-//! A cold read may still have free heap space but no single 128 KiB
-//! extent. Reuse smaller holes only after both the normal representations
-//! and a full allocation have failed. Never split writable pencil rows.
+//! A cold read or brush may still have free heap space but no single
+//! 128 KiB extent. A strip contains four complete, addressable rows.
+//! Never split a writable row or reduce the precision of stored pixels.
 use super::*;
 
-const LEN: usize = 4 * SIDE;
+mod ink;
+
+const ROWS: usize = 4;
+const LEN: usize = ROWS * SIDE;
 const COUNT: usize = PIXELS / LEN;
 const _: () = assert!(COUNT * LEN == PIXELS);
 
 enum Part {
     Flat(Color),
     Raw(Box<[Color; LEN]>),
+}
+
+impl Part {
+    fn encode(group: &[Color], slot: &mut impl FnMut(&mut Vec<Color>) -> Option<()>) -> Option<Self> {
+        if group.iter().all(|p| *p == group[0]) { return Some(Self::Flat(group[0])); }
+        let mut words = Vec::new();
+        slot(&mut words)?;
+        words.extend_from_slice(group);
+        Some(Self::Raw(words.into_boxed_slice().try_into().ok()?))
+    }
 }
 
 pub(super) struct Strips(Box<[Part]>);
@@ -20,14 +33,7 @@ impl Strips {
         let mut parts = Vec::new();
         parts.try_reserve_exact(COUNT).ok()?;
         for group in src.chunks_exact(LEN) {
-            if group.iter().all(|p| *p == group[0]) {
-                parts.push(Part::Flat(group[0]));
-                continue;
-            }
-            let mut words = Vec::new();
-            slot(&mut words)?;
-            words.extend_from_slice(group);
-            parts.push(Part::Raw(words.into_boxed_slice().try_into().ok()?));
+            parts.push(Part::encode(group, &mut slot)?);
         }
         Some(Self(parts.into_boxed_slice()))
     }
@@ -127,7 +133,7 @@ mod tests {
         assert!(page.restore_payload_bytes() >= BYTES);
         let snapshot = Arc::new(page);
         let mut dst = snapshot.clone();
-        Tile::working_copy(&mut dst, true).unwrap()[LEN] = CLEAR;
+        Tile::working_span(&mut dst, true, LEN, 1).unwrap()[0] = CLEAR;
         assert_eq!(dst.contiguous_pixels().unwrap()[LEN], CLEAR);
         snapshot.copy_pixels(&mut copy);
         assert_eq!(copy, data);

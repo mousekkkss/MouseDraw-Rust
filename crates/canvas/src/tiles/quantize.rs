@@ -2,7 +2,7 @@
 use super::*;
 
 #[inline]
-fn quantize(pixels: &mut [Color]) {
+pub(super) fn quantize(pixels: &mut [Color]) {
     // For t=256*h+l, floor(t/257) is h when l>=h and h-1 otherwise.
     // Subtracting h before shifting gives exactly that borrow. Saturating
     // at 65535 retains the last bin. This includes RGB below zero alpha.
@@ -72,7 +72,11 @@ impl Tiles {
                 *tile = Arc::new(converted);
                 continue;
             }
-            let page=Tile::ink_mut(tile)?;
+            if !Tile::prepare_raw(tile, false) {
+                Tile::finish_strips(tile, w, h)?;
+                continue;
+            }
+            let page=Arc::get_mut(tile)?.writable();
             let visible=&mut page[..h*SIDE];
             if w==SIDE {
                 quantize(visible);

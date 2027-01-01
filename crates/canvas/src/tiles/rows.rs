@@ -338,8 +338,10 @@ impl Tile {
 
     pub fn is_empty(&self) -> bool {
         // Cold encoders reject blank tiles. A live A16 write proves at
-        // least one nonzero pixel in its most recent span.
-        !matches!(&self.storage, Storage::Dense(_) | Storage::Ramp(_))
+        // least one nonzero pixel in its most recent span. A writable
+        // RGBA strip, like a raw tile, can be erased all the way to zero.
+        if let Storage::Dense(page) = &self.storage { return page.ink_empty(); }
+        !matches!(&self.storage, Storage::Ramp(_))
             && self.stored_pixels().iter().all(|c| *c == CLEAR)
     }
 }

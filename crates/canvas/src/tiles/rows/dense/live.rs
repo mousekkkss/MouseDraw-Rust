@@ -6,7 +6,7 @@ use super::*;
 mod mixed;
 
 impl Dense {
-    fn pigment(samples: Samples, opaque: Option<bool>) -> Box<Self> {
+    pub(super) fn pigment(samples: Samples, opaque: Option<bool>) -> Box<Self> {
         Box::new(Self {
             encoded: RwLock::new(Some(samples)),
             full: OnceLock::new(),
@@ -16,6 +16,8 @@ impl Dense {
     }
 
     fn new_ink(rgb: [u16; 3], copy: Option<&[u16]>, transient: bool) -> Option<Tile> {
+        #[cfg(test)]
+        if Tile::reject_ink_plane() { return None; }
         let mut a: RawPage<u16> = RawPage::zeroed(transient)?;
         if let Some(values) = copy { a.copy_from_slice(values); }
         let data = Samples::Alpha(Tint { rgb, clear_zero: true }, a);
@@ -34,6 +36,7 @@ impl Dense {
         if let Some(opaque) = self.opaque { return opaque; }
         let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
         match &*guard {
+            Some(Samples::Strips(v)) => v.all(|p| p[3] == u16::MAX),
             Some(Samples::Multiply(v)) => (0..PIXELS).all(|i| v.pixel(i)[3] == u16::MAX),
             Some(Samples::Alpha(_, src)) => src.iter().all(|&a| a == u16::MAX),
             Some(Samples::Pair(order, _, src)) if order.channel().is_some() =>
@@ -86,11 +89,11 @@ impl Tiles {
             Some(Arc::new(Dense::new_ink(rgb, None, transient)?))
         };
         let tile = self.page_or_new(cx, cy, || fresh)?;
-        if Arc::strong_count(tile) > 1 {
+        if Arc::get_mut(tile).is_none() {
             let Storage::Dense(page) = &tile.storage else { return None; };
             *tile = Arc::new(page.fork(rgb, transient)?);
         }
-        let current = Arc::make_mut(tile);
+        let current = Arc::get_mut(tile)?;
         let Storage::Dense(page) = &mut current.storage else { return None; };
         let Samples::Alpha(_, data) = page.encoded.get_mut().unwrap_or_else(|e| e.into_inner()).as_mut()?
             else { return None; };
@@ -112,11 +115,11 @@ impl Tiles {
         assert!(src.len() <= SIDE - start % SIDE);
         let exact = compatible(rgb, src);
         let Some(tile) = self.page_or_new(cx, cy, || {
-            let fresh = if exact { Dense::new_ink(rgb, None, transient) }
-                else { Tile::blank_ink(CLEAR, transient) }?;
+            let fresh = if exact { Dense::new_ink(rgb, None, transient) } else { None }
+                .or_else(|| Tile::blank_ink(CLEAR, transient, start))?;
             Some(Arc::new(fresh))
         }) else { return false; };
-        if exact && Arc::strong_count(tile) > 1
+        if exact && Arc::get_mut(tile).is_none()
             && let Storage::Dense(page) = &tile.storage
             && let Some(next) = page.fork(rgb, transient)
         {
@@ -125,8 +128,7 @@ impl Tiles {
         // Also detach existing Weak identities for durable caches. Never
         // update storage that can still be read by another owner.
         let range = start..start + src.len();
-        if exact && Arc::strong_count(tile) == 1
-            && let current = Arc::make_mut(tile)
+        if exact && let Some(current) = Arc::get_mut(tile)
             && let Storage::Dense(page) = &mut current.storage
             && page.opaque.is_none()
             && let Some(Samples::Alpha(t, data)) = page.encoded.get_mut().unwrap_or_else(|e|e.into_inner())
@@ -141,8 +143,8 @@ impl Tiles {
         if matches!(tile.storage, Storage::Dense(_)) && mixed::write(tile, rgb, start, src, transient) {
             return true;
         }
-        let Some(target) = Tile::working_copy(tile, transient) else { return false; };
-        target[range].copy_from_slice(src);
+        let Some(target) = Tile::working_span(tile, transient, start, src.len()) else { return false; };
+        target.copy_from_slice(src);
         true
     }
 }

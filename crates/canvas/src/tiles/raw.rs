@@ -123,6 +123,8 @@ impl<T: bytemuck::Pod> RawPage<T> {
 
 impl RawPage {
     pub(super) fn blank(color: Color, transient: bool) -> Option<Self> {
+        #[cfg(test)]
+        if Tile::reject_ink_plane() { return None; }
         if transient && let Some(mut data) = Self::anonymous() {
             if color != CLEAR { data.fill(color); }
             return Some(data);
@@ -138,6 +140,8 @@ impl RawPage {
     }
 
     pub(super) fn copy(tile: &Tile, transient: bool) -> Option<Self> {
+        #[cfg(test)]
+        if Tile::reject_ink_plane() { return None; }
         if transient && let Some(mut data) = Self::anonymous() {
             tile.copy_pixels(&mut data);
             return Some(data);
