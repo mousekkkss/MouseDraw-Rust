@@ -66,3 +66,53 @@ fn limited_archive() {
     assert_eq!(spool.used_bytes(), charge);
     println!("spool_safe {mode} {result}");
 }
+
+#[test]
+#[ignore="repeated history with absolute headroom fixed before warming the writer"]
+fn limited_succession() {
+    let path = tempdir().unwrap();
+    let spool = Spool::new(path.path(), 12 << 20).unwrap();
+    let mode = std::env::var("MD_SPOOL_PROBE").unwrap();
+    let ctx = Context::standalone();
+    const CAP: usize = 16 << 20;
+    let mut original = Document::new(1024, 1024, Depth::Sixteen).unwrap();
+    original.active_mut().pixels = data();
+    let mut next = original.clone();
+    if mode == "amend" {
+        next.active_mut().pixels.row_mut(15, 9, 1024)[0] = [15, 65535, 11, 0];
+    }
+    gate("cold");
+    let prior = spool.freeze_history(&original, None, CAP, &ctx).unwrap();
+    let bytes = spool.used_bytes();
+    gate("start");
+    let ok = if mode == "switch" {
+        let first = prior.thaw_with_limit(&ctx, CAP);
+        gate("release");
+        let ok = first.is_ok();
+        let loaded = first.unwrap_or_else(|_| prior.thaw_with_limit(&ctx, CAP).unwrap());
+        check(loaded.current_plane());
+        ok
+    } else {
+        assert!(mode == "repeat" || mode == "amend");
+        let save = || spool.freeze_history(&next, Some(&prior), CAP, &ctx);
+        let first = save();
+        gate("release");
+        let ok = first.is_ok();
+        if !ok { assert_eq!(bytes, spool.used_bytes()); }
+        let archive = first.unwrap_or_else(|_| save().unwrap());
+        let restored = archive.thaw_with_limit(&ctx, archive.restore_bytes()).unwrap();
+        assert_eq!(next.current_plane().len(), restored.current_plane().len());
+        for (xy, t) in next.current_plane().iter() {
+            assert!(t.same_pixels(restored.current_plane().tile(xy).unwrap()));
+        }
+        ok
+    };
+    assert_eq!(bytes, spool.used_bytes());
+    check(original.current_plane());
+    drop(original);
+    drop(next);
+    check(prior.thaw_with_limit(&ctx, CAP).unwrap().current_plane());
+    drop(prior);
+    assert_eq!(spool.used_bytes(), 0);
+    println!("spool_safe {mode} {ok}");
+}
