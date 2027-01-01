@@ -230,6 +230,15 @@ impl App {
         self.route_pointer(p,Some(sampled));
     }
     fn deliver_pointer(&mut self,p:Pointer,sampled:Option<Instant>) {
+        // A pen may replace a finger stroke. A second touch over a live
+        // pen must not change its packet or worker policy.
+        if p.phase == Phase::Down && self.desk.thermal.is_some()
+            && self.desk.input.contact.is_none_or(|(owner, _)| {
+                owner == Source::Finger && matches!(p.source, Source::Pen | Source::Eraser)
+            })
+        {
+            self.desk.contact_heat(self.start);
+        }
         #[cfg(feature="diagnostics")]
         self.desk.paint.diagnostics.clock(sampled);
         self.desk.event(Event::Pointer(p));
@@ -263,6 +272,9 @@ impl App {
         match event {
             Event::Pointer(p)=>return self.route_pointer(p,None),
             Event::Scroll{x,y,dx,dy}=>return self.route_scroll(x,y,dx,dy),
+            Event::ThermalLevel(level) => {
+                self.desk.resources.adaptive.note_heat(self.start.elapsed().as_secs_f64(), level);
+            }
             Event::Pause|Event::Focus(false)|Event::Interrupted|Event::Close=>{
                 self.layout_input.discard();
             }

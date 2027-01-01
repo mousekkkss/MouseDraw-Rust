@@ -3,13 +3,12 @@ use super::*;
 use std::sync::{Arc, mpsc};
 
 #[test]
-#[ignore = "compare the first raster batch after a thermal transition without a new frame"]
 fn first_contact_observes_heat_and_recovers_after_idle_before_the_next_frame() {
     use crate::{App, Event, Phase, Pointer, Source};
 
     // Use the real input route and inspect what the worker receives at
     // init, before another poll can change the desk's advertised policy.
-    let first = |hot_frame: bool, changes: &[u8], idle_ms: u64, scarce: bool| {
+    let first = |hot_frame: bool, changes: &[u8], idle_ms: u64, scarce: bool, late_budget: Option<(u32, bool)>| {
         let mut app = App::new(Default::default(), true, None);
         let (tx, work) = sync_channel(2);
         let (_reply, rx) = sync_channel(2);
@@ -31,30 +30,46 @@ fn first_contact_observes_heat_and_recovers_after_idle_before_the_next_frame() {
         for &level in changes {
             app.event(Event::ThermalLevel(level));
         }
+        if let Some((available_mib, low)) = late_budget {
+            app.event(Event::MemoryBudget { available_mib, total_mib: 4096, low });
+        }
         // Advance only the app's monotonic clock. Keep the last submitted
         // frame time fixed, exactly as on an idle or blocked swap chain.
         app.start = Instant::now() - Duration::from_millis(64 + idle_ms);
         let center = app.desk.view.rect.center() * app.desk.ppp;
-        app.pointer_at(Pointer {
+        let pen = Pointer {
             id: 31, source: Source::Pen, phase: Phase::Down,
             x: center.x - 46., y: center.y, time_us: 100_000,
             pressure: 0.96, tilt_x: 0.17, tilt_y: -0.25, azimuth: 0.5, buttons: 1,
-        }, Instant::now());
+        };
+        app.pointer_at(pen, Instant::now());
         let down = work.try_recv().expect("first pen batch must not wait for a frame");
         assert!(down.init.is_some() && down.points.len() == 1 && !down.retry);
+        if !hot_frame && changes.is_empty() {
+            app.event(Event::ThermalLevel(3));
+            app.pointer_at(Pointer {
+                source: Source::Finger, id: 32, time_us: 104_167, ..pen
+            }, Instant::now());
+            assert_eq!(app.desk.input.contact, Some((Source::Pen, pen.id)));
+            assert_eq!(app.desk.paint.parallel, down.parallel);
+            assert!(work.try_recv().is_err());
+        }
         assert_eq!(app.desk.frame_count, frame);
         down.parallel
     };
     let parallel = [
-        first(false, &[], 0, false),
-        first(false, &[3], 0, false),
-        first(false, &[3, 0], 0, false),
-        first(true, &[], 400, false),
-        first(true, &[], 3000, false),
-        first(true, &[], 3000, true),
+        first(false, &[], 0, false, None),
+        first(false, &[3], 0, false, None),
+        first(false, &[3, 0], 0, false, None),
+        first(true, &[], 400, false, None),
+        first(true, &[], 3000, false, None),
+        first(true, &[], 3000, true, None),
     ];
     assert_eq!(parallel, [true, false, false, false, true, false],
         "normal, severe, severe then cool without a frame, cooling, recovered, critical memory");
+    // The latest budget must win even if no resource poll has seen it yet.
+    assert!(!first(true, &[], 3000, false, Some((0, false))));
+    assert!(!first(true, &[], 3000, false, Some((1900, true))));
 }
 
 #[test]

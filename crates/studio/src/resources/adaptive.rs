@@ -25,17 +25,38 @@ impl Adaptive {
         self.saving = enabled;
     }
 
+    // A severe report and its recovery can both arrive while the same
+    // surface is outstanding. Remember the report even without a frame.
+    pub(crate) fn note_heat(&mut self, now: f64, level: u8) {
+        if level >= 3 {
+            self.thermal_until = now + 2.;
+        }
+    }
+
+    fn update_heat(&mut self, now: f64, level: u8) {
+        self.note_heat(now, level);
+        self.hot = now < self.thermal_until;
+        self.moderate = level >= 2;
+        if !self.hot { self.thermal_until = 0.; }
+    }
+
+    fn memory_hint(mut load: Load, total_mib: u32) -> Load {
+        // Zero free with a known capacity is different from missing metrics.
+        if total_mib != 0 && load.available_mib == 0 { load.low_memory = true; }
+        load
+    }
+
     pub(super) fn observe(
         &mut self,
         now: f64,
-        mut load: Load,
+        load: Load,
         total_mib: u32,
         backlog: usize,
     ) -> Load {
         // The work queue has no device-total field. Preserve the difference
         // between a missing sample and a measured value below one MiB.
         // This advisory does not change the OS low-memory flag or undo limits.
-        if total_mib != 0 && load.available_mib == 0 { load.low_memory = true; }
+        let mut load = Self::memory_hint(load, total_mib);
         // The previous frame itself can take longer than the idle cutoff
         // during a severe overload. Only discount time outside that work.
         let frame_seconds = f64::from(load.frame_ms.max(0.)) / 1000.;
@@ -70,13 +91,9 @@ impl Adaptive {
         if backlog >= 32 {
             self.pen_until = now + 0.4;
         }
-        if load.thermal >= 3 {
-            self.thermal_until = now + 2.;
-        }
+        self.update_heat(now, load.thermal);
         self.queued = now < self.pen_until;
         self.late = now < self.frame_until;
-        self.hot = now < self.thermal_until;
-        self.moderate = load.thermal >= 2;
 
         // Use the OS warning immediately. For advisory free-memory samples
         // allow a separate exit threshold so releasing a cache cannot
@@ -139,6 +156,30 @@ impl Adaptive {
         } else {
             "正常"
         }
+    }
+}
+
+impl super::Desk {
+    // A down can dispatch the initial raster packet before acquire or
+    // layout. Recheck just the thermal window on the owner's clock. Never
+    // resample a completed frame, poll jobs or schedule a cooldown frame.
+    pub(crate) fn contact_heat(&mut self, start: std::time::Instant) {
+        let Some(level) = self.thermal else { return; };
+        if level < 3 && self.resources.adaptive.thermal_until == 0. { return; }
+        let now = start.elapsed().as_secs_f64();
+        let (available_mib, total_mib, _) = self.memory.unwrap_or_default();
+        let load = Adaptive::memory_hint(Load {
+            available_mib, low_memory: self.low_memory(), ..Default::default()
+        }, total_mib);
+        let compact = self.resources.compact() || load.critical_memory();
+        let adaptive = &mut self.resources.adaptive;
+        adaptive.update_heat(now, level);
+        self.paint.set_workload(
+            !load.critical_memory() && adaptive.urgent()
+                && now < adaptive.pen_until.max(adaptive.frame_until),
+            adaptive.single_worker(load),
+            compact,
+        );
     }
 }
 
