@@ -153,8 +153,12 @@ fn replay(gpu: &mut Gpu, base: &Document, line: u32, mode: Mode, reference: &mut
         let previous = (mode != Mode::Released).then(|| editor.doc().clone());
         let start = Instant::now();
         dabs.clear();
-        if through == 1 { assert!(editor.begin(specimen())); }
-        if through == 41 {
+        if through == 1 {
+            // The editor deliberately declines one-point batches on this
+            // tip. Match the worker's single-event path for device down.
+            assert!(editor.begin(specimen()));
+            editor.push_into(path[0], &mut dabs);
+        } else if through == 41 {
             assert!(editor.end_at(path[40]));
         } else if through > sent {
             assert!(editor.try_push_batch_into(&path[sent..through], &mut dabs));
