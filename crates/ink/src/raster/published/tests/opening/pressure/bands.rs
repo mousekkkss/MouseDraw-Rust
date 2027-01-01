@@ -195,14 +195,24 @@ fn wide_opening_mixed_bands_preserve_pressure_through_overlaps_and_multi_dab_pac
 
 #[test]
 fn fully_implicit_color_motion_and_frozen_frames_keep_each_unprojected_deposit() {
-    let b = Brush { size: 4096., ..material() };
-    let first = Dab { x: -1978.75, y: 193.125, radius: 2048., angle: 0., ..stamp() };
+    implicit_color_check(4096.);
+}
+
+#[test]
+fn medium_pressure_keeps_full_precision_when_motion_outruns_a_retained_display() {
+    implicit_color_check(2048.);
+}
+
+fn implicit_color_check(size: f32) {
+    let radius = size / 2.;
+    let b = Brush { size, ..material() };
+    let first = Dab { x: 69.25 - radius, y: 193.125, radius, angle: 0., ..stamp() };
     let marks = [
         first,
-        Dab { x: 2045.75, angle: -0.045, flow: 0.61, ceiling: 0.28, ..first },
-        Dab { x: 2019.5, flow: 0.000001, ceiling: 0.97, mirror: [true, false], ..first },
-        Dab { x: 1963., angle: 0.1, flow: 0.35, ceiling: 0.63, ..first },
-        Dab { x: -1972.5, angle: 0.02, flow: 0.51, mirror: [false, true], ..first },
+        Dab { x: radius - 2.25, angle: -0.045, flow: 0.61, ceiling: 0.28, ..first },
+        Dab { x: radius - 28.5, flow: 0.000001, ceiling: 0.97, mirror: [true, false], ..first },
+        Dab { x: radius - 85., angle: 0.1, flow: 0.35, ceiling: 0.63, ..first },
+        Dab { x: 75.5 - radius, angle: 0.02, flow: 0.51, mirror: [false, true], ..first },
         Dab { x: 38.75, angle: 0.77, flow: 0.77, ceiling: 0.31, ..first },
         Dab { x: 65.125, angle: -0.92, flow: 0.41, ..first },
     ];

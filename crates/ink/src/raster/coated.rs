@@ -256,7 +256,7 @@ impl Raster {
         // address space is tight, its untouched blocks may be replayed
         // independently. Keep the normal deposit for all overlaps.
         let pressure = self.opening_live.is_some() && publish && !terminal && !replay
-            && (dabs.len() == 1 || b.size >= 4096. && (2..Opening::LIMIT).contains(&dabs.len()))
+            && (dabs.len() == 1 || b.size >= 2048. && (2..Opening::LIMIT).contains(&dabs.len()))
             && peak && fine && self.tight_motion(b.size >= 4096.);
         let extend = pressure && dabs.len() == 1;
         let prior = if !dabs.is_empty() { self.opening_live.take() } else { None };
@@ -346,7 +346,7 @@ impl Raster {
             // the very next motion may exhaust the available memory.
             // Capture at most six marks, all accepted by the same fixed
             // paper. Never replace a real register, even a clean one.
-            let series = if pressure && b.size >= 4096. && material && color
+            let series = if pressure && b.size >= 2048. && material && color
                 && heads.len() == dabs.len() && !self.memory.refused()
                 && let Some(old) = prior.as_ref()
                 && old.len() + heads.len() <= Opening::LIMIT && self.wholly_deferred(old)
@@ -378,7 +378,7 @@ impl Raster {
             let mut prior_scan = crate::EMPTY_SCAN;
             for y in top..bottom {
                 if tail_recipe.is_none() && (y == top || y.is_multiple_of(EDGE)) {
-                    tail_recipe = self.opening_pressure(y, wide);
+                    tail_recipe = self.opening_pressure(y, wide, color && y == top);
                 }
                 let deferred = if tail_recipe == Some(true) { opening.as_ref() } else { extension.as_ref() };
                 runs.clear();

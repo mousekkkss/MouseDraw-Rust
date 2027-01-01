@@ -119,12 +119,13 @@ fn pressure_hint_reserves_bands_and_the_next_motion_without_address_exhaustion()
 }
 
 impl Raster {
-    /// A medium opening retains its original one-shot probe. A wide RGB
+    /// For a medium RGB tip check before the first allocation, then at
+    /// the usual 1024-block boundary. A wide RGB
     /// impression can itself outgrow the remaining address space. Visit
     /// complete band boundaries until the first refusal. All later blocks
     /// then share this same, exact source, including overlap at first motion.
     pub(in crate::raster) fn opening_pressure(
-        &self, _y: u32, _wide: Option<(u32, u32)>,
+        &self, _y: u32, _wide: Option<(u32, u32)>, _first_rgb: bool,
     ) -> Option<bool> {
         #[cfg(test)]
         {
@@ -154,6 +155,13 @@ impl Raster {
                         "lean_step opening_band materialized={}", self.pages.len());
                 }
                 return Some(true);
+            }
+            // When even the initial 4 MiB window is unavailable, a
+            // partially materialized first frame can leave no room for
+            // detaching the next two motion frames. Keep all raw marks
+            // implicit while the source, bounds and pressure cap agree.
+            if _first_rgb {
+                return memmap2::MmapMut::map_anon(4 << 20).is_err().then_some(true);
             }
             if self.pages.len() < 1024 { return None; }
             Some(memmap2::MmapMut::map_anon(4 << 20).is_err())
