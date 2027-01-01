@@ -3,6 +3,7 @@ use crate::spool::{Codec, Identity, Resident};
 use std::{cell::Cell, sync::{Mutex, Weak}};
 
 mod retired;
+mod retained;
 
 thread_local! {
     // Successful directory allocations before denial, then consecutive denials.
