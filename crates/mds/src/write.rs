@@ -2,7 +2,7 @@
 //! identity are hashed. The digest ledger is updated *after* successful
 //! publication, so cancelling a job can never publish a dangling address.
 use crate::{
-    AssetState, Axis, Cache, Context, Document, PlaneState, Result, Stats, Version, block::*,
+    AssetState, Axis, Cache, Context, DigestBlock, DigestTable, Document, PlaneState, Result, Stats, Version, block::*,
     directory::*, fields, io, store::space, thumbnail, tick,
 };
 use mousedraw_canvas::{Selection, Tile, Tiles};
@@ -48,7 +48,7 @@ pub(crate) struct Staged {
     pub head: Head,
     pub cache: Cache,
     pub stats: Stats,
-    fresh: HashMap<Hash, Block>,
+    fresh: DigestTable,
 }
 
 impl Staged {
@@ -56,7 +56,7 @@ impl Staged {
         self.head.root.check(ROOT, u64::MAX)?;
         let end = self.head.root.end()?;
         let mut blocks = buffer(self.fresh.len())?;
-        blocks.extend(self.fresh.values().copied());
+        blocks.extend(self.fresh.iter().map(|entry| entry.0));
         blocks.sort_unstable_by_key(|b| b.at);
         let mut raw = Vec::new();
         let mut compressed = Vec::new();
@@ -93,8 +93,10 @@ impl Staged {
     fn single_commit_root(&self) -> bool {
         // Both stage() and Repack build one generation at a time. Preserve
         // the old "exclude every root" rule even if that ever changes.
-        let mut roots = self.fresh.iter().filter(|(_, block)| block.kind == ROOT);
-        roots.next() == Some((&self.head.root.digest, &self.head.root)) && roots.next().is_none()
+        // Compare the actual block, including offset and lengths. The
+        // set key is the contained digest and cannot disagree with it.
+        let mut roots = self.fresh.iter().map(|entry| &entry.0).filter(|block| block.kind == ROOT);
+        roots.next() == Some(&self.head.root) && roots.next().is_none()
     }
 
     pub fn publish(&mut self) {
@@ -109,7 +111,7 @@ impl Staged {
         // Re-encoding a block is safe; COW page identities are separate.
         if ledger.len().saturating_add(self.fresh.len()) > capacity
             || ledger.capacity()>capacity.saturating_mul(3) {
-            *ledger=HashMap::new();
+            *ledger=DigestTable::new();
         }
         let free=capacity-ledger.len();
         let n = free.min(self.fresh.len());
@@ -126,7 +128,10 @@ impl Staged {
             return;
         }
         if ledger.try_reserve(n).is_ok() {
-            ledger.extend(self.fresh.drain().filter(|(_, b)| b.kind != ROOT).take(n));
+            // HashSet::extend would keep an older location on a hit.
+            for entry in self.fresh.drain().filter(|entry| entry.0.kind != ROOT).take(n) {
+                ledger.replace(entry);
+            }
         }
     }
 }
@@ -191,7 +196,7 @@ struct Writer<'a, W> {
     checked: u64,
     prior: Option<&'a Cache>,
     cache: Cache,
-    pending: HashMap<Hash, Block>,
+    pending: DigestTable,
     stats: Stats,
     ctx: &'a Context,
     encoder: snap::raw::Encoder,
@@ -286,11 +291,11 @@ impl<W: Write> Writer<'_, W> {
     fn put(&mut self, kind: u8, bytes: &[u8]) -> Result<Block> {
         let raw = u32::try_from(bytes.len()).map_err(|_| crate::INVALID)?;
         let key = digest(kind, bytes);
-        if let Some(&block) = self.pending.get(&key) {
+        if let Some(&DigestBlock(block)) = self.pending.get(&key) {
             self.stats.deduplicated_blocks += 1;
             return Ok(block);
         }
-        if let Some(&block) = self
+        if let Some(&DigestBlock(block)) = self
             .cache
             .ledger
             .lock()
@@ -362,7 +367,7 @@ impl<W: Write> Writer<'_, W> {
             self.out.write_all(payload).map_err(io)?;
         }
         self.pending.try_reserve(1).map_err(|_| LOW_MEMORY)?;
-        self.pending.insert(key, block);
+        self.pending.replace(DigestBlock(block));
         self.next = end;
         self.stats.written_bytes += u64::from(block.stored);
         self.stats.encoded_blocks += 1;
@@ -416,7 +421,7 @@ impl<W: Write> Writer<'_, W> {
         if left != 0 { return Err(crate::INVALID.into()); }
         ctx.checkpoint()?;
         block.digest = hash.finalize().into();
-        self.pending.insert(block.digest, block);
+        self.pending.replace(DigestBlock(block));
         self.next = end;
         self.checked = end;
         self.stats.written_bytes += u64::from(raw);
@@ -618,7 +623,7 @@ pub(crate) fn stage(
             ledger: prior.map(|c| c.ledger.clone()).unwrap_or_default(),
             ..Default::default()
         },
-        pending: HashMap::new(),
+        pending: DigestTable::new(),
         stats: Stats::default(),
         encoder: snap::raw::Encoder::new(),
         packed: Vec::new(),
@@ -917,7 +922,7 @@ impl Repack {
                 ledger: self.cache.ledger.clone(),
                 ..Default::default()
             },
-            pending: HashMap::new(),
+            pending: DigestTable::new(),
             stats: self.stats,
             encoder: snap::raw::Encoder::new(),
             packed: Vec::new(),

@@ -51,7 +51,7 @@ use mousedraw_canvas::{Coord, Document, Tile, tiles::TilesToken};
 use mousedraw_workset::Context;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashSet},
     fmt,
     sync::{Arc, Mutex, Weak},
     time::SystemTime,
@@ -213,9 +213,31 @@ struct AssetState {
     parts: Asset,
 }
 
-// Sharing these maps never retains a previous document's pixel or asset
-// payloads. Never publish an entry into the shared ledger before commit.
-type Ledger = Arc<Mutex<HashMap<Hash, Block>>>;
+// Store the digest once. Only the optional content index uses this key;
+// decoder and relocation tables still compare every field of a Block.
+// Always replace on a matching digest so the most recent accepted
+// location wins, just as it did with a separate key and value.
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct DigestBlock(Block);
+
+impl std::borrow::Borrow<Hash> for DigestBlock {
+    fn borrow(&self) -> &Hash { &self.0.digest }
+}
+impl PartialEq for DigestBlock {
+    fn eq(&self, other: &Self) -> bool { self.0.digest == other.0.digest }
+}
+impl Eq for DigestBlock {}
+impl std::hash::Hash for DigestBlock {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.0.digest, state);
+    }
+}
+
+// Neither table retains a previous document's pixel or asset payloads.
+// Never publish an entry into the shared ledger before commit.
+type DigestTable = HashSet<DigestBlock>;
+type Ledger = Arc<Mutex<DigestTable>>;
 // This history accelerator is optional. Time spent editing a small file
 // must not grow the resident hash table without reference to its size.
 const LEDGER_LIMIT:usize=131_072;

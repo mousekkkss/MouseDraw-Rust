@@ -29,7 +29,7 @@ fn measure(staged: &mut Staged, mode: &str, pages: usize) {
     // One index and one root beyond the distinct A16 payloads.
     assert_eq!(staged.fresh.len(), pages + 2);
     assert_eq!(staged.stats.encoded_tiles, pages as u64);
-    let sample = staged.fresh.values().find(|v| v.kind == ALPHA).unwrap();
+    let sample = staged.fresh.iter().map(|v| &v.0).find(|v| v.kind == ALPHA).unwrap();
     let key = sample.digest;
     let was = std::ptr::from_ref(sample);
     let rss_before = rss_kib();
@@ -40,7 +40,7 @@ fn measure(staged: &mut Staged, mode: &str, pages: usize) {
     let ledger = staged.cache.ledger.lock().unwrap();
     let retained = ledger.capacity();
     let leftover = staged.fresh.capacity();
-    let same_slot = std::ptr::eq(was, &ledger[&key]);
+    let same_slot = std::ptr::eq(was, &ledger.get(&key).unwrap().0);
     // Capacity is a lower bound on physical buckets. It excludes control
     // bytes, the load-factor gap and allocator metadata. Both maps remain
     // live here, including any empty table retained by drain().
@@ -56,8 +56,9 @@ fn measure(staged: &mut Staged, mode: &str, pages: usize) {
     assert!(staged.fresh.is_empty());
     assert_eq!(ledger.len(), pages + 1);
     assert!(retained <= before);
-    assert!(!ledger.contains_key(&staged.head.root.digest));
-    assert!(ledger.iter().all(|(key, b)| *key == b.digest && b.kind != ROOT));
+    assert!(!ledger.contains(&staged.head.root.digest));
+    assert!(ledger.iter().all(|entry| entry.0.kind != ROOT
+        && ledger.get(&entry.0.digest).map(|v| v.0) == Some(entry.0)));
 }
 
 #[test]
@@ -89,7 +90,7 @@ fn real_stage_first_save_and_reset_publish_only_committed_blocks() {
         staged.verify(&mut file, 0, &ctx).unwrap();
         {
             let ledger = staged.cache.ledger.lock().unwrap();
-            assert!(staged.fresh.keys().all(|k| !ledger.contains_key(k)));
+            assert!(staged.fresh.iter().all(|entry| !ledger.contains(&entry.0.digest)));
             if previous.is_some() {
                 assert!(!ledger.is_empty() && ledger.capacity() > 3 * 8192);
             } else {
@@ -123,7 +124,7 @@ fn streamed(pages: usize, ctx: &Context) -> (Staged, Cursor<Vec<u8>>) {
         prior: None,
         ctx,
         cache: Cache::default(),
-        pending: HashMap::new(),
+        pending: DigestTable::new(),
         stats: Stats::default(),
         encoder: snap::raw::Encoder::new(),
         packed: Vec::new(),
@@ -182,9 +183,9 @@ fn publish_memory_tier() {
     let entries = plane.entries(&mut reader.input, grid, ALPHA).unwrap();
     let ledger = staged.cache.ledger.lock().unwrap();
     let index = plane.index.unwrap();
-    assert_eq!(ledger.get(&index.digest), Some(&index));
+    assert_eq!(ledger.get(&index.digest).map(|entry| entry.0), Some(index));
     assert_eq!(entries.len(), pages);
     for (_, block) in entries {
-        assert_eq!(ledger.get(&block.digest), Some(&block));
+        assert_eq!(ledger.get(&block.digest).map(|entry| entry.0), Some(block));
     }
 }

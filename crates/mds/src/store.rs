@@ -687,7 +687,7 @@ mod tests {
             let err = append(&path, &base, &mut temp, &mut staged, &ctx).unwrap_err();
             assert_eq!(err, if truncate { INVALID } else { crate::DAMAGED });
             assert_eq!(fs::read(&path).unwrap(), original);
-            assert!(!base.cache.as_ref().unwrap().ledger.lock().unwrap().contains_key(&blob.digest));
+            assert!(!base.cache.as_ref().unwrap().ledger.lock().unwrap().contains(&blob.digest));
             let (doc, intact) = load(&path, &ctx).unwrap();
             assert_eq!(intact.head, base.head);
             assert!(doc.assets.is_empty());

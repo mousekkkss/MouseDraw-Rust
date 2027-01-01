@@ -760,6 +760,35 @@ fn decode_tile(bytes: &[u8]) -> Result<Tile> {
     Tile::from_pixels(pixels).ok_or_else(|| DAMAGED.into())
 }
 
+#[cfg(test)]
+#[test]
+fn only_a_verified_duplicate_can_replace_a_digest_location() {
+    let pixel = [53u8, 10, 15, 43, 1, 0, 0, 0];
+    let first = Block {
+        at: START, stored: 8, raw: (PIXELS * 8) as u32, codec: 2,
+        kind: RGBA, digest: digest(RGBA, &pixel.repeat(PIXELS)),
+    };
+    let second = Block { at: START + 8, ..first };
+    let damaged = Block { at: START + 16, ..first };
+    let mut bytes = vec![0; START as usize];
+    bytes.extend_from_slice(&pixel);
+    bytes.extend_from_slice(&pixel);
+    bytes.extend_from_slice(&[0; 8]);
+    let mut input = Cursor::new(bytes);
+    let ctx = Context::standalone();
+    let mut loader = Loader::new(&mut input, [3, 1], false, &ctx);
+    let a = loader.page(first, false).unwrap();
+    let b = loader.page(second, false).unwrap();
+    assert_eq!(a.pixel(0), [2613, 11023, 1, 0]);
+    assert!(a.same_pixels(&b));
+    assert!(Arc::ptr_eq(&a, &loader.page(first, false).unwrap()));
+    assert_eq!(loader.page(damaged, false).err().as_deref(), Some(DAMAGED));
+    assert_eq!(loader.seen.len(), 2);
+    let ledger = loader.cache.ledger.lock().unwrap();
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(ledger.get(&first.digest).unwrap().0, second);
+}
+
 struct Loader<'a, R> {
     input: &'a mut R,
     grid: Coord,
@@ -841,7 +870,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         // Optional cache entries may be omitted. The checked index and
         // document always remain authoritative.
         if ledger.len()<crate::LEDGER_LIMIT && ledger.try_reserve(1).is_ok() {
-            ledger.insert(block.digest,block);
+            ledger.replace(crate::DigestBlock(block));
         }
     }
     fn block(&mut self, block: Block) -> Result<Vec<u8>> {
