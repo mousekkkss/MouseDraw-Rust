@@ -4,6 +4,8 @@ use super::*;
 use mousedraw_canvas::{Depth, Tile, Tiles, tiles::{EDGE, PIXELS}};
 use std::{collections::BTreeSet, sync::Arc};
 
+mod wide;
+
 fn chain(root: &Path) -> Desk {
     let mut d = Desk::new(root.to_owned(), true, None);
     d.event(crate::Event::MemoryBudget { total_mib: 512, available_mib: 192, low: false });
