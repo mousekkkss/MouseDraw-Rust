@@ -87,6 +87,28 @@ fn band_probe(left: u32, right: u32) -> usize {
     band + (4 << 20)
 }
 
+// If the first band barely fits, a partially stored deposit disables
+// the shared description on the third mark. Its detached display can
+// then hold a full set of colour and peak registers during the seal.
+// On the very first probe only, also leave space for the next band.
+// Use the exact whole-stamp path if there is no such window.
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
+fn opening_probe(left: u32, right: u32, first: bool) -> usize {
+    let band = band_probe(left, right);
+    if first { band + (band - (4 << 20)) } else { band }
+}
+
+#[test]
+fn opening_reserves_two_bands_only_before_the_first_materialized_register() {
+    for (left, right) in [(0, 1), (7, 32), (31, 33), (1, 4097), (0, u32::MAX)] {
+        let band = band_probe(left, right);
+        let start = opening_probe(left, right, true);
+        assert_eq!(start, 2 * band - (4 << 20));
+        assert!(start > band && start < 25 << 20);
+        assert_eq!(opening_probe(left, right, false), band);
+    }
+}
+
 #[test]
 fn first_band_probe_counts_both_partial_columns_and_exact_boundaries() {
     let page = 32 * 32 * 10;
@@ -145,7 +167,8 @@ impl Raster {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             if let Some((left, right)) = _wide {
-                if memmap2::MmapMut::map_anon(band_probe(left, right)).is_ok() {
+                let bytes = opening_probe(left, right, _first_rgb && self.pages.is_empty());
+                if memmap2::MmapMut::map_anon(bytes).is_ok() {
                     return None;
                 }
                 #[cfg(feature = "heap-trace")]
