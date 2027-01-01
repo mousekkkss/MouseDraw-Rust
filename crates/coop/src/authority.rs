@@ -546,3 +546,6 @@ fn diagnostics_exclude_unknown_digests_and_old_disconnected_peers(){
     host.disconnect(5);
     assert_eq!(host.verified_acknowledgement(5),None);
 }
+
+#[cfg(test)]
+mod receipt;
