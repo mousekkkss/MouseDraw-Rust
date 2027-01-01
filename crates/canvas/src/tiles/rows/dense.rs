@@ -98,7 +98,9 @@ mod live;
 use sparse::Sparse;
 use palette::Palette;
 
+mod ranges;
 enum Samples {
+    Ranges(Box<ranges::Ranges>),
     Multiply(Box<multiply::Multiply>),
     Ramps(Box<runs::Ramps>),
     Sparse(Box<Sparse>),
@@ -176,10 +178,12 @@ impl Samples {
                 }
                 duo::Order::pack(src, transient)
             })
+            .or_else(|| if transient { ranges::Ranges::pack(src).map(Self::Ranges) } else { None })
     }
 
     fn bytes(&self) -> usize {
         match self {
+            Self::Ranges(v) => v.bytes(),
             Self::Multiply(v) => v.bytes(),
             Self::Ramps(v) => v.bytes(),
             Self::Sparse(v) => v.bytes(),
@@ -198,6 +202,7 @@ impl Samples {
     fn fill(&self, at: usize, out: &mut [Color]) {
         let range = at..at + out.len();
         match self {
+            Self::Ranges(v) => v.fill(at, out),
             Self::Multiply(v) => v.fill(at, out),
             Self::Ramps(v) => v.fill(at, out),
             Self::Sparse(v) => v.fill(at, out),
@@ -267,6 +272,9 @@ impl Dense {
         size_of::<Self>() + match &*guard {
             Some(Samples::Alpha(_, v)) if !include_mapping => std::mem::size_of_val(&**v),
             Some(Samples::Pair(_, _, v)) if !include_mapping => std::mem::size_of_val(&**v),
+            // This representation is optional even when a matching
+            // archive is opened. Reserve a full page for a later read.
+            Some(Samples::Ranges(_)) if !include_mapping => BYTES,
             Some(samples) => samples.bytes(),
             None if !include_mapping => BYTES,
             None => BYTES + self.full.get().map_or(0, RawPage::metadata_bytes),
@@ -303,6 +311,7 @@ impl Dense {
         let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
         let range = start..start + dst.len();
         match &*guard {
+            Some(Samples::Ranges(v)) => v.alpha(start, dst),
             Some(Samples::Multiply(v)) => v.alpha(start, dst),
             Some(Samples::Ramps(v)) => v.alpha(start,dst),
             Some(Samples::Sparse(v)) => v.alpha(start,dst),
@@ -431,6 +440,13 @@ impl Tile {
                     &scratch[..]
                 }
                 Some(Samples::Palette(v)) => {
+                    for &col in columns {
+                        let x = usize::from(col);
+                        scratch[x] = v.pixel(at + x);
+                    }
+                    &scratch[..]
+                }
+                Some(Samples::Ranges(v)) => {
                     for &col in columns {
                         let x = usize::from(col);
                         scratch[x] = v.pixel(at + x);
