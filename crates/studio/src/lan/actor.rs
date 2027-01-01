@@ -85,6 +85,7 @@ struct Worker {
     links: BTreeMap<Peer, Link>,
     io: Channel,
     policy: Policy,
+    policy_order: u64,
     history: history::History,
     aid: Aid,
     pool: Scheduler,
@@ -141,6 +142,7 @@ pub(super) fn run(
         links: BTreeMap::new(),
         io,
         policy: policy.sane(),
+        policy_order: 0,
         history: Default::default(),
         aid: Default::default(),
         pool,
@@ -302,6 +304,7 @@ impl Worker {
             }
         }
         let status = Status {
+            guest_policy: (!self.state.host()).then_some((self.policy_order, self.policy)),
             handoff,
             connected: devices.len(),
             rat: self.rat.snapshot(&self.links),
@@ -391,6 +394,7 @@ impl Worker {
                 self.sync()?;
             }
             Cmd::Policy(policy) => {
+                self.policy_order = self.policy_order.wrapping_add(1);
                 self.policy = policy.sane();
                 for link in self.links.values_mut() {
                     link.change(self.policy);

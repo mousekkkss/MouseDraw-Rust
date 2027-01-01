@@ -242,7 +242,7 @@ impl Worker {
                 }
                 if !self.state.host() {
                     self.policy = l.policy;
-                    let _ = self.io.send.try_send(Reply::Policy(l.policy));
+                    self.report = true;
                 }
             }
             Note::Pulse => {

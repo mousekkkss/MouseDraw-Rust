@@ -16,6 +16,7 @@ pub(super) fn session_with(mut d: Desk) -> (Desk, Session, Receiver<Cmd>) {
     let (cmd, read) = mpsc::sync_channel(1);
     let s = Session {
         host: true,
+        policy_order: Default::default(),
         key: Some(d.projects.current.key),
         cmd,
         replies: mpsc::sync_channel(1).1,
@@ -170,4 +171,33 @@ fn refused_display_copy_retains_history_and_retries_only_the_latest_view() {
     assert!(Arc::ptr_eq(&s.baseline.as_ref().unwrap().1, &peer));
     assert_eq!(d.editor.doc().current_plane().pixel(44, 72), [4195, 44, 39, 0]);
     assert_ne!(d.editor.doc().current_plane().pixel(30, 12)[3], 0);
+}
+
+#[test]
+fn queued_policy_status_cannot_overwrite_a_new_click_or_count_a_failed_command() {
+    let (mut d, mut s, rx) = session();
+    s.host = false;
+    let (send, replies) = mpsc::sync_channel(3);
+    s.replies = replies;
+    let manual = Policy { mode: Mode::Manual, seconds: 29 };
+    let live = Policy { mode: Mode::Live, seconds: 60 };
+    let report = |order, policy| Reply::Status(Arc::new(Status {
+        guest_policy: Some((order, policy)), ..Default::default()
+    }));
+    send.try_send(report(0, live)).ok().unwrap();
+    s.action(Cmd::Policy(manual)).unwrap();
+    d.lan.policy = manual;
+    d.lan.minutes = false;
+    assert!(s.action(Cmd::Policy(live)).is_err());
+    d.receive_lan(&mut s).unwrap();
+    assert_eq!(d.lan.policy, manual);
+    assert!(!d.lan.minutes);
+    assert!(matches!(rx.try_recv(), Ok(Cmd::Policy(p)) if p == manual));
+    send.try_send(report(1, manual)).ok().unwrap();
+    d.receive_lan(&mut s).unwrap();
+    assert_eq!(d.lan.policy, manual);
+    send.try_send(report(1, live)).ok().unwrap();
+    d.receive_lan(&mut s).unwrap();
+    assert_eq!(d.lan.policy, live);
+    assert!(d.lan.minutes);
 }

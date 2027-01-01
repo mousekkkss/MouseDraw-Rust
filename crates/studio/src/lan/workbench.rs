@@ -269,11 +269,17 @@ impl Desk {
                     self.lan.invitation = code;
                     self.lan.hint = "共享已开启，等待配对".into();
                 }
-                Reply::Policy(policy) => {
-                    self.lan.policy = policy;
-                    self.lan.minutes = policy.seconds % 60 == 0;
-                }
                 Reply::Status(state) => {
+                    // A queued report from before a local click must
+                    // never roll that choice back while its command is
+                    // in flight. Both counters advance only on delivery.
+                    if state.guest_policy != s.status.guest_policy
+                        && let Some((order, policy)) = state.guest_policy
+                        && order == s.policy_order.get()
+                    {
+                        self.lan.policy = policy;
+                        self.lan.minutes = policy.seconds % 60 == 0;
+                    }
                     if state.rat.review.as_ref().is_some_and(|new|s.status.rat.review.as_ref().is_none_or(|old|old.nonce!=new.nonce)){
                         self.message="设备申请 Rat 生图，请在「局域网同步」中核对用途和可能的费用".into();
                         self.lan.hint=self.message.clone();

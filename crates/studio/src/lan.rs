@@ -126,6 +126,9 @@ enum Cmd {
 }
 #[derive(Default, Clone, PartialEq)]
 struct Status {
+    // The latest agreement is part of the retried status. Never drop
+    // a mode change when a burst fills the bounded reply mailbox.
+    guest_policy: Option<(u64, Policy)>,
     handoff: handoff::Snapshot,
     connected: usize,
     rat: rat::Snapshot,
@@ -178,7 +181,6 @@ impl Delivery {
 type Inbox = Arc<Mutex<Delivery>>;
 enum Reply {
     Files(files::Update),
-    Policy(Policy),
     Invite(Zeroizing<String>),
     // Keep frequent cursor messages small. The actor, UI and panel
     // share one immutable snapshot until a field actually changes.
@@ -190,6 +192,7 @@ enum Reply {
 }
 struct Session {
     host: bool,
+    policy_order: std::cell::Cell<u64>,
     key: Option<u64>,
     cmd: SyncSender<Cmd>,
     replies: Receiver<Reply>,
@@ -213,10 +216,15 @@ impl Session {
         {
             return Err(FULL.into());
         }
+        let changes_policy = matches!(cmd, Cmd::Policy(_));
         self.cmd.try_send(cmd).map_err(|e| match e {
             TrySendError::Full(_) => FULL.to_string(),
             TrySendError::Disconnected(_) => OFFLINE.to_string(),
-        })
+        })?;
+        if changes_policy {
+            self.policy_order.set(self.policy_order.get().wrapping_add(1));
+        }
+        Ok(())
     }
     fn start(
         first: Start,
@@ -250,6 +258,7 @@ impl Session {
             .map_err(|_| "无法启动协作线程")?;
         Ok(Self {
             host,
+            policy_order: Default::default(),
             key: None,
             cmd: tx,
             replies: recv,
