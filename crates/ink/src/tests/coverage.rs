@@ -2,6 +2,8 @@ use super::round::{Field, HEIGHT, WIDTH, packet_fixture, pigment};
 use super::*;
 use std::time::Instant;
 
+mod trains;
+
 struct Painting<'a, S> {
     original: &'a S,
     current: S,
