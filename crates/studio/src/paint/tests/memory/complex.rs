@@ -195,6 +195,36 @@ fn synthetic_layered_brush() {
     let check_idle = arg("MD_TEST_PACK", 0) == 1;
     let mut storage = Vec::new();
     let mut reclaim = Vec::new();
+    // Keep no pixels alive for the probe. Report the part of the live
+    // working set that is explained by pages seen since opening the file.
+    let profiling = arg("MD_TEST_HISTORY_TRACE", 0) != 0;
+    let mut pages = std::collections::HashMap::new();
+    let mut checkpoints = Vec::new();
+    let mut sample = |d: &crate::desk::Desk| {
+        if !profiling { return; }
+        let mut active = std::collections::HashSet::new();
+        let mut bytes = 0;
+        for layer in &d.editor.doc().layers {
+            for plane in std::iter::once(&layer.pixels).chain(layer.mask.iter()) {
+                for (_, page) in plane.iter() {
+                    let id = Arc::as_ptr(page);
+                    if active.insert(id) {
+                        bytes += page.buffer_bytes();
+                        pages.entry(id).or_insert_with(|| Arc::downgrade(page));
+                    }
+                }
+            }
+        }
+        let mut other = 0;
+        pages.retain(|key, page| {
+            let Some(live) = page.upgrade() else { return false; };
+            if !active.contains(key) { other += live.buffer_bytes(); }
+            true
+        });
+        let on_disk = d.resources.spool.as_ref().map_or(0, |(_, disk)| disk.used_bytes());
+        checkpoints.push([bytes as u64 / 1024, other as u64 / 1024, on_disk / 1024, rss()[0]]);
+    };
+    sample(&desk);
     for (i, name) in names.split(',').enumerate() {
         let spec = StrokeSpec {
             brush: preset(name, size),
@@ -261,6 +291,7 @@ fn synthetic_layered_brush() {
             idle_us += settle_history(&mut desk);
             parked = parked.max(desk.editor.parked().count());
         }
+        sample(&desk);
         if check_idle {
             // Advance the simulated idle clock separately from the timed input.
             // Never artificially trigger an operating-system trim.
@@ -340,7 +371,9 @@ fn synthetic_layered_brush() {
         }
         let switched_us = start.elapsed().as_micros();
         assert_eq!(desk.editor.history_cursor(), i);
+        sample(desk);
         let drained_us = if cold { settle_history(desk) } else { 0 };
+        sample(desk);
         steps.push((parked, switched_us, drained_us));
     };
     for i in (0..samples.len()).rev() {
@@ -400,7 +433,7 @@ fn synthetic_layered_brush() {
             "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
             "rss_hwm_kib":memory,"churn":churn,"retaining":retaining,"pages_open":pages_open,"pages_finish":pages_finish,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
-            "switch_us":steps,"reclaim":reclaim,"original":original,
+            "checkpoints":checkpoints,"switch_us":steps,"reclaim":reclaim,"original":original,
             "written_bytes":saved.stats.written_bytes,"encoded_tiles":saved.stats.encoded_tiles,
             "shared_planes":saved.stats.shared_planes,"shared_tiles":saved.stats.shared_tiles,
             "storage":storage,"idle_us":idle_us,"parked":parked,"history":history,"restore_us":restore_us,

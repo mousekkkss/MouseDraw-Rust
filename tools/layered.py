@@ -174,6 +174,7 @@ def main():
     cli.add_argument("--compare", action="store_true")
     cli.add_argument("--parked", action="store_true")
     cli.add_argument("--prefixes", action="store_true")
+    cli.add_argument("--repark", action="store_true")
     cli.add_argument("--coefficients", action="store_true")
     cli.add_argument("--texture-base", action="store_true")
     cli.add_argument("--locality", action="store_true")
@@ -230,6 +231,9 @@ def main():
             if args.prefixes:
                 assert args.case.startswith(("head","repeat","overlay")) or args.case in ("h2","h4")
                 base = "81d1d7b8766e36c881786adb2a7323ca69730ed9"
+            if args.repark:
+                assert args.case.startswith(("repeat","restore-")) or args.case in ("h2","h4")
+                base = "a0076d2ec7ad6f48334ffae6c5f0a43aa1fb1130"
             prior = path / "prior"
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)
@@ -263,6 +267,8 @@ def main():
         if args.hour:
             assert args.case.startswith("cycle") and not args.compare
             os.environ.update(MD_TEST_HOUR="1", MD_TEST_CYCLES="16384")
+        if args.repark:
+            os.environ["MD_TEST_HISTORY_TRACE"] = "1"
         if args.case in ("idle8", "idle16"):
             os.environ["MD_TEST_PACK"] = "1"
             os.environ["MD_TEST_STANDBY"] = "440"
