@@ -230,3 +230,77 @@ fn fragmented_finish_retries_each_allocation_without_mutating_held_previews() {
     verify(page(&frozen), &values);
     assert!(page(&base).matches_pixels(&pixels));
 }
+
+#[test]
+fn interior_lift_releases_registers_once_for_the_frame_and_the_editor() {
+    let background = (0..PIXELS).map(|i| {
+        let n = i as u16;
+        [n, !n, n.rotate_left(5), if i % 5 == 0 { 0 } else { 43817 }]
+    }).collect::<Vec<Color>>();
+    let mut base = Tiles::default();
+    base.set(KEY, Some(Arc::new(Tile::from_pixels(background.clone()).unwrap())));
+    let weak = Arc::downgrade(page(&base));
+    let registers = table(&(0..COUNT).collect::<Vec<_>>());
+    let pixels = expected(&background, &registers);
+    let mut image = base.clone();
+    assert!(image.publish_coat(&base, KEY, registers));
+    drop(base);
+    assert!(weak.upgrade().is_some());
+    let frame = image.clone();
+    let before = page(&frame).buffer_bytes();
+    let dirty = (0..48).map(|x| [x, 0]).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..3 { scope.spawn(|| verify(page(&frame), &pixels)); }
+        assert!(image.resolve_coats(&dirty, Some([48 * EDGE, EDGE])));
+    });
+    assert!(Arc::ptr_eq(page(&frame), page(&image)));
+    assert!(weak.upgrade().is_none());
+    assert!(page(&image).buffer_bytes() < before);
+    assert!(multiply::Multiply::accepts(page(&image)));
+    assert!(!page(&frame).has_coat());
+    let pointer = page(&frame).contiguous_pixels().unwrap().as_ptr();
+    verify(page(&image), &pixels);
+
+    let tint = [291, 11193, 50032];
+    let mut output = image.clone();
+    let weight = [1, 29919, 65535, 32768];
+    assert!(output.write_multiply(&image, 0, 0, tint, &weight));
+    let mut result = pixels.clone();
+    for (p, w) in result.iter_mut().zip(weight) {
+        *p = mousedraw_ink::blend::blend(*p, [291, 11193, 50032, w],
+            65535, mousedraw_ink::blend::Blend::Multiply);
+    }
+    let Some(Storage::Dense(data)) = page(&output).storage() else { unreachable!() };
+    assert!(!data.absorb_multiply());
+    assert!(!multiply::Multiply::accepts(page(&output)));
+    verify(page(&frame), &pixels);
+    verify(page(&output), &result);
+    drop((frame, image));
+    assert!(data.absorb_multiply());
+    assert_eq!(page(&output).contiguous_pixels().unwrap().as_ptr(), pointer);
+    verify(page(&output), &result);
+}
+
+#[test]
+fn refused_interior_promotion_leaves_the_exact_preview_available() {
+    let base = Tiles::default();
+    let registers = table(&(0..COUNT).collect::<Vec<_>>());
+    let pixels = expected(&vec![CLEAR; PIXELS], &registers);
+    let mut image = Tiles::default();
+    assert!(image.publish_coat(&base, KEY, registers));
+    let frame = image.clone();
+    Tile::with_fragmented_ink(0, || {
+        assert!(!page(&frame).seal_visible_coat());
+    });
+    assert!(page(&frame).has_coat());
+    verify(page(&frame), &pixels);
+    std::thread::scope(|s| {
+        s.spawn(|| { assert_eq!(page(&frame).pixels(), pixels.as_slice()); });
+        s.spawn(|| { let _ = page(&image).seal_visible_coat(); });
+    });
+    assert!(!page(&frame).has_coat());
+    verify(page(&frame), &pixels);
+    image.row_mut(0, 0, EDGE)[0] = [45223, 1, 621, 0];
+    assert_ne!(image.pixel(0, 0), frame.pixel(0, 0));
+    verify(page(&frame), &pixels);
+}

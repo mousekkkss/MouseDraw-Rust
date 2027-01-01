@@ -138,6 +138,31 @@ impl Tile {
             .unwrap_or(false)
     }
 
+    // Retiring an unchanged interior at lift does not have to detach
+    // a display snapshot. Install the same projection using the existing
+    // read-only promotion contract. Drop the old blocks outside the lock.
+    // Short/partial edges still go through the independent sparse packer.
+    fn seal_visible_coat(&self) -> bool {
+        let Some(Storage::Dense(page)) = self.storage() else { return false; };
+        if page.opaque.is_some() { return false; }
+        if !self.inspect_coat(|coat| {
+            coat.blocks.iter().flatten().nth(12).is_some()
+        }).unwrap_or(false) {
+            return false;
+        }
+        // Both reserving and reading the complete old image happen
+        // without a write lock. A concurrent legacy reader may win.
+        let Some(raw) = RawPage::copy(self, true) else { return false; };
+        let mut state = page.encoded.write().unwrap_or_else(|e| e.into_inner());
+        if page.full.get().is_some() { return true; }
+        if !matches!(&*state, Some(Samples::Coat(_))) { return false; }
+        if page.full.set(raw).is_err() { return false; }
+        let old = state.take();
+        drop(state);
+        drop(old);
+        true
+    }
+
     pub(in crate::tiles) fn has_coat(&self) -> bool {
         let Some(Storage::Dense(page)) = self.storage() else { return false; };
         page.opaque.is_none() && matches!(
@@ -216,11 +241,13 @@ impl Tiles {
             .map(|[w, h]| [w / EDGE, h / EDGE]);
         let mut remaining = (4 << 20) / BYTES;
         for &key in dirty {
-            if !self.tile(key).is_some_and(|page| page.has_coat()) { continue; }
+            let Some(holder) = self.tile(key) else { continue; };
+            if !holder.has_coat() { continue; }
+            let complete = bounds.is_some_and(|[w, h]| key[0] < w && key[1] < h);
+            if complete && holder.seal_visible_coat() { continue; }
             let Some(page) = self.page_or_new(key[0], key[1], || None) else { return false; };
             if Tile::prepare_raw(page, true) {
-                if remaining != 0 && bounds.is_some_and(|[w, h]| key[0] < w && key[1] < h)
-                    && sparse::seal_private_edge(page)
+                if remaining != 0 && complete && sparse::seal_private_edge(page)
                 {
                     remaining -= 1;
                 }

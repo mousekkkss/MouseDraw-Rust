@@ -39,6 +39,13 @@ impl Multiply {
     #[inline]
     pub(super) fn accepts(base: &Tile) -> bool {
         if matches!(base.storage(), Some(Storage::Raw(_))) { return true; }
+        // A completed display promotion owns a single raw allocation.
+        // Never hold a second active weight table or live projection.
+        if let Some(Storage::Dense(page)) = base.storage()
+            && page.opaque.is_none() && page.full.get().is_some()
+        {
+            return page.encoded.try_read().is_ok_and(|v| v.is_none());
+        }
         if base.contiguous_pixels().is_some() { return false; }
         match &base.body {
             Body::Solid(..) | Body::Ramp(..)
@@ -284,9 +291,13 @@ impl Dense {
     pub(in crate::tiles::rows) fn absorb_multiply(&self) -> bool {
         if self.opaque.is_some() || self.full.get().is_some() { return false; }
         let Ok(mut state) = self.encoded.try_write() else { return false; };
-        // Only a raw page has an owned flat buffer we can take over.
-        if !matches!(&*state, Some(Samples::Multiply(v)) if matches!(v.base.storage(), Some(Storage::Raw(_)))) {
-            return false;
+        // Both raw pages and previously sealed display pages own
+        // a complete, transferable buffer independent of their inputs.
+        let Some(Samples::Multiply(v)) = &*state else { return false; };
+        match v.base.storage() {
+            Some(Storage::Raw(_)) => (),
+            Some(Storage::Dense(page)) if page.opaque.is_none() && page.full.get().is_some() => (),
+            _ => return false,
         }
         let Some(Samples::Multiply(mut values)) = state.take() else { unreachable!() };
         let base = match Arc::try_unwrap(values.base) {
@@ -297,7 +308,11 @@ impl Dense {
                 return false;
             }
         };
-        let Body::Ordinary(_, Storage::Raw(mut raw)) = base.body else { unreachable!() };
+        let mut raw = match base.body {
+            Body::Ordinary(_, Storage::Raw(raw)) => raw,
+            Body::Ordinary(_, Storage::Dense(mut page)) => page.full.take().unwrap(),
+            _ => unreachable!(),
+        };
         Multiply::compose(values.rgb, &values.weights, &mut raw, false);
         assert!(self.full.set(raw).is_ok());
         true
