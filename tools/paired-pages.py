@@ -10,7 +10,9 @@ import tempfile
 
 COST = "1f520362be2df9b200dcc9df7987debb982a9f23"
 SELECTION = "efd9f385a32abfcee880d6f23cfcb65f7b7fa4e1"
+TINT = "41739b5f39dec68870c04236a03a2c3e485b1e73"
 CASES = {
+    "tint": (TINT, "canvas", "history::partition::tests::prefixes::tint::held_prefix_cost", "tint_profile"),
     "index": (COST, "output", "palette::checks::indexed_profile", "indexed_png_profile"),
     "selection": (SELECTION, "mds", "tests::selection_pages::selection_memory_tier", "a16_selection"),
     "ledger": (COST, "mds", "write::ledger::publish_memory_tier", "mds_ledger"),
@@ -32,6 +34,10 @@ def tasks(suite):
     if suite == "selection":
         for n in (2048, 4096, 8192):
             yield str(n), dict(MD_TEST_SELECTION_EDGE=str(n))
+    elif suite == "tint":
+        for stamp in ("round", "bitmap"):
+            for base in ("multi", "duo", "empty"):
+                yield (stamp, base), dict(MD_TINT_CASE=stamp + " " + base)
     elif suite == "ledger":
         for n in (3072, 16384, 65536):
             yield str(n), dict(MD_TEST_LEDGER_PAGES=str(n))
@@ -75,6 +81,10 @@ def compare(suite, root):
                 assert row["logical_bytes"] == reference["logical_bytes"]
                 n = 1 if side == "current" else row["logical_pages"]
                 assert row["block_reads"] == row["resident_pages"] == n
+            elif suite == "tint":
+                assert (row["kind"], row["base"]) == key
+                assert row["digest"] == reference["digest"] and len(row["digest"]) == 4
+                assert row["depth"] == 16 and row["size"] == 1024
             elif suite == "ledger":
                 assert row["pages"] == reference["pages"]
                 if side == "current":
