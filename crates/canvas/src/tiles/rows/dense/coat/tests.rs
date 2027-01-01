@@ -1,6 +1,8 @@
 use super::*;
 use crate::{rgba8, rgba16};
 
+mod coverage;
+
 type Table = [Option<CoatBlock>; COUNT];
 const KEY: Coord = [0, 0];
 fn page(image: &Tiles) -> &Arc<Tile> { image.tile(KEY).unwrap() }

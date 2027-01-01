@@ -3,6 +3,8 @@
 use super::*;
 use std::{hint::black_box, time::Instant};
 
+mod mono;
+
 type Input = (Color, Color, u16);
 
 #[inline(always)]
