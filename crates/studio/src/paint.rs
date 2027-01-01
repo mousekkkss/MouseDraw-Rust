@@ -357,6 +357,7 @@ impl Lane {
                 #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
                 let trace = std::env::var_os("MD_TEST_SHALLOW_TRACE").is_some();
                 let mut split_id = 0;
+                let mut moved = false;
                 let mut dabs = Vec::new();
                 'receive: while let Ok(mut batch) = inbox.recv() {
                     if batch.ticket.strong_count() == 0 {
@@ -365,7 +366,8 @@ impl Lane {
                         wake.notify();
                         continue;
                     }
-                    let work = Some(lift::Offer::start(&mut batch));
+                    if batch.init.is_some() { moved = false; }
+                    let work = Some(lift::Offer::take(&mut batch, moved));
                     if let Some(next) = batch.redirect { out = next; }
                     if let Some(init) = batch.init {
                         let (doc, spec, history) = *init;
@@ -476,6 +478,13 @@ impl Lane {
                             sealed,
                             completed: Instant::now(),
                         };
+                        if batch.offset > 0 && !batch.end {
+                            moved |= match &packet.change {
+                                Change::None => false,
+                                Change::Tiles(keys) => !keys.is_empty(),
+                                Change::All => true,
+                            };
+                        }
                         if batch.end { active = None; }
                         packet
                     };
@@ -770,6 +779,11 @@ impl Paint {
                 return;
             }
         }
+        if self.shared_opening && self.compact && !self.parallel && t.offer.is_some()
+            && editor.doc().depth == mousedraw_canvas::Depth::Sixteen
+        {
+            lift::Offer::first_motion(t);
+        }
         // Wake the writer immediately for ink that must come from real pixels.
         // Further coalesced samples stay in the contiguous input log until a
         // channel slot is known to be free, even under GPU or disk pressure.
@@ -898,7 +912,8 @@ impl Paint {
         let init = (t.sent == 0).then(|| Box::new((editor.raster_source(),t.spec.clone(),t.history.clone())));
         let gaps = t.gaps.partition_point(|&i| i < t.sent)..t.gaps.partition_point(|&i| i < through);
         let compact_serial = self.compact && !self.parallel && !t.retry;
-        let offer = lift::Offer::queued(t, compact_serial, end);
+        let constrained = self.shared_opening && editor.doc().depth == mousedraw_canvas::Depth::Sixteen;
+        let offer = lift::Offer::queued(t, compact_serial, end, constrained);
         let batch = Batch {
             offer: offer.clone(),
             // Read only with init. A thermal event must never split or
@@ -1022,6 +1037,14 @@ impl Paint {
         }
         t.ack = p.ack;
         t.in_flight = t.in_flight.saturating_sub(1);
+        if t.in_flight == 0 && t.seal_sent && p.sealed.is_none() {
+            // The writer preserved a first moving prefix instead of
+            // joining a long lift. No later packet can be in flight.
+            // Resume from the actual receipt, including an up-only tail.
+            debug_assert!(t.released.is_some() && p.ack <= t.sent);
+            t.sent = p.ack;
+            t.seal_sent = false;
+        }
         t.display.trim(p.ack);
         #[cfg(feature="diagnostics")]
         let dirty=match &p.change{Change::None=>false,Change::Tiles(keys)=>!keys.is_empty(),Change::All=>true};

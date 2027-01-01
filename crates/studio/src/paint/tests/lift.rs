@@ -180,8 +180,10 @@ fn same(a: &Tiles, b: &Tiles) {
     }
 }
 
-fn check_lift(depth: Depth, queued: usize, moves: usize) {
-    let (mut paint, mut ui, inbox) = opening(depth, 1024., true, true);
+fn check_lift(depth: Depth, queued: usize, moves: usize, constrained: bool) {
+    let size = if constrained { 2048. } else { 1024. };
+    let (mut paint, mut ui, inbox) = opening(depth, size, true, true);
+    if constrained { paint.opening_budget(Some((192, 512, false))); }
     let samples: Vec<_> = (0..=moves).map(|i| point(i as u64)).collect();
     let mut up = point((moves + 1) as u64);
     up.pressure = 0.;
@@ -196,6 +198,10 @@ fn check_lift(depth: Depth, queued: usize, moves: usize) {
     assert!(next.offer.is_some());
     for &p in &samples[queued+1..] { paint.point(&mut ui, p); }
     let joined = moves <= 4;
+    // A four-move extension should have its original timestamp even
+    // when the up attaches before the worker takes the payload.
+    let queued = if constrained && moves >= 4 { 4 } else { queued };
+    assert_eq!(paint.trails[0].sent, 1 + queued);
     paint.release_at(&mut ui, up, Instant::now());
     assert_eq!(paint.backlog(), moves + 2);
     assert_eq!(paint.trails[0].in_flight, 2);
@@ -280,8 +286,45 @@ fn a_lift_that_arrives_first_retains_every_sample_one_undo_and_the_original_pref
             (1, 4), (2, 4), (3, 4), (4, 4), (3, 5), (4, 5), (4, 28),
             (4, 48), (4, 255), (4, 256), (4, 257),
         ] {
-            check_lift(depth, queued, moves);
+            check_lift(depth, queued, moves, false);
         }
+    }
+}
+
+#[test]
+fn a_queued_motion_can_publish_four_original_moves_once_with_or_without_a_lift() {
+    for queued in 1..=3 {
+        for moves in [3, 4, 5, 35] {
+            check_lift(Depth::Sixteen, queued, moves, true);
+        }
+    }
+}
+
+#[test]
+fn no_extension_after_worker_take_on_a_gap_or_on_an_unconstrained_device() {
+    for variant in 0..7 {
+        let depth = if variant == 4 { Depth::Eight } else { Depth::Sixteen };
+        let size = if variant == 5 { 1024. } else { 2048. };
+        let (mut paint, mut ui, inbox) = opening(depth, size, true, true);
+        if variant != 3 { paint.opening_budget(Some((192, 512, false))); }
+        let _down = inbox.try_recv().unwrap();
+        paint.point(&mut ui, point(1));
+        paint.dispatch(&ui);
+        let mut batch = inbox.try_recv().unwrap();
+        if variant == 0 { Offer::start(&mut batch); }
+        if variant == 1 { paint.set_workload(true, false, true); }
+        paint.point(&mut ui, point(2));
+        paint.point(&mut ui, point(3));
+        if variant == 2 { paint.resume_segment(&mut ui, point(4)); }
+        else { paint.point(&mut ui, point(4)); }
+        let through = if variant == 6 { 5 } else { 2 };
+        assert_eq!(paint.trails[0].sent, through);
+        let _work = Offer::start(&mut batch);
+        assert_eq!(batch.offset, 1);
+        assert_eq!(batch.points, (1..through as u64).map(point).collect::<Vec<_>>());
+        assert!(!batch.end && batch.up.is_none());
+        #[cfg(feature = "diagnostics")]
+        assert_eq!(_work.lift_suffix.map(|p| p.0), (variant == 6).then_some(2));
     }
 }
 
@@ -361,5 +404,66 @@ fn blocking_flush_releases_only_invisible_wide_snapshots_and_keeps_the_final_edi
         assert!(down.begin(spec.clone()));
         down.push(point(0));
         same(&prefix, down.doc().current_plane());
+    }
+}
+
+#[test]
+fn a_long_join_requires_visible_motion_and_reissues_unused_input_exactly_once() {
+    for (queued, extra, changed) in [
+        (21, 6, true), (21, 6, false), (27, 0, false), (32, 0, true),
+        (32, 1, true), (33, 1, true), (2, 29, false), (2, 30, true),
+    ] {
+        let (mut paint, mut ui, inbox) = opening(Depth::Sixteen, 2048., true, true);
+        paint.opening_budget(Some((192, 512, false)));
+        let down = inbox.try_recv().unwrap();
+        for n in 1..=4 { paint.point(&mut ui, point(n)); }
+        let mut motion = inbox.try_recv().unwrap();
+        Offer::start(&mut motion);
+        assert_eq!(motion.points.len(), 4);
+        let through = 5 + queued;
+        let total = through + extra;
+        for n in 5..through { paint.point(&mut ui, point(n as u64)); }
+        let first = report(&mut ui, &down, None);
+        let mut timing = Timing::default();
+        paint.acknowledge(&mut ui, &mut timing, first);
+        paint.dispatch(&ui);
+        let mut tail = inbox.try_recv().unwrap();
+        assert_eq!((tail.offset, tail.points.len()), (5, queued));
+        assert_eq!(tail.offer.is_some(), queued <= 32);
+        for n in through..total { paint.point(&mut ui, point(n as u64)); }
+        let up = point(total as u64);
+        paint.release_at(&mut ui, up, Instant::now());
+        let offered = queued + extra <= 32;
+        assert_eq!(paint.trails[0].seal_sent, offered);
+        let prefix = report(&mut ui, &motion, None);
+        paint.acknowledge(&mut ui, &mut timing, prefix);
+        paint.dispatch(&ui);
+        assert_eq!(paint.trails[0].in_flight, if offered { 1 } else { 2 });
+        let _work = Offer::take(&mut tail, changed);
+        let joined = offered && changed;
+        assert_eq!(tail.end, joined);
+        #[cfg(feature = "diagnostics")]
+        assert_eq!(_work.lift_suffix.map(|x| x.0), (joined && extra > 0).then_some(through));
+        let mut all = tail.points.clone();
+        if !joined {
+            assert!(tail.up.is_none());
+            assert_eq!(tail.points.len(), queued);
+            let original = report(&mut ui, &tail, None);
+            paint.acknowledge(&mut ui, &mut timing, original);
+            paint.dispatch(&ui);
+            tail = inbox.try_recv().unwrap();
+            assert_eq!(tail.offset, through);
+            all.extend_from_slice(&tail.points);
+        }
+        assert!(tail.end && tail.up == Some(up));
+        assert_eq!(all, (5..total as u64).map(point).collect::<Vec<_>>());
+        assert_eq!(paint.trails[0].in_flight, 1);
+        assert_eq!(paint.trails[0].sent, total);
+        assert!(inbox.try_recv().is_err());
+        let done = report(&mut ui, &tail, Some(false));
+        paint.acknowledge(&mut ui, &mut timing, done);
+        assert_eq!(paint.committed, 1);
+        assert_eq!(timing.commit.count(), 1);
+        assert!(!paint.busy() && inbox.try_recv().is_err());
     }
 }
