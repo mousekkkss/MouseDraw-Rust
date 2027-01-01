@@ -14,6 +14,15 @@ CASES = {
     # A tight process address space is stronger than a limit on live
     # pixel storage. Also report the same amount of available system
     # memory to the production resource manager.
+    # Additional stress boundaries. No overrides of scratch quota, point
+    # count, history depth, serial image proof or foreground I/O limits.
+    "shallow-smaller": [(384, 192, 2048, 24, 16, 1024, 0, 0)],
+    "shallow-budget": [(512, 256, 8192, 128, 16, 2048, 0, 0)],
+    "shallow-scale": [(512, 304, 16384, 256, 16, 2048, 0, 0)],
+    "shallow-dense": [(512, 320, 4096, 48, 16, 2048, 0, 1)],
+    "shallow-rgb4": [(512, 352, 4096, 48, 16, 4096, 0, 0)],
+    "shallow-huge": [(512, 384, 8192, 128, 16, 4096, 0, 0)],
+    "shallow-giant": [(1024, 460, 16384, 256, 16, 4096, 0, 0)],
     "shallow512": [(512, 192, 4096, 48, 16, 1024, 0, 0),
                    (512, 192, 8192, 128, 16, 1024, 0, 0),
                    (512, 224, 4096, 48, 16, 2048, 0, 0)],
