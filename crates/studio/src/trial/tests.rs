@@ -12,6 +12,16 @@ fn setup() -> (tempfile::TempDir, PathBuf) {
     (temp, root)
 }
 
+#[test]
+fn returned_frame_cost_is_split_once_with_no_rounding_gap() {
+    let mut sample = SurfaceWait::default();
+    let base = Instant::now();
+    let at = |ns| base + Duration::from_nanos(ns);
+    sample.observe(base, at(1900), at(5300), at(9100));
+    sample.observe(base, at(2700), at(3000), at(4700));
+    assert_eq!(sample.0, [2, 3, 5, 5, 2, 4, 4]);
+}
+
 fn sample() -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(vec![]));
     zip.start_file("properties.json", SimpleFileOptions::default()).unwrap();

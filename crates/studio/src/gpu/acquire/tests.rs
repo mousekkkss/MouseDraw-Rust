@@ -60,6 +60,12 @@ fn stalled_read_leaves_owner_free_and_never_issues_a_second_read() {
     assert_eq!(wakes.recv_timeout(LIMIT).unwrap(), driver);
     assert!(lane.ready());
     let Poll::Ready(frame) = lane.acquire(&source, None, false).unwrap() else { panic!() };
+    #[cfg(feature = "device-trial")]
+    {
+        let [entered, returned] = lane.completed.take().expect("one completed acquire");
+        assert!(entered <= returned && returned <= Instant::now());
+        assert!(lane.completed.is_none());
+    }
     assert!(!lane.ready());
     assert!(discarded.try_recv().is_err());
     drop(frame);

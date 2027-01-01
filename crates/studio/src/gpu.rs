@@ -373,6 +373,11 @@ impl Display {
     pub(super) fn acquire(&mut self) -> Result<Acquisition, String> {
         self.acquire_async(None, false)
     }
+    #[cfg(feature = "device-trial")]
+    pub(super) fn completed_read(&mut self) -> Option<[Instant; 2]> {
+        self.acquisition.completed.take()
+    }
+
     pub(super) fn acquire_ready(&self) -> bool {
         self.acquisition.ready()
     }

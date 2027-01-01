@@ -95,6 +95,25 @@ struct Coverage {
     warnings: [source::Notices; 2],
 }
 
+// Cumulative cut points keep the three microsecond totals exactly additive
+// even on sub-microsecond callbacks. No absolute timestamps are logged.
+#[derive(Default)]
+pub(super) struct SurfaceWait([u64; 7]);
+
+impl SurfaceWait {
+    pub(super) fn observe(&mut self, request: Instant, enter: Instant, leave: Instant, owner: Instant) {
+        let us = |at: Instant| at.saturating_duration_since(request).as_micros() as u64;
+        let end = us(owner);
+        let read = us(leave).min(end);
+        let queue = us(enter).min(read);
+        self.0[0] += 1;
+        for (i, segment) in [queue, read - queue, end - read].into_iter().enumerate() {
+            self.0[1 + i] += segment;
+            self.0[4 + i] = self.0[4 + i].max(segment);
+        }
+    }
+}
+
 pub(super) struct Trial {
     root: PathBuf,
     count: usize,
@@ -113,6 +132,7 @@ pub(super) struct Trial {
     playback: playback::Playback,
     // Requests, completed, interrupted or deferred, wake callbacks, completed wait us.
     pub(super) surface_counts: [u64; 5],
+    pub(super) surface_wait: SurfaceWait,
     reports: Vec<Value>,
     controls: Vec<Value>,
     navigation: Vec<Value>,
@@ -144,6 +164,7 @@ impl Trial {
             counts: Counts::default(),
             playback: playback::Playback::new((count * passes).max(source::CONTROLS)),
             surface_counts: [0; 5],
+            surface_wait: SurfaceWait::default(),
             reports: vec![],
             controls: vec![],
             navigation: vec![],
@@ -474,6 +495,7 @@ impl Trial {
             && self.coverage.iter().all(|c| c.attempts == expected && c.changed == expected);
         let report = json!({
             "surface_counts": self.surface_counts,
+            "surface_wait_us": self.surface_wait.0,
             "schema": 3, "reference_engine": REFERENCE, "layered_synthetic": self.layered, "status": status, "counts": self.counts,
             "coverage": self.coverage, "all_imports_changed": all_imports_changed,
             "passes_per_depth": self.passes, "checkpoints_ms": self.checkpoints_ms,

@@ -73,6 +73,17 @@ def measured_sample(reference=False):
 
 
 class Timing(unittest.TestCase):
+    def test_acquire_breakdown_includes_every_resume(self):
+        sample = [2, 3, 5, 5, 2, 4, 4]
+        values = trial.surface_breakdown(sample, 2, 13)
+        self.assertEqual(values["acquire_read_us"], 5)
+        self.assertEqual(values["acquire_resume_max_us"], 4)
+        self.assertEqual(trial.surface_breakdown([0] * 7, 0, 0)["acquire_queue_us"], 0)
+        for bad in (sample[:-1], [1] + sample[1:], sample[:4] + [0, 4, 4],
+                    sample[:-1] + [6], [2, 3, 4, 5, 2, 4, 4]):
+            with self.subTest(sample=bad), self.assertRaises(ValueError):
+                trial.surface_breakdown(bad, 2, 13)
+
     def test_short_phases_keep_sample_count_and_maximum(self):
         for n in (0, 1, 8, 19, 20, 99, 100):
             with self.subTest(n=n):

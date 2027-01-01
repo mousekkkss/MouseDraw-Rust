@@ -23,11 +23,23 @@ pub(super) struct Lane<S, T> {
     enabled: bool,
     read: fn(&S) -> T,
     worker: Option<Worker<S, T>>,
+    #[cfg(feature = "device-trial")]
+    pub(super) completed: Option<[std::time::Instant; 2]>,
+}
+
+struct Reply<T> {
+    value: Result<T, ()>,
+    #[cfg(feature = "device-trial")]
+    clock: [std::time::Instant; 2],
 }
 
 impl<S: Send + Sync + 'static, T: Send + 'static> Lane<S, T> {
     pub(super) fn new(enabled: bool, read: fn(&S) -> T) -> Self {
-        Self { enabled, read, worker: None }
+        Self {
+            enabled, read, worker: None,
+            #[cfg(feature = "device-trial")]
+            completed: None,
+        }
     }
 
     pub(super) fn cancel(&mut self) {
@@ -52,6 +64,8 @@ impl<S: Send + Sync + 'static, T: Send + 'static> Lane<S, T> {
         wake: Option<Wake>,
         allow: bool,
     ) -> Result<Poll<T>, String> {
+        #[cfg(feature = "device-trial")]
+        { self.completed = None; }
         // A wake or a pressure transition can overtake the driver. Always
         // finish the original request before considering a different path.
         if let Some(worker) = &self.worker {
@@ -60,7 +74,9 @@ impl<S: Send + Sync + 'static, T: Send + 'static> Lane<S, T> {
                 READY => {
                     let value = worker.result.try_recv();
                     worker.state.store(IDLE, Ordering::Release);
-                    if let Ok(Ok(frame)) = value {
+                    if let Ok(reply) = value && let Ok(frame) = reply.value {
+                        #[cfg(feature = "device-trial")]
+                        { self.completed = Some(reply.clock); }
                         return Ok(Poll::Ready(frame));
                     }
                     self.cancel();
@@ -90,7 +106,7 @@ impl<S: Send + Sync + 'static, T: Send + 'static> Lane<S, T> {
 struct Worker<S, T> {
     state: Arc<AtomicU8>,
     request: Option<SyncSender<(Arc<S>, Wake)>>,
-    result: Receiver<Result<T, ()>>,
+    result: Receiver<Reply<T>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -109,9 +125,16 @@ impl<S: Send + Sync + 'static, T: Send + 'static> Worker<S, T> {
         let thread = thread::Builder::new().name("surface-acquire".into()).spawn(move || {
             while let Ok((source, wake)) = work.recv() {
                 if published.load(Ordering::Acquire) == STOP { break; }
-                let reply = catch_unwind(AssertUnwindSafe(|| read(&source))).map_err(|_| ());
+                #[cfg(feature = "device-trial")]
+                let start = std::time::Instant::now();
+                let value = catch_unwind(AssertUnwindSafe(|| read(&source))).map_err(|_| ());
+                let reply = Reply {
+                    value,
+                    #[cfg(feature = "device-trial")]
+                    clock: [start, std::time::Instant::now()],
+                };
                 drop(source);
-                let failed = reply.is_err();
+                let failed = reply.value.is_err();
                 if send.send(reply).is_err() { break; }
                 if published.compare_exchange(REQUESTED, READY, Ordering::Release, Ordering::Relaxed).is_err() {
                     break;

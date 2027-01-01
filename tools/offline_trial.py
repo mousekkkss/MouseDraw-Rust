@@ -112,6 +112,17 @@ def counter(value, label):
     return value
 
 
+def surface_breakdown(raw, completed, elapsed):
+    require(type(raw) is list and len(raw) == 7, "Missing acquisition breakdown")
+    n, *fields = [counter(v, "acquisition") for v in raw]
+    require(n == completed and sum(fields[:3]) == elapsed, "Incomplete acquisition timings")
+    require(all(peak <= total <= n * peak for peak, total in zip(fields[3:], fields[:3])),
+            "Inconsistent acquisition segment")
+    names = ("queue", "read", "resume")
+    return {key: value for label, total, peak in zip(names, fields[:3], fields[3:])
+            for key, value in [(f"acquire_{label}_us", total), (f"acquire_{label}_max_us", peak)]}
+
+
 def timing(series, label, *, bounded=False):
     """Nearest-rank tails below these counts would just relabel the maximum."""
     n = counter(series["n"], label)
@@ -486,6 +497,8 @@ def playback(emulator, report, failed, reference):
             require(completed > 0 or wait_us == 0, "Unmatched acquisition time")
             summary.update(acquire_requests=sent, acquire_returns=completed, acquire_deferred=deferred,
                            acquire_wakes=wakes, acquire_elapsed_us=wait_us)
+            if "surface_wait_us" in data:
+                summary.update(surface_breakdown(data["surface_wait_us"], completed, wait_us))
         if not all(summary["reload_us"]):
             raise failed("Both project reloads must be measured")
         report("4K/48 and 8K/128 generated workflows passed exact MDS reload")

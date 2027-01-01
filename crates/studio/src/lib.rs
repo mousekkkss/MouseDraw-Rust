@@ -376,6 +376,9 @@ impl App {
         if continuation.is_some() && let Some(trial) = &mut self.trial {
             trial.surface_counts[1] += 1;
             trial.surface_counts[4] += acquired.duration_since(acquiring).as_micros() as u64;
+            if let Some([start, returned]) = target.completed_read() {
+                trial.surface_wait.observe(acquiring, start, returned, acquired);
+            }
         }
         #[cfg(feature="diagnostics")]
         self.desk.paint.diagnostics.before_frame();
