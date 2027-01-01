@@ -44,13 +44,17 @@ struct Gpu {
 impl Gpu {
     async fn new() -> Self {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::DX12,
+            backends: if std::env::var_os("MD_VALIDATE_DX12").is_some() {
+                wgpu::Backends::DX12
+            } else { wgpu::Backends::VULKAN | wgpu::Backends::DX12 },
             ..Default::default()
         });
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
             .expect("test requires a Vulkan or DX12 adapter");
+        let info = adapter.get_info();
+        eprintln!("projection {:?} {:?}", info.backend, info.device_type);
         let (device, queue) = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {

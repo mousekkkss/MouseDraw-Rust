@@ -88,3 +88,60 @@ impl Stacks {
         base
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mousedraw_canvas::{Depth, Tiles, effect::OLD_ROW};
+
+    #[test]
+    fn covering_the_query_requires_every_texel_and_the_full_replacement_operation() {
+        let mut d = Document::new(4 * EDGE, 3 * EDGE, Depth::Sixteen).unwrap();
+        let page = Arc::new(Tile::from_pixels(vec![[65535; 4]; (EDGE * EDGE) as usize]).unwrap());
+        let mut l = Layer::empty(2, "replacement");
+        for y in 1..3 {
+            for x in 0..3 { l.pixels.set([x, y], Some(page.clone())); }
+        }
+        d.layers.push(l);
+        let low = [1, 1];
+        let high = [3, 3];
+        let start = |d: &Document| Stacks::viewport(low, high).flat_start(d, low, high);
+        assert_eq!(start(&d), 1);
+        for kind in 0..10 {
+            let mut candidate = d.clone();
+            let l = &mut candidate.layers[1];
+            match kind {
+                0 => { l.pixels.set([2, 1], None); }
+                1 => l.pixels.row_mut(2 * EDGE - 1, EDGE, 4 * EDGE)[0][3] -= 1,
+                2 => l.mask = Some(Tiles::default()),
+                3 => l.visible = false,
+                4 => l.clip = true,
+                5 => l.opacity = 65534,
+                6 => l.fill_opacity = 65534,
+                7 => l.blend = Blend::Screen,
+                8 => { l.metadata.insert(OLD_ROW.into(),
+                    r#"{"adjustment":{"id":"invert","values":[]}}"#.into()); }
+                _ => {
+                    let sel = mousedraw_canvas::Selection::new(candidate.dimensions(), 41701);
+                    mousedraw_canvas::vector_mask::set(&mut candidate, 2, Some(&sel)).unwrap();
+                }
+            }
+            assert_eq!(start(&candidate), 0, "kind {kind}");
+        }
+        assert_eq!(start(&d), 1);
+        assert!(Stacks::viewport([0, 0], [512, 512]).index.is_empty());
+    }
+
+    #[test]
+    fn sparse_and_bounded_slots_agree_on_holes_and_mismatched_clip_bases() {
+        for mut slots in [Stacks::default(), Stacks::viewport([7, 2], [127, 17])] {
+            let c = [100, 16];
+            assert!(slots.at(c, true, 4, 1, || true).unwrap().is_none());
+            assert!(slots.at(c, false, 4, 1, || false).unwrap().is_none());
+            assert!(slots.at(c, false, 4, 1, || true).unwrap().is_some());
+            assert!(slots.at(c, true, 4, 1, || unreachable!()).unwrap().is_some());
+            assert!(slots.at(c, true, 5, 1, || unreachable!()).unwrap().is_none());
+            assert!(slots.at([7, 2], false, 4, 1, || true).is_err());
+        }
+    }
+}

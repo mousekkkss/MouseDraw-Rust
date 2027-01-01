@@ -558,6 +558,37 @@ mod tests {
     }
 
     #[test]
+    fn damage_rounds_out_at_the_last_padded_pixel_and_conservatively_handles_expired_sources() {
+        let a = Upload { rows: 29..30, columns: 73..74 };
+        assert_eq!(a.region([1, 0], [202, 30], 8).1, (16 - 9) * (16 - 3) * 64);
+        assert_eq!(a.region([1, 0], [203, 31], 8).1, 64);
+        assert_eq!(a.region([1, 0], [203, 31], 1).1, 1);
+        let mut doc = Document::new(128, 128, Depth::Sixteen).unwrap();
+        let mut out = OutputCache::default();
+        let mut raw = SourceCache::default();
+        let mut update = |d: &Document| {
+            let s = view(d);
+            let mut pending = out.update(&s, 1);
+            raw.prepare(&mut pending.dirty, 3, |_, _, _| {});
+            assert_eq!(pending.dirty.len(), 1);
+            pending.dirty.remove(0).damage
+        };
+        doc.active_mut().pixels.row_mut(1, 10, 128)[0] = [300; 4];
+        assert_eq!(update(&doc), Upload::all());
+        let held = doc.clone();
+        doc.active_mut().pixels.row_mut(73, 29, 128)[0] = [999; 4];
+        assert_eq!(update(&doc), a);
+        drop(held);
+        doc.active_mut().pixels.row_mut(7, 44, 128)[0] = [42; 4];
+        assert_eq!(update(&doc), Upload::all());
+        let held = doc.clone();
+        doc.active_mut().pixels.row_mut(77, 12, 128)[0] = [4; 4];
+        doc.active_mut().opacity = 53201;
+        assert_eq!(update(&doc), Upload::all());
+        drop(held);
+    }
+
+    #[test]
     fn exact_upload_bounds_include_hidden_channels_and_non_monotonic_edits() {
         let a = Tile::from_pixels(vec![[0; 4]; (EDGE * EDGE) as usize]).unwrap();
         let b = a.compact_for_memory().unwrap();
