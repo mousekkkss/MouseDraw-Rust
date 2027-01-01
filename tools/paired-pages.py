@@ -1,0 +1,98 @@
+"""Paired synthetic fresh-process comparisons. Never read user projects."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+COST = "1f520362be2df9b200dcc9df7987debb982a9f23"
+SELECTION = "efd9f385a32abfcee880d6f23cfcb65f7b7fa4e1"
+CASES = {
+    "index": (COST, "output", "palette::checks::indexed_profile", "indexed_png_profile"),
+    "selection": (SELECTION, "mds", "tests::selection_pages::selection_memory_tier", "a16_selection"),
+    "ledger": (COST, "mds", "write::ledger::publish_memory_tier", "mds_ledger"),
+}
+
+
+def binary(folder, name, side, member):
+    cmd = ["cargo", "test", "--locked", "--release", "--lib", "-p", "mousedraw-" + member]
+    log = subprocess.check_output(cmd + ["--no-run", "--message-format=json-render-diagnostics"], cwd=folder)
+    binaries = [msg["executable"] for line in log.splitlines()
+                if (msg := json.loads(line)).get("executable") and msg["profile"]["test"]]
+    assert len(binaries) == 1
+    shutil.copy(binaries[0], name)
+    if side == "current":
+        subprocess.run([name, "--test-threads=2"], check=True, cwd=folder)
+
+
+def tasks(suite):
+    if suite == "selection":
+        for n in (2048, 4096, 8192):
+            yield str(n), dict(MD_TEST_SELECTION_EDGE=str(n))
+    elif suite == "ledger":
+        for n in (3072, 16384, 65536):
+            yield str(n), dict(MD_TEST_LEDGER_PAGES=str(n))
+    else:
+        for key, high in (("ink4", 128), ("art8", 512), ("wide16", 256)):
+            for cap in ([high, 80, 32] if key == "ink4" else [high, 32]):
+                yield key, dict(MD_INDEX_MIB=str(cap), MD_INDEX_CASE=key)
+
+
+def run(program, test, marker, params):
+    p = subprocess.run([program, test, "--ignored", "--exact", "--nocapture", "--test-threads=1"],
+                       env=dict(os.environ, **params), text=True, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT)
+    if p.returncode:
+        print(p.stdout, flush=True)
+        p.check_returncode()
+    result, = [line.split(marker + " ", 1)[1] for line in p.stdout.splitlines() if marker + " " in line]
+    if result.startswith("{"):
+        return json.loads(result)
+    return {k: int(v) if v.isdigit() else v for k, v in
+            re.findall(r"(\w+)=(\w+)", result.replace("Some(", ""))}
+
+
+def compare(suite, root):
+    base, crate, test, marker = CASES[suite]
+    old = root / "original"
+    subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
+    subprocess.run(["git", "worktree", "add", "--detach", old, base], check=True)
+    os.environ["CARGO_TARGET_DIR"] = str(root / "build")
+    for side, folder in (("before", old), ("current", Path.cwd())):
+        binary(folder, root / side, side, crate)
+    assert (root / "current").stat().st_size and (root / "before").stat().st_size
+    truth = {}
+    for seq, side in enumerate(("before", "current", "current", "before", "current", "before")):
+        for key, env in tasks(suite):
+            row = run(root / side, test, marker, env)
+            print("page_pair", json.dumps({**row, "side": side, "trial": seq}), flush=True)
+            reference = truth.setdefault(key, row)
+            if suite == "selection":
+                assert row["required"] == reference["required"]
+                assert row["logical_bytes"] == reference["logical_bytes"]
+                n = 1 if side == "current" else row["logical_pages"]
+                assert row["block_reads"] == row["resident_pages"] == n
+            elif suite == "ledger":
+                assert row["pages"] == reference["pages"]
+                if side == "current":
+                    assert row["same_slot"] == "true" and row["leftover_slots"] == 0
+                    assert row["retained_slots"] <= reference["fresh_slots"]
+            else:
+                assert reference["status"] == "ok"
+                if side == "before" and row["budget_mib"] != reference["budget_mib"]:
+                    assert row["status"] == "budget"
+                    continue
+                assert row["status"] == "ok"
+                for field in ("indices", "palette", "alpha", "dither", "size", "layers"):
+                    assert row[field] == reference[field], (row["case"], field)
+                if row["budget_mib"] == reference["budget_mib"]:
+                    assert row["wire"] == reference["wire"]
+
+
+if __name__ == "__main__":
+    assert os.environ.get("GITHUB_ACTIONS") == "true"
+    with tempfile.TemporaryDirectory() as tmp:
+        compare(sys.argv[1], Path(tmp))
