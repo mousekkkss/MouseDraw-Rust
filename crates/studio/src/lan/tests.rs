@@ -15,6 +15,8 @@ pub(crate) mod process;
 #[cfg(test)]
 mod refused_history;
 #[cfg(test)]
+mod rejoin_offer;
+#[cfg(test)]
 mod simultaneous;
 use mousedraw_canvas::{Brush, Depth, Editor, InkPoint, StrokeSpec, Tool};
 use std::{path::PathBuf, thread};
