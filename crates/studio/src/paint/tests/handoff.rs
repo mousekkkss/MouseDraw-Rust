@@ -123,8 +123,21 @@ fn a_trim_during_a_dual_contact_can_protect_its_replay_without_repartitioning() 
         assert_eq!(retry.owner_handoff, held);
         assert_eq!(retry.points, down.points);
         assert_eq!(retry.up, Some(up));
+        // Cancel only retracts a pen that is still down. The hardware
+        // release must retain this replay and its exact handoff until ack.
         p.cancel(&mut ui);
         p.protect_active_handoff(&ui);
+        assert!(ui.drawing() && !ui.can_undo() && p.trails.len() == 1);
+        assert_eq!(p.trails[0].handoff.is_some(), held);
+        refuse(&mut p, &mut ui, &retry);
+        p.protect_active_handoff(&ui);
+        assert!(p.refused_contact && !ui.drawing() && !ui.can_undo() && p.trails.is_empty());
+
+        let (mut p, mut ui, inbox) = start(total, false, compact);
+        let down = inbox.try_recv().unwrap();
+        p.protect_active_handoff(&ui);
+        p.cancel(&mut ui);
+        assert_eq!(down.ticket.strong_count(), 0);
         assert!(!ui.drawing() && !ui.can_undo() && p.trails.is_empty());
     }
 }
