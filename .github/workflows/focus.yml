@@ -75,7 +75,7 @@ jobs:
               done
               ;;
             diagnostics)
-              cargo test --locked -p mousedraw-studio -p mousedraw-preview -p mousedraw-coop --features diagnostics --lib diagnostics
+              cargo test --locked -p mousedraw-studio -p mousedraw-preview -p mousedraw-coop --features diagnostics --lib -- diagnostics paint::tests::lift
               ;;
             rust-workspace)
               bash tools/runner-packages.sh frames

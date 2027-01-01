@@ -328,6 +328,31 @@ fn wide_spec() -> StrokeSpec {
     }
 }
 
+fn partition_request(depth: Depth, size: f32, parallel: bool, free: u32, total: u32) -> bool {
+    let (tx, inbox) = sync_channel(2);
+    let (_reply, rx) = sync_channel(2);
+    let mut paint = Paint::with_lane(Some(Lane { tx, rx, redirect: None }));
+    paint.set_workload(true, !parallel, true);
+    paint.opening_budget(Some((free, total, false)));
+    let mut spec = wide_spec();
+    spec.brush.size = size;
+    let mut ui = Editor::new(Document::new(260, 130, depth).unwrap());
+    assert!(paint.start(&mut ui, spec, wide(0)));
+    let packet = inbox.try_recv().unwrap();
+    assert!(packet.init.is_some());
+    assert_eq!(packet.parallel, parallel);
+    packet.return_partitions
+}
+
+#[test]
+fn only_the_largest_tight_dual_writer_returns_both_halves() {
+    assert!(partition_request(Depth::Sixteen, 4096., true, 352, 512));
+    assert!(!partition_request(Depth::Sixteen, 2048., true, 224, 512));
+    assert!(!partition_request(Depth::Sixteen, 4096., false, 352, 512));
+    assert!(!partition_request(Depth::Sixteen, 4096., true, 1536, 4096));
+    assert!(!partition_request(Depth::Eight, 4096., true, 352, 512));
+}
+
 fn wide_lane(spec: StrokeSpec, depth: Depth, low: bool) -> (Paint, Editor, Receiver<Batch>) {
     let mut doc = Document::new(160, 80, depth).unwrap();
     doc.active_mut().pixels.row_mut(3, 5, 160)[0] = [257, 771, 1028, 0];

@@ -924,7 +924,11 @@ impl Paint {
             parallel: self.parallel && !t.retry,
             compact: self.compact || t.retry,
             shared_opening: self.shared_opening && compact_serial && init.is_some() && !end,
-            return_partitions: constrained && self.parallel && t.spec.brush.size >= 2048.,
+            // At 2048 px the first two writers can recycle enough heap
+            // for the next contact. Returning both partitions at that
+            // size instead forces new mappings into a tight RGB prefix.
+            return_partitions: constrained && self.parallel && self.compact && !t.retry
+                && init.is_some() && t.spec.brush.size >= 4096.,
             id: t.id,
             ticket: std::sync::Arc::downgrade(&t.ticket),
             redirect: lane.redirect.take(),
