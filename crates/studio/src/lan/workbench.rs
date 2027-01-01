@@ -1,8 +1,11 @@
 use super::*;
 use egui::{Color32 as C, Stroke, pos2};
+use mousedraw_canvas::Editor;
 use mousedraw_workset::Priority;
 const CURSOR_LIFETIME: Duration = Duration::from_millis(500);
 const MAX_REPLIES: usize = 24;
+#[cfg(test)]
+mod pressure;
 impl Desk {
     pub fn network_window(&mut self) {
         self.lan.open = true;
@@ -33,15 +36,18 @@ impl Desk {
         if self.low_memory() {
             return Err("当前可用内存不足，待内存压力缓解后重试".into());
         }
-        let (state, doc) = self.editor.snapshot();
+        let mut baseline = None;
         let start = if host {
             if self.android {
                 return Err("请在电脑上开启共享".into());
             }
             let ip = self.lan.route.ok_or("请先选择本机网络地址")?;
+            let (revision, doc) = self.editor.try_snapshot().ok_or("工作内存不足，暂时无法开启共享")?;
+            let doc = Arc::new(doc);
+            baseline = Some((revision, doc.clone()));
             Start::Host {
                 address: SocketAddr::new(ip, 0),
-                doc: Box::new(doc.clone()),
+                doc,
             }
         } else {
             let addr = self
@@ -68,7 +74,7 @@ impl Desk {
         )?;
         if host {
             session.key = Some(self.projects.current.key);
-            session.baseline = Some((state, doc));
+            session.baseline = baseline;
             self.keep_current();
         }
         self.paint.sharing = host;
@@ -102,25 +108,45 @@ impl Desk {
         self.lan.confirm_fork = false;
     }
     pub fn submit_lan(&mut self) {
-        let Some(s) = self.lan.session.as_mut() else {
+        let Some(mut s) = self.lan.session.take() else {
             return;
         };
+        self.submit_session(&mut s, Editor::try_snapshot);
+        self.lan.session = Some(s);
+    }
+    fn submit_session(&mut self, s: &mut Session, snapshot: fn(&Editor) -> Option<(u64, Document)>) {
         s.flush();
-        if s.key != Some(self.projects.current.key) {
+        let Some(key) = s.key else { return; };
+        let active = key == self.projects.current.key;
+        if active {
+            while let Some((revision, doc, replay)) = self.paint.recorded.pop_front() {
+                s.queue(revision, doc, Some(replay),
+                    #[cfg(feature="diagnostics")] self.paint.diagnostics.lan(self.lan.policy.mode));
+            }
+        }
+        // The user can switch tabs while a directory reserve is refused.
+        // The shared editor, even when parked in the background, remains
+        // the source of truth until every committed revision is captured.
+        let Some(editor) = self.project_editor(key) else {
+            s.uncaptured = true;
             return;
-        }
-        while let Some((revision, doc, replay)) = self.paint.recorded.pop_front() {
-            s.queue(revision, doc, Some(replay),
-                #[cfg(feature="diagnostics")] self.paint.diagnostics.lan(self.lan.policy.mode));
-        }
+        };
         if s.baseline
             .as_ref()
-            .is_none_or(|(rev, _)| *rev != self.editor.revision())
+            .is_none_or(|(rev, _)| *rev != editor.revision())
         {
-            let (revision, doc) = self.editor.snapshot();
+            let Some((revision, doc)) = snapshot(editor) else {
+                if !s.uncaptured {
+                    self.message = SNAPSHOT_BUSY.into();
+                }
+                s.uncaptured = true;
+                return;
+            };
             s.queue(revision, doc, None,
                 #[cfg(feature="diagnostics")] self.paint.diagnostics.lan(self.lan.policy.mode));
         }
+        s.uncaptured = false;
+        if !active { return; }
         let touching = self.input.contact.is_some();
         if self.lan.policy.mode == Mode::Live
             && (touching || s.in_contact)
@@ -144,7 +170,7 @@ impl Desk {
             .lan
             .session
             .as_ref()
-            .is_some_and(|s| s.waiting.is_some())
+            .is_some_and(|s| s.uncaptured || s.waiting.is_some())
         {
             self.message = FULL.into();
         } else if !self.lan.command(Cmd::Step(redo)) {
@@ -153,16 +179,40 @@ impl Desk {
         self.context.request_repaint();
         true
     }
-    fn accept_visible(&mut self, s: &mut Session, snapshot: Visible) -> Result<()> {
+    fn accept_visible(&mut self, s: &mut Session, snapshot: Visible,
+        copy: fn(&Document) -> Option<Document>) -> Result<()>
+    {
         if snapshot.epoch != s.epoch || snapshot.serial <= s.seen {
+            s.retry_display = false;
             return Ok(());
         }
-        let Visible { doc, serial, .. } = snapshot;
+        // A refusal must not advance seen, retire an undo stack, or
+        // exchange an editor with a stale picture. Retry the newest view.
+        if let Some(key) = s.key {
+            let editor = self.project_editor(key).ok_or("共享工程窗口已关闭")?;
+            if s.baseline.as_ref().is_none_or(|(r, _)| *r != editor.revision()) {
+                s.uncaptured = true;
+            }
+        }
+        if s.uncaptured || s.waiting.is_some() {
+            s.received = Some(snapshot);
+            return Ok(());
+        }
+        let Some(doc) = copy(&snapshot.doc) else {
+            if !s.retry_display {
+                self.message = "协作工作内存不足，将稍后重试接收画面".into();
+            }
+            s.retry_display = true;
+            s.received = Some(snapshot);
+            return Ok(());
+        };
+        s.retry_display = false;
+        let Visible { doc: baseline, serial, .. } = snapshot;
         if let Some(key) = s.key {
             let active = self.projects.current.key == key;
             let editor = self.project_editor(key).ok_or("共享工程窗口已关闭")?;
             let old = editor.adopt_remote(doc)?;
-            s.baseline = Some(editor.snapshot());
+            s.baseline = Some((editor.revision(), baseline));
             if let Ok(pool) = self.resources.queue()
                 && let Ok(t) = pool.submit(Priority::Background, 1, move |_| {
                     drop(old);
@@ -184,7 +234,7 @@ impl Desk {
         } else {
             self.open_generated(doc, "协作工程".into());
             s.key = Some(self.projects.current.key);
-            s.baseline = Some(self.editor.snapshot());
+            s.baseline = Some((self.editor.revision(), baseline));
             self.paint.sharing = true;
             self.lan.hint = "已连接。本机副本独立保存，断网后可以继续画".into();
         }
@@ -288,10 +338,11 @@ impl Desk {
                 || self.input.pan.is_some()
                 || self.input.turn.is_some());
         if !blocked
+            && !s.uncaptured
             && s.waiting.is_none()
             && let Some(visible) = s.received.take()
         {
-            self.accept_visible(s, visible)?;
+            self.accept_visible(s, visible, Document::try_history_copy)?;
         }
         if !blocked && !draft && let Some((title, doc)) = self.lan.recovered.pop_front() {
             let original = self.projects.current.key;
@@ -315,10 +366,10 @@ impl Desk {
                 Err(e) => self.lan.hint = e,
             }
         }
-        self.submit_lan();
         let Some(mut s) = self.lan.session.take() else {
             return;
         };
+        self.submit_session(&mut s, Editor::try_snapshot);
         self.lan
             .peers
             .retain(|_, c| c.when.elapsed() < CURSOR_LIFETIME);
@@ -341,6 +392,8 @@ impl Desk {
         if let Some(s) = &self.lan.session {
             let ms = if s.waiting.is_some() {
                 10
+            } else if s.uncaptured || s.retry_display {
+                250
             } else if self.wake.active() {
                 if let Some(first) = self.lan.peers.values().map(|c| c.when).min() {
                     ctx.request_repaint_after(CURSOR_LIFETIME.saturating_sub(first.elapsed()));

@@ -120,7 +120,7 @@ impl Desk {
         {
             return Err("请先结束当前操作并回到图层画布".into());
         }
-        if s.waiting.is_some()
+        if s.uncaptured || s.waiting.is_some()
             || s.received.is_some()
             || s.status.serial != s.epoch
             || s.status.handoff.version != s.seen

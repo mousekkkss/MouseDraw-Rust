@@ -37,6 +37,7 @@ use zeroize::{Zeroize, Zeroizing};
 type Result<T> = std::result::Result<T, String>;
 const FULL: &str = "等待前面的同步操作完成。本机内容会继续保留";
 const OFFLINE: &str = "协作通道已关闭，本机画面仍然保留";
+const SNAPSHOT_BUSY: &str = "协作工作内存不足，本机修改已保留，稍后自动重试";
 fn serial() -> Result<u64> {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes).map_err(|_| "无法创建本次协作标识")?;
@@ -72,15 +73,15 @@ impl Policy {
 enum Start {
     Host {
         address: SocketAddr,
-        doc: Box<Document>,
+        doc: Arc<Document>,
     },
     Join(Zeroizing<String>, Option<IpAddr>),
 }
 struct Local {
     #[cfg(feature="diagnostics")]
     diagnostic:Option<Probe>,
-    before: Document,
-    doc: Document,
+    before: Arc<Document>,
+    doc: Arc<Document>,
     stroke: Option<Replay>,
     epoch: u64,
     observed: u64,
@@ -130,7 +131,7 @@ struct Status {
     serial: u64,
 }
 struct Visible {
-    doc: Document,
+    doc: Arc<Document>,
     epoch: u64,
     serial: u64,
 }
@@ -158,13 +159,20 @@ struct Session {
     status: Arc<Status>,
     seen: u64,
     epoch: u64,
-    baseline: Option<(u64, Document)>,
+    baseline: Option<(u64, Arc<Document>)>,
     waiting: Option<Box<Local>>,
+    uncaptured: bool,
+    retry_display: bool,
     last_touch: Option<Instant>,
     in_contact: bool,
 }
 impl Session {
     fn action(&self, cmd: Cmd) -> Result<()> {
+        if (self.uncaptured || self.waiting.is_some())
+            && matches!(cmd, Cmd::Step(_) | Cmd::Sync | Cmd::Retry | Cmd::Fork | Cmd::SendPlace(_))
+        {
+            return Err(FULL.into());
+        }
         self.cmd.try_send(cmd).map_err(|e| match e {
             TrySendError::Full(_) => FULL.to_string(),
             TrySendError::Disconnected(_) => OFFLINE.to_string(),
@@ -213,16 +221,26 @@ impl Session {
             epoch: 0,
             baseline: None,
             waiting: None,
+            uncaptured: false,
+            retry_display: false,
             last_touch: None,
             in_contact: false,
         })
     }
     fn queue(&mut self, state: u64, doc: Document, stroke: Option<Replay>,
         #[cfg(feature="diagnostics")] diagnostic:Option<Probe>) {
-        let Some((_, before)) = self.baseline.replace((state, doc.clone())) else {
+        let doc = Arc::new(doc);
+        let Some((prior, before)) = self.baseline.replace((state, doc.clone())) else {
             #[cfg(feature="diagnostics")]
             if let Some(probe)=diagnostic{probe.finish(Outcome::NoOperation);}
             return;
+        };
+        // An unrecorded stroke, multi-contact edit, or a refused snapshot
+        // cannot be represented by just the latest pen trajectory.
+        let stroke = if !self.uncaptured && prior.checked_add(1) == Some(state) {
+            stroke
+        } else {
+            None
         };
         self.epoch += 1;
         if let Some(last) = &mut self.waiting {
@@ -353,7 +371,8 @@ impl Lan {
             .as_ref()
             .filter(|s| s.key == Some(key))
             .map(|s| {
-                s.status.history[usize::from(redo)] > 0 || (!redo && s.status.serial != s.epoch)
+                s.status.history[usize::from(redo)] > 0
+                    || (!redo && (s.uncaptured || s.status.serial != s.epoch))
             })
     }
     pub fn active(&self) -> bool {

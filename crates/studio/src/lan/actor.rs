@@ -48,6 +48,12 @@ impl State {
             Self::Guest(r) => r.doc(),
         }
     }
+    fn shared_doc(&self) -> Option<Arc<Document>> {
+        match self {
+            Self::Host(h) => Some(h.shared_doc()),
+            Self::Guest(r) => r.shared_doc(),
+        }
+    }
     fn stats(&self) -> Stats {
         match self {
             Self::Host(h) => h.stats(),
@@ -60,10 +66,10 @@ impl State {
             Self::Guest(r) => r.conflict(),
         }
     }
-    fn mark(&mut self, before: &Document, doc: Document, replay: Option<Replay>) -> Result<()> {
+    fn mark(&mut self, before: &Arc<Document>, doc: Arc<Document>, replay: Option<Replay>) -> Result<()> {
         match self {
-            Self::Host(h) => h.mark_from(before, doc, replay),
-            Self::Guest(r) => r.mark_from(before, doc, replay),
+            Self::Host(h) => h.mark_shared(before, doc, replay),
+            Self::Guest(r) => r.mark_shared(before, doc, replay),
         }
     }
 }
@@ -107,7 +113,7 @@ pub(super) fn run(
     let id = serial()?;
     let (state, endpoint) = match start {
         Start::Host { address, doc } => {
-            let host=Authority::with_context(serial()?,id,*doc,budget,mousedraw_workset::Context::from_stop(io.stop.clone()))?;
+            let host=Authority::with_shared_context(serial()?,id,doc,budget,mousedraw_workset::Context::from_stop(io.stop.clone()))?;
             let mut link = Endpoint::listen(address)?;
             let invite = Zeroizing::new(link.take_invitation().ok_or(PROTOCOL)?);
             io.send.send(Reply::Invite(invite)).map_err(|_| OFFLINE)?;

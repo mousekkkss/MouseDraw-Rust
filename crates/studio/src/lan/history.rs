@@ -1,6 +1,7 @@
 //! In collaboration one person's undo is a new, guarded operation.
 //! A stored whole-document snapshot could silently erase another user's work.
 use mousedraw_canvas::Document;
+use mousedraw_coop::canonical_view;
 use mousedraw_delta as delta;
 use std::collections::VecDeque;
 
@@ -9,13 +10,6 @@ pub(super) struct History {
     back: VecDeque<Vec<u8>>,
     forward: VecDeque<Vec<u8>>,
     bytes: usize,
-}
-
-fn neutral(doc: &Document) -> Document {
-    let mut d = doc.clone();
-    d.active = d.layers[0].id;
-    d.edit_mask = false;
-    d
 }
 
 impl History {
@@ -28,8 +22,12 @@ impl History {
         after: &Document,
         budget: usize,
     ) -> Result<(), String> {
-        let computed =
-            delta::diff(&neutral(after), &neutral(before), budget).and_then(|d| d.encode(budget));
+        let computed = (|| {
+            self.back.try_reserve(1).map_err(|_| "协作历史内存不足")?;
+            let after = canonical_view(after)?;
+            let before = canonical_view(before)?;
+            delta::diff(&after, &before, budget)?.encode(budget)
+        })();
         if let Ok(data) = computed {
             for redo in self.forward.drain(..) {
                 self.bytes -= redo.len();
@@ -46,18 +44,23 @@ impl History {
         }
     }
     pub(super) fn target(
-        &self,
+        &mut self,
         current: &Document,
         redo: bool,
         budget: usize,
     ) -> Result<(Document, Vec<u8>), String> {
-        let stack = if redo { &self.forward } else { &self.back };
+        let (stack, destination) = if redo {
+            (&self.forward, &mut self.back)
+        } else {
+            (&self.back, &mut self.forward)
+        };
         let encoded = stack.back().ok_or("本次协作中没有可回退的本机操作")?;
+        destination.try_reserve(1).map_err(|_| "协作历史内存不足，画面保持不变")?;
         let patch = delta::Delta::decode(encoded, budget)?;
-        let base = neutral(current);
+        let base = canonical_view(current)?;
         let mut next = delta::merge(&base, &patch, budget)
             .map_err(|_| "其他设备已改动相同内容，本次未撤销，当前画面保持不变")?;
-        let reversed = delta::diff(&neutral(&next), &base, budget)?.encode(budget)?;
+        let reversed = delta::diff(canonical_view(&next)?.as_ref(), &base, budget)?.encode(budget)?;
         if let Some(l) = next.layer(current.active) {
             let mask = l.mask.is_some() && current.edit_mask;
             next.active = current.active;

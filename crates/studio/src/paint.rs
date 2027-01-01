@@ -1106,13 +1106,24 @@ impl Paint {
         // MDC6 has no pen-lift markers inside a stroke. A tile delta retains
         // the exact gaps for peers running that protocol.
         if self.sharing && changed && replayable {
-            let (revision, doc) = editor.snapshot();
+            self.record_lan(editor, trail.spec, trail.points, trail.up, Editor::try_snapshot);
+        }
+    }
+    // Only the optional replay can be skipped. LAN compares committed
+    // revisions and sends the full delta across any recording gap.
+    pub(crate) fn record_lan(&mut self, editor: &Editor, spec: StrokeSpec,
+        points: Vec<InkPoint>, up: Option<InkPoint>,
+        snapshot: fn(&Editor) -> Option<(u64, Document)>)
+    {
+        if self.recorded.try_reserve(1).is_ok()
+            && let Some((revision, doc)) = snapshot(editor)
+        {
             let replay = mousedraw_coop::Replay {
                 layer: doc.active,
                 mask: doc.edit_mask,
-                spec: trail.spec,
-                points: trail.points,
-                up: trail.up,
+                spec,
+                points,
+                up,
             };
             self.recorded.push_back((revision, doc, replay));
         }

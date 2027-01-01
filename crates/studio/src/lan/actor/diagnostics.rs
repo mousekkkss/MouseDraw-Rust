@@ -91,10 +91,10 @@ mod tests{
     }
     fn mark(state:&mut State,point:u32)->u64{
         let prior=state.issued();
-        let before=state.doc().unwrap().clone();
-        let mut next=before.clone();
+        let before=state.shared_doc().unwrap();
+        let mut next=(*before).clone();
         next.active_mut().pixels.row_mut(point,2,32)[0]=[225,9999,333,65535];
-        state.mark(&before,next,None).unwrap();
+        state.mark(&before,Arc::new(next),None).unwrap();
         assert!(state.issued()>prior);
         prior
     }

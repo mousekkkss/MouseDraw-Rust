@@ -4,12 +4,12 @@ impl Worker {
         if self.fork {
             return;
         }
-        let Some(doc) = self.state.doc() else {
+        let Some(doc) = self.state.shared_doc() else {
             return;
         };
         self.version += 1;
         let next = Visible {
-            doc: doc.clone(),
+            doc,
             epoch: self.epoch,
             serial: self.version,
         };
@@ -27,7 +27,7 @@ impl Worker {
     }
     pub(super) fn edit(&mut self, op: Local) -> Result<()> {
         self.epoch = op.epoch;
-        let previous = self.state.doc().ok_or(OFFLINE)?.clone();
+        let previous = self.state.shared_doc().ok_or(OFFLINE)?;
         let before = self.state.stats().generation;
         #[cfg(feature="diagnostics")]
         let prior=self.state.issued();
@@ -59,9 +59,9 @@ impl Worker {
         if self.fork || !self.state.host() && self.state.conflict().is_some() {
             return Err("请先处理协作冲突".into());
         }
-        let before = self.state.doc().ok_or(OFFLINE)?.clone();
+        let before = self.state.shared_doc().ok_or(OFFLINE)?;
         let (after, other) = self.history.target(&before, redo, self.budget)?;
-        if let Err(e) = self.state.mark(&before, after, None) {
+        if let Err(e) = self.state.mark(&before, Arc::new(after), None) {
             self.fork = self.state.host();
             return Err(e);
         }
@@ -72,7 +72,7 @@ impl Worker {
     pub(super) fn resolve(&mut self) -> Result<()> {
         let old = match &mut self.state {
             State::Host(h) => h
-                .take_conflict()
+                .try_take_conflict()?
                 .ok_or("请在发生冲突的设备上保留该设备原稿")?,
             State::Guest(r) if r.conflict().is_some() => {
                 let old=r.accept_authority()?;
