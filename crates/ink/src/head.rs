@@ -473,16 +473,27 @@ impl ImageRow<'_> {
     /// A sub-word fine deposit may still raise an opacity peak. With
     /// ordinary ceilings preserve the original zero-word rejection.
     #[inline]
-    pub fn sample<const PEAK: bool, const INNER: bool>(&self, x: f32, flow: f32, ink: crate::Color,
-        sample: Option<f32>) -> (u16, f32, crate::Color)
-    {
-        let Some((edge, tap)) = self.project::<INNER>(x) else { return (0, 0., ink); };
-        let coverage = self.head.modifiers(edge * tap.coverage(), x, self.py, sample);
-        let word = crate::color::unit(coverage * flow);
-        if word == 0 && !(PEAK && self.head.fine && coverage > 0. && flow > 0.) {
-            return (0, 0., ink);
+    pub fn sample<const PEAK: bool, const INNER: bool, const CELL: bool>(
+        &self, x: f32, flow: f32, ink: crate::Color, sample: Option<f32>, cell: &mut Cell,
+    ) -> (u16, f32, crate::Color) {
+        let finish = |raw| {
+            let coverage = self.head.modifiers(raw, x, self.py, sample);
+            let word = crate::color::unit(coverage * flow);
+            (word != 0 || PEAK && self.head.fine && coverage > 0. && flow > 0.)
+                .then_some((word, coverage))
+        };
+        if CELL {
+            debug_assert!(INNER);
+            let tap = self.repeated_color(x, cell);
+            let Some((word, coverage)) = finish(self.head.primary.area * tap.coverage)
+                else { return (0, 0., ink); };
+            (word, coverage, tap.ink(ink))
+        } else {
+            let Some((edge, tap)) = self.project::<INNER>(x) else { return (0, 0., ink); };
+            let Some((word, coverage)) = finish(edge * tap.coverage())
+                else { return (0, 0., ink); };
+            (word, coverage, tap.ink(ink))
         }
-        (word, coverage, tap.ink(ink))
     }
 }
 

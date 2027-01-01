@@ -35,24 +35,29 @@ impl Raster {
         if x < (1 << 22) && pixels.len() <= 4096 && row.interior(x, x + pixels.len() as u32) {
             #[cfg(test)]
             crate::tests::measurement::INTERIOR.with(|v| v.set(v.get() + pixels.len()));
-            self.image_span::<PEAK, true>(row, x, y, pixels, dab, cap, fine, cache, original, custom)
+            if pixels.len() >= 24 && row.repeats_color() {
+                self.image_span::<PEAK, true, true>(row, x, y, pixels, dab, cap, fine, cache, original, custom)
+            } else {
+                self.image_span::<PEAK, true, false>(row, x, y, pixels, dab, cap, fine, cache, original, custom)
+            }
         } else {
-            self.image_span::<PEAK, false>(row, x, y, pixels, dab, cap, fine, cache, original, custom)
+            self.image_span::<PEAK, false, false>(row, x, y, pixels, dab, cap, fine, cache, original, custom)
         }
     }
 
-    fn image_span<const PEAK: bool, const INNER: bool>(
+    fn image_span<const PEAK: bool, const INNER: bool, const CELL: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, pixels: &[Color],
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
         custom: Option<&Brush>,
     ) -> (usize, usize) {
+        let mut cell = crate::texture::cells::Cell::EMPTY;
         self.changes.clear();
         self.changes.extend_from_slice(pixels);
         let px = |i: usize| x as f32 + i as f32 + 0.5;
         if !PEAK && !fine && cap == u16::MAX && custom.is_none() {
             let mut changed = (pixels.len(), 0);
             let mut blend = |i: usize, pixel: &mut Color, raw: Option<f32>| {
-                let (amount, _, ink) = row.sample::<false, INNER>(px(i), dab.flow, dab.color, raw);
+                let (amount, _, ink) = row.sample::<false, INNER, CELL>(px(i), dab.flow, dab.color, raw, &mut cell);
                 if amount == 0 { return; }
                 let color = over_span(*pixel, ink, amount);
                 if color != *pixel {
@@ -95,8 +100,8 @@ impl Raster {
         while start < pixels.len() {
             let at = x + start as u32;
             let n = (SIDE - at as usize % SIDE).min(pixels.len() - start);
-            if let Some((first, end)) = self.image_block::<PEAK, INNER>(
-                row, at, y, start, n, dab, cap, fine, cache, original, custom,
+            if let Some((first, end)) = self.image_block::<PEAK, INNER, CELL>(
+                row, at, y, start, n, dab, cap, fine, cache, original, custom, &mut cell,
             ) {
                 changed.0 = changed.0.min(start + first);
                 changed.1 = start + end;
@@ -107,10 +112,10 @@ impl Raster {
     }
 
     #[inline]
-    fn image_block<const PEAK: bool, const INNER: bool>(
+    fn image_block<const PEAK: bool, const INNER: bool, const CELL: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, start: usize, n: usize,
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
-        custom: Option<&Brush>,
+        custom: Option<&Brush>, cell: &mut crate::texture::cells::Cell,
     ) -> Option<(usize, usize)> {
         let px = |i: usize| x as f32 + i as f32 + 0.5;
         let key = (x / SIDE as u32, y / SIDE as u32);
@@ -123,8 +128,8 @@ impl Raster {
         // attenuates the running local opacity ceiling. Never apply both.
         let material = paper.filter(|s| s.material());
         let density = if material.is_some() { None } else { samples };
-        let sample = |i| {
-            row.sample::<PEAK, INNER>(px(i), dab.flow, dab.color, density.map(|s| s[i]))
+        let mut sample = |i| {
+            row.sample::<PEAK, INNER, CELL>(px(i), dab.flow, dab.color, density.map(|s| s[i]), cell)
         };
         let ceiling = |i| {
             let Some(sheet) = material else { return unit(dab.ceiling); };
