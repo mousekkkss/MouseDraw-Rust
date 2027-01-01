@@ -108,8 +108,10 @@ impl Raster {
         &self, _y: u32, _wide: Option<(u32, u32)>,
     ) -> Option<bool> {
         #[cfg(test)]
-        if super::tests::DEFER_FIRST.get() || _y >= super::tests::DEFER_AFTER_Y.get() {
-            return Some(true);
+        {
+            if super::tests::DEFER_FIRST.get() { return Some(true); }
+            let after = super::tests::DEFER_AFTER_Y.get();
+            if after != u32::MAX { return (_y >= after).then_some(true); }
         }
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {

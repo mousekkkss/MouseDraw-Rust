@@ -1,6 +1,8 @@
 use super::*;
 use crate::Dab;
 
+mod bands;
+
 pub(super) fn stamp() -> Dab {
     let mut pen = Stroke::new(material(), Tool::Brush, INK, 157);
     let mut dabs = Vec::new();
