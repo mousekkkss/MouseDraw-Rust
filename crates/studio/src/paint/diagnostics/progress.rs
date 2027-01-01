@@ -40,7 +40,7 @@ impl Progress {
             if p.through > covered.end { break; }
             if p.through <= covered.start { continue; }
             // The writer starts once. Only receipts beyond the originally
-            // queued prefix use the successful publication of the lift tail.
+            // queued prefix use the successful publication of the suffix.
             let submitted = match work.lift_suffix {
                 Some((through, at)) if p.through > through => {
                     if at < work.submitted || at > work.started { break; }

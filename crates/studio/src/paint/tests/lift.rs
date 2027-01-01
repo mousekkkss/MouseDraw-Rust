@@ -180,8 +180,10 @@ fn same(a: &Tiles, b: &Tiles) {
     }
 }
 
-fn check_lift(depth: Depth, queued: usize, moves: usize) {
-    let (mut paint, mut ui, inbox) = opening(depth, 1024., true, true);
+fn check_lift(depth: Depth, queued: usize, moves: usize, constrained: bool) {
+    let size = if constrained { 2048. } else { 1024. };
+    let (mut paint, mut ui, inbox) = opening(depth, size, true, true);
+    if constrained { paint.opening_budget(Some((192, 512, false))); }
     let samples: Vec<_> = (0..=moves).map(|i| point(i as u64)).collect();
     let mut up = point((moves + 1) as u64);
     up.pressure = 0.;
@@ -196,6 +198,10 @@ fn check_lift(depth: Depth, queued: usize, moves: usize) {
     assert!(next.offer.is_some());
     for &p in &samples[queued+1..] { paint.point(&mut ui, p); }
     let joined = moves <= 4;
+    // A four-move extension should have its original timestamp even
+    // when the up attaches before the worker takes the payload.
+    let queued = if constrained && moves >= 4 { 4 } else { queued };
+    assert_eq!(paint.trails[0].sent, 1 + queued);
     paint.release_at(&mut ui, up, Instant::now());
     assert_eq!(paint.backlog(), moves + 2);
     assert_eq!(paint.trails[0].in_flight, 2);
@@ -280,8 +286,45 @@ fn a_lift_that_arrives_first_retains_every_sample_one_undo_and_the_original_pref
             (1, 4), (2, 4), (3, 4), (4, 4), (3, 5), (4, 5), (4, 28),
             (4, 48), (4, 255), (4, 256), (4, 257),
         ] {
-            check_lift(depth, queued, moves);
+            check_lift(depth, queued, moves, false);
         }
+    }
+}
+
+#[test]
+fn a_queued_motion_can_publish_four_original_moves_once_with_or_without_a_lift() {
+    for queued in 1..=3 {
+        for moves in [3, 4, 5, 35] {
+            check_lift(Depth::Sixteen, queued, moves, true);
+        }
+    }
+}
+
+#[test]
+fn no_extension_after_worker_take_on_a_gap_or_on_an_unconstrained_device() {
+    for variant in 0..7 {
+        let depth = if variant == 4 { Depth::Eight } else { Depth::Sixteen };
+        let size = if variant == 5 { 1024. } else { 2048. };
+        let (mut paint, mut ui, inbox) = opening(depth, size, true, true);
+        if variant != 3 { paint.opening_budget(Some((192, 512, false))); }
+        let _down = inbox.try_recv().unwrap();
+        paint.point(&mut ui, point(1));
+        paint.dispatch(&ui);
+        let mut batch = inbox.try_recv().unwrap();
+        if variant == 0 { Offer::start(&mut batch); }
+        if variant == 1 { paint.set_workload(true, false, true); }
+        paint.point(&mut ui, point(2));
+        paint.point(&mut ui, point(3));
+        if variant == 2 { paint.resume_segment(&mut ui, point(4)); }
+        else { paint.point(&mut ui, point(4)); }
+        let through = if variant == 6 { 5 } else { 2 };
+        assert_eq!(paint.trails[0].sent, through);
+        let _work = Offer::start(&mut batch);
+        assert_eq!(batch.offset, 1);
+        assert_eq!(batch.points, (1..through as u64).map(point).collect::<Vec<_>>());
+        assert!(!batch.end && batch.up.is_none());
+        #[cfg(feature = "diagnostics")]
+        assert_eq!(_work.lift_suffix.map(|p| p.0), (variant == 6).then_some(2));
     }
 }
 
