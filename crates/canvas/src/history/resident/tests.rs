@@ -39,6 +39,37 @@ fn version(e: &Editor, id: u64) -> Document {
 }
 
 #[test]
+fn hibernation_takes_bounded_neighbours_without_releasing_any_live_entry() {
+    let mut e = Editor::new(scene(12));
+    e.set_history_limit(64 << 20, 32);
+    for v in 1..=6 { set(&mut e, v); }
+    let first = e.hibernation_run().unwrap();
+    assert_eq!(first.len(), 4);
+    assert_eq!(e.parked().count(), 0);
+    assert!(e.edit_mask(true));
+    set(&mut e, 71);
+    set(&mut e, 72);
+    let mut saved = Vec::new();
+    for (expected, (id, doc)) in first.enumerate() {
+        assert_eq!(current(&doc), expected as u16);
+        assert_eq!(doc.active, 12);
+        assert!(!doc.edit_mask);
+        assert_eq!(doc.assets["asset"].len(), 120);
+        assert!(e.park(id));
+        saved.push(doc);
+    }
+    assert_eq!(e.parked().count(), 4);
+    let next: Vec<_> = e.hibernation_run().unwrap().collect();
+    assert_eq!(next.len(), 2);
+    assert_eq!([current(&next[0].1), current(&next[1].1)], [4, 5]);
+    assert!(next.iter().all(|(_, d)| !d.edit_mask));
+    assert_eq!(current(e.doc()), 72);
+    assert!(e.undo());
+    assert_eq!(current(e.doc()), 71);
+    assert_eq!(current(&saved[3]), 3);
+}
+
+#[test]
 fn retained_strokes_share_one_directory_but_never_pin_retired_pixels() {
     let mut d = scene(120);
     d.active_mut().pixels.row_mut(6, 7, 16384)[0] = [2048; 4];

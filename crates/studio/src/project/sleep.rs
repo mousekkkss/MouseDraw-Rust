@@ -20,10 +20,13 @@ impl Body {
         }
     }
 }
+enum SavedVersions {
+    Active(FrozenDocument),
+    History(Vec<(HistoryId, FrozenDocument)>),
+}
 struct Freeze {
-    id: Option<HistoryId>,
     root: PathBuf,
-    task: Ticket<(Spool, FrozenDocument)>,
+    task: Ticket<(Spool, SavedVersions)>,
     idle: bool,
 }
 pub struct Tab {
@@ -123,10 +126,11 @@ impl Tab {
         let Some(editor) = self.body.editor_mut() else {
             return Ok(());
         };
-        let (id, doc) = match editor.cold_candidate(0) {
+        let neighbours = editor.hibernation_run();
+        let single = neighbours.is_none().then(|| match editor.cold_candidate(0) {
             Some((key, doc)) => (Some(key), doc),
             None => (None, editor.snapshot().1),
-        };
+        });
         let path = root.clone();
         let restore_limit = pool.stats().memory_limit;
         let prior = self.cold.older.values().next().cloned();
@@ -138,18 +142,29 @@ impl Tab {
             },
             2 << 20,
             move |ctx| {
-                ColdHistory::check_restore(&doc, restore_limit)?;
                 let spool = match disk {
                     Some(v) => v,
                     None => Spool::new(path, limit)?,
                 };
-                let snap = spool.freeze_history(
-                    &doc, prior.as_ref(), restore_limit.saturating_sub(1 << 20), ctx,
-                )?;
-                Ok((spool, snap))
+                let budget = restore_limit.saturating_sub(1 << 20);
+                let saved = if let Some(versions) = neighbours {
+                    let (ids, docs): (Vec<_>, Vec<_>) = versions.unzip();
+                    for doc in &docs { ColdHistory::check_restore(doc, restore_limit)?; }
+                    let run = spool.freeze_run(&docs, prior.as_ref(), budget, ctx)?;
+                    SavedVersions::History(ids.into_iter().zip(run).collect())
+                } else {
+                    let (id, doc) = single.expect("one history snapshot or the active document");
+                    ColdHistory::check_restore(&doc, restore_limit)?;
+                    let snap = spool.freeze_history(&doc, prior.as_ref(), budget, ctx)?;
+                    match id {
+                        Some(id) => SavedVersions::History(vec![(id, snap)]),
+                        None => SavedVersions::Active(snap),
+                    }
+                };
+                Ok((spool, saved))
             },
         )?;
-        self.pending = Some(Freeze { id, root, task, idle: !urgent });
+        self.pending = Some(Freeze { root, task, idle: !urgent });
         Ok(())
     }
     fn accept(&mut self, restore_limit: usize) -> Result<Option<(PathBuf, Spool)>, String> {
@@ -160,25 +175,34 @@ impl Tab {
             return Ok(None);
         };
         let job = self.pending.take().unwrap();
-        let (spool, snapshot) = result?;
-        if snapshot.restore_bytes().saturating_add(1 << 20) > restore_limit {
+        let (spool, saved) = result?;
+        let fits = |s: &FrozenDocument| s.restore_bytes().saturating_add(1 << 20) <= restore_limit;
+        let budget_ok = match &saved {
+            SavedVersions::Active(s) => fits(s),
+            SavedVersions::History(rows) => rows.iter().all(|(_, s)| fits(s)),
+        };
+        if !budget_ok {
             return Err("工作内存上限已改变，暂不休眠此工程".into());
         }
-        if let Some(key) = job.id {
-            if let Some(editor) = self.body.editor_mut() {
-                self.cold.accept(editor, key, snapshot);
+        match saved {
+            SavedVersions::History(rows) => {
+                if let Some(editor) = self.body.editor_mut() {
+                    for (id, snapshot) in rows {
+                        self.cold.accept(editor, id, snapshot);
+                    }
+                }
             }
-        } else if self
-            .body
-            .editor_mut()
-            .is_some_and(|e| e.suspendable() && !e.unsaved())
-            && let Body::Live(editor) = mem::replace(&mut self.body, Body::Moving)
-        {
-            self.body = match editor.suspend() {
-                Ok(state) => Body::OnDisk(Box::new(state), snapshot),
-                Err(e) => Body::Live(Box::new(e)),
-            };
-            self.force = false;
+            SavedVersions::Active(snapshot) => {
+                if self.body.editor_mut().is_some_and(|e| e.suspendable() && !e.unsaved())
+                    && let Body::Live(editor) = mem::replace(&mut self.body, Body::Moving)
+                {
+                    self.body = match editor.suspend() {
+                        Ok(state) => Body::OnDisk(Box::new(state), snapshot),
+                        Err(e) => Body::Live(Box::new(e)),
+                    };
+                    self.force = false;
+                }
+            }
         }
         Ok(Some((job.root, spool)))
     }

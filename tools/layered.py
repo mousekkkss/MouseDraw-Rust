@@ -154,6 +154,7 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("case", choices=CASES)
     cli.add_argument("--compare", action="store_true")
+    cli.add_argument("--parked", action="store_true")
     cli.add_argument("--texture-base", action="store_true")
     cli.add_argument("--locality", action="store_true")
     cli.add_argument("--arenas", action="store_true")
@@ -187,6 +188,9 @@ def main():
                 base = "f7f2ff1ddd4ded0458eb4272f223d3989befd60e"
             if args.case.startswith("cycle"):
                 base = "1b68975f1a8928ee32198a32599d54ff4d7e527c"
+            if args.parked:
+                assert args.case.startswith("cycle")
+                base = "3ceca6e4af6327fea0407903fba475d23caa3203"
             if args.verify_live:
                 assert args.case.startswith("restore-")
                 base = "1b68975f1a8928ee32198a32599d54ff4d7e527c"

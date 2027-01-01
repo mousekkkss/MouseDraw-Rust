@@ -344,19 +344,46 @@ impl Editor {
             }
         }
     }
-    /// Take an immutable COW snapshot, without discarding the resident copy.
-    /// The caller must obtain durable scratch storage before calling park.
-    pub fn cold_candidate(&self, keep: usize) -> Option<(HistoryId, Document)> {
+    fn cold_entries(&self, keep: usize) -> impl Iterator<Item = &Entry> {
         let (a, b) = if self.undo.len() >= self.redo.len() {
             (&self.undo, &self.redo)
         } else {
             (&self.redo, &self.undo)
         };
-        [a, b].into_iter().find_map(|q| {
-            q.iter()
-                .take(q.len().saturating_sub(keep))
-                .find_map(|e| e.doc.as_ref().map(|d| (e.key, d.document())))
-        })
+        [a, b].into_iter().flat_map(move |q| {
+            q.iter().take(q.len().saturating_sub(keep))
+        }).filter(|e| e.doc.is_some())
+    }
+
+    /// Take an immutable COW snapshot, without discarding the resident copy.
+    /// The caller must obtain durable scratch storage before calling park.
+    pub fn cold_candidate(&self, keep: usize) -> Option<(HistoryId, Document)> {
+        self.cold_entries(keep).find_map(|e| e.doc.as_ref().map(|d| (e.key, d.document())))
+    }
+
+    /// Capture only the plane handles of a short run of neighbouring
+    /// strokes in an inactive document. Clone metadata on the storage
+    /// worker as it consumes the iterator. Directory changes, masks and
+    /// layer switches all end the run.
+    pub fn hibernation_run(&self)
+        -> Option<impl ExactSizeIterator<Item = (HistoryId, Document)> + use<>>
+    {
+        let mut entries = self.cold_entries(0);
+        let first = entries.next()?;
+        let Resident::Plane(start) = first.doc.as_ref()? else { return None; };
+        let mut run = Vec::with_capacity(4);
+        run.push((first.key, start.pixels.clone()));
+        for e in entries.take(3) {
+            let Some(Resident::Plane(plane)) = &e.doc else { break; };
+            if !std::sync::Arc::ptr_eq(&plane.base, &start.base) { break; }
+            run.push((e.key, plane.pixels.clone()));
+        }
+        if run.len() < 2 { return None; }
+        let base = start.base.clone();
+        Some(run.into_iter().map(move |(id, pixels)| {
+            let plane = Plane { base: base.clone(), pixels };
+            (id, plane.document())
+        }))
     }
     /// Only the exact entry offered above may be released. An in-flight
     /// snapshot of an exchanged or discarded entry is harmless.
