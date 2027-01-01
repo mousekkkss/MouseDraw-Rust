@@ -74,6 +74,20 @@ impl Channels {
                                     pick: &[usize; 4]) -> Option<Box<[[u8; N]]>> {
             let mut output = Vec::new();
             output.try_reserve_exact(PIXELS).ok()?;
+            #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+            if std::is_x86_feature_detected!("ssse3") {
+                output.resize(src.len(), [0; N]);
+                // SAFETY: checked the target feature here.
+                return unsafe { shuffle::encode(fixed, spread, pick, src, &mut output) }
+                    .then(|| output.into_boxed_slice());
+            }
+            #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+            if std::arch::is_aarch64_feature_detected!("neon") {
+                output.resize(src.len(), [0; N]);
+                // SAFETY: checked the target feature here.
+                return unsafe { shuffle::encode(fixed, spread, pick, src, &mut output) }
+                    .then(|| output.into_boxed_slice());
+            }
             for &p in src {
                 let input = bytes(p);
                 let sample = std::array::from_fn(|k| input[pick[k]]);
