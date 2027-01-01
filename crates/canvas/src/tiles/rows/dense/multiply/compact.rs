@@ -255,3 +255,60 @@ fn compact_multiply_cost() {
         }
     }
 }
+
+// Three actual writers hit the same active page without an idle scan. The
+// page's input may be retired by the history worker between two contacts.
+#[test]
+fn previous_multiply_relinquishes_only_exclusive_input_during_continuous_writes() {
+    let key = [0, 0];
+    let mut input = source(Raw, 23);
+    let mut base = Tiles::default();
+    base.set(key, Some(Arc::new(Tile::from_pixels(input.clone()).unwrap())));
+    let mut expected = input.clone();
+    let weights = [0, 3, 991, 65535, 12568, 65534, 7, 31129];
+    let mut prior = base.clone();
+    assert!(prior.write_multiply(&base, 0, 0, INK, &weights));
+    for (px, w) in expected.iter_mut().zip(weights) { *px = reference(*px, w); }
+    for mode in 0..3 {
+        // Live history prevents claiming its allocation.
+        let mut next = prior.clone();
+        assert!(!next.write_multiply(&prior, 0, 0, INK, &weights));
+        assert!(next.same(&prior));
+        let old = prior.tile(key).unwrap();
+        assert!(old.contiguous_pixels().is_none());
+        let full = base.tile(key).unwrap();
+        let address = full.contiguous_pixels().unwrap().as_ptr();
+        let released = Arc::downgrade(full);
+        assert!(full.matches_pixels(&input));
+        drop(base);
+        let held = prior.clone();
+        let mut result = expected.clone();
+        let before = old.buffer_bytes();
+        let success = if mode == 2 {
+            let rgba = [9134, 125, 0, 31929];
+            result[4] = rgba;
+            next.transient_row(4, 0, 128, CLEAR, true).unwrap()[0] = rgba;
+            true
+        } else {
+            for (px, w) in result.iter_mut().zip(weights) { *px = reference(*px, w); }
+            if mode == 0 {
+                next.update_multiply(&prior, 0, 0, INK, &weights, &[true; 8]) == Some(true)
+            } else {
+                next.write_multiply(&prior, 0, 0, INK, &weights)
+            }
+        };
+        let after = old.buffer_bytes();
+        println!("retire_previous mode={mode} accepted={} before={before} after={after}", u8::from(success));
+        assert!(success && released.upgrade().is_none());
+        assert!(held.same(&prior));
+        assert_eq!(old.contiguous_pixels().unwrap().as_ptr(), address);
+        assert!(old.matches_pixels(&expected));
+        assert!(before >= after + PIXELS * size_of::<u16>());
+        assert!(!next.same(&prior));
+        assert!(next.tile(key).unwrap().matches_pixels(&result));
+        input = expected;
+        base = prior;
+        prior = next;
+        expected = result;
+    }
+}
