@@ -84,11 +84,52 @@ fn quantize(pixels:&[[u8;4]],width:usize,dither:bool,ctx:&Context)->Result<(Vec<
     Ok((map.colors,output))
 }
 
-// Both PNG paths and GIF use the same nearest-colour search, lookup
-// history and two error rows. Retain the lookup across scanline boundaries.
+// The exact histogram can contain 257 visible colours if the last one is
+// followed only by transparency. A transparent palette index may also
+// force a merge. Cache the actual nearest result, never the source code.
+const EXACT_SLOTS:usize=1<<10;
+type Slot=([u8;4],u8);
+enum Lookup {
+    Exact(Vec<Slot>),
+    Sampled{lut:Vec<u16>,row:Vec<[i32;3]>,below:Vec<[i32;3]>},
+}
+#[inline]
+fn exact_slot(p:[u8;4])->usize{
+    (u32::from_le_bytes(p).wrapping_mul(0x9e37_79b1)>>(32-EXACT_SLOTS.ilog2())) as usize
+}
+#[inline]
+fn nearest(colors:&[[u8;4]],count:usize,p:[u8;4])->Result<u8>{
+    let (_,index)=colors.iter().enumerate().skip(count).map(|(i,c)|{
+        let delta=(0..4).map(|k|(i32::from(c[k])-i32::from(p[k])).pow(2)).sum::<i32>();
+        (delta,i)
+    }).min().ok_or(LIMIT)?;
+    Ok(index as u8)
+}
+fn exact_line(slots:&mut [Slot],colors:&[[u8;4]],count:usize,scan:&[[u8;4]],out:&mut Vec<u8>)->Result<()>{
+    for &p in scan{
+        // Alpha zero never visits the lookup, so it is a free empty marker.
+        if p[3]==0{out.push(0);continue;}
+        let start=exact_slot(p);
+        let mut at=start;
+        let index=loop{
+            let slot=&mut slots[at];
+            if slot.0==p{break slot.1;}
+            if slot.0[3]==0{
+                let index=nearest(colors,count,p)?;
+                *slot=(p,index);
+                break index;
+            }
+            at=(at+1)&(EXACT_SLOTS-1);
+            if at==start{break nearest(colors,count,p)?;}
+        };
+        out.push(index);
+    }
+    Ok(())
+}
+
+// Both PNG paths and GIF retain the lookup across scanline boundaries.
 struct Mapper {
-    colors:Vec<[u8;4]>, count:usize, exact:bool, dither:bool,
-    lut:Vec<u16>, row:Vec<[i32;3]>, below:Vec<[i32;3]>,
+    colors:Vec<[u8;4]>, count:usize, dither:bool, lookup:Lookup,
 }
 impl Mapper {
     fn new(samples:Group,clear:bool,exact:bool,width:usize,dither:bool,ctx:&Context)->Result<Self>{
@@ -96,34 +137,40 @@ impl Mapper {
         if clear{colors.push([0;4]);}
         colors.extend(reduce(samples,256-colors.len(),ctx)?);
         if colors.len()<2{colors.push([0,0,0,255]);}
-        let mut lut=buffer(1<<18)?;
-        lut.resize(1<<18,u16::MAX);
-        let mut row=buffer(width+2)?;
-        let mut below=buffer(width+2)?;
-        row.resize(width+2,[0;3]);
-        below.resize(width+2,[0;3]);
-        Ok(Self{colors,count:usize::from(clear),exact,dither,lut,row,below})
+        let lookup=if exact{
+            let mut slots=buffer(EXACT_SLOTS)?;
+            slots.resize(EXACT_SLOTS,([0;4],0));
+            Lookup::Exact(slots)
+        }else{
+            let mut lut=buffer(1<<18)?;
+            lut.resize(1<<18,u16::MAX);
+            let mut row=buffer(width+2)?;
+            let mut below=buffer(width+2)?;
+            row.resize(width+2,[0;3]);
+            below.resize(width+2,[0;3]);
+            Lookup::Sampled{lut,row,below}
+        };
+        Ok(Self{colors,count:usize::from(clear),dither,lookup})
     }
     fn line(&mut self,scan:&[[u8;4]],output:&mut Vec<u8>,ctx:&Context)->Result<()>{
         ctx.checkpoint()?;
-        let (colors,lut,row,below)=(&self.colors,&mut self.lut,&mut self.row,&mut self.below);
-        let (count,exact,dither)=(self.count,self.exact,self.dither);
+        let (colors,count,dither)=(&self.colors,self.count,self.dither);
+        let (lut,row,below)=match &mut self.lookup{
+            Lookup::Exact(slots)=>return exact_line(slots,colors,count,scan,output),
+            Lookup::Sampled{lut,row,below}=>(lut,row,below),
+        };
         for (x,&pixel) in scan.iter().enumerate(){
             if pixel[3]==0{output.push(0);continue;}
             let mut p=pixel;
-            if dither&&!exact{
+            if dither{
                 for (k,n) in p[..3].iter_mut().enumerate(){*n=(i32::from(*n)+row[x+1][k]/16).clamp(0,255) as u8;}
             }
             let entry=&mut lut[key(p)];
-            if *entry==u16::MAX||exact{
-                let (_,index)=colors.iter().enumerate().skip(count).map(|(i,c)|{
-                    let delta=(0..4).map(|k|(i32::from(c[k])-i32::from(p[k])).pow(2)).sum::<i32>();
-                    (delta,i)
-                }).min().ok_or(LIMIT)?;
-                *entry=index as u16;
+            if *entry==u16::MAX{
+                *entry=u16::from(nearest(colors,count,p)?);
             }
             output.push(*entry as u8);
-            if dither&&!exact{
+            if dither{
                 for (k,&n) in p[..3].iter().enumerate(){
                     let delta=i32::from(n)-i32::from(colors[*entry as usize][k]);
                     row[x+2][k]+=delta*7;

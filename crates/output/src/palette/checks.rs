@@ -3,6 +3,7 @@
 use super::*;
 mod exact;
 mod limits;
+mod memo;
 mod workspace;
 use mousedraw_canvas::{EDGE, Layer, PIXELS, Tile, rgba16};
 use std::{
