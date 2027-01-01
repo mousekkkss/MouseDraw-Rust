@@ -257,6 +257,48 @@ fn a_declined_frame_preserves_resident_words_and_later_channel_tables() {
     assert_eq!(kept.uploads, [(1, PIXELS), (0, 0), (1, 1), (1, 4 * PIXELS), (0, 0)]);
 }
 
+#[test]
+fn navigation_rejects_only_proven_oversized_sources_and_respects_late_replacements() {
+    let ctx = Context::default();
+    let mut nav = Navigation::default();
+    let mut r = Request::new(1., 16);
+    r.moving = true;
+    let mut doc = sheet(1, 1, 128);
+    assert_eq!(r.check(&ctx, &doc, &mut nav), (false, 0));
+    assert_eq!(ENTRIES.get(), 0);
+    // No replacement at the top, but hidden clips cannot add source tiles.
+    let saved = doc.layers.clone();
+    for l in &mut doc.layers[1..] { l.clip = true; }
+    doc.layers[1].clip = false;
+    doc.layers[1].visible = false;
+    assert_eq!(r.check(&ctx, &doc, &mut nav), (true, 1));
+    doc.layers = saved;
+    let mut roof = Layer::empty(200, "roof");
+    roof.pixels.set([0,0], Some(Arc::new(Tile::from_pixels(vec![[113, 51, 7, 65535]; PIXELS]).unwrap())));
+    doc.layers.push(roof);
+    assert_eq!(r.check(&ctx, &doc, &mut nav), (true, 1));
+    // Obscure the replacement using a mask hole. The end-of-plan check
+    // still has to see the complete stack and choose the ordinary fallback.
+    let last = doc.layers.last_mut().unwrap();
+    last.mask = Some(Tiles::default());
+    last.mask_enabled = true;
+    last.mask_default = 0;
+    last.mask_density = u16::MAX;
+    assert_eq!(r.check(&ctx, &doc, &mut nav), (false, 0));
+    r.budget = 64 << 20;
+    assert_eq!(r.check(&ctx, &doc, &mut nav), (true, 1));
+
+    // Packed backgrounds need no source slot. A sparse screen with this
+    // many layers must remain on the GPU when every stack fits.
+    let mut inline = sheet(1, 1, 128);
+    let words = vec![[4, 5, 6, 1]; PIXELS];
+    let tile = Arc::new(Tile::compact_samples(&words, true).unwrap());
+    assert!(tile.packed_solid().is_some());
+    for l in &mut inline.layers[1..] { l.pixels.set([0,0], Some(tile.clone())); }
+    r.budget = 16 << 20;
+    assert_eq!(r.check(&ctx, &inline, &mut nav), (true, 1));
+}
+
 fn process_kib() -> (u64, u64) {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let value = |key: &str| status.lines().find(|line| line.starts_with(key))

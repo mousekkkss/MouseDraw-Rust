@@ -1618,7 +1618,7 @@ jobs:
           python3 tools/public_tree.py
           rustc -Vv
           cargo test --locked --release -p mousedraw-composite-gpu --lib scene::viewport:: -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/view-correct.log"
-          grep -Fq 'test result: ok. 4 passed' "$RUNNER_TEMP/view-correct.log"
+          grep -Fq 'test result: ok. 5 passed' "$RUNNER_TEMP/view-correct.log"
           for mib in 16 24 64 192; do
             for mode in still ink nav overview sparse; do
               MD_VIEWPORT_CASE="$mib $mode" cargo test --locked --release -p mousedraw-composite-gpu --lib scene::viewport::viewport_budget_cost -- --exact --ignored --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/view.log"

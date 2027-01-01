@@ -305,6 +305,28 @@ pub(crate) struct Scene {
     pub index: AtomicUsize,
 }
 
+/// A single overfull visible stack rules out every navigation level.
+/// Only count independent, unclipped colours above any possible full
+/// replacement. Omit masks, auxiliary tables, adjustments and clips, so
+/// this can underestimate the number of raw input tiles, never overstate it.
+/// The caller has already found a real visible coordinate in a flat tree.
+fn raw_overflow(layers: &[Layer], active: LayerId, coord: Coord, mut slots: usize) -> bool {
+    for (i, layer) in layers.iter().enumerate().rev() {
+        if i < slots { return false; }
+        if layer.clip || !layer.visible || mul(layer.opacity, layer.fill_opacity) == 0 { continue; }
+        let Some(tile) = layer.pixels.tile(coord) else { continue; };
+        if layer.blend == Blend::Normal && layer.opacity == u16::MAX && layer.fill_opacity == u16::MAX {
+            // Even when both masks are present the leaf might still be opaque.
+            return false;
+        }
+        if layer.id != active && tile.packed_solid().is_some() { continue; }
+        if mousedraw_canvas::effect::compiled(layer).is_some() { continue; }
+        if slots == 0 { return true; }
+        slots -= 1;
+    }
+    false
+}
+
 impl Scene {
     #[cfg(test)]
     pub fn plan(
@@ -420,6 +442,11 @@ impl Scene {
             high,
             max_tiles: MAX_PAGES * per_page,
             root_tiles: output_pages * per_page,
+            // A nonempty view must keep at least one output page. This
+            // leaves at most (total pages - 1) for any one input stack.
+            raw_limit: if navigating && output_pages < MAX_PAGES {
+                Some((output_pages * RAW_PER_PAGE) as usize)
+            } else { None },
             half_texel,
             ppp,
             area: Rect::NOTHING,
@@ -465,6 +492,7 @@ struct Planner<'a, 'b> {
     high: Coord,
     max_tiles: u32,
     root_tiles: u32,
+    raw_limit: Option<usize>,
     half_texel: f32,
     ppp: f32,
     area: Rect,
@@ -500,6 +528,10 @@ impl Planner<'_, '_> {
             stacks.flat_start(doc, low, high)
         } else { 0 };
         let (until, open) = std::mem::take(&mut stacks.exceptions);
+        // Test at most one visible coordinate. Never infer a minimum
+        // stack size from the number or extent of the document's layers.
+        let start = first.max(until);
+        let mut probe = self.raw_limit.filter(|&k| tree.is_empty() && count - start > k);
         for index in first..count {
             let order = children.map_or(index, |v| v[index]);
             let layer = &doc.layers[order];
@@ -625,6 +657,11 @@ impl Planner<'_, '_> {
                     self.area = self.area.union(bounds);
                     true
                 })? else { continue; };
+                if let Some(limit) = probe.take()
+                    && raw_overflow(&doc.layers[start..], doc.active, coord, limit)
+                {
+                    return Err(());
+                }
                 if !stack.leaves.is_empty() && replaces.is_some_and(|c| c.covers(coord, tile)) {
                     self.total -= stack.leaves.len();
                     stack.leaves.clear();
