@@ -15,6 +15,29 @@ final class FrameGate {
     private boolean inputLayout;
     private boolean pausedForSize;
     private boolean claimed;
+    // Native reply outside the range of submitted/idle/retry packets.
+    // Render Looper only. Wait for the original acquisition, never request
+    // another vsync for pen traffic arriving while the driver is busy.
+    static final long PENDING = -2L;
+    private long heldTime = -1;
+
+    boolean awaitingSurface() { return heldTime >= 0; }
+
+    boolean hold(long reply, long frameTimeNanos) {
+        if (reply != PENDING) return false;
+        heldTime = Math.max(0, frameTimeNanos);
+        return true;
+    }
+
+    long takeHeldTime() {
+        long time = heldTime;
+        heldTime = -1;
+        return time;
+    }
+
+    boolean canContinue(int wake) {
+        return wake == 2 && awaitingSurface() && live();
+    }
     private float intervalMs = 1000f / 60;
 
     long windowChanged() {
@@ -111,7 +134,7 @@ final class FrameGate {
 
     static boolean submitted(long reply) { return (reply & 1) != 0; }
 
-    static long next(long reply) { return (reply >>> 1) - 1; }
+    static long next(long reply) { return reply == PENDING ? -1 : (reply >>> 1) - 1; }
 
     /**
      * SurfaceHolder cannot be returned to Android while its previous owner

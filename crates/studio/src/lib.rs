@@ -14,6 +14,7 @@ mod gallery;
 mod open_probe;
 mod gesture;
 mod gpu;
+mod frame_wait;
 mod guides;
 mod ime;
 mod input;
@@ -80,6 +81,7 @@ pub use view::View;
 
 pub struct App {
     display: Option<gpu::Display>,
+    intake: frame_wait::Intake,
     recovering: Option<([u32; 2], f32)>,
     layout_input: layout_input::Pending,
     desk: Desk,
@@ -104,6 +106,9 @@ impl App {
         self.desk.shortcut_key(key, pressed, repeat, modifiers)
     }
     pub fn set_waker(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync + 'static>) {
+        // Acquisition completions must not be hidden behind an ink wake
+        // that has already been scheduled for this very frame.
+        if self.desk.android { self.intake.wake = Some(wake.clone()); }
         self.desk.wake.bind(wake);
     }
     pub fn new(data: PathBuf, android: bool, font: Option<Vec<u8>>) -> Self {
@@ -117,6 +122,7 @@ impl App {
             #[cfg(feature = "device-trial")]
             trial,
             display: None,
+            intake: Default::default(),
             recovering: None,
             layout_input: Default::default(),
             desk: Desk::new(data, android, font),
@@ -127,6 +133,7 @@ impl App {
     /// window. A real window replacement must still call `detach`, even if
     /// a retry has not acquired a display yet.
     pub fn suspend_graphics(&mut self) {
+        self.cancel_intake();
         self.display = None;
         self.recovering.get_or_insert((self.desk.size, self.desk.shell.native_scale));
     }
@@ -179,6 +186,7 @@ impl App {
         self.resize(width, height, scale);
     }
     pub fn detach(&mut self) {
+        self.cancel_intake();
         self.recovering = None;
         self.layout_input.invalidate(self.desk.frame_count);
         self.desk.suspend_editor();
@@ -192,6 +200,7 @@ impl App {
         let scale = Self::native_scale(scale);
         let pixels_changed = self.desk.size != [width, height];
         if pixels_changed || self.desk.shell.native_scale != scale {
+            self.cancel_intake();
             // A monitor/density change can leave exactly the same number of
             // physical pixels but change every pointer-to-document mapping.
             self.recovering = None;
@@ -234,6 +243,11 @@ impl App {
         }
     }
     pub fn event(&mut self, event: Event) {
+        if matches!(event, Event::Pause | Event::Close | Event::Focus(false) | Event::Interrupted
+            | Event::MemoryPressure | Event::MemoryBudget { low: true, .. })
+        {
+            self.cancel_intake();
+        }
         #[cfg(feature = "device-trial")]
         if matches!(event, Event::MemoryPressure | Event::MemoryBudget {low:true,..}) {
             self.stop_trial("memory");
@@ -289,34 +303,66 @@ impl App {
     /// both notification layers *before* polling. The ordinary path still
     /// coalesces completions until the next display frame.
     pub fn worker_ready(&mut self, rearm_native: impl FnOnce()) {
-        if self.desk.paint.queued_contact() {
+        #[cfg(feature = "device-trial")]
+        if self.frame_pending() && let Some(trial) = &mut self.trial { trial.surface_counts[3] += 1; }
+        if self.desk.paint.queued_contact() || self.frame_pending() && self.desk.paint.busy() {
             rearm_native();
             self.desk.wake.begin();
         }
         self.end_pointer_batch();
     }
     pub fn frame(&mut self) -> Result<Option<Duration>, String> {
-        #[cfg(feature = "device-trial")]
-        if self.display.as_ref().is_some_and(|d| d.ready(self.desk.size)) {
+        if !self.display.as_ref().is_some_and(|d| d.ready(self.desk.size)) {
+            if self.frame_pending() { self.cancel_intake(); }
+            return Ok(None);
+        }
+        let continuation = self.intake.held.take();
+        let (start, acquiring) = if let Some(times) = continuation {
+            times
+        } else {
+            #[cfg(feature = "device-trial")]
             self.step_trial();
-        }
-        let Some(target) = self.display.as_mut() else {
-            return Ok(None);
+            // Poll and start pigment work once, even when the continuation
+            // is reached via a watchdog instead of the original fd signal.
+            let start = Instant::now();
+            self.desk.paint.before_acquire(&mut self.desk.editor,&mut self.desk.timing);
+            (start, Instant::now())
         };
-        if !target.ready(self.desk.size) {
-            return Ok(None);
-        }
-        // Release coalesced samples before waiting on the next surface,
-        // even on platforms where acquisition lasts most of an interval.
-        let start = Instant::now();
-        self.desk.paint.before_acquire(&mut self.desk.editor,&mut self.desk.timing);
-        let acquiring = Instant::now();
         let intake = acquiring.duration_since(start);
-        let frame = match target.acquire()? {
+        let asynchronous = self.desk.android && self.intake.enabled(acquiring,
+            self.desk.raw.focused, self.desk.low_memory(), self.desk.memory);
+        let Some(target) = self.display.as_mut() else { return Ok(None); };
+        let result = if continuation.is_some() {
+            target.acquire_async(None, false)?
+        } else if asynchronous {
+            self.desk.wake.begin();
+            target.acquire_async(self.intake.wake.clone(), true)?
+        } else {
+            target.acquire()?
+        };
+        let frame = match result {
             gpu::Acquisition::Frame(frame) => frame,
-            gpu::Acquisition::Later(delay) => return Ok(Some(delay)),
+            gpu::Acquisition::Pending => {
+                self.intake.held = Some((start, acquiring));
+                #[cfg(feature = "device-trial")]
+                if continuation.is_none() && let Some(trial) = &mut self.trial { trial.surface_counts[0] += 1; }
+                return Ok(None);
+            }
+            gpu::Acquisition::Later(delay) => {
+                #[cfg(feature = "device-trial")]
+                if continuation.is_some() && let Some(trial) = &mut self.trial { trial.surface_counts[2] += 1; }
+                return Ok(Some(delay));
+            }
         };
         let acquired = Instant::now();
+        if self.desk.android {
+            self.intake.observe(acquired, acquired.duration_since(acquiring), self.desk.refresh);
+        }
+        #[cfg(feature = "device-trial")]
+        if continuation.is_some() && let Some(trial) = &mut self.trial {
+            trial.surface_counts[1] += 1;
+            trial.surface_counts[4] += acquired.duration_since(acquiring).as_micros() as u64;
+        }
         #[cfg(feature="diagnostics")]
         self.desk.paint.diagnostics.before_frame();
         self.desk

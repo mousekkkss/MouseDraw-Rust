@@ -470,6 +470,15 @@ def playback(emulator, report, failed, reference):
                 summary[key] = counter(counts[key], key)
         except (KeyError, TypeError, ValueError):
             raise failed("Incomplete layer summary") from None
+        surface = data.get("surface_counts")
+        if surface is not None:
+            require(type(surface) is list and len(surface) == 5, "Missing acquisition counters")
+            sent, completed, deferred, wakes, wait_us = [counter(v, "surface") for v in surface]
+            require(sent == completed + deferred and (not reference or not sent),
+                    "Acquisition request count mismatch")
+            require(completed > 0 or wait_us == 0, "Unmatched acquisition time")
+            summary.update(acquire_requests=sent, acquire_returns=completed, acquire_deferred=deferred,
+                           acquire_wakes=wakes, acquire_elapsed_us=wait_us)
         if not all(summary["reload_us"]):
             raise failed("Both project reloads must be measured")
         report("4K/48 and 8K/128 generated workflows passed exact MDS reload")

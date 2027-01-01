@@ -165,7 +165,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_consumeWake(
     checked(env, |_| {
         on_desk(|session| {
             let Session { app, window, wake } = session;
-            wake.consume_ready(|| {
+            let consumed = wake.consume_ready(|| {
                 // Same owner as frame(). Refill the two bounded ink slots
                 // before vsync, without creating a sample, polling other
                 // jobs, finishing the last stroke or acquiring a surface.
@@ -174,8 +174,10 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_consumeWake(
                     app.worker_ready(|| {});
                 }
             })
-                .map(i32::from)
-                .map_err(|_| "无法接收后台更新".to_owned())
+                .map_err(|_| "无法接收后台更新".to_owned())?;
+            // A previously held frame may also have been cancelled by a
+            // geometry or memory barrier. Let Java clear its old wait.
+            Ok(if !consumed { 0 } else if app.frame_pending() && !app.frame_ready() { 1 } else { 2 })
         })
     })
 }
@@ -295,7 +297,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_frame(
 ) -> jlong {
     checked(env, |env| {
         on_desk(|session| {
-            if let Ok(ns) = u64::try_from(wake_delay_ns) {
+            if !session.app.frame_pending() && let Ok(ns) = u64::try_from(wake_delay_ns) {
                 session.app.frame_wake(std::time::Duration::from_nanos(ns));
             }
             session.wake.begin_frame().map_err(|_| "无法接收后台更新")?;
@@ -303,6 +305,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_frame(
             let delay = session.app.frame()?;
             let submitted = session.app.frame_submissions() != before;
             dispatch(env, &host, &mut session.app)?;
+            if session.app.frame_pending() { return Ok(crate::frame::PENDING); }
             Ok(crate::frame::reply(submitted, delay))
         })
     })

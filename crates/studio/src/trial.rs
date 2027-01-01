@@ -108,6 +108,8 @@ pub(super) struct Trial {
     prior: (u64, u64),
     counts: Counts,
     playback: playback::Playback,
+    // Requests, completed, interrupted or deferred, wake callbacks, completed wait us.
+    pub(super) surface_counts: [u64; 5],
     reports: Vec<Value>,
     controls: Vec<Value>,
     navigation: Vec<Value>,
@@ -138,6 +140,7 @@ impl Trial {
             prior: (0, 0),
             counts: Counts::default(),
             playback: playback::Playback::new((count * passes).max(source::CONTROLS)),
+            surface_counts: [0; 5],
             reports: vec![],
             controls: vec![],
             navigation: vec![],
@@ -446,6 +449,7 @@ impl Trial {
             d.interrupt();
         }
         let report = json!({
+            "surface_counts": self.surface_counts,
             "schema": 3, "reference_engine": REFERENCE, "layered_synthetic": self.layered, "status": status, "counts": self.counts,
             "coverage": self.coverage,
             "passes_per_depth": self.passes, "checkpoints_ms": self.checkpoints_ms,

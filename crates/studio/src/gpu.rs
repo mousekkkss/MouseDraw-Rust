@@ -9,6 +9,7 @@ use wgpu::{
     Backends, Device, Instance, Queue, Surface, SurfaceConfiguration, TextureFormat, TextureView,
 };
 
+mod acquire;
 mod startup;
 
 pub struct Gpu {
@@ -33,7 +34,8 @@ impl crate::App {
 }
 pub struct Display {
     pub gpu: Gpu,
-    surface: Surface<'static>,
+    surface: Arc<Surface<'static>>,
+    acquisition: acquire::Lane<Surface<'static>, Result<wgpu::SurfaceTexture, wgpu::SurfaceError>>,
     config: SurfaceConfiguration,
     extent: Extent,
     retry: AcquireRetry,
@@ -42,6 +44,16 @@ pub struct Display {
 pub(super) enum Acquisition {
     Frame(wgpu::SurfaceTexture),
     Later(Duration),
+    Pending,
+}
+
+impl Drop for Display {
+    fn drop(&mut self) {
+        // The shell can release its native window immediately after this
+        // display is gone. Retire the reader and any texture before the
+        // device or the owner's last Surface reference can be destroyed.
+        self.cancel_acquire();
+    }
 }
 
 // Pacing only the wake timer is insufficient. Input and completion events
@@ -232,6 +244,10 @@ fn surface_backends(windows: bool, dx12_first: bool) -> [Backends; 3] {
     }
 }
 
+fn deferred_acquire(android: bool, backend: Backends) -> bool {
+    android && backend == Backends::VULKAN
+}
+
 impl Display {
     /// Safety: the host must keep both handles alive through detach, on their owner thread.
     pub unsafe fn attach(
@@ -257,7 +273,9 @@ impl Display {
                 raw_display_handle: display,
                 raw_window_handle: window,
             };
-            // SAFETY: shell serializes resize, attach and detach with frame rendering.
+            // SAFETY: the shell serializes resize, attach and detach with
+            // rendering. Any outstanding Vulkan acquire is joined before
+            // reconfiguration and before the host can release its window.
             let surface = match unsafe { instance.create_surface_unsafe(target) } {
                 Ok(s) => s,
                 Err(e) => {
@@ -307,7 +325,11 @@ impl Display {
                     // destroying the device or entering a device-loss loop.
                     return Ok(Self {
                         gpu,
-                        surface,
+                        surface: Arc::new(surface),
+                        acquisition: acquire::Lane::new(
+                            deferred_acquire(cfg!(target_os = "android"), backends),
+                            Surface::get_current_texture,
+                        ),
                         config,
                         extent:Extent::Dormant,
                         retry: AcquireRetry::default(),
@@ -323,7 +345,13 @@ impl Display {
         Err(format!("无法创建原生绘画表面 · {}", errors.join(" / ")))
     }
     pub fn resize(&mut self,width:u32,height:u32)->Option<u32>{
-        match self.extent.update([width,height],self.gpu.max_size){
+        let previous = self.extent;
+        let change = self.extent.update([width,height],self.gpu.max_size);
+        if previous != self.extent {
+            // Includes a transition to a zero-sized or oversized window.
+            self.cancel_acquire();
+        }
+        match change {
             Resize::None=>return None,
             Resize::Notify=>return Some(self.gpu.max_size),
             Resize::Configure=>{}
@@ -343,13 +371,36 @@ impl Display {
         self.extent==Extent::Oversized
     }
     pub(super) fn acquire(&mut self) -> Result<Acquisition, String> {
+        self.acquire_async(None, false)
+    }
+    pub(super) fn acquire_ready(&self) -> bool {
+        self.acquisition.ready()
+    }
+    pub(super) fn cancel_acquire(&mut self) {
+        self.acquisition.cancel();
+    }
+    pub(super) fn acquire_async(
+        &mut self,
+        wake: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
+        allow: bool,
+    ) -> Result<Acquisition, String> {
         if self.gpu.lost.load(Ordering::Acquire) {
+            self.cancel_acquire();
             return Err("device lost".into());
         }
         if let Some(delay) = self.retry.remaining(Instant::now()) {
             return Ok(Acquisition::Later(delay));
         }
-        match self.surface.get_current_texture() {
+        let result = self.acquisition.acquire(&self.surface, wake, allow)?;
+        let std::task::Poll::Ready(result) = result else {
+            return Ok(Acquisition::Pending);
+        };
+        if self.gpu.lost.load(Ordering::Acquire) {
+            drop(result);
+            self.cancel_acquire();
+            return Err("device lost".into());
+        }
+        match result {
             Ok(frame) => {
                 self.retry = AcquireRetry::default();
                 Ok(Acquisition::Frame(frame))
@@ -357,6 +408,7 @@ impl Display {
             Err(error) => {
                 let (configure, delay) = self.retry.failed(error, Instant::now())?;
                 if configure {
+                    self.cancel_acquire();
                     self.surface.configure(&self.gpu.device, &self.config);
                 }
                 Ok(Acquisition::Later(delay))
@@ -376,6 +428,16 @@ mod extent_tests {
         assert_eq!(surface_backends(true, false), [B::VULKAN, B::DX12, B::GL]);
         assert_eq!(surface_backends(true, true), [B::DX12, B::VULKAN, B::GL]);
         assert_eq!(surface_backends(false, true), [B::VULKAN, B::GL, B::empty()]);
+    }
+
+    #[test]
+    fn only_android_vulkan_can_defer_a_surface_read() {
+        use super::{Backends as B, deferred_acquire};
+        assert!(deferred_acquire(true, B::VULKAN));
+        assert!(!deferred_acquire(false, B::VULKAN));
+        assert!(!deferred_acquire(false, B::DX12));
+        assert!(!deferred_acquire(true, B::GL));
+        assert!(!deferred_acquire(true, B::VULKAN | B::GL));
     }
 
     #[test]

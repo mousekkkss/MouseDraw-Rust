@@ -55,6 +55,7 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
         schedule(0);
     };
     private final Runnable retry = this::openWindow;
+    private final Runnable acquireCheck = this::continueFrame;
     private final Runnable savePulse = this::serviceWrites;
     private long savingSince = -1;
     private Runnable retiring;
@@ -304,8 +305,10 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
             if ((events & OnFileDescriptorEventListener.EVENT_ERROR) != 0) {
                 throw new IllegalStateException();
             }
-            if (consumeWake() != 0) schedule(0);
-            return OnFileDescriptorEventListener.EVENT_INPUT;
+            int reason = consumeWake();
+            if (gate.canContinue(reason)) continueFrame();
+            else if (reason != 0) schedule(0);
+            return watching && !closed ? OnFileDescriptorEventListener.EVENT_INPUT : 0;
         } catch (IllegalStateException failure) {
             watching = false;
             report("无法接收后台更新，请重新打开工作台。", false);
@@ -323,7 +326,7 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
                     OnFileDescriptorEventListener.EVENT_INPUT, this::updated);
             watching = true;
         }
-        if (draining || pulse.pending() || delay < 0) return;
+        if (draining || gate.awaitingSurface() || pulse.pending() || delay < 0) return;
         long sleep = delay == 0 ? 0 : gate.wakeDelay(delay, frameTimeNanos, System.nanoTime());
         long now = SystemClock.uptimeMillis();
         // A timer followed by a second vsync wait can miss one whole refresh.
@@ -346,6 +349,8 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
         }
         worker.removeCallbacks(wake);
         wakeAt = Long.MAX_VALUE;
+        worker.removeCallbacks(acquireCheck);
+        gate.takeHeldTime();
         pulse.reset();
     }
 
@@ -356,9 +361,19 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
     @Override public void cancelTimer(Runnable task) { worker.removeCallbacks(task); }
     @Override public void doFrame(long frameTimeNanos) { pulse.onVsync(frameTimeNanos); }
 
+    private void continueFrame() {
+        worker.removeCallbacks(acquireCheck);
+        long frameTimeNanos = gate.takeHeldTime();
+        if (frameTimeNanos >= 0) render(frameTimeNanos, -1);
+    }
+
     @Override public void draw(long frameTimeNanos) {
+        if (gate.awaitingSurface()) return;
+        render(frameTimeNanos, frameTimeNanos == 0 ? -1 : System.nanoTime() - frameTimeNanos);
+    }
+
+    private void render(long frameTimeNanos, long wakeDelay) {
         if (closed || !attached || !resumed || !gate.live()) return;
-        long wakeDelay = frameTimeNanos == 0 ? -1 : System.nanoTime() - frameTimeNanos;
         try {
             // Points borrowed from the Handler queue belong to this pass.
             draining = true;
@@ -366,6 +381,12 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
             finally { draining = false; }
             if (!gate.live() || closed) return;
             long reply = frame(wakeDelay);
+            if (gate.hold(reply, frameTimeNanos)) {
+                // Completion normally comes from the socket. Poll only as
+                // a fallback if delivery failed, with no new vsync or input.
+                worker.postDelayed(acquireCheck, 250);
+                return;
+            }
             if (gate.pauseIfUnconfigured(reply)) {
                 unschedule();
                 finishRedraw();

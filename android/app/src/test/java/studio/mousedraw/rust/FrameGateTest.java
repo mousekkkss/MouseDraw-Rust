@@ -8,6 +8,43 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.*;
 
 public class FrameGateTest {
+    @Test public void pendingWaitKeepsTheLayoutAndContinuesOnlyTheOriginalFrame() {
+        FrameGate gate = new FrameGate();
+        gate.resume(gate.activityChanged());
+        assertTrue(gate.useWindow(gate.viewport(800, 600, 1)));
+        assertEquals(-2L, FrameGate.PENDING);
+        assertFalse(FrameGate.submitted(FrameGate.PENDING));
+        assertEquals(-1, FrameGate.next(FrameGate.PENDING));
+        assertTrue(gate.hold(FrameGate.PENDING, 123456789));
+        assertFalse(gate.pauseIfUnconfigured(FrameGate.PENDING));
+        assertTrue(gate.acceptsCoordinates());
+        assertFalse(gate.canContinue(0));
+        assertFalse(gate.canContinue(1));
+        assertTrue(gate.canContinue(2));
+        assertEquals(123456789, gate.takeHeldTime());
+        assertFalse(gate.canContinue(2));
+        assertEquals(-1, gate.takeHeldTime());
+        assertFalse(gate.hold(18, 999));
+        assertFalse(gate.hold(1, 999));
+    }
+
+    @Test public void viewportAndSessionBarriersFenceLateDriverWakes() {
+        for (boolean pause : new boolean[]{true, false}) {
+            FrameGate gate = new FrameGate();
+            gate.resume(gate.activityChanged());
+            assertTrue(gate.useWindow(gate.viewport(1280, 720, 2)));
+            // FramePulse timer has no vsync timestamp.
+            assertTrue(gate.hold(FrameGate.PENDING, 0));
+            assertTrue(gate.canContinue(2));
+            if (pause) gate.activityChanged();
+            else gate.windowChanged();
+            assertFalse(gate.canContinue(2));
+            assertEquals(0L, gate.takeHeldTime());
+            assertFalse(gate.awaitingSurface());
+            assertFalse(gate.hold(0, 123));
+        }
+    }
+
     @Test public void retiredBeforeNativeStartupCannotClaimEvenTheSameJavaSurface() {
         FrameGate gate = new FrameGate();
         gate.resume(gate.activityChanged());
