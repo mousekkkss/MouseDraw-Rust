@@ -157,8 +157,12 @@ jobs:
         run: |
           $profileFlags = @()
           if ($env:CHANNEL -ne "check") { $profileFlags += "--release" }
-          cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} @profileFlags -p mousedraw-studio --lib lan::tests::process::separate_host -- --ignored --exact --nocapture
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($test in 'separate_host','direct::receive_direct') {
+            $log = cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} @profileFlags -p mousedraw-studio --lib "lan::tests::process::$test" -- --ignored --exact --nocapture
+            $code = $LASTEXITCODE
+            $log
+            if ($code -or -not ($log -match 'test result: ok\. 1 passed')) { throw 'Isolated peer check failed' }
+          }
       - name: Verify synthetic image exchange on an isolated Windows runner
         if: matrix.task == 'tests' && runner.environment == 'github-hosted'
         env:

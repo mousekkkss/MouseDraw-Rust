@@ -22,8 +22,11 @@ target.mkdir(parents=True)
 peer = target / ("peer.exe" if windows else "peer")
 shutil.copy2(exe, peer)
 if windows:
-    subprocess.run([str(peer.resolve()), "lan::tests::process::separate_host",
-                    "--exact", "--ignored", "--nocapture"], check=True, timeout=120)
+    for check in ("separate_host", "direct::receive_direct"):
+        log = subprocess.check_output([str(peer.resolve()), f"lan::tests::process::{check}",
+                                       "--exact", "--ignored", "--nocapture"], timeout=120, text=True)
+        assert "test result: ok. 1 passed" in log
+        print(log)
 else:
     llvm = Path(os.environ["ANDROID_NDK_HOME"]) / "toolchains/llvm/prebuilt/linux-x86_64/bin"
     subprocess.run([llvm / "llvm-strip", "--strip-debug", peer], check=True)

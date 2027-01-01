@@ -48,7 +48,10 @@ jobs:
               test "$(grep -c 'verified_interruption' term.log)" -eq 8
               ;;
             peer)
-              cargo test --locked -p mousedraw-studio --lib lan::tests::process::separate_host -- --ignored --exact --nocapture
+              for test in separate_host direct::receive_direct; do
+                cargo test --locked -p mousedraw-studio --lib "lan::tests::process::$test" -- --ignored --exact --nocapture 2>&1 | tee peer.log
+                grep -q 'test result: ok. 1 passed' peer.log
+              done
               ;;
             rust-workspace)
               bash tools/runner-packages.sh frames

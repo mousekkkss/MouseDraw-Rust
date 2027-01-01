@@ -6,6 +6,7 @@ use egui::{Rect, pos2, vec2};
 use std::{io::Write, process::Stdio};
 
 mod bridge;
+mod direct;
 
 const GUEST: &str = "lan::tests::process::replica";
 const SIZE: [u32; 2] = [2048, 1536];
@@ -66,12 +67,18 @@ fn proof(d: &Desk) -> String {
 #[test]
 #[ignore = "child of the isolated loopback host"]
 fn replica() {
-    let mut d = scene(true);
     let mut invite = String::new();
     std::io::stdin().read_line(&mut invite).unwrap();
     assert!(invite.starts_with("mdraw-lan-v1|127.0.0.1:"));
     let n = invite.trim_end().len();
     invite.truncate(n);
+    let (proof, reconnect) = join(invite);
+    println!("{proof}");
+    println!("resume_us={reconnect}");
+}
+
+fn join(invite: String) -> (String, u128) {
+    let mut d = scene(true);
     d.lan.pairing(Some(invite));
     d.start_lan(false).unwrap();
     until(&mut d, "guest ready", |d| d.lan.key().is_some()
@@ -104,8 +111,7 @@ fn replica() {
     assert_eq!(d.projects.current.key, key);
     assert_eq!(d.brush().size, 47.);
     assert_eq!(d.color, [79, 201, 65]);
-    println!("{}", proof(&d));
-    println!("resume_us={reconnect}");
+    (proof(&d), reconnect)
 }
 
 struct Child(std::process::Child);
@@ -120,6 +126,30 @@ impl Drop for Child {
 #[ignore = "separate native processes, optionally through hosted Android reverse transport"]
 fn separate_host() {
     let avd = std::env::var("MD_CI_AVD_PAIR").as_deref() == Ok("1");
+    let mut d = source(IpAddr::from([127, 0, 0, 1]));
+    let endpoint = d.lan.invitation.split('|').nth(1).unwrap()
+        .parse::<std::net::SocketAddr>().unwrap();
+    assert!(endpoint.ip().is_loopback());
+    let (mut cmd, _tunnel) = bridge::guest(avd, endpoint.port());
+    let mut child = Child(cmd.args([GUEST, "--exact", "--ignored", "--nocapture"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+    writeln!(child.0.stdin.take().unwrap(), "{}", d.lan.invitation.as_str()).unwrap();
+    let initial = play(&mut d, || child.0.try_wait().unwrap().is_some());
+    until(&mut d, "guest proof", |_| child.0.try_wait().unwrap().is_some());
+    assert!(child.0.wait().unwrap().success());
+    let mut output = String::new();
+    std::io::Read::read_to_string(&mut child.0.stdout.take().unwrap(), &mut output).unwrap();
+    assert!(output.contains(&proof(&d)));
+    let reconnect = output.lines().find_map(|l| l.strip_prefix("resume_us="))
+        .and_then(|v| v.parse::<u64>().ok()).expect("missing guest timing");
+    let sent = state(&d).sent;
+    let received = state(&d).received;
+    // Offline work must not trigger another full seed in either direction.
+    assert!(initial >= 512 * 1024 && sent - initial < initial / 2 && received < initial / 2);
+    println!("lan_process avd={avd} initial={initial} sent={sent} received={received} resume_us={reconnect}");
+}
+
+fn source(route: IpAddr) -> Desk {
     let mut d = scene(false);
     d.editor = Editor::new(Document::new(SIZE[0], SIZE[1], Depth::Sixteen).unwrap());
     d.editor.edit("fixture", |doc| {
@@ -142,50 +172,36 @@ fn separate_host() {
     d.editor.add_layer().unwrap();
     d.editor.add_mask(true).unwrap();
     d.editor.activate(1);
-    d.lan.route = Some(IpAddr::from([127, 0, 0, 1]));
+    d.lan.route = Some(route);
     d.start_lan(true).unwrap();
     until(&mut d, "invite", |d| !d.lan.invitation.is_empty());
-    let endpoint = d.lan.invitation.split('|').nth(1).unwrap()
-        .parse::<std::net::SocketAddr>().unwrap();
-    assert!(endpoint.ip().is_loopback());
-    let (mut cmd, _tunnel) = bridge::guest(avd, endpoint.port());
-    let mut child = Child(cmd.args([GUEST, "--exact", "--ignored", "--nocapture"])
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
-    writeln!(child.0.stdin.take().unwrap(), "{}", d.lan.invitation.as_str()).unwrap();
-    until(&mut d, "host ready", |d| {
-        assert!(child.0.try_wait().unwrap().is_none(), "guest exited before joining");
+    d
+}
+
+fn play(d: &mut Desk, mut gone: impl FnMut() -> bool) -> u64 {
+    until(d, "host ready", |d| {
+        assert!(!gone(), "guest exited before joining");
         stable(d, 0)
     });
-    layout(&mut d, false);
+    layout(d, false);
     d.brush_mut().size = 31.;
     d.color = [131, 191, 173];
-    let initial = state(&d).sent;
-    ink(&mut d, 11., RED);
+    let initial = state(d).sent;
+    ink(d, 11., RED);
     assert!(d.editor.activate(2) && d.editor.edit_mask(true));
     d.view.fitted = false;
     d.view.mirror = true;
     d.view.radians = -0.75;
     d.view.zoom = 15.;
     d.view.pan = vec2(17., -36.);
-    send(&mut d, 1);
-    receive(&mut d, 2);
+    send(d, 1);
+    receive(d, 2);
     assert!(d.view.fitted && d.view.mirror && !d.editor.doc().edit_mask);
     assert_eq!(d.view.radians, 0.);
     assert_eq!(d.brush().size, 31.);
     assert_eq!(d.color, [131, 191, 173]);
     assert_eq!(d.editor.doc().active, 2);
     assert_eq!(d.editor.doc().layer(2).unwrap().mask.as_ref().unwrap().pixel(44, 21)[3], 0);
-    ink(&mut d, 50., GREEN);
-    until(&mut d, "guest proof", |_| child.0.try_wait().unwrap().is_some());
-    assert!(child.0.wait().unwrap().success());
-    let mut output = String::new();
-    std::io::Read::read_to_string(&mut child.0.stdout.take().unwrap(), &mut output).unwrap();
-    assert!(output.contains(&proof(&d)));
-    let reconnect = output.lines().find_map(|l| l.strip_prefix("resume_us="))
-        .and_then(|v| v.parse::<u64>().ok()).expect("missing guest timing");
-    let sent = state(&d).sent;
-    let received = state(&d).received;
-    // Offline work must not trigger another full seed in either direction.
-    assert!(initial >= 512 * 1024 && sent - initial < initial / 2 && received < initial / 2);
-    println!("lan_process avd={avd} initial={initial} sent={sent} received={received} resume_us={reconnect}");
+    ink(d, 50., GREEN);
+    initial
 }

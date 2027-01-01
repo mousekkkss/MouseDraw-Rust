@@ -1,4 +1,5 @@
-//! Host CI only. No device discovery and no connection outside loopback.
+//! CI uses loopback only. The ignored direct test also accepts an explicit
+//! physical peer through a local, isolated controller. No device discovery.
 //! Panel interaction tests only inspect in-memory labels. No invitations,
 //! keys or screenshots are saved by these sessions.
 use super::*;
