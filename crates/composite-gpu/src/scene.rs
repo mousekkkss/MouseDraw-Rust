@@ -426,6 +426,7 @@ impl Planner<'_, '_> {
         let first = if tree.is_empty() {
             stacks.flat_start(doc, low, high)
         } else { 0 };
+        let (until, open) = std::mem::take(&mut stacks.exceptions);
         for index in first..count {
             let order = children.map_or(index, |v| v[index]);
             let layer = &doc.layers[order];
@@ -535,7 +536,13 @@ impl Planner<'_, '_> {
             let replaces = !layer.clip && layer.blend == Blend::Normal
                 && opacity == u16::MAX && vector.is_none()
                 && (layer.mask.is_none() || !layer.mask_enabled || layer.mask_density == 0);
-            for (coord, tile) in layer.pixels.iter_rect(low, high) {
+            let restricted = index < until;
+            let holes = if restricted { &open[..] } else { &[] };
+            let uncovered = holes.iter().filter_map(|&coord| {
+                Some((coord, layer.pixels.tile(coord)?))
+            });
+            let region = layer.pixels.iter_rect(low, if restricted { low } else { high });
+            for (coord, tile) in region.chain(uncovered) {
                 let Some(stack) = stacks.at(coord, layer.clip, base, self.max_tiles, || {
                     let origin = pos2((coord[0] * EDGE) as f32, (coord[1] * EDGE) as f32);
                     let [width, height] = doc.tile_size(coord);

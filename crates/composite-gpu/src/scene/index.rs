@@ -11,6 +11,7 @@ pub(super) struct Stacks {
     low: Coord,
     pitch: u32,
     hint: usize,
+    pub(super) exceptions: (usize, Vec<Coord>),
 }
 
 impl Stacks {
@@ -51,6 +52,32 @@ impl Stacks {
         Ok(self.data.last_mut())
     }
 
+    /// Lower layers are never visited through a covered cell. Keep only
+    /// short exception lists, in the exact order of Tiles::iter_rect.
+    /// Missing tiles and tiles with even one nonopaque pixel are exceptions.
+    fn holes(&self, layer: &Layer, high: Coord, limit: usize) -> Option<Vec<Coord>> {
+        let mut next = 0;
+        let mut open = Vec::new();
+        let pitch = self.pitch as usize;
+        let mut gap = |next: usize, end: usize| {
+            if end - next > limit - open.len() { return false; }
+            for i in next..end {
+                open.push([self.low[0] + (i % pitch) as u32, self.low[1] + (i / pitch) as u32]);
+            }
+            true
+        };
+        for ([x, y], t) in layer.pixels.iter_rect(self.low, high) {
+            let slot = (y - self.low[1]) as usize * pitch + (x - self.low[0]) as usize;
+            if t.is_opaque() {
+                if !gap(next, slot) { return None; }
+                next = slot + 1;
+            } else if slot >= limit + next {
+                return None;
+            }
+        }
+        gap(next, self.index.len()).then_some(open)
+    }
+
     /// Start at the last unconditional, fully opaque replacement of the
     /// entire rectangular query (including filtering halo). No clipping
     /// chain, adjustment, vector, or open group may act as such a barrier.
@@ -59,9 +86,16 @@ impl Stacks {
         let cells = self.index.len();
         let mut base = 0;
         let mut dense = 0;
+        let mut extra = 0;
+        let allowance = (cells / 16).min(64);
         for (i, layer) in doc.layers.iter().enumerate().rev() {
             if !layer.visible || layer.opacity == 0 || layer.fill_opacity == 0
-                || layer.pixels.is_empty() || layer.pixels.len() < cells { continue; }
+                || layer.pixels.is_empty() { continue; }
+            let count = layer.pixels.len();
+            if count + allowance < cells {
+                extra += count.min(cells);
+                continue;
+            }
             dense += 1;
             if i == 0 || layer.clip || layer.blend != Blend::Normal ||
                 layer.opacity != u16::MAX || layer.fill_opacity != u16::MAX ||
@@ -70,10 +104,12 @@ impl Stacks {
                 mousedraw_canvas::effect::compiled(layer).is_some()
             { continue; }
             // Nominal tile counts alone are insufficient for a panned view.
-            let opaque = layer.pixels.iter_rect(low, high)
-                .take_while(|(_, t)| t.is_opaque()).count();
-            if opaque == cells {
-                base = i;
+            if let Some(open) = self.holes(layer, high, allowance) {
+                if open.is_empty() {
+                    base = i;
+                } else {
+                    self.exceptions = (i, open);
+                }
                 break;
             }
         }
@@ -83,7 +119,8 @@ impl Stacks {
         let shape = doc.dimensions().map(|n| n.div_ceil(EDGE));
         let whole = low == [0, 0] && high == shape;
         self.hint = if whole {
-            dense.min(MAX_SCENE_ENTRIES / cells).max(1)
+            let headroom = usize::from(extra * 4 >= cells && dense > 2);
+            (dense + headroom).min(MAX_SCENE_ENTRIES / cells).max(1)
         } else { 1 };
         base
     }
@@ -130,6 +167,41 @@ mod tests {
         }
         assert_eq!(start(&d), 1);
         assert!(Stacks::viewport([0, 0], [512, 512]).index.is_empty());
+    }
+
+    #[test]
+    fn uncovered_subrectangle_keeps_missing_tiles_and_partial_holes_in_scan_order() {
+        let mut d = Document::new(16 * EDGE, 12 * EDGE, Depth::Sixteen).unwrap();
+        let p = Arc::new(Tile::from_pixels(vec![[65535; 4]; (EDGE * EDGE) as usize]).unwrap());
+        let mut top = Layer::empty(2, "upper");
+        for y in 2..10 {
+            for x in 4..12 {
+                d.active_mut().pixels.set([x, y], Some(p.clone()));
+                top.pixels.set([x, y], Some(p.clone()));
+            }
+        }
+        top.pixels.set([4, 2], None);
+        top.pixels.set([11, 9], None);
+        top.pixels.row_mut(6 * EDGE + 5, 5 * EDGE + 11, 16 * EDGE)[0][3] -= 1;
+        d.layers.push(top);
+        let mut v = Stacks::viewport([4, 2], [12, 10]);
+        assert_eq!(v.flat_start(&d, [4, 2], [12, 10]), 0);
+        assert_eq!(v.exceptions, (1, vec![[4, 2], [6, 5], [11, 9]]));
+        let corners = [Pos2::ZERO, pos2(1024., 0.), pos2(1024., 768.), pos2(0., 768.)];
+        let clip = Rect::from_min_max(pos2(261., 133.), pos2(761., 635.));
+        let s = Scene::plan(&d, corners, clip, 1., false).unwrap().unwrap();
+        assert_eq!(s.tiles.len(), 64);
+        for stack in &s.tiles {
+            let key = stack.coord;
+            assert_eq!(stack.leaves.len(), 1 + usize::from(key == [6, 5]));
+            let last = if key == [4, 2] || key == [11, 9] { 0 } else { 1 };
+            assert!(Arc::ptr_eq(stack.leaves.last().unwrap().color.as_ref().unwrap(),
+                d.layers[last].pixels.tile(key).unwrap()));
+        }
+        for x in 4..12 { d.layers[1].pixels.set([x, 6], None); }
+        let mut v = Stacks::viewport([4, 2], [12, 10]);
+        assert_eq!(v.flat_start(&d, [4, 2], [12, 10]), 0);
+        assert!(v.exceptions.1.is_empty());
     }
 
     #[test]
