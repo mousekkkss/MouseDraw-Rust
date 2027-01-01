@@ -19,6 +19,8 @@ pub use handoff::HandoffWindow;
 mod measurement;
 #[cfg(test)]
 mod layer_edits;
+#[cfg(test)]
+mod prepared;
 pub mod comps;
 pub use timeline::{HistoryPoint, HistoryValue};
 mod restore;
@@ -1086,6 +1088,16 @@ impl Editor {
         }
         let mut next = self.doc.clone();
         f(&mut next)?;
+        self.accept_edit(label, next)
+    }
+
+    /// Publish an already constructed document through the ordinary edit
+    /// transaction. The async caller still checks its revision token before
+    /// handing over the result. No clone of the old layer list is needed.
+    pub fn edit_document(&mut self, label: &str, next: Document) -> Result<(), String> {
+        if self.drawing() {
+            return Err("请先结束笔画".into());
+        }
         self.accept_edit(label, next)
     }
 
