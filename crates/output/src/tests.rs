@@ -107,6 +107,36 @@ fn static_formats_can_be_reopened_with_an_image_decoder(){
     }
 }
 #[test]
+fn compressed_and_preview_budget_refusals_leave_room_for_retry_without_publication(){
+    let dir=tempfile::tempdir().unwrap();
+    let ctx=Context::standalone();
+    let doc=Document::new(8192,8192,Depth::Sixteen).unwrap();
+    let small=example();
+    for (format,size,charge) in [
+        (Format::Jpeg,[8192,8192],192<<20),
+        (Format::WebP,[4096,3072],240<<20),
+    ]{
+        let settings=Settings{format,image:Some(size),..Default::default()};
+        let path=dir.path().join(format!("retry.{}",format.extension()));
+        let result=write_file(&path,&doc,&settings,charge-1,&ctx);
+        assert_eq!(result.err().as_deref(),Some(LIMIT));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),0);
+        let settings=Settings{format,rights:"proof".into(),..Default::default()};
+        let report=write_file(&path,&small,&settings,CAP,&ctx).unwrap();
+        let bytes=std::fs::read(&path).unwrap();
+        assert_eq!(report.bytes,bytes.len() as u64);
+        assert_eq!(bytes,output(&small,&settings));
+        assert!(write_file(&path,&doc,&settings,1,&ctx).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),bytes);
+        std::fs::remove_file(path).unwrap();
+    }
+    let s=Settings::default();
+    assert_eq!(preview(&doc,&s,2048,(16<<20)-1,&ctx).err().as_deref(),Some(LIMIT));
+    let ready=preview(&small,&s,135,CAP,&ctx).unwrap();
+    assert_eq!(ready.rgba.len(),135*37*4);
+    assert_eq!(ready.rgba[ready.rgba.len()-4..],rgba8([17,333,61512,17361]));
+}
+#[test]
 fn dimensions_and_mixed_radix_variants_do_not_mutate_the_snapshot(){
     let mut d=example();
     for id in [2,3,4,5,6]{

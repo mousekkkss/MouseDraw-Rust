@@ -277,14 +277,14 @@ pub fn preview(doc:&Document,s:&Settings,edge:u32,budget:usize,ctx:&Context)->Re
     let ratio=edge.max(1).min(side) as f64/side as f64;
     let scaled=|n:u32|((n as f64*ratio).round() as u32).max(1);
     let [width,height]=dims.map(scaled);
-    let source=subject(doc,s)?;
-    let natural=region(&source,s,ctx)?.size();
+    let natural=region(&subject(doc,s)?,s,ctx)?.size();
     let mut settings=s.clone();
     settings.canvas=Some([width,height]);
     settings.image=Some(s.image.unwrap_or(natural).map(scaled));
-    let bytes=(width as usize).saturating_mul(height as usize).saturating_mul(4);
+    let bytes=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(4)).ok_or(LIMIT)?;
     let cap=budget.checked_sub(bytes).ok_or(LIMIT)?;
-    let mut rgba=Vec::with_capacity(bytes);
+    let mut rgba=Vec::new();
+    rgba.try_reserve_exact(bytes).map_err(|_|LIMIT)?;
     rows(doc,&settings,cap,ctx,|_,row|{
         for &v in row{rgba.extend_from_slice(&rgba8(v));}
         Ok(())

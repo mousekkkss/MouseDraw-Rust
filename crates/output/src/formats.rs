@@ -69,9 +69,13 @@ pub(super) fn compressed<W:Write>(sink:W,doc:&Document,s:&Settings,budget:usize,
     let jpg=s.format==Format::Jpeg;
     if w.max(h)>if jpg{65535}else{16384}{return Err("尺寸超过当前编码器上限，请改用 PNG 或减小尺寸".into());}
     let stride=if jpg{3}else{4};
-    let n=w as usize*h as usize*stride;
-    let cap=budget.checked_sub(n.saturating_mul(if jpg{1}else{5})).ok_or(LIMIT)?;
-    let mut pixels=Vec::with_capacity(n);
+    let n=(w as usize).checked_mul(h as usize).and_then(|n|n.checked_mul(stride)).ok_or(LIMIT)?;
+    let charge=n.checked_mul(if jpg{1}else{5}).ok_or(LIMIT)?;
+    let cap=budget.checked_sub(charge).ok_or(LIMIT)?;
+    // Admission is not a guarantee of contiguous address space. Propagate
+    // refusal before the first row or encoder write so staging can unwind.
+    let mut pixels=Vec::new();
+    pixels.try_reserve_exact(n).map_err(|_|LIMIT)?;
     render::rows(doc,s,cap,ctx,|_,line|{
         for &p in line{pixels.extend_from_slice(&rgba8(p)[..stride]);}
         Ok(())
