@@ -1,11 +1,14 @@
 //! If pen-up beats the start of a *queued second* expensive packet, the
-//! same writer can consume that packet and the final suffix in one pass.
+//! same writer can consume a short packet and the final suffix in one pass.
 //! The down packet is never eligible. There are still at most two replies.
 //! The immutable input log remains with the producer until acknowledgement.
 use super::{Batch, InkPoint, Tool, Trail, pacing::Work};
 use std::{sync::{Arc, Mutex}, time::Instant};
 
-const MAX_POINTS: usize = 256;
+// A queued first motion prefix is the only feedback for a large bitmap
+// brush. Never bury it under a whole stroke. Match Paint::point's four
+// moves, including those already queued. The hardware up is separate.
+const MAX_POINTS: usize = 4;
 
 enum State {
     Queued(usize),

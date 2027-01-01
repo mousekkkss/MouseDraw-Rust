@@ -36,7 +36,9 @@ fn opening(depth: Depth, size: f32, single: bool, compact: bool) -> (Paint, Edit
 
 fn fixture(depth: Depth, size: f32, single: bool, compact: bool) -> (Paint, Editor, Batch, Batch) {
     let (mut paint, mut ui, inbox) = opening(depth, size, single, compact);
-    for i in 1..29 { paint.point(&mut ui, point(i)); }
+    // Leave room for one more move, so a lifted gap alone vetoes the join.
+    for i in 1..=3 { paint.point(&mut ui, point(i)); }
+    paint.dispatch(&ui);
     let start = inbox.try_recv().unwrap();
     let queued = inbox.try_recv().unwrap();
     assert!(start.offer.is_none() && !start.end);
@@ -99,7 +101,8 @@ fn writer_policy_must_match_at_init_queue_and_lift() {
         let first = inbox.try_recv().unwrap();
         assert_eq!((!first.parallel, first.compact), init);
         paint.set_workload(true, queue.0, queue.1);
-        for i in 1..29 { paint.point(&mut ui, point(i)); }
+        for i in 1..=4 { paint.point(&mut ui, point(i)); }
+        paint.dispatch(&ui);
         let next = inbox.try_recv().unwrap();
         let eligible = init == serial && queue == serial;
         assert_eq!(next.offer.is_some(), eligible);
@@ -110,7 +113,11 @@ fn writer_policy_must_match_at_init_queue_and_lift() {
 
 #[test]
 fn long_tails_check_the_limit_before_allocating_and_again_before_handoff() {
-    for (queued, extra) in [(252, 4), (252, 5), (256, 0), (256, 1), (257, 0)] {
+    for (queued, extra) in [
+        (1, 3), (2, 2), (3, 1), (3, 2), (4, 0), (4, 1), (5, 0),
+        (4, 44), (4, 251), (4, 252), (4, 253),
+        (48, 0), (252, 4), (252, 5), (255, 0), (256, 0), (256, 1), (257, 0),
+    ] {
         let (mut paint, mut ui, inbox) = opening(Depth::Eight, 1024., true, true);
         let first = inbox.try_recv().unwrap();
         for n in 1..=4 { paint.point(&mut ui, point(n)); }
@@ -125,27 +132,37 @@ fn long_tails_check_the_limit_before_allocating_and_again_before_handoff() {
         paint.dispatch(&ui);
         let tail = inbox.try_recv().unwrap();
         assert_eq!((tail.offset, tail.points.len()), (start, queued));
-        assert_eq!(tail.offer.is_some(), queued <= 256);
+        assert_eq!(tail.offer.is_some(), queued <= 4);
         for n in start + queued..start + queued + extra { paint.point(&mut ui, point(n as u64)); }
-        release_queued(&mut paint, &mut ui, &inbox, &second, tail, queued + extra <= 256);
+        release_queued(&mut paint, &mut ui, &inbox, &second, tail, queued + extra <= 4);
     }
 }
 
 #[cfg(feature = "diagnostics")]
 #[test]
 fn diagnostics_lift_handoff_publishes_only_the_added_suffix_at_release() {
-    for joined in [false, true] {
-        let (mut paint, mut ui, _, mut batch) = fixture(Depth::Sixteen, 1024., true, true);
+    for (queued, moves, lift) in [
+        (1, 4, false), (1, 4, true), (2, 4, true), (3, 4, true), (4, 4, true),
+        (3, 5, true), (4, 48, true), (4, 255, true), (4, 257, true),
+    ] {
+        let (mut paint, mut ui, inbox) = opening(Depth::Sixteen, 1024., true, true);
+        let _down = inbox.try_recv().unwrap();
+        for i in 1..=queued { paint.point(&mut ui, point(i)); }
+        paint.dispatch(&ui);
+        let mut batch = inbox.try_recv().unwrap();
+        assert_eq!(batch.points.len(), queued as usize);
+        for i in queued+1..=moves { paint.point(&mut ui, point(i)); }
+        let joined = lift && moves <= 4;
         let through = batch.offset + batch.points.len();
         let submitted = batch.submitted;
-        assert!(through > batch.offset && through < paint.trails[0].points.len());
+        assert_eq!(through, 1 + queued as usize);
         let before = Instant::now();
-        if joined { paint.release_at(&mut ui, point(29), before); }
+        if lift { paint.release_at(&mut ui, point(moves+1), before); }
         let after = Instant::now();
         let work = Offer::start(&mut batch);
         assert_eq!(work.submitted, submitted);
         assert_eq!(batch.end, joined);
-        if joined {
+        if joined && moves > queued {
             let (original, published) = work.lift_suffix.unwrap();
             assert_eq!(original, through);
             assert!(submitted <= before && before <= published && published <= after);
@@ -156,54 +173,115 @@ fn diagnostics_lift_handoff_publishes_only_the_added_suffix_at_release() {
     }
 }
 
+fn same(a: &Tiles, b: &Tiles) {
+    assert_eq!(a.len(), b.len());
+    for (k, tile) in a.iter() {
+        assert!(tile.same_pixels(b.tile(k).unwrap()), "mismatched tile {k:?}");
+    }
+}
+
+fn check_lift(depth: Depth, queued: usize, moves: usize) {
+    let (mut paint, mut ui, inbox) = opening(depth, 1024., true, true);
+    let samples: Vec<_> = (0..=moves).map(|i| point(i as u64)).collect();
+    let mut up = point((moves + 1) as u64);
+    up.pressure = 0.;
+    for &p in &samples[1..=queued] { paint.point(&mut ui, p); }
+    // Dispatching a short native callback can leave only 1..3 moves queued.
+    paint.dispatch(&ui);
+    let start = inbox.try_recv().unwrap();
+    let mut next = inbox.try_recv().unwrap();
+    assert_eq!(start.points, samples[..1]);
+    assert_eq!(next.points, samples[1..=queued]);
+    assert_eq!(next.offset, 1);
+    assert!(next.offer.is_some());
+    for &p in &samples[queued+1..] { paint.point(&mut ui, p); }
+    let joined = moves <= 4;
+    paint.release_at(&mut ui, up, Instant::now());
+    assert_eq!(paint.backlog(), moves + 2);
+    assert_eq!(paint.trails[0].in_flight, 2);
+    assert_eq!(paint.trails[0].seal_sent, joined);
+    assert_eq!(paint.trails[0].points, samples);
+    assert_eq!(paint.trails[0].up, Some(up));
+    assert!(inbox.try_recv().is_err());
+    Offer::start(&mut next);
+    assert_eq!(next.end, joined);
+    assert_eq!(next.up, joined.then_some(up));
+    let through = if joined { moves } else { queued };
+    assert_eq!(next.points, samples[1..=through]);
+
+    let (doc, spec, _) = start.init.as_deref().unwrap();
+    let mut worker = Editor::new(doc.clone());
+    let mut scalar = Editor::new(doc.clone());
+    assert!(worker.begin(spec.clone()) && scalar.begin(spec.clone()));
+    worker.pack_large_on_release();
+    worker.push(start.points[0]);
+    scalar.push(samples[0]);
+    let mut timing = Timing::default();
+    let first = report(&mut worker, &start, None);
+    let held = first.pixels.clone();
+    paint.acknowledge(&mut ui, &mut timing, first);
+    assert_eq!(paint.backlog(), moves + 1);
+    same(ui.doc().current_plane(), scalar.doc().current_plane());
+    let prior = scalar.doc().current_plane().clone();
+    paint.dispatch(&ui);
+    let mut processed = start.points.clone();
+    let mut prefix = None;
+    if !joined {
+        let mut seal = inbox.try_recv().unwrap();
+        Offer::start(&mut seal);
+        assert_eq!(seal.offset, 1 + queued);
+        assert_eq!(seal.points, samples[1 + queued..]);
+        assert!(seal.end && seal.offer.is_none());
+        assert_eq!(seal.up, Some(up));
+        if !worker.try_push_batch_into(&next.points, &mut Vec::new()) {
+            for &p in &next.points { worker.push(p); }
+        }
+        processed.extend_from_slice(&next.points);
+        for &p in &samples[1..=queued] { scalar.push(p); }
+        paint.acknowledge(&mut ui, &mut timing, report(&mut worker, &next, None));
+        assert_eq!(paint.trails[0].ack, 1 + queued);
+        assert_eq!(paint.backlog(), moves + 1 - queued);
+        assert_eq!(paint.committed, 0);
+        same(ui.doc().current_plane(), scalar.doc().current_plane());
+        prefix = Some((ui.doc().current_plane().clone(), scalar.doc().current_plane().clone()));
+        next = seal;
+    }
+    assert!(inbox.try_recv().is_err());
+    assert_eq!(paint.trails[0].sent, samples.len());
+    assert_eq!(paint.trails[0].in_flight, 1);
+    for &p in &samples[processed.len()..] { scalar.push(p); }
+    processed.extend_from_slice(&next.points);
+    assert_eq!(processed, samples);
+    assert!(scalar.end_at(up));
+    let raw = next.up.unwrap();
+    let changed = worker.try_end_batch_at(&next.points, raw, &mut Vec::new()).unwrap_or_else(|| {
+        for &p in &next.points { worker.push(p); }
+        worker.end_at(raw)
+    });
+    assert!(changed);
+    paint.acknowledge(&mut ui, &mut timing, report(&mut worker, &next, Some(changed)));
+    assert_eq!(paint.backlog(), 0);
+    assert_eq!(paint.committed, 1);
+    assert_eq!(timing.commit.count(), 1);
+    assert!(!paint.busy() && !ui.drawing() && inbox.try_recv().is_err());
+    same(&held, &prior);
+    if let Some((image, expected)) = prefix { same(&image, &expected); }
+    same(ui.doc().current_plane(), scalar.doc().current_plane());
+    assert!(ui.undo() && !ui.can_undo());
+    same(ui.doc().current_plane(), doc.current_plane());
+    assert!(ui.redo() && !ui.can_redo());
+    same(ui.doc().current_plane(), scalar.doc().current_plane());
+}
+
 #[test]
 fn a_lift_that_arrives_first_retains_every_sample_one_undo_and_the_original_prefix() {
     for depth in [Depth::Eight, Depth::Sixteen] {
-        let (mut paint, mut ui, start, mut next) = fixture(depth, 1024., true, true);
-        let mut timing = Timing::default();
-        let mut up = point(29);
-        up.pressure = 0.;
-        paint.release_at(&mut ui, up, Instant::now());
-        assert_eq!(paint.backlog(), 30);
-        assert_eq!(paint.trails[0].in_flight, 2);
-        assert!(paint.trails[0].seal_sent);
-        Offer::start(&mut next);
-        assert!(next.end);
-        assert_eq!(next.up, Some(up));
-        assert_eq!(next.points, (1..29).map(point).collect::<Vec<_>>());
-        let (doc, spec, _) = start.init.as_deref().unwrap();
-        let mut worker = Editor::new(doc.clone());
-        let mut scalar = Editor::new(doc.clone());
-        assert!(worker.begin(spec.clone()) && scalar.begin(spec.clone()));
-        worker.pack_large_on_release();
-        worker.push(point(0));
-        scalar.push(point(0));
-        let first = report(&mut worker, &start, None);
-        let held = first.pixels.clone();
-        paint.acknowledge(&mut ui, &mut timing, first);
-        assert_eq!(paint.backlog(), 29);
-        let same = |a: &Tiles, b: &Tiles| {
-            assert_eq!(a.len(), b.len());
-            for (k, tile) in a.iter() { assert!(tile.same_pixels(b.tile(k).unwrap())); }
-        };
-        same(ui.doc().current_plane(), scalar.doc().current_plane());
-        let prior = scalar.doc().current_plane().clone();
-        for i in 1..29 { scalar.push(point(i)); }
-        assert!(scalar.end_at(up));
-        let changed = worker.try_end_batch_at(&next.points, up, &mut Vec::new()).unwrap_or_else(|| {
-            for &p in &next.points { worker.push(p); }
-            worker.end_at(up)
-        });
-        assert!(changed);
-        paint.acknowledge(&mut ui, &mut timing, report(&mut worker, &next, Some(changed)));
-        assert_eq!(paint.backlog(), 0);
-        assert_eq!(paint.committed, 1);
-        same(&held, &prior);
-        same(ui.doc().current_plane(), scalar.doc().current_plane());
-        assert!(ui.undo());
-        same(ui.doc().current_plane(), doc.current_plane());
-        assert!(ui.redo());
-        same(ui.doc().current_plane(), scalar.doc().current_plane());
+        for (queued, moves) in [
+            (1, 4), (2, 4), (3, 4), (4, 4), (3, 5), (4, 5), (4, 28),
+            (4, 48), (4, 255), (4, 256), (4, 257),
+        ] {
+            check_lift(depth, queued, moves);
+        }
     }
 }
 
@@ -215,8 +293,8 @@ fn a_started_packet_a_break_or_a_long_suffix_cannot_steal_the_real_lift() {
         let sent = paint.trails[0].sent;
         match variant {
             0 => { Offer::start(&mut batch); }
-            1 => paint.resume_segment(&mut ui, point(29)),
-            _ => for i in 29..271 { paint.point(&mut ui, point(i)); },
+            1 => paint.resume_segment(&mut ui, point(4)),
+            _ => for i in 4..271 { paint.point(&mut ui, point(i)); },
         }
         let up = point(272);
         paint.release_at(&mut ui, up, Instant::now());

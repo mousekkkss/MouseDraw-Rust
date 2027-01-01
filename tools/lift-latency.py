@@ -23,12 +23,29 @@ def run(group, grid, n):
         row = json.loads(line.split("lift_latency_ab ", 1)[1])
         key = row["bits"], row["hz"], row["moves"]
         by_contact = arms.setdefault(key, {})
-        assert row["n"] == n and row["joined"] not in by_contact and row["exact_pixels"]
+        enabled, joined = row["enabled"], row["joined"]
+        assert type(enabled) is bool and type(joined) is bool
+        assert row["arm"] == ("policy" if enabled else "control")
+        assert row["n"] == n and enabled not in by_contact and row["exact_pixels"]
+        assert joined == (enabled and row["moves"] == 4)
+        packets = (2 if joined else 3) * n
+        assert row["order"] == "ABBA" and row["worker_batches"] == packets
+        assert all(row["batch_histogram_us"][k]["n"] == packets for k in ("queue", "compute", "delivery"))
+        assert row["batch_histogram_us"]["seal"]["n"] == n
+        assert all(row["point_histogram_us"][k]["n"] == n * (row["moves"] + 1)
+                   for k in ("dispatch", "start", "worker", "adoption"))
         assert len(row["first_motion_and_lift_us"]) == n
         assert row["simulated_frame"] and row["held_second_packet"] and row["host_worker"]
         assert not row["physical_pen"] and not row["gpu"]
-        assert row["stages"]["first_motion_on_prefix"] + row["stages"]["first_motion_on_final"] == n
-        by_contact[row["joined"]] = row["stages"]["reference_sha256"]
+        stages = row["stages"]
+        assert stages["order"] == ["blank", "down", "first_four", "final"]
+        assert stages["first_motion_on_prefix"] + stages["first_motion_on_final"] == n
+        assert stages["frames"][3] == n and stages["frames"][2] >= stages["first_motion_on_prefix"]
+        if joined:
+            assert stages["frames"][2] == 0
+        hashes = stages["reference_sha256"]
+        assert len(hashes) == 4 and hashes[1] != hashes[2] and hashes[1] != hashes[3]
+        by_contact[enabled] = hashes
         print("lift_latency_ab", json.dumps(row, separators=(",", ":")), flush=True)
     assert set(arms) == set(grid)
     for arm in arms.values():

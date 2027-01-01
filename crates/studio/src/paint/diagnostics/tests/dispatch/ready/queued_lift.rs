@@ -98,6 +98,7 @@ struct Samples {
     callback: Vec<u64>,
     frames: [usize; 4],
     first_on_prefix: usize,
+    joined: usize,
 }
 
 fn observe(paint: &mut Paint, p: InkPoint, phase: Phase, at: Instant) {
@@ -108,7 +109,7 @@ fn observe(paint: &mut Paint, p: InkPoint, phase: Phase, at: Instant) {
     }, at, 1);
 }
 
-fn run_case(case: &Case, hz: u32, join: bool, worker: &mut Paint, notify: &mut Notifications,
+fn run_case(case: &Case, hz: u32, enabled: bool, worker: &mut Paint, notify: &mut Notifications,
             samples: &mut Samples) {
     let mut editor = Editor::new(case.doc.clone());
     let mut timing = Timing::default();
@@ -133,17 +134,25 @@ fn run_case(case: &Case, hz: u32, join: bool, worker: &mut Paint, notify: &mut N
     }
     let packet = inbox.try_recv().unwrap();
     assert_eq!((packet.offset, packet.points.len()), (1, 4));
+    assert_eq!(packet.points.as_slice(), &input[1..5]);
     assert!(packet.offer.is_some() && worker.trails[0].offer.is_some());
     // The only intervention in the control arm: leave the original packet
     // untouched but withdraw the producer's ability to extend it.
-    if !join { drop(worker.trails[0].offer.take()); }
+    if !enabled { drop(worker.trails[0].offer.take()); }
     worker.lane.as_mut().unwrap().tx = sender;
     let up = *input.last().unwrap();
     let lifted = Instant::now();
     worker.release_at(&mut editor, up, lifted);
     let callback = lifted.elapsed();
     observe(worker, up, Phase::Up, lifted);
-    assert_eq!(worker.trails[0].seal_sent, join);
+    // The second slot is still held. Only a successful handoff can have
+    // sealed the trail before the down acknowledgement frees a slot.
+    let trail = &worker.trails[0];
+    let joined = trail.seal_sent;
+    assert_eq!(joined, enabled && input.len() == 6);
+    assert_eq!((trail.sent, trail.in_flight, trail.up), (5, 2, Some(up)));
+    assert!(trail.offer.is_none());
+    samples.joined += usize::from(joined);
     assert!(worker.lane.as_ref().unwrap().tx.try_send(packet).is_ok());
     worker.packet_complete(&mut editor, &mut timing, Instant::now());
 
@@ -167,7 +176,7 @@ fn run_case(case: &Case, hz: u32, join: bool, worker: &mut Paint, notify: &mut N
             returned: end, active: true, refresh: hz as f32,
         });
         let stage = match worker.trails.front().map(|t| t.ack) {
-            Some(0) => 0, Some(1) => 1, Some(5) if !join => 2, None => 3,
+            Some(0) => 0, Some(1) => 1, Some(5) if !joined => 2, None => 3,
             other => panic!("unexpected visible prefix {other:?}"),
         };
         assert!(stage >= last_stage);
@@ -223,13 +232,13 @@ fn histogram(series: &Series) -> Value {
 
 fn compare(depth: Depth, moves: usize, hz: u32, rounds: usize) {
     let case = Case::new(depth, moves);
-    let mut arms = [false, true].map(|join| {
+    let mut arms = [false, true].map(|enabled| {
         let mut notify = Notifications::new(true);
         let mut worker = Paint::with_wake(notify.wake.clone());
         worker.set_refresh(hz as f32);
         worker.set_workload(true, true, true);
         worker.diagnostics.begin();
-        run_case(&case, hz, join, &mut worker, &mut notify, &mut Samples::default());
+        run_case(&case, hz, enabled, &mut worker, &mut notify, &mut Samples::default());
         // Discard the warm-up counters, retaining the same live raster lane.
         worker.diagnostics.begin();
         (worker, notify, Samples::default())
@@ -240,13 +249,16 @@ fn compare(depth: Depth, moves: usize, hz: u32, rounds: usize) {
             run_case(&case, hz, arm == 1, worker, notify, samples);
         }
     }
-    for (join, (mut worker, _, samples)) in [false, true].into_iter().zip(arms) {
+    for (enabled, (mut worker, _, samples)) in [false, true].into_iter().zip(arms) {
         let run = worker.diagnostics.session().unwrap();
         run.stop();
         let row = &run.stats.lanes[0];
         let n = rounds as u64;
         let count = n * (moves + 1) as u64;
-        let packets = n * if join { 2 } else { 3 };
+        let joined = samples.joined == rounds;
+        assert_eq!(joined, enabled && moves == 4);
+        assert_eq!(samples.joined, if joined { rounds } else { 0 });
+        let packets = n * if joined { 2 } else { 3 };
         assert_eq!((row.strokes, row.lifts, row.changes, row.down.n), (n, n, n, n));
         assert_eq!((row.moves, row.motion.n), (count - n, count - n));
         assert_eq!((row.lift_worker.n, row.lift_projection.n, row.batch_seal_compute.n), (n, n, n));
@@ -261,7 +273,8 @@ fn compare(depth: Depth, moves: usize, hz: u32, rounds: usize) {
         assert_eq!((ops.worker_resets, ops.dropped_observations, ops.unmatched_source), (0, 0, 0));
         assert_eq!((samples.motion.len(), samples.lift.len(), samples.frames[3]), (rounds, rounds, rounds));
         assert_eq!(run.stats.frames.all.n, samples.frames.iter().sum::<usize>() as u64);
-        if join { assert_eq!(samples.frames[2], 0); }
+        if joined { assert_eq!(samples.frames[2], 0); }
+        assert!(samples.frames[2] >= samples.first_on_prefix);
         let stages = json!({
             "order": STAGES, "frames": samples.frames, "reference_sha256": case.hashes,
             "first_motion_on_prefix": samples.first_on_prefix,
@@ -279,7 +292,9 @@ fn compare(depth: Depth, moves: usize, hz: u32, rounds: usize) {
         let pairs: Vec<_> = samples.motion.iter().zip(&samples.lift).collect();
         let report = json!({
             "bits": if depth == Depth::Eight { 8 } else { 16 },
-            "hz": hz, "moves": moves, "joined": join, "n": rounds, "order": "ABBA",
+            "hz": hz, "moves": moves, "enabled": enabled, "joined": joined,
+            "arm": if enabled { "policy" } else { "control" },
+            "n": rounds, "order": "ABBA", "worker_batches": row.worker_batches,
             "host_worker": true, "held_second_packet": true, "simulated_frame": true,
             "gpu": false, "physical_pen": false, "exact_pixels": true,
             "stages": stages, "down_us": exact(&samples.down),
