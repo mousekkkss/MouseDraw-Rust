@@ -14,7 +14,7 @@ on:
       trace_extra:
         type: boolean
         default: false
-        description: Enable allocator counters on a separate shallow-extra or shallow-signal run
+        description: Enable allocator counters on shallow-extra or shallow-signal, or same-host ABBA for cycle-cost
       tier:
         type: choice
         description: Limit shallow, cycle-cost or cycle-hour to one memory tier
@@ -165,6 +165,10 @@ jobs:
           if [[ "$SUITE" == restore-pace ]]; then opts+=(--compare --timed-verification); fi
           if [[ "$SUITE" == cycle-pair || "$SUITE" == dense-pair ]]; then opts+=(--compare); fi
           if [[ "$SUITE" == cycle-long ]]; then opts+=(--long); fi
+          if [[ "$SUITE" == cycle-cost && "${{ inputs.trace_extra }}" == true ]]; then
+            python3 -u tools/wake-pair.py "$CASE"
+            exit 0
+          fi
           if [[ "$SUITE" == cycle-cost ]]; then opts+=(--long --cycle-cost); fi
           if [[ "$SUITE" == cycle-hour ]]; then opts+=(--hour); fi
           if [[ "$SUITE" == paired || "$SUITE" == history-pair || "$SUITE" == idle-pair || "$SUITE" == restore-pair || "$SUITE" == reclaim-pair ]]; then opts+=(--compare); fi
