@@ -121,6 +121,11 @@ impl Replica {
             ..self.counters
         }
     }
+    /// Delivery failures can block a handoff, but cannot justify
+    /// replacing a local branch or retrying a rejected proposal.
+    pub fn has_local_conflict(&self) -> bool {
+        self.conflict.is_some()
+    }
     pub fn conflict(&self) -> Option<&str> {
         self.conflict.as_deref().or(self.unavailable.as_deref())
     }
@@ -522,6 +527,12 @@ impl Replica {
             Body::Repair(at, through, patch) => self.accept_repair(at, through, &patch)?,
             Body::Receipt(at, through) => {
                 if at == self.head {
+                    // Every accepted edit advances the revision. A receipt
+                    // without new pixels may retire abandoned IDs, never
+                    // consume a queued edit whose commit we haven't seen.
+                    if self.queue.front().is_some_and(|q| q.op.seq <= through) {
+                        return Err(INVALID.into());
+                    }
                     self.confirm(through)?;
                     // Only acknowledge the exact opening checkpoint. A
                     // repeated receipt must not cause an ACK loop. This

@@ -193,7 +193,7 @@ impl Worker {
                 }
                 if !hello
                     && let Some(target) = l.through
-                    && h.acknowledged(device).is_some_and(|a| a >= target)
+                    && h.verified_acknowledgement(device).is_some_and(|a| a >= target)
                 {
                     l.through = None;
                 }
@@ -410,7 +410,7 @@ impl Worker {
                         l.forced = false;
                     }
                     let packets = h.drain(device);
-                    if h.acknowledged(device) == Some(h.revision()) {
+                    if h.verified_acknowledgement(device) == Some(h.revision()) {
                         l.through = None;
                     }
                     packets

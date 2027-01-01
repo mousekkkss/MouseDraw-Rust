@@ -128,7 +128,6 @@ impl Authority {
     /// Observe only peer checkpoints matching the current version or a
     /// retained commit. A same-number hash mismatch is a repair request,
     /// not proof that authoritative pixels have been accepted.
-    #[cfg(feature="diagnostics")]
     pub fn verified_acknowledgement(&self,device:Device)->Option<Revision>{
         let peer=self.peers.get(&device)?;
         if !peer.online{return None;}
@@ -366,6 +365,9 @@ impl Authority {
                 }
                 p.update(at);
                 p.through = p.through.max(to);
+                // A retirement can take the place of Seen when accepting
+                // the host while disconnected. Require that same proof.
+                if at == self.head { p.unavailable = None; }
                 p.conflict = None;
                 p.notice = None;
                 p.dirty = true;
@@ -526,9 +528,9 @@ impl Authority {
     }
 }
 
-#[cfg(all(feature="diagnostics",test))]
+#[cfg(test)]
 #[test]
-fn diagnostics_exclude_unknown_digests_and_old_disconnected_peers(){
+fn verified_ack_excludes_unknown_digests_and_old_disconnected_peers(){
     let image=Document::new(32,32,mousedraw_canvas::Depth::Sixteen).unwrap();
     let mut host=Authority::new(88,1,image,DEFAULT_BUDGET).unwrap();
     let mut client=Replica::new(5,DEFAULT_BUDGET).unwrap();

@@ -315,7 +315,7 @@ impl Worker {
                 .map(|l| (l.id, l.policy)).collect(),
             devices,
             history: self.history.counts(),
-            local_conflict: self.fork || (!self.state.host() && self.state.conflict().is_some()),
+            local_conflict: self.fork || matches!(&self.state, State::Guest(r) if r.has_local_conflict()),
             conflict: self.state.conflict().map(|s| s.chars().take(256).collect()),
             allowed: self.aid.allowed,
             task: self.aid.progress(),
@@ -383,8 +383,10 @@ impl Worker {
             Cmd::Fork => self.resolve()?,
             Cmd::Retry => {
                 if let State::Guest(r) = &mut self.state {
-                    r.retry()?;
-                    self.publish();
+                    if r.has_local_conflict() || r.conflict().is_none() {
+                        r.retry()?;
+                        self.publish();
+                    }
                 }
                 self.sync()?;
             }

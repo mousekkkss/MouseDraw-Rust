@@ -55,7 +55,7 @@ impl Worker {
         result
     }
     pub(super) fn step(&mut self, redo: bool) -> Result<()> {
-        if self.fork || !self.state.host() && self.state.conflict().is_some() {
+        if self.fork || matches!(&self.state, State::Guest(r) if r.has_local_conflict()) {
             return Err("请先处理协作冲突".into());
         }
         let before = self.state.shared_doc().ok_or(OFFLINE)?;
@@ -80,7 +80,7 @@ impl Worker {
             State::Host(h) => h
                 .try_take_conflict()?
                 .ok_or("请在发生冲突的设备上保留该设备原稿")?,
-            State::Guest(r) if r.conflict().is_some() => {
+            State::Guest(r) if r.has_local_conflict() => {
                 let old=r.accept_authority()?;
                 #[cfg(feature="diagnostics")]
                 self.observations.retire();

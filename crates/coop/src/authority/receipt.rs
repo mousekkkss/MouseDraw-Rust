@@ -67,6 +67,7 @@ fn failed_repair_and_rejoin(h: &mut Authority, r: &mut Replica) -> Message {
     assert!(matches!(&failed.body, Body::Unavailable(reason) if reason == LARGE));
     assert!(r.receive(failed).is_err());
     assert!(h.conflict().is_some() && r.ready());
+    assert_eq!(r.has_local_conflict(), r.conflict() != Some(LARGE));
     h.disconnect(TABLET);
     h.receive(TABLET, wire(r.connect())).unwrap();
     let same = reply(h);
@@ -132,6 +133,7 @@ fn an_overlapping_rejection_survives_the_failed_full_copy_and_exact_receipt() {
         r.receive(wire(message)).unwrap();
     }
     let reason = r.conflict().unwrap().to_owned();
+    assert!(r.has_local_conflict());
     assert_ne!(reason, LARGE);
     assert_eq!(h.conflict(), Some(reason.as_str()));
     let _ = failed_repair_and_rejoin(&mut h, &mut r);
@@ -272,4 +274,31 @@ fn only_the_current_ticket_and_verified_head_can_clear_a_failed_delivery() {
     assert!(r.drain_control().is_empty());
     assert_eq!(h.conflict(), Some(LARGE));
     assert_eq!(delta::digest(r.doc().unwrap()).unwrap(), head.hash);
+}
+
+#[test]
+fn a_bare_receipt_cannot_consume_an_unreported_edit() {
+    let (mut h, mut r) = paired();
+    let mut local = r.doc().unwrap().clone();
+    local.active_mut().pixels.row_mut(59, 91, WIDTH)[0] = [1, 3, 7, 32767];
+    let expected = delta::digest(&local).unwrap();
+    r.mark_local(local, None).unwrap();
+    h.disconnect(TABLET);
+    h.receive(TABLET, wire(r.connect())).unwrap();
+    let same = reply(&mut h);
+    let mut malformed = same.clone();
+    malformed.body = Body::Receipt(h.head, 1);
+    assert!(r.receive(wire(malformed)).is_err());
+    assert_eq!(r.pending(), 1);
+    assert_eq!(delta::digest(r.doc().unwrap()).unwrap(), expected);
+    assert!(r.drain_control().is_empty());
+    r.receive(same).unwrap();
+    acknowledge(&mut h, &mut r);
+    assert_eq!(r.pending(), 1);
+    h.receive(TABLET, wire(r.drain().pop().unwrap())).unwrap();
+    r.receive(reply(&mut h)).unwrap();
+    acknowledge(&mut h, &mut r);
+    assert_eq!((h.pending(), r.pending()), (0, 0));
+    assert_eq!(delta::digest(r.doc().unwrap()).unwrap(), expected);
+    assert_eq!(delta::digest(h.doc()).unwrap(), expected);
 }
