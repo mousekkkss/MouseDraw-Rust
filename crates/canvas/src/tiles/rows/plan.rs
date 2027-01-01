@@ -1,9 +1,11 @@
 //! Discover borrowed, distinct rows before deciding whether they need
 //! pixel storage at all. No temporary row buffer for a verified gradient.
 use super::*;
+use std::hash::{BuildHasher, RandomState};
 
 const LIMIT: usize = SIDE / 2;
 const VACANT: u8 = u8::MAX;
+const _: () = assert!(LIMIT < SIDE && SIDE <= VACANT as usize + 1);
 
 pub(super) struct Plan<'a> {
     source: &'a [Color],
@@ -25,6 +27,13 @@ fn tag(row: &[Color]) -> u8 {
 
 impl<'a> Plan<'a> {
     pub(super) fn inspect(source: &'a [Color]) -> Option<Self> {
+        let mut state = None;
+        Self::inspect_with(source, |words| {
+            state.get_or_insert_with(RandomState::new).hash_one(words) as usize
+        })
+    }
+
+    fn inspect_with(source: &'a [Color], mut hash: impl FnMut(&[u16]) -> usize) -> Option<Self> {
         if source.len() != PIXELS { return None; }
         let mut tags = [0_u8; SIDE];
         let mut occupied = [0_u64; 4];
@@ -39,11 +48,12 @@ impl<'a> Plan<'a> {
         }
         let mut plan = Self { source, offsets: [0; LIMIT], count: 0, index: [0; SIDE] };
         let mut first = [VACANT; 256];
-        // A conflicting tag can be common in thin masks. Keep the normal
-        // keyed lookup for those rows instead of doing a quadratic search.
-        let mut collisions = HashMap::<&[u16], u8>::new();
-        for (y, row) in source.chunks_exact(SIDE).enumerate() {
-            let slot = &mut first[usize::from(tags[y])];
+        // Thin masks can share all three tag samples. Hash the complete
+        // row once on conflict and keep only first-occurrence IDs. Fewer
+        // than LIMIT rows can enter this table, so probing always stops.
+        let mut collisions = [VACANT; SIDE];
+        'rows: for (y, row) in source.chunks_exact(SIDE).enumerate() {
+            let mut slot = &mut first[usize::from(tags[y])];
             if *slot != VACANT {
                 if plan.row(*slot) == row {
                     plan.index[y] = *slot;
@@ -55,18 +65,20 @@ impl<'a> Plan<'a> {
                     plan.index[y] = plan.index[y-1];
                     continue;
                 }
-                if let Some(&i) = collisions.get(row.as_flattened()) {
-                    plan.index[y] = i;
-                    continue;
+                let mut bucket = hash(row.as_flattened()) % SIDE;
+                while collisions[bucket] != VACANT {
+                    let id = collisions[bucket];
+                    if plan.row(id) == row {
+                        plan.index[y] = id;
+                        continue 'rows;
+                    }
+                    bucket = (bucket + 1) % SIDE;
                 }
+                slot = &mut collisions[bucket];
             }
             if plan.count == LIMIT { return None; }
             let id = plan.count as u8;
-            if *slot == VACANT { *slot = id; }
-            else {
-                collisions.try_reserve(1).ok()?;
-                collisions.insert(row.as_flattened(), id);
-            }
+            *slot = id;
             plan.offsets[plan.count] = y as u8;
             plan.index[y] = id;
             plan.count += 1;
@@ -99,8 +111,59 @@ impl<'a> Plan<'a> {
 }
 
 #[cfg(test)]
+mod bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    // Linear search over the original words. No tags, hashes or row plan.
+    fn reference(source: &[Color]) -> Option<(Vec<u8>, [u8; SIDE])> {
+        let mut first = Vec::<u8>::new();
+        let mut index = [0; SIDE];
+        for (y, row) in source.chunks_exact(SIDE).enumerate() {
+            let prior = first.iter().position(|&pos| {
+                let at = usize::from(pos) * SIDE;
+                source[at..at + SIDE].iter().flatten().eq(row.iter().flatten())
+            });
+            let id = if let Some(id) = prior { id } else {
+                if first.len() == LIMIT { return None; }
+                first.push(y as u8);
+                first.len() - 1
+            };
+            index[y] = id as u8;
+        }
+        Some((first, index))
+    }
+
+    #[test]
+    fn collision_probe_wraps_and_matches_each_word_at_the_distinct_row_limit() {
+        let mut source = vec![CLEAR; PIXELS];
+        for distinct in [1, 7, LIMIT - 1, LIMIT, LIMIT + 1, SIDE] {
+            for tags in [1, 5] {
+                for (y, row) in source.chunks_exact_mut(SIDE).enumerate() {
+                    let id = if y < distinct { y } else { (y / 2 * 29) % distinct };
+                    row[0] = [(id % tags) as u16, 0, 0, 0];
+                    // Identical high bytes and zero alpha hide the only
+                    // difference near the end of each conflicting row.
+                    row[SIDE - 2] = [0x5800 | id as u16, 531, 65534, 0];
+                }
+                let expected = reference(&source);
+                // Force every secondary key into the same final bucket.
+                let wrapped = Plan::inspect_with(&source, |_| SIDE - 1);
+                for actual in [Plan::inspect(&source), wrapped] {
+                    assert_eq!(actual.is_some(), expected.is_some(), "{distinct} rows, {tags} tags");
+                    if let (Some(plan), Some((first, index))) = (actual, &expected) {
+                        assert_eq!(&plan.offsets[..plan.count], first.as_slice());
+                        assert_eq!(&plan.index, index);
+                        for (y, row) in source.chunks_exact(SIDE).enumerate() {
+                            assert_eq!(plan.row(plan.index[y]), row);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn equal_tags_and_transparent_last_changes_still_require_complete_equality() {

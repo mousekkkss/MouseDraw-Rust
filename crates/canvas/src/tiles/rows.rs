@@ -3,7 +3,7 @@
 //! zero alpha. A span stays directly addressable without a decoder, file
 //! access or lock. Contiguous callers can borrow a temporary expansion.
 use super::*;
-use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
+use std::{borrow::Cow, sync::OnceLock};
 
 mod dense;
 #[cfg(test)]
