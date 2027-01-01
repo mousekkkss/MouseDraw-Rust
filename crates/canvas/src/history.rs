@@ -46,12 +46,22 @@ impl Change {
     pub fn merge(&mut self, other: Self) {
         match other {
             Self::All => *self = Self::All,
-            Self::Tiles(keys) => {
-                for k in keys {
-                    self.mark(k)
-                }
-            }
-            Self::None => {}
+            Self::Tiles(keys) if !keys.is_empty() => match self {
+                Self::None => *self = Self::Tiles(keys),
+                Self::Tiles(current) => current.extend(keys),
+                Self::All => {}
+            },
+            _ => {}
+        }
+    }
+
+    // History keeps its own change set. Copy only keys missing from the
+    // effective invalidation, never a temporary tree beside both owners.
+    fn include(&mut self, keys: &BTreeSet<Coord>) {
+        match self {
+            Self::None if !keys.is_empty() => *self = Self::Tiles(keys.clone()),
+            Self::Tiles(current) => current.extend(keys.iter().copied()),
+            _ => {}
         }
     }
 }
@@ -917,7 +927,7 @@ impl Editor {
         }
         let cost = live.dirty.len() * tiles::BYTES;
         if eight {
-            self.change.merge(Change::Tiles(live.dirty.clone()));
+            self.change.include(&live.dirty);
         }
         self.commit(Resident::Plane(live.before), Change::Tiles(live.dirty), cost, label.into());
         (true,compatible)
@@ -928,12 +938,20 @@ impl Editor {
         let Some(live) = &mut self.live else {
             return;
         };
-        if let Change::Tiles(keys) = &change {
-            live.dirty.extend(keys);
-        }
+        // Release the previous display before growing either dirty
+        // set. When a full redraw is pending, move the packet's tree.
         let mask = self.doc.edit_mask;
         *self.doc.active_mut().plane_mut(mask) = pixels;
-        self.change.merge(change);
+        if let Change::Tiles(keys) = change {
+            if matches!(self.change, Change::All) && live.dirty.is_empty() {
+                live.dirty = keys;
+            } else {
+                if finished != Some(false) { live.dirty.extend(keys.iter().copied()); }
+                self.change.merge(Change::Tiles(keys));
+            }
+        } else {
+            self.change.merge(change);
+        }
         if let Some(changed) = finished {
             if changed {
                 let live = self.live.take().unwrap();
@@ -985,8 +1003,8 @@ impl Editor {
         let target=self.doc.active_mut().plane_mut(mask);
         for &key in &dirty{target.set(key,pixels.tile(key).cloned());}
         let cost=dirty.len()*tiles::BYTES;
+        self.change.include(&dirty);
         let change=Change::Tiles(dirty);
-        self.change.merge(change.clone());
         self.commit(Resident::Plane(old),change,cost,label.into());
         Ok(())
     }
@@ -1088,7 +1106,11 @@ impl Editor {
         self.replace_resident(entry.doc.as_mut().expect("resident history entry"));
         entry.key = HistoryId::fresh();
         std::mem::swap(&mut self.state, &mut entry.state);
-        self.change.merge(entry.change.clone());
+        match &entry.change {
+            Change::All => self.change = Change::All,
+            Change::Tiles(keys) => self.change.include(keys),
+            Change::None => {}
+        }
         entry
     }
     pub fn undo(&mut self) -> bool {
@@ -1127,6 +1149,38 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_keeps_disjoint_and_shared_damage_for_repeated_history_visits() {
+        let sets = [
+            Change::None, Change::Tiles(BTreeSet::new()), Change::All,
+            Change::Tiles((0..127).map(|x| [x, 1]).collect()),
+            Change::Tiles((64..256).map(|x| [x, 1]).collect()),
+        ];
+        for a in &sets {
+            for b in &sets {
+                let mut reference = a.clone();
+                let mut borrowed = a.clone();
+                match b {
+                    Change::All => { reference = Change::All; borrowed = Change::All; }
+                    Change::None => (),
+                    Change::Tiles(keys) => {
+                        for &k in keys { reference.mark(k); }
+                        borrowed.include(keys);
+                    }
+                }
+                let mut owned = a.clone();
+                owned.merge(b.clone());
+                for v in [owned, borrowed] {
+                    match (&reference, &v) {
+                        (Change::None, Change::None) | (Change::All, Change::All) => (),
+                        (Change::Tiles(x), Change::Tiles(y)) => assert_eq!(x, y),
+                        _ => panic!("invalidation changed"),
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn mask_withdrawal_needs_no_persistent_view_and_checks_the_last_alpha() {

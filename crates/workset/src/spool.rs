@@ -1170,8 +1170,11 @@ impl FrozenDocument {
 
     fn thaw_shared(&self, context: &Context, shared: &[Option<Tiles>]) -> Result<Document, String> {
         let compact = self.restore_bytes() < self.raw_bytes() || context.prefer_compact_tiles();
-        let mut planes = self.0.pages.decode(context, compact, shared)?.into_iter();
+        // Allocate the layer tree before decoding the potentially much
+        // larger payload. A refused tile can still return NO_MEMORY.
+        context.checkpoint()?;
         let mut doc = self.0.metadata.clone();
+        let mut planes = self.0.pages.decode(context, compact, shared)?.into_iter();
         for layer in &mut doc.layers {
             layer.pixels = planes.next().ok_or(BAD)?;
             if let Some(mask) = &mut layer.mask {

@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod prune;
 mod repeat;
 mod wake_cost;
 use std::time::Instant;
@@ -284,6 +285,12 @@ fn continuous_history_pruning_does_not_fill_the_job_queue() {
     }
     assert_eq!(cold.older.len(), 96);
     let initial = spool.used_bytes();
+    prune::reset();
+    for _ in 0..128 {
+        cold.prune(&editor, &pool);
+    }
+    assert_eq!(prune::work(), (0, 0, 0));
+    assert!(cold.releasing.is_none());
 
     // Hold the only worker to reproduce a burst of evictions without
     // depending on the machine's speed or the duration of a stroke.
@@ -301,6 +308,8 @@ fn continuous_history_pruning_does_not_fill_the_job_queue() {
         editor.set_history_limit(64 * MIB, steps);
         cold.prune(&editor, &pool);
     }
+    // One batch of exactly one archive per trim, irrespective of queue age.
+    assert_eq!(prune::work(), (95, 95 * 96 / 2, 95));
     let pending = pool.stats();
     release.send(()).unwrap();
     blocker.join().unwrap();

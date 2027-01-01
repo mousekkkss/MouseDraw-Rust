@@ -123,24 +123,41 @@ impl ColdHistory {
     pub fn busy(&self) -> bool {
         self.reading.is_some() || self.saving.is_some() || self.repeat.is_some()
     }
+    fn take_expired(&mut self, editor: &Editor) -> Vec<FrozenDocument> {
+        let mut expired = Vec::new();
+        let mut stale = self.older.len();
+        if stale == 0 {
+            return expired;
+        }
+        // Each history ID appears once across undo and redo. A pen worker
+        // may have parked an extra ID before its receipt reaches this map.
+        // Count actual matches so unchanged polls need no temporary storage.
+        let mut parked = 0;
+        for id in editor.parked() {
+            parked += 1;
+            if self.older.contains_key(&id) {
+                stale -= 1;
+                if stale == 0 {
+                    return expired;
+                }
+            }
+        }
+        // Reserve both buffers before moving any archive. Under pressure
+        // leave the directory intact and retry at the next idle poll.
+        #[cfg(test)]
+        let (parked, stale) = tests::prune::reservation(parked, stale);
+        let mut active = HashSet::new();
+        if active.try_reserve(parked).is_err() || expired.try_reserve_exact(stale).is_err() {
+            return expired;
+        }
+        active.extend(editor.parked());
+        for (_, archive) in self.older.extract_if(|id, _| !active.contains(id)) {
+            expired.push(archive);
+        }
+        expired
+    }
     fn prune(&mut self, editor: &Editor, pool: &Scheduler) {
-        if self.older.is_empty() {
-            return;
-        }
-        let active: HashSet<_> = editor.parked().collect();
-        if active.len() == self.older.len() && self.older.keys().all(|k| active.contains(k)) {
-            return;
-        }
-        let stale: Vec<_> = self
-            .older
-            .keys()
-            .copied()
-            .filter(|k| !active.contains(k))
-            .collect();
-        let expired: Vec<_> = stale
-            .into_iter()
-            .filter_map(|k| self.older.remove(&k))
-            .collect();
+        let expired = self.take_expired(editor);
         if expired.is_empty() {
             return;
         }
