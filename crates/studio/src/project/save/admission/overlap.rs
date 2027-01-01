@@ -136,7 +136,19 @@ fn exercise(scene: Document, pages: u32, changed: u32) {
     assert_eq!(project.base.as_ref().unwrap().revision, next);
     assert_eq!(project.io.log_base.as_ref().unwrap().revision, n);
     assert_eq!(project.io.journal_admission.revision, last);
-    assert_eq!(project.io.active.as_ref().unwrap().revision, last);
+    // Scheduling the first main write restarted its nine-second deadline.
+    // The newer log is already durable before that deadline, while the
+    // main file still holds the preceding committed (pen-down) snapshot.
+    assert!(project.io.active.is_none());
+    barrier(&pool);
+    inspect(&log, layer, 2, last, 127, ink);
+    inspect(&main, layer, 1, next, 127, [0; 4]);
+    assert!(d.editor.committed_unsaved());
+    d.now = 19.;
+    d.tick_writes(&pool);
+    let pending = d.projects.current.io.active.as_ref().unwrap();
+    assert!(pending.automatic);
+    assert_eq!(pending.revision, last);
     barrier(&pool);
     inspect(&log, layer, 2, last, 127, ink);
     inspect(&main, layer, 2, last, 127, ink);
