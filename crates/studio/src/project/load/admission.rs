@@ -237,3 +237,5 @@ fn boxed_postload_accounting_does_not_relax_external_or_expanded_reads() {
     assert!(mousedraw_interchange::guard_local_editable(&mut raw, BOX_LIMIT, &ctx).is_err());
     assert_eq!(mds::stamp(&path).unwrap(), latest);
 }
+
+mod spot;
