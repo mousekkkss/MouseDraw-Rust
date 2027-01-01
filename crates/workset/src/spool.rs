@@ -34,7 +34,7 @@ use recall::{Prior, Recent};
 
 // Armed by the synthetic shallow-memory harness before creating its workers.
 // No environment lookups, owned messages or source names on a refusal path.
-#[cfg(feature = "diagnostics")]
+#[cfg(any(feature = "diagnostics", feature = "heap-trace"))]
 pub(super) static TRACE_WRITER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 macro_rules! writer_note {
@@ -415,7 +415,7 @@ struct Directory {
 }
 
 // These indexes accelerate the writer, but none is the owner of an input,
-// a staged block, or its charge. Drop all three together if growth fails.
+// a staged block, or its charge. Drop all three together if no slot fits.
 mod buckets;
 use buckets::WriteIndex;
 
@@ -484,6 +484,8 @@ struct Writer<'a> {
     inputs: &'a [Tiles],
     selection_pages: usize,
     index: Option<WriteIndex>,
+    #[cfg(feature = "heap-trace")]
+    borrowed_local: usize,
     directory: Directory,
 }
 
@@ -523,6 +525,8 @@ impl<'a> Writer<'a> {
             inputs,
             selection_pages: 0,
             index: Some(WriteIndex::default()),
+            #[cfg(feature = "heap-trace")]
+            borrowed_local: 0,
             directory: Directory { pool, ..Directory::default() },
         }
     }
@@ -598,12 +602,30 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    #[cold]
+    fn local_refused(&mut self, key: Key, id: u32) {
+        // Keep exactly the previous bounded fallback as a last resort.
+        // A spare slot can only reference the same append-only record.
+        if self.history && self.permits_scan()
+            && self.index.as_mut().is_some_and(|index| index.borrow_local(key, id))
+        {
+            #[cfg(feature = "heap-trace")]
+            { self.borrowed_local += 1; }
+            return;
+        }
+        #[cfg(feature = "diagnostics")]
+        if let Some(index) = &self.index {
+            writer_note!("local_fallback", "pages={} len={}", self.directory.pages, index.entries(|g| g.local.len()));
+        }
+        self.index = None;
+    }
+
     fn stage(&mut self, key: Key, original: Resident) -> Result<Stored, String> {
         // The table stores the newest block for a key. A collision must
         // see the same candidate and the same full-byte comparison.
         let local = match &self.index {
-            Some(index) => index.get(&key).local.get(&key)
-                .map(|&i| self.created.get(i as usize).ok_or(BAD)).transpose()?,
+            Some(index) => index.local(&key)
+                .map(|i| self.created.get(i as usize).ok_or(BAD)).transpose()?,
             None if self.directory.pages >= WriteIndex::SCAN_PAGES => {
                 writer_note!("scan_local", "pages={}", self.directory.pages);
                 return Err(NO_MEMORY.into());
@@ -669,11 +691,9 @@ impl<'a> Writer<'a> {
                 index.entries(|g| g.aliases.len()), index.entries(|g| g.counted.len()), self.codec.reserved());
         }
         let block = Stored { segment, slot };
-        if let Some(index) = &mut self.index
-            && !WriteIndex::remember(&mut index.edit(&key).local, key, self.created.len() as u32)
-        {
-            writer_note!("local_fallback", "pages={} len={}", self.directory.pages, index.entries(|g| g.local.len()));
-            self.index = None;
+        let id = self.created.len() as u32;
+        if let Some(index) = &mut self.index && !index.remember_local(key, id) {
+            self.local_refused(key, id);
         }
         self.created.committed();
         Ok(block)
@@ -861,6 +881,11 @@ impl<'a> Writer<'a> {
         let scanned = self.index.is_none();
         self.index = None;
         #[cfg(feature = "heap-trace")]
+        if self.borrowed_local != 0 && TRACE_WRITER.load(Ordering::Relaxed) {
+            let _ = writeln!(std::io::stderr().lock(),
+                "lean_step writer stage=local_retained count={}", self.borrowed_local);
+        }
+        #[cfg(feature = "heap-trace")]
         spill_time::phase(spill_time::Phase::Sync);
         for run in &self.created.files {
             self.step()?;
@@ -908,7 +933,7 @@ impl Spool {
     #[doc(hidden)]
     #[inline]
     pub fn trace_writer(_enabled: bool) {
-        #[cfg(feature = "diagnostics")]
+        #[cfg(any(feature = "diagnostics", feature = "heap-trace"))]
         TRACE_WRITER.store(_enabled, Ordering::Relaxed);
         #[cfg(feature = "heap-trace")]
         spill_time::enable(_enabled);

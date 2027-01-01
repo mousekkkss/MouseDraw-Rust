@@ -121,6 +121,9 @@ jobs:
               done
               ;;
             diagnostics)
+              cargo test --locked -p mousedraw-workset --features diagnostics,heap-trace --lib spool::tests::write_index:: -- --nocapture --test-threads=1 2>&1 |
+                tee "$RUNNER_TEMP/write-index.log"
+              test "$(grep -cE 'write_index::borrowed::.* \.\.\. ok' "$RUNNER_TEMP/write-index.log")" -ge 3
               cargo test --locked -p mousedraw-ink --features heap-trace --lib wide_opening_ -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/bands.log"
               grep -q 'test result: ok. 2 passed' "$RUNNER_TEMP/bands.log"
               cargo test --locked -p mousedraw-ink -p mousedraw-canvas --features heap-trace --lib -- traced_first_mask --nocapture --test-threads=1 2>&1 |
