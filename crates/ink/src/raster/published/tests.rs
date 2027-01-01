@@ -7,6 +7,7 @@ mod mono;
 thread_local! {
     pub(super) static DENY_HEADER: Cell<Option<usize>> = const { Cell::new(None) };
     pub(super) static DEFER_FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static DEFER_AFTER_Y: Cell<u32> = const { Cell::new(u32::MAX) };
     pub(super) static DEFER_MOTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

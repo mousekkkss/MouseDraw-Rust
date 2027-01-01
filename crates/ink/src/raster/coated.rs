@@ -344,13 +344,14 @@ impl Raster {
             let pair = if extend && extension.is_some() {
                 prior.as_ref().and_then(|old| capture(Some(old.clone())))
             } else { None };
-            let mut tail_recipe = (opening.is_none() || b.size >= 4096.).then_some(false);
+            let wide = (b.size >= 4096. && color).then_some((left, right));
+            let mut tail_recipe = (opening.is_none() || (b.size >= 4096. && !color)).then_some(false);
             let together = prior.as_ref().zip(pair.as_ref());
             let mut current_scan = crate::EMPTY_SCAN;
             let mut prior_scan = crate::EMPTY_SCAN;
             for y in top..bottom {
                 if tail_recipe.is_none() && (y == top || y.is_multiple_of(EDGE)) {
-                    tail_recipe = self.opening_pressure();
+                    tail_recipe = self.opening_pressure(y, wide);
                 }
                 let deferred = if tail_recipe == Some(true) { opening.as_ref() } else { extension.as_ref() };
                 runs.clear();

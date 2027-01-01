@@ -78,17 +78,53 @@ impl Page {
     }
 }
 
+// One wide, non-aligned impression can cover one extra block at the
+// right. Probe the entire next band before starting it, plus directory,
+// display and pressure-plane headroom. Mapping never touches the pages.
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
+fn band_probe(left: u32, right: u32) -> usize {
+    let cols = right.div_ceil(SIDE as u32).saturating_sub(left / SIDE as u32);
+    let bytes = SIDE * SIDE * (size_of::<Color>() + size_of::<u16>());
+    let band = cols.min(8192 / SIDE as u32 + 1) as usize * GRID as usize * bytes;
+    band + (4 << 20)
+}
+
+#[test]
+fn first_band_probe_counts_both_partial_columns_and_exact_boundaries() {
+    let page = 32 * 32 * 10;
+    assert_eq!(band_probe(0, 4096), (4 << 20) + 128 * 4 * page);
+    assert_eq!(band_probe(1, 4097), (4 << 20) + 129 * 4 * page);
+    assert_eq!(band_probe(31, 33), (4 << 20) + 2 * 4 * page);
+    assert_eq!(band_probe(32, 64), (4 << 20) + 4 * page);
+    assert_eq!(band_probe(3, u32::MAX), (4 << 20) + 257 * 4 * page);
+}
+
 impl Raster {
-    /// A medium RGB footprint can collide with the undo writer before
-    /// even reaching motion. Retain a fast materialized prefix (~10 MiB).
-    /// At the next complete tile band, probe room for a further 4 MiB
-    /// once. Never touch or retain the probe. Wider tips already switch
-    /// allocators during their first impression.
-    pub(in crate::raster) fn opening_pressure(&self) -> Option<bool> {
+    /// A medium opening retains its original one-shot probe. A wide RGB
+    /// impression can itself outgrow the remaining address space. Visit
+    /// complete band boundaries until the first refusal. All later blocks
+    /// then share this same, exact source, including overlap at first motion.
+    pub(in crate::raster) fn opening_pressure(
+        &self, _y: u32, _wide: Option<(u32, u32)>,
+    ) -> Option<bool> {
         #[cfg(test)]
-        if super::tests::DEFER_FIRST.get() { return Some(true); }
+        if super::tests::DEFER_FIRST.get() || _y >= super::tests::DEFER_AFTER_Y.get() {
+            return Some(true);
+        }
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
+            if let Some((left, right)) = _wide {
+                if memmap2::MmapMut::map_anon(band_probe(left, right)).is_ok() {
+                    return None;
+                }
+                #[cfg(feature = "heap-trace")]
+                {
+                    use std::io::Write;
+                    let _ = writeln!(std::io::stderr().lock(),
+                        "lean_step opening_band materialized={}", self.pages.len());
+                }
+                return Some(true);
+            }
             if self.pages.len() < 1024 { return None; }
             Some(memmap2::MmapMut::map_anon(4 << 20).is_err())
         }
