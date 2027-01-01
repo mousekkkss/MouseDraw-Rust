@@ -165,13 +165,14 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
     } else {
         return Err("文件标识无效，无法读取为 MouseDraw 工程".into());
     };
+    let local_editable = matches!(mode, ReadMode::Library | ReadMode::Resume | ReadMode::Version(_));
     if &prefix==mds::MAGIC{
         if mode==ReadMode::Repair{
             let rest=limit.saturating_sub(mds::document_charge(&doc,limit,ctx)?);
             warnings.extend(mousedraw_refine::repair_with_limit(&mut doc,rest,ctx)?);
             let remaining=limit.saturating_sub(mds::document_charge(&doc,limit,ctx)?);
             warnings.extend(mousedraw_legacy::complete_masks(&mut doc,true,remaining,ctx)?);
-        }else if matches!(mode,ReadMode::Library|ReadMode::Resume|ReadMode::Version(_)){
+        }else if local_editable{
             warnings.extend(mousedraw_interchange::guard_local_editable(&mut doc,limit,ctx)?);
         }else{
             warnings.extend(mousedraw_interchange::guard_native(&mut doc,limit,ctx)?);
@@ -180,7 +181,14 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
     if &prefix==mds::MAGIC&&doc.metadata.contains_key(mousedraw_psd::CHANNELS_KEY){
         // Older native projects can carry a raw Photoshop channel directory.
         // Promote the in-memory copy only, retaining the current on-disk stamp.
-        let available=limit.saturating_sub(mds::document_charge(&doc,limit,ctx)?);
+        // Completing masks or sanitizing the frame may have changed the
+        // resident pages since the guard. Recount before allocating metadata.
+        let retained = if local_editable {
+            mds::editable_postload_charge(&doc, limit, ctx)?
+        } else {
+            mds::document_charge(&doc, limit, ctx)?
+        };
+        let available = limit.saturating_sub(retained);
         match mousedraw_psd::upgrade_channels(&mut doc,available,ctx){
             Ok(notes)=>warnings.extend(notes),
             Err(e)=>{

@@ -53,6 +53,14 @@ fn verify_channels(doc: &Document) -> bool {
     true
 }
 
+fn same_pages(left: &Tiles, right: &Tiles) {
+    assert_eq!(left.len(), right.len());
+    for (pos, page) in left.iter() {
+        let other = right.tile(pos).expect("missing tile on reopen");
+        assert!(page.read_pixels() == other.read_pixels(), "changed tile at {pos:?}");
+    }
+}
+
 #[test]
 #[ignore = "complete 4K spot channel, editable frame and version at the 128 MiB editor setting"]
 fn local_spot_4k() {
@@ -86,9 +94,59 @@ fn local_spot_4k() {
                 assert_eq!(doc.current_plane().pixel(x,y+1), [514, 23 * 257, 121 * 257, 37 * 257]);
             }
             println!("local_spot {bits} {tag} {} {elapsed} {charge}", u8::from(loaded));
+            if loaded {
+                let ready = mousedraw_selection::channels(&doc).unwrap();
+                assert_eq!(ready.len(), 1);
+                assert_eq!(ready[0].display, mousedraw_selection::Display::Spot);
+                assert_eq!(ready[0].color, [32, 70, 129]);
+                assert_eq!(ready[0].opacity, 0.35);
+                assert_eq!(doc.planes[&ready[0].key()].pixel(88, 79)[3], 201 * 257);
+                let copy = dir.path().join(format!("copy-{bits}-{tag}.mds"));
+                mds::checkpoint(&copy, &doc, None, 3, &ctx).unwrap();
+                let reloaded = read(copy, ReadMode::Library, CAP, &ctx).unwrap().doc;
+                assert!(verify_channels(&reloaded));
+                assert_eq!(doc.layers.len(), reloaded.layers.len());
+                for (layer, copy) in doc.layers.iter().zip(&reloaded.layers) {
+                    assert_eq!(layer.id, copy.id);
+                    same_pages(&layer.pixels, &copy.pixels);
+                    assert_eq!(layer.mask.is_some(), copy.mask.is_some());
+                    if let Some(mask) = &layer.mask {
+                        same_pages(mask, copy.mask.as_ref().unwrap());
+                    }
+                }
+                assert_eq!(doc.planes.len(), reloaded.planes.len());
+                for (name, plane) in &doc.planes {
+                    same_pages(plane, &reloaded.planes[name]);
+                }
+            }
             total += usize::from(loaded);
         }
         assert!(fs::read(&path).unwrap() == original);
     }
     assert_eq!(total, 6);
+}
+
+#[test]
+fn bad_channel_directory_keeps_the_original_samples_and_reports_the_problem() {
+    use std::sync::atomic::AtomicBool;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bad-channel.mds");
+    let ctx = Context::standalone();
+    let mut original = Document::new(128, 128, Depth::Sixteen).unwrap();
+    let mut mask = Tiles::default();
+    mask.row_mut(88, 79, 128)[0] = [163, 16921, 65535, 201 * 257];
+    original.planes.insert(RAW.into(), mask);
+    original.metadata.insert(OLD.into(), r#"[{"name":"Spot","plane":"psd.channel.1"}]"#.into());
+    let stamp = mds::checkpoint(&path, &original, None, 1, &ctx).unwrap().stamp;
+    let bytes = fs::read(&path).unwrap();
+    let stop = Context::from_stop(Arc::new(AtomicBool::new(true)));
+    assert!(read(path.clone(), ReadMode::Library, CAP, &stop).is_err());
+    for mode in [ReadMode::Library, ReadMode::Version(1), ReadMode::Resume, ReadMode::Import] {
+        let file = read(path.clone(), mode, CAP, &ctx).unwrap();
+        assert_eq!(file.base.as_ref(), (mode == ReadMode::Library).then_some(&stamp));
+        assert_eq!(file.doc.metadata[OLD], original.metadata[OLD]);
+        assert_eq!(file.doc.planes[RAW].pixel(88, 79), [163, 16921, 65535, 201 * 257]);
+        assert!(file.warnings.iter().any(|s| s.contains("已保留 Photoshop 通道原数据")));
+    }
+    assert_eq!(bytes, fs::read(&path).unwrap());
 }
