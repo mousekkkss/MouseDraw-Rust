@@ -4,6 +4,91 @@ use super::*;
 use super::super::lift::Offer;
 use mousedraw_ink::Texture;
 
+#[test]
+#[ignore = "paired late-lift experiment, old short window must miss the queued case"]
+fn constrained_mono_lift_only_joins_the_unstarted_15_to_25_packet() {
+    for started in [true, false] {
+        let mut ui = Editor::new(Document::new(128, 16, Depth::Sixteen).unwrap());
+        let (tx, inbox) = sync_channel(2);
+        let (_reply, rx) = sync_channel(2);
+        let mut paint = Paint::with_lane(Some(Lane { tx, rx, redirect: None }));
+        paint.set_workload(true, true, true);
+        paint.opening_budget(Some((192, 512, false)));
+        paint.sharing = true;
+        let mut timing = Timing::default();
+        let spec = StrokeSpec {
+            tool: Tool::Brush, seed: 73, color: [1700, 32000, 20100, 65535],
+            brush: Brush {
+                size: 1024., spacing: 0.085, opacity: 0.76, flow: 0.52, stabilization: 0.,
+                paper: Some(mousedraw_ink::Paper { depth: 0.71, stretch: 1.25 }),
+                texture: Texture::new(2, 2, vec![12000, 45000, 29000, 38000]),
+                texture_strength: 0.81,
+                tip: Texture::new(2, 2, vec![35000, 23000, 6500, 47500]),
+                ..Brush::studio_default(Tool::Brush)
+            },
+        };
+        let log: Vec<_> = (0..32).map(|i| InkPoint::new(
+            if i % 2 == 0 { 5. } else { 121. }, 8., 0.6 + (i % 7) as f32 * 0.063,
+            1000 + i * 4167,
+        )).collect();
+        let up = InkPoint::new(45., 8., 0., 1000 + 32 * 4167);
+        assert!(paint.start(&mut ui, spec, log[0]));
+        let mut prior = inbox.try_recv().unwrap();
+        let (doc, stroke, _) = prior.init.as_deref().unwrap();
+        let mut scalar = Editor::new(doc.clone());
+        let mut worker = Editor::new(doc.clone());
+        assert!(scalar.begin(stroke.clone()) && worker.begin(stroke.clone()));
+        worker.take_change();
+        worker.publish_raster_only();
+        worker.pack_large_on_release();
+        worker.enable_opening_replay();
+        for &p in &log[1..5] { paint.point(&mut ui, p); }
+        paint.dispatch(&ui);
+        let mut next = inbox.try_recv().unwrap();
+        for (offset, through) in [(5, 10), (10, 15), (15, 25)] {
+            for &p in &log[offset..through] { paint.point(&mut ui, p); }
+            let p = render(&mut worker, &mut prior, false);
+            paint.acknowledge(&mut ui, &mut timing, p);
+            paint.dispatch(&ui);
+            prior = next;
+            next = inbox.try_recv().unwrap();
+            assert_eq!(next.offset, offset);
+            assert_eq!(next.points, log[offset..through]);
+        }
+        let previous = render(&mut worker, &mut prior, true);
+        assert!(matches!(&previous.change, Change::Tiles(keys) if !keys.is_empty()));
+        let taken = started.then(|| render(&mut worker, &mut next, true));
+        for &p in &log[25..] { paint.point(&mut ui, p); }
+        paint.release_at(&mut ui, up, Instant::now());
+        paint.acknowledge(&mut ui, &mut timing, previous);
+        paint.dispatch(&ui);
+        let result = taken.unwrap_or_else(|| render(&mut worker, &mut next, true));
+        let joined = next.end;
+        let through = if joined { 32 } else { 25 };
+        assert_eq!(next.points, log[15..through]);
+        assert_eq!(next.up, joined.then_some(up));
+        paint.acknowledge(&mut ui, &mut timing, result);
+        if !joined {
+            let mut seal = inbox.try_recv().unwrap();
+            assert_eq!(seal.points, log[25..]);
+            assert_eq!(seal.up, Some(up));
+            paint.acknowledge(&mut ui, &mut timing, render(&mut worker, &mut seal, true));
+        }
+        assert!(inbox.try_recv().is_err() && !paint.busy() && paint.committed == 1);
+        let (_, _, replay) = paint.recorded.pop_front().unwrap();
+        assert_eq!(replay.points, log);
+        assert_eq!(replay.up, Some(up));
+        for p in log { scalar.push(p); }
+        assert!(scalar.end_at(up));
+        for y in 0..16 {
+            assert_eq!(ui.doc().current_plane().row(0, y, 128),
+                scalar.doc().current_plane().row(0, y, 128));
+        }
+        assert!(ui.undo() && ui.doc().current_plane().is_empty());
+        assert_eq!(joined, !started, "real lift must join exactly the unstarted batch, started={started}");
+    }
+}
+
 fn render(worker: &mut Editor, batch: &mut Batch, moved: bool) -> Packet {
     let work = Some(Offer::take(batch, moved));
     let mut dabs = Vec::new();

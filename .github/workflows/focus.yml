@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [open-limits, proof-check, save-retry, retirement, heat-begin, gpu-spans, gpu-sparse, cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [late-lift, open-limits, proof-check, save-retry, retirement, heat-begin, gpu-spans, gpu-sparse, cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -48,6 +48,9 @@ jobs:
               cargo test --locked -p mousedraw-studio --lib project::background:: -- --nocapture --test-threads=2 2>&1 | tee "$RUNNER_TEMP/paused.log"
               grep -q 'project::background::tests::retirement::' "$RUNNER_TEMP/paused.log"
               ;;
+            late-lift)
+              cargo test --locked -p mousedraw-studio --lib constrained_mono_lift_only_joins_the_unstarted_15_to_25_packet -- --include-ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/pen.log"
+              grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/pen.log" ;;
             open-limits)
               cargo test --locked -p mousedraw-studio --lib project::load:: -- --nocapture --test-threads=2 2>&1 | tee "$RUNNER_TEMP/open.log"
               grep -q 'earlier_editable_versions_fit_the_same_budget' "$RUNNER_TEMP/open.log"
