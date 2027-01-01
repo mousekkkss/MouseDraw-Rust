@@ -318,3 +318,48 @@ fn a_cancelled_ticket_and_unconstrained_writers_never_join() {
     assert!(packet.ticket.upgrade().is_none());
     assert!(!packet.end && !ui.drawing());
 }
+
+#[test]
+fn blocking_flush_releases_only_invisible_wide_snapshots_and_keeps_the_final_edit() {
+    for (size, compact, single) in [(1024., true, true), (256., true, true),
+                                    (1024., false, true), (1024., true, false)] {
+        let (mut paint, mut ui, start, mut next) = fixture(Depth::Sixteen, size, single, compact);
+        let (doc, spec, _) = start.init.as_deref().unwrap();
+        let mut writer = Editor::new(doc.clone());
+        assert!(writer.begin(spec.clone()));
+        writer.push(point(0));
+        let reply = report(&mut writer, &start, None);
+        let prefix = reply.pixels.clone();
+        let mut timing = Timing::default();
+        paint.acknowledge(&mut ui, &mut timing, reply);
+        let original = doc.current_plane();
+        assert!(!original.same(&prefix));
+        paint.release_flush_prefix(&mut ui);
+        assert!(ui.doc().current_plane().same(&prefix));
+        let up = point(4);
+        paint.release_at(&mut ui, up, Instant::now());
+        // The normal release still shows the down, even if the up was joined.
+        assert!(ui.doc().current_plane().same(&prefix));
+        paint.release_flush_prefix(&mut ui);
+        let release = compact && single && size >= 1024.;
+        assert_eq!(ui.doc().current_plane().same(original), release);
+        assert_eq!(ui.doc().current_plane().same(&prefix), !release);
+        assert!(ui.drawing() && !ui.can_undo());
+        if !release { continue; }
+        Offer::start(&mut next);
+        assert!(next.end && next.up == Some(up));
+        for &p in &next.points { writer.push(p); }
+        assert!(writer.end_at(up));
+        paint.acknowledge(&mut ui, &mut timing, report(&mut writer, &next, Some(true)));
+        same(ui.doc().current_plane(), writer.doc().current_plane());
+        assert!(!ui.drawing() && paint.committed == 1);
+        assert!(ui.undo() && !ui.can_undo());
+        same(ui.doc().current_plane(), original);
+        assert!(ui.redo() && !ui.can_redo());
+        same(ui.doc().current_plane(), writer.doc().current_plane());
+        let mut down = Editor::new(doc.clone());
+        assert!(down.begin(spec.clone()));
+        down.push(point(0));
+        same(&prefix, down.doc().current_plane());
+    }
+}

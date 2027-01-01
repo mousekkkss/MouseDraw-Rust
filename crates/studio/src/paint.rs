@@ -1201,12 +1201,34 @@ impl Paint {
         }
         self.dispatch(editor);
     }
+    // A synchronous save/close cannot present intermediate replies. Drop
+    // only the UI's hold on a wide, released prefix while waiting for its
+    // final plane. Keep the worker's copy, ordered acknowledgements, dirty
+    // set, contact log, before-image and any external snapshots. A normal
+    // pen-up, a rendered frame and the single-thread fallback never do this.
+    fn release_flush_prefix(&self, editor: &mut Editor) {
+        if self.lane.is_none() || editor.doc().edit_mask { return; }
+        let Some(t) = self.trails.front() else { return; };
+        if t.ack == 0 || t.released.is_none() || !t.initial_compact_serial || t.retry
+            || t.spec.brush.size < 1024. || t.in_flight == 0
+        {
+            return;
+        }
+        if let Some(base) = &t.baseline
+            && !base.same(editor.doc().current_plane())
+        {
+            editor.raster_update(base.clone(), Change::None, None);
+        }
+    }
+
     /// A flush is used only for deterministic tests, explicit lifecycle boundaries
     /// or actions requiring a complete document. Never called on normal pen-up.
     pub fn finish_all(&mut self, editor: &mut Editor, timing: &mut Timing) {
         self.release(editor, Instant::now());
         while self.busy() {
+            self.release_flush_prefix(editor);
             self.poll(editor, timing);
+            self.release_flush_prefix(editor);
             let waiting = self.try_park(editor);
             if self.busy()
                 && let Some(lane) = &self.lane
