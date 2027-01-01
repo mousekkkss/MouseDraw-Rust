@@ -1,5 +1,7 @@
 use super::*;
 
+mod damage;
+
 fn sheets(count: usize, depth: Depth, packed: bool) -> Document {
     let mut d=Document::new(WIDTH, HEIGHT, depth).unwrap();
     d.paper=None;
