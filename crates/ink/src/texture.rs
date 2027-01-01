@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 mod profiles;
 mod repeat;
+#[cfg(test)]
+mod cells;
 pub(crate) use repeat::Repeat;
 #[cfg(test)]
 mod row_projection;

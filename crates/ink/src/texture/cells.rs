@@ -1,0 +1,154 @@
+//! Diagnostic for large bitmap tips. Interior pixels often see the same
+//! four texels with a different subpixel phase. Keep each f32 projection,
+//! alpha sample and the four ordered f64 premultiplied additions.
+use super::{View, pigment_word};
+use crate::Color;
+
+struct Cell {
+    index: usize,
+    alpha: [f32; 4],
+    weights: [f64; 4],
+    rgb: [[f64; 3]; 4],
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sample {
+    coverage: f32,
+    total: f64,
+    value: [f64; 3],
+}
+
+impl Sample {
+    #[inline(always)]
+    fn finish(self, ink: Color) -> (u32, Color) {
+        let bits = self.coverage.to_bits();
+        if self.total == 0. { return (bits, ink); }
+        let [r,g,b] = self.value.map(|v| pigment_word(v / self.total));
+        (bits, [r,g,b,ink[3]])
+    }
+}
+
+impl Cell {
+    const EMPTY: Self = Self { index: usize::MAX, alpha:[0.;4], weights:[0.;4], rgb:[[0.;3];4] };
+
+    #[inline]
+    fn update(&mut self, view: View<'_>, a: usize) {
+        let c = a + view.w as usize;
+        let positions = [a, a+1, c, c+1];
+        let words = positions.map(|i| view.data[i]);
+        let [a0,b0,a1,b1] = words.map(|v| f32::from(v) * (1. / 65535.));
+        self.alpha = [a0,b0-a0,a1,b1-a1];
+        self.weights = words.map(f64::from);
+        let rgb = view.rgb.unwrap();
+        self.rgb = positions.map(|i| rgb[i].map(f64::from));
+        self.index = a;
+    }
+
+    #[inline(always)]
+    fn sample<const CACHE: bool>(&mut self, view: View<'_>, u: f32, v: f32) -> Sample {
+        let x = u * view.w as f32 - 0.5;
+        let y = v * view.h as f32 - 0.5;
+        let (col, row) = (x as u32, y as u32);
+        let a = (row * view.w + col) as usize;
+        if !CACHE || a != self.index { self.update(view, a); }
+        let tx = x - col as f32;
+        let ty = y - row as f32;
+        let [a,dx,b,dy] = self.alpha;
+        let top = a + dx * tx;
+        let bottom = b + dy * tx;
+        let coverage = top + (bottom - top) * ty;
+        let (tx,ty) = (f64::from(tx), f64::from(ty));
+        let factors = [(1.-tx)*(1.-ty), tx*(1.-ty), (1.-tx)*ty, tx*ty];
+        let mut total = 0.;
+        let mut value = [0.;3];
+        for (i, f) in factors.into_iter().enumerate() {
+            let w = self.weights[i] * f;
+            total += w;
+            for (out, c) in value.iter_mut().zip(self.rgb[i]) { *out += c * w; }
+        }
+        Sample { coverage, total, value }
+    }
+}
+
+const INK: Color = [62631,341,30217,32341];
+type Line = [[f32; 2];128];
+
+fn pass<const CACHE: bool, const SHAPE: usize>(
+    input: &Line, out: &mut [(u32,Color);128], view: View<'_>,
+) {
+    let mut cell = Cell::EMPTY;
+    if SHAPE == 0 {
+        for (&[u,v], dst) in input.iter().zip(out) {
+            let s = view.interior_stamp(u,v);
+            *dst = (s.coverage().to_bits(), s.ink(INK));
+        }
+    } else if SHAPE == 1 {
+        for (&[u,v], dst) in input.iter().zip(out) {
+            *dst = cell.sample::<CACHE>(view,u,v).finish(INK);
+        }
+    } else {
+        for (pixel, dst) in input.chunks_exact(SHAPE).zip(out.chunks_exact_mut(SHAPE)) {
+            let mut block = [Sample::default();SHAPE];
+            for (&[u,v], sample) in pixel.iter().zip(&mut block) {
+                *sample = cell.sample::<CACHE>(view,u,v);
+            }
+            for (s,p) in block.into_iter().zip(dst) { *p = s.finish(INK); }
+        }
+    }
+}
+
+#[test]
+#[ignore = "sampling kernel comparison on synthetic unassociated image stamps"]
+fn measure_interior_cells() {
+    use std::{hint::black_box, time::Instant};
+    let data: Vec<u16> = (0..97*89).map(|i| if i%11 < 4 { 0 } else { (i as u16).wrapping_mul(23731) }).collect();
+    let colors: Vec<_> = (0..97*89).map(|i| {
+        let n = (i as u16).wrapping_mul(7253);
+        [n, n.rotate_right(3), n.wrapping_mul(37)]
+    }).collect();
+    let view = View { w:97,h:89,data:&data,rgb:Some(&colors) };
+    type Kernel = fn(&Line, &mut [(u32,Color);128], View<'_>);
+    let kernels: [Kernel;5] = [pass::<false,0>, pass::<true,1>, pass::<false,1>, pass::<true,8>, pass::<true,16>];
+    for size in [256u32,512,1024,2048,4096] {
+        let mut rows = Vec::new();
+        let mut hits = 0;
+        for y in 0..2048 {
+            let row: Line = std::array::from_fn(|x| {
+                let dx = (x as f32 - 63.5) / size as f32;
+                let angle = 0.13 * (y % 17) as f32;
+                [0.38 + ((y * 7349) % 251) as f32 * 0.001 + angle.cos()*dx,
+                 0.38 + ((y * 3157) % 239) as f32 * 0.001 + angle.sin()*dx]
+            });
+            let mut last = usize::MAX;
+            for [u,v] in row {
+                assert!(view.interior(u,v));
+                let i = view.interior_stamp(u,v).indices[0];
+                hits += u64::from(i==last);
+                last = i;
+            }
+            let mut expected = [(0,[0;4]);128];
+            kernels[0](&row, &mut expected, view);
+            for f in kernels.iter().skip(1) {
+                let mut other = [(0,[0;4]);128];
+                f(&row, &mut other, view);
+                assert_eq!(expected, other);
+            }
+            rows.push(row);
+        }
+        let mut time = [[0u128;9];5];
+        for rep in 0..9 {
+            for i in 0..5 {
+                let k = (i+rep)%5;
+                let mut out = [(0,[0;4]);128];
+                let start = Instant::now();
+                for input in &rows {
+                    kernels[k](black_box(input), &mut out, black_box(view));
+                    black_box(&out);
+                }
+                time[k][rep] = start.elapsed().as_nanos();
+            }
+        }
+        let result = time.map(|mut t| { t.sort_unstable(); t[4] });
+        println!("stamp_cell {size} {hits} {result:?}");
+    }
+}
