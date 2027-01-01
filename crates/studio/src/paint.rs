@@ -654,6 +654,7 @@ pub struct Paint {
     parallel: bool,
     compact: bool,
     shared_opening: bool,
+    limited_rgb: bool,
     scarce_memory: bool,
     // Only the visible frame can arm this one-shot deadline. A stationary
     // pen without predicted dabs needs no extra frame.
@@ -713,6 +714,7 @@ impl Paint {
             parallel: true,
             compact: false,
             shared_opening: false,
+            limited_rgb: false,
             scarce_memory: false,
             retract: Cell::new(None),
             serial: 0,
@@ -732,6 +734,9 @@ impl Paint {
     // Snapshot this hint at contact start only. Avoid extra projection
     // work on a large device with ample memory or an unknown budget.
     pub(crate) fn opening_budget(&mut self, memory: Option<(u32, u32, bool)>) {
+        self.limited_rgb = memory.is_some_and(|(free, total, _)| {
+            (513..=1024).contains(&total) && free <= total / 2
+        });
         self.shared_opening = memory.is_some_and(|(free, total, low)| {
             (1..=512).contains(&total) || low && (1..=256).contains(&free)
         });
@@ -878,7 +883,8 @@ impl Paint {
                 return;
             }
         }
-        if self.shared_opening && self.compact && (!self.parallel || t.single_coat) && t.offer.is_some()
+        if (self.shared_opening || t.single_coat) && self.compact && (!self.parallel || t.single_coat)
+            && t.offer.is_some()
             && editor.doc().depth == mousedraw_canvas::Depth::Sixteen
         {
             lift::Offer::first_motion(t, editor.doc().dimensions());
@@ -1045,10 +1051,21 @@ impl Paint {
         let end = !more && t.released.is_some();
         let init = (t.sent == 0).then(|| Box::new((editor.raster_source(),t.spec.clone(),t.history.clone())));
         let gaps = t.gaps.partition_point(|&i| i < t.sent)..t.gaps.partition_point(|&i| i < through);
-        let constrained = self.shared_opening && editor.doc().depth == mousedraw_canvas::Depth::Sixteen;
+        // At <=1 GiB the second RGB stroke over an already wide layer
+        // can need another full 16-bit plane while the owner of the old
+        // one is still displaying it. At down only, consider the single
+        // writer once its potential raw footprint reaches 96 MiB. Do not
+        // change unrelated contacts or the global worker policy.
+        let limited_rgb = self.limited_rgb && self.compact && !end && !t.retry
+            && init.as_deref().is_some_and(|(doc, spec, history)| {
+                history.is_none() && spec.brush.paint_mode == Default::default()
+                    && doc.active_layer().pixels.len() >= 768 && compact_coat(doc, spec)
+            });
+        let constrained = (self.shared_opening || limited_rgb || t.single_coat)
+            && editor.doc().depth == mousedraw_canvas::Depth::Sixteen;
         // A single writer can project a stationary RGB prefix or carry
         // a constant-color Multiply as weights over the previous plane.
-        let single_coat = t.single_coat || constrained && self.parallel && self.compact && !t.retry && !end
+        let single_coat = t.single_coat || limited_rgb || constrained && self.parallel && self.compact && !t.retry && !end
             && init.as_deref().is_some_and(|(doc, spec, history)| {
                 history.is_none() && compact_coat(doc, spec)
             });
@@ -1058,7 +1075,7 @@ impl Paint {
         let opening = if compact_serial && !end && let Some((doc, spec, history)) = init.as_deref() {
             if self.scarce_memory && history.is_none() && budgeted_rgb(doc, spec) {
                 Opening::Budgeted
-            } else if self.shared_opening {
+            } else if self.shared_opening || limited_rgb {
                 Opening::Shared
             } else {
                 Opening::Off

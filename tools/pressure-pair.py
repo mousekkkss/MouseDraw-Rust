@@ -20,6 +20,11 @@ def main(experiment):
         series = (("shallow-mul4", "shallow-color4", "shallow-cross4")
                   if experiment == "streak" else ("shallow-cross8", "shallow-cross16"))
         cases = [CASES[name][0] for name in series]
+    elif experiment == "large-plane":
+        base = "b3a697d76a622fca424acdb77c61bfc1ff63a459"
+        series = ("shallow-cross16", None, "shallow-cross16")
+        cases = [CASES["shallow-cross16"][0], CASES["shallow-giant"][0],
+                 (1024, 640, 16384, 256, 16, 4096, 0, 0)]
     elif experiment == "medium":
         base = "7350b48c73864ba9a172502340b390fa80ac6cde"
         cases = [CASES["shallow512"][2], CASES["shallow-budget"][0], CASES["shallow-dense"][0],
@@ -117,7 +122,10 @@ def main(experiment):
         for i, case in enumerate(cases):
             seed = root / f"seed-{i}"
             if series:
-                os.environ["MD_TEST_BRUSHES"] = STREAKS[series[i]][1]
+                if series[i] is None:
+                    os.environ.pop("MD_TEST_BRUSHES", None)
+                else:
+                    os.environ["MD_TEST_BRUSHES"] = STREAKS[series[i]][1]
             os.environ["MD_TEST_FREE"] = str(case[1])
             first = None
             for seq, name in enumerate(("prior", "current", "current", "prior",

@@ -176,6 +176,44 @@ fn only_a_second_wide_colour_material_changes_ownership_and_only_at_down() {
 }
 
 #[test]
+fn single_writer_on_one_gib_requires_a_large_existing_colour_plane_and_low_headroom() {
+    use mousedraw_canvas::{PIXELS, Tile};
+    let tile = Arc::new(Tile::from_pixels(vec![[928, 416, 39, 75]; PIXELS]).unwrap());
+    for (pages, total, free, expected) in [
+        (767, 1024, 460, false), (768, 1024, 460, true),
+        (768, 1024, 512, true), (768, 1024, 513, false),
+        (768, 513, 257, false), (768, 513, 256, true),
+        (768, 1025, 460, false), (768, 4096, 460, false),
+        (768, 0, 0, false),
+    ] {
+        let mut doc = Document::new(16384, 16384, Depth::Sixteen).unwrap();
+        for i in 0..pages {
+            doc.active_mut().pixels.set([i % 32, i / 32], Some(tile.clone()));
+        }
+        let mut ui = Editor::new(doc);
+        let mut spec = rgb();
+        spec.brush.texture = Texture::new(2, 2, vec![42, 91, 716, 150]);
+        spec.brush.texture_strength = 0.7;
+        spec.brush.paper = Some(mousedraw_ink::Paper { depth: 0.61, stretch: 1.25 });
+        let (mut paint, inbox) = writer(false, true);
+        paint.opening_budget(Some((free, total, false)));
+        assert!(paint.start(&mut ui, spec, InkPoint::new(91., 21., 0.75, 1)));
+        let down = inbox.try_recv().unwrap();
+        assert_eq!(!down.parallel, expected, "{pages} {total} {free}");
+        assert_eq!(down.opening == Opening::Shared, expected);
+        assert_eq!(paint.trails[0].initial_constrained, expected);
+        assert!(paint.parallel && !paint.shared_opening);
+        paint.opening_budget(Some((3000, 4096, false)));
+        paint.point(&mut ui, InkPoint::new(130., 42., 0.31, 4167));
+        paint.dispatch(&ui);
+        let next = inbox.try_recv().unwrap();
+        assert!(next.init.is_none());
+        assert_eq!(!next.parallel, expected);
+        assert_eq!(next.opening, Opening::Off);
+    }
+}
+
+#[test]
 fn only_the_fixed_single_color_multiply_can_share_a_large_plane() {
     use mousedraw_canvas::{PIXELS, Tile};
     use mousedraw_ink::{PaintMode, blend::Blend};
