@@ -99,7 +99,7 @@ CASES = {
 }
 
 
-def prepare(root, binary, package="studio", example=None, features=None):
+def prepare(root, binary, package="studio", example=None, features=None, integration=None):
     target = str(Path("target").resolve())
     def cargo(*args, **opts):
         return subprocess.run(["cargo", *args], check=True, cwd=root,
@@ -109,6 +109,9 @@ def prepare(root, binary, package="studio", example=None, features=None):
                                 stdout=subprocess.PIPE).stdout)["packages"]
     cargo("clean", "--release", *[f'-p{p["name"]}' for p in packages])
     action = ("build", "--example", example) if example else ("test", "--lib", "--no-run")
+    if integration:
+        assert example is None
+        action = ("test", "--test", integration, "--no-run")
     if features:
         action += ("--features", features)
     output = cargo(*action, "--release", "--locked", "-p", f"mousedraw-{package}",
