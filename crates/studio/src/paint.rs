@@ -269,6 +269,7 @@ fn begin(editor:&mut Editor,spec:StrokeSpec,history:Option<HistoryInk>)->bool{
     match history{None=>editor.begin(spec),Some(source)=>editor.begin_history(spec,source)}
 }
 struct Batch {
+    retry: bool,
     parallel: bool,
     compact: bool,
     submitted: Instant,
@@ -308,6 +309,7 @@ impl Lane {
         // Wake an idle writer. A full inbox already holds expired batches.
         // Both cases cause the same reset before the next live contact.
         let _ = self.tx.try_send(Batch {
+            retry: false,
             parallel: false,
             compact: false,
             submitted: Instant::now(),
@@ -361,7 +363,8 @@ impl Lane {
                             if !begin(&mut editor,spec,history) {
                                 break;
                             }
-                            if batch.compact { editor.pack_on_release(); }
+                            if batch.retry { editor.recover_on_release(); }
+                            else if batch.compact { editor.pack_on_release(); }
                             active = Some((batch.id, editor));
                         }
                     }
@@ -842,6 +845,7 @@ impl Paint {
         let batch = Batch {
             // Read only with init. A thermal event must never split or
             // recombine the tile ownership of an ongoing contact.
+            retry: t.retry,
             parallel: self.parallel && !t.retry,
             compact: self.compact || t.retry,
             id: t.id,

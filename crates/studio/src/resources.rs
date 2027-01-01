@@ -519,7 +519,7 @@ impl Desk {
         // latest step on this extra path while that gate is closed.
         let between = !drawing && low && r.compact() && resident > hot
             && self.memory.is_some_and(|(free, total, os_low)| {
-                !os_low && free != 0 && free < total / 2
+                !os_low && free != 0 && free <= 384 && free < total / 2
                     && resident >= free as usize * (MIB / 12)
             });
         let urgent = advance || between || resident > limit / 2

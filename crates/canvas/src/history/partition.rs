@@ -19,6 +19,13 @@ impl Editor {
         }
     }
 
+    /// A complete replay after a failed allocation. This hint cannot turn
+    /// an incomplete preview into a final stroke or suppress any samples.
+    pub fn recover_on_release(&mut self) {
+        self.pack_on_release();
+        if let Some(live) = &mut self.live { live.retry = true; }
+    }
+
     /// Initial input for the ordered stroke writer, never a file snapshot.
     /// begin() already validated the real layer tree. A local stroke reads
     /// the pre-stroke plane and selection, and returns only the edited plane.

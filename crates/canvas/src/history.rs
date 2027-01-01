@@ -76,6 +76,7 @@ struct Live {
     before: Plane,
     discarded: Box<[Color; tiles::SIDE]>,
     pack_stroke: bool,
+    retry: bool,
     pigment: Option<[u16; 3]>,
     mask_row: Option<Box<[Color; tiles::SIDE]>>,
     stroke: Stroke,
@@ -158,6 +159,7 @@ impl Suspended {
 }
 struct Target<'a> {
     seal_eight: bool,
+    retry_multiply: bool,
     memory: &'a mousedraw_ink::StrokeMemory,
     discarded: &'a mut [Color; tiles::SIDE],
     pixels: &'a mut Tiles,
@@ -172,6 +174,17 @@ struct Target<'a> {
     dirty: &'a mut BTreeSet<Coord>,
 }
 impl Surface for Target<'_> {
+    fn recover_multiply(&self) -> bool { self.retry_multiply }
+
+    fn write_multiply(&mut self, x: u32, y: u32, rgb: [u16; 3], weights: &[u16]) -> bool {
+        if !self.retry_multiply || self.memory.refused() { return false; }
+        if !self.pixels.write_multiply(self.baseline, x, y, rgb, weights) { return false; }
+        let key = tiles::coord(x, y);
+        self.change.mark(key);
+        self.dirty.insert(key);
+        true
+    }
+
     fn finish_scanline(&mut self, y: u32) {
         if self.seal_eight && (y + 1) % tiles::EDGE == 0 && !self.memory.refused() {
             self.pixels.seal_byte_band(y / tiles::EDGE, self.size, self.dirty);
@@ -573,6 +586,7 @@ impl Editor {
             discarded: Box::new([tiles::CLEAR; tiles::SIDE]),
             before: self.capture_plane(),
             pack_stroke: false,
+            retry: false,
             pigment: None,
             mask_row: mask.then(|| Box::new([[0, 0, 0, mask_default]; tiles::SIDE])),
             lower: (!mask && sample_lower && self.doc.active_index() != Some(0))
@@ -621,6 +635,7 @@ impl Editor {
         let size = self.doc.dimensions();
         let mut target = Target {
             seal_eight: false,
+            retry_multiply: false,
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels: self.doc.active_mut().plane_mut(false),
@@ -648,6 +663,7 @@ impl Editor {
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
             seal_eight: false,
+            retry_multiply: false,
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels,
@@ -706,6 +722,8 @@ impl Editor {
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
             seal_eight: eight && live.pack_stroke && pending.is_some() && !mask,
+            retry_multiply: live.retry && !eight && pending.is_some() && !mask && !lock
+                && live.before.base.selection.is_none() && live.lower.is_none() && live.restore.is_none(),
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels,

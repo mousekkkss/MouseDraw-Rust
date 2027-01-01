@@ -225,6 +225,9 @@ impl Raster {
                 }
                 continue;
             }
+            let recover = last && !color && custom && surface.recover_multiply()
+                && b.ink_mode() == PaintMode::Color(crate::blend::Blend::Multiply)
+                && b.pigment_strength() == 1.;
             let sheet = heads[0].0.texture();
             let tail = if last {
                 super::packet::TailRows::clip(&mut self.pages, [left, top, right, bottom])
@@ -329,6 +332,21 @@ impl Raster {
                             self.changes[i] = dst;
                             first = first.min(i);
                             limit = i + 1;
+                        }
+                    }
+                    if recover && first < limit {
+                        let mut weights = [0; WIDTH];
+                        let solid = (first..limit).all(|i| {
+                            if !line.touched[i] { return true; }
+                            let ceiling = if peak { mul(cap, line.peak[i]) } else { cap };
+                            weights[i] = mul(line.paint[i][3], ceiling);
+                            weights[i] == 0 || line.paint[i][..3] == ink[..3]
+                        });
+                        if solid && surface.write_multiply(x + first as u32, y,
+                            [ink[0], ink[1], ink[2]], &weights[first..limit])
+                        {
+                            x += n as u32;
+                            continue;
                         }
                     }
                     self.flush(surface, x, y, first, limit);

@@ -89,6 +89,14 @@ pub trait Surface {
     #[inline]
     fn finish_scanline(&mut self, _y: u32) {}
 
+    /// Optional recovery path. A final, disjoint span over the exact
+    /// original image can be represented by one full-precision weight per
+    /// pixel. False leaves the normal RGBA write intact.
+    #[inline]
+    fn recover_multiply(&self) -> bool { false }
+    #[inline]
+    fn write_multiply(&mut self, _x: u32, _y: u32, _rgb: [u16; 3], _weights: &[u16]) -> bool { false }
+
     /// Commit a non-empty portion of the next row. A surface can use a
     /// lossless representation without lending a full mutable pixel page.
     #[inline]

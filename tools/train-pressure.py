@@ -11,6 +11,7 @@ from layered import prepare
 BASE = "1a553d351aeba95972a50b0b4f2546deb8fceea1"
 
 
+RECOVER = "--recovery" in sys.argv
 ROW_FINAL = "--seal" in sys.argv
 LIFT = "--lift" in sys.argv
 STRIP = "--strip" in sys.argv
@@ -25,6 +26,12 @@ if LIFT:
 if ROW_FINAL:
     BASE = "e63b660be60014bde5b09390ab8e510391663060"
     os.environ["MD_TRAIN_FINAL"] = "1"
+
+
+if RECOVER:
+    BASE = "89329104fbc6adb680e5812f3107462d16121b49"
+    os.environ["MD_TRAIN_FINAL"] = "1"
+    os.environ["MD_TRAIN_RECOVER"] = "1"
 
 
 def run(binary, rev, seq, params, reference):
@@ -56,6 +63,13 @@ def main():
             for path in [parent, parent.with_suffix("") / "trains.rs"]:
                 (old / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, old / path)
+            # Older raster workers have no optional recovery hint. Keep
+            # the exact same sample stream, image checks and pen-up times.
+            probe = old / parent.with_suffix("") / "trains.rs"
+            marker = '    if std::env::var_os("MD_TRAIN_RECOVER").is_some() { ed.recover_on_release(); }'
+            data = probe.read_text()
+            assert data.count(marker) == 1
+            probe.write_text(data.replace(marker, ""))
             prepare(old, folder / "prior", "canvas")
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), folder / "current", "canvas")
@@ -69,6 +83,9 @@ def main():
         if ROW_FINAL:
             sizes = [1024, 2048, 4096]
             types = [f"{kind}_lift{n}" for kind in (*types, "blend") for n in (0, 2)]
+        if RECOVER:
+            sizes = [512, 1024, 2048, 4096]
+            types = [f"{kind}_lift{n}" for kind in ("blend", "rgb", "paper") for n in (0, 2)]
         for seq, rev in enumerate(order):
             for bits, size, kind in product([8, 16], sizes, types):
                 run(folder / rev, rev, seq, f"{bits} {size} {kind}", reference)

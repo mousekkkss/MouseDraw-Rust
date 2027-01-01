@@ -395,6 +395,11 @@ impl Tiles {
                 if Arc::strong_count(band) != 1 || Arc::strong_count(tile) != 1 {
                     continue;
                 }
+                if let Storage::Dense(d) = &tile.storage
+                    && d.absorb_multiply()
+                {
+                    continue;
+                }
                 if let Some(mut cold) = tile.compact_for_memory() {
                     match &mut cold.storage {
                         Storage::Dense(d) => d.source = Some(Arc::downgrade(tile)),

@@ -88,6 +88,7 @@ impl Tint {
 }
 
 mod sparse;
+mod multiply;
 mod runs;
 mod palette;
 mod duo;
@@ -97,6 +98,7 @@ use sparse::Sparse;
 use palette::Palette;
 
 enum Samples {
+    Multiply(Box<multiply::Multiply>),
     Ramps(Box<runs::Ramps>),
     Sparse(Box<Sparse>),
     Palette(Box<Palette>),
@@ -161,6 +163,7 @@ impl Samples {
 
     fn bytes(&self) -> usize {
         match self {
+            Self::Multiply(v) => v.bytes(),
             Self::Ramps(v) => v.bytes(),
             Self::Sparse(v) => v.bytes(),
             Self::Palette(v) => v.bytes(),
@@ -177,6 +180,7 @@ impl Samples {
     fn fill(&self, at: usize, out: &mut [Color]) {
         let range = at..at + out.len();
         match self {
+            Self::Multiply(v) => v.fill(at, out),
             Self::Ramps(v) => v.fill(at, out),
             Self::Sparse(v) => v.fill(at, out),
             Self::Palette(v) => v.fill(at, out),
@@ -272,6 +276,7 @@ impl Dense {
         let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
         let range = start..start + dst.len();
         match &*guard {
+            Some(Samples::Multiply(v)) => v.alpha(start, dst),
             Some(Samples::Ramps(v)) => v.alpha(start,dst),
             Some(Samples::Sparse(v)) => v.alpha(start,dst),
             Some(Samples::Palette(v)) => v.alpha(start,dst),
@@ -300,6 +305,7 @@ impl Dense {
         if let Some(pixels) = self.full.get() {
             return pixels;
         }
+        if self.absorb_multiply() { return self.full.get().unwrap(); }
         let mut guard = self.encoded.write().unwrap_or_else(|e| e.into_inner());
         let out = self.full.get_or_init(|| {
             guard.as_ref().unwrap().expand(0..PIXELS).into_boxed_slice()
@@ -377,6 +383,13 @@ impl Tile {
                     &scratch[..]
                 }
                 Some(Samples::Palette(v)) => {
+                    for &col in columns {
+                        let x = usize::from(col);
+                        scratch[x] = v.pixel(at + x);
+                    }
+                    &scratch[..]
+                }
+                Some(Samples::Multiply(v)) => {
                     for &col in columns {
                         let x = usize::from(col);
                         scratch[x] = v.pixel(at + x);
