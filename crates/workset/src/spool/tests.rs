@@ -451,6 +451,7 @@ mod adjacent;
 mod hibernate;
 mod recall;
 mod fast_verify;
+mod pressure;
 
 #[test]
 fn history_requests_share_only_exact_roots_and_still_verify_the_disk() {
