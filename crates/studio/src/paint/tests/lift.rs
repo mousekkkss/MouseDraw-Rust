@@ -12,7 +12,7 @@ fn point(i: u64) -> InkPoint {
     p
 }
 
-fn fixture(depth: Depth, size: f32, single: bool, compact: bool) -> (Paint, Editor, Batch, Batch) {
+fn opening(depth: Depth, size: f32, single: bool, compact: bool) -> (Paint, Editor, Receiver<Batch>) {
     let mut doc = Document::new(281, 99, depth).unwrap();
     doc.active_mut().pixels.row_mut(3, 5, 281)[0] = [257, 771, 1028, 0];
     let mut ui = Editor::new(doc);
@@ -31,6 +31,11 @@ fn fixture(depth: Depth, size: f32, single: bool, compact: bool) -> (Paint, Edit
         },
     };
     assert!(paint.start(&mut ui, spec, point(0)));
+    (paint, ui, inbox)
+}
+
+fn fixture(depth: Depth, size: f32, single: bool, compact: bool) -> (Paint, Editor, Batch, Batch) {
+    let (mut paint, mut ui, inbox) = opening(depth, size, single, compact);
     for i in 1..29 { paint.point(&mut ui, point(i)); }
     let start = inbox.try_recv().unwrap();
     let queued = inbox.try_recv().unwrap();
@@ -46,6 +51,84 @@ fn report(worker: &mut Editor, batch: &Batch, sealed: Option<bool>) -> Packet {
         ack: batch.offset + batch.points.len(), sealed,
         pixels: worker.doc().current_plane().clone(), change: worker.take_change(),
         completed: Instant::now() }
+}
+
+// Complete the older packet without touching any pixels. Check the actual
+// mailbox and all remaining point indices, including a separate up-only seal.
+fn release_queued(paint: &mut Paint, ui: &mut Editor, inbox: &Receiver<Batch>,
+                  older: &Batch, mut queued: Batch, joined: bool) {
+    let count = paint.trails[0].points.len();
+    let up = point(count as u64);
+    let original = queued.points.len();
+    let expected: Vec<_> = (queued.offset..count).map(|n| point(n as u64)).collect();
+    paint.release_at(ui, up, Instant::now());
+    assert_eq!(paint.trails[0].seal_sent, joined);
+    assert!(paint.trails[0].offer.is_none());
+    let acknowledged = report(ui, older, None);
+    paint.acknowledge(ui, &mut Timing::default(), acknowledged);
+    paint.dispatch(ui);
+    Offer::start(&mut queued);
+    assert_eq!(queued.end, joined);
+    assert_eq!(queued.up, joined.then_some(up));
+    if joined {
+        assert_eq!(queued.points, expected);
+    } else {
+        assert_eq!(queued.points, expected[..original]);
+        let seal = inbox.try_recv().unwrap();
+        assert_eq!(seal.offset, queued.offset + original);
+        assert_eq!(seal.points, expected[original..]);
+        assert!(seal.end && seal.offer.is_none());
+        assert_eq!(seal.up, Some(up));
+    }
+    assert!(inbox.try_recv().is_err());
+    assert_eq!(paint.trails[0].sent, count);
+}
+
+#[test]
+fn writer_policy_must_match_at_init_queue_and_lift() {
+    let serial = (true, true);
+    let parallel = (false, true);
+    let ordinary = (true, false);
+    for (init, queue, lift) in [
+        (serial, serial, serial),
+        (parallel, serial, serial), (ordinary, serial, serial),
+        (serial, parallel, serial), (serial, ordinary, serial),
+        (serial, serial, parallel), (serial, serial, ordinary),
+    ] {
+        let (mut paint, mut ui, inbox) = opening(Depth::Sixteen, 1024., init.0, init.1);
+        let first = inbox.try_recv().unwrap();
+        assert_eq!((!first.parallel, first.compact), init);
+        paint.set_workload(true, queue.0, queue.1);
+        for i in 1..29 { paint.point(&mut ui, point(i)); }
+        let next = inbox.try_recv().unwrap();
+        let eligible = init == serial && queue == serial;
+        assert_eq!(next.offer.is_some(), eligible);
+        paint.set_workload(true, lift.0, lift.1);
+        release_queued(&mut paint, &mut ui, &inbox, &first, next, eligible && lift == serial);
+    }
+}
+
+#[test]
+fn long_tails_check_the_limit_before_allocating_and_again_before_handoff() {
+    for (queued, extra) in [(252, 4), (252, 5), (256, 0), (256, 1), (257, 0)] {
+        let (mut paint, mut ui, inbox) = opening(Depth::Eight, 1024., true, true);
+        let first = inbox.try_recv().unwrap();
+        for n in 1..=4 { paint.point(&mut ui, point(n)); }
+        let mut second = inbox.try_recv().unwrap();
+        Offer::start(&mut second);
+        // Both slots are occupied while a new suffix accumulates. Free
+        // only the first slot, as a real reply to the down packet would.
+        let start = second.offset + second.points.len();
+        for n in start..start + queued { paint.point(&mut ui, point(n as u64)); }
+        let down = report(&mut ui, &first, None);
+        paint.acknowledge(&mut ui, &mut Timing::default(), down);
+        paint.dispatch(&ui);
+        let tail = inbox.try_recv().unwrap();
+        assert_eq!((tail.offset, tail.points.len()), (start, queued));
+        assert_eq!(tail.offer.is_some(), queued <= 256);
+        for n in start + queued..start + queued + extra { paint.point(&mut ui, point(n as u64)); }
+        release_queued(&mut paint, &mut ui, &inbox, &second, tail, queued + extra <= 256);
+    }
 }
 
 #[cfg(feature = "diagnostics")]

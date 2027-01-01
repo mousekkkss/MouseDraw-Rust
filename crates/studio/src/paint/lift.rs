@@ -5,6 +5,8 @@
 use super::{Batch, InkPoint, Tool, Trail, pacing::Work};
 use std::{sync::{Arc, Mutex}, time::Instant};
 
+const MAX_POINTS: usize = 256;
+
 enum State {
     Queued(usize),
     Final {
@@ -23,7 +25,8 @@ impl Offer {
     pub(super) fn queued(t: &Trail, compact_serial: bool, end: bool) -> Option<Self> {
         // Only a lagging single writer working on a large textured contact
         // benefits from avoiding another full-resolution pigment prefix.
-        if !compact_serial || end || t.retry || t.in_flight != 1 || t.sent == 0
+        if !t.initial_compact_serial || !compact_serial || end || t.retry || t.in_flight != 1 || t.sent == 0
+            || t.points.len() - t.sent > MAX_POINTS
             || t.spec.tool != Tool::Brush || t.spec.brush.size < 1024.
             || t.spec.brush.tip.is_none() || t.history.is_some() || !t.gaps.is_empty()
         {
@@ -34,16 +37,16 @@ impl Offer {
 
     // Never wait on the worker. If ink has already started, memory is
     // tight, or a pen resumed after a lifted interval, use normal dispatch.
-    pub(super) fn seal(t: &mut Trail, up: InkPoint) -> bool {
+    pub(super) fn seal(t: &mut Trail, up: InkPoint, compact_serial: bool) -> bool {
         let Some(offer) = t.offer.take() else { return false; };
-        if t.in_flight == 0 || t.seal_sent || t.retry || !t.gaps.is_empty() { return false; }
+        if !compact_serial || t.in_flight == 0 || t.seal_sent || t.retry || !t.gaps.is_empty() { return false; }
         let start = {
             let Ok(slot) = offer.0.try_lock() else { return false; };
             let State::Queued(start) = *slot else { return false; };
             start
         };
         let input = &t.points[start..];
-        if input.len() > 256 { return false; }
+        if input.len() > MAX_POINTS { return false; }
         let mut points = Vec::new();
         if points.try_reserve_exact(input.len()).is_err() { return false; }
         points.extend_from_slice(input);

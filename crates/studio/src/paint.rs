@@ -480,6 +480,9 @@ impl Lane {
 }
 struct Trail {
     offer: Option<lift::Offer>,
+    // The worker chooses its writer only when it accepts the init batch.
+    // Subsequent pressure hints cannot turn a split contact into a serial one.
+    initial_compact_serial: bool,
     retry: bool,
     id: u64,
     ticket: std::sync::Arc<()>,
@@ -662,6 +665,7 @@ impl Paint {
         self.retained += 1;
         self.trails.push_back(Trail {
             offer: None,
+            initial_compact_serial: false,
             retry: false,
             id: self.serial,
             ticket: std::sync::Arc::new(()),
@@ -793,7 +797,7 @@ impl Paint {
             self.retained += usize::from(up.is_some());
             t.up = up;
             t.display.seal(up);
-            if let Some(raw) = up { lift::Offer::seal(t, raw); }
+            if let Some(raw) = up { lift::Offer::seal(t, raw, self.compact && !self.parallel); }
         }
         self.dispatch(editor);
     }
@@ -831,6 +835,7 @@ impl Paint {
                 t.display = DisplayInk::default();
             }
             t.offer = None;
+            t.initial_compact_serial = false;
             t.ack = 0;
             t.sent = 0;
             t.in_flight = 0;
@@ -867,7 +872,8 @@ impl Paint {
         let end = !more && t.released.is_some();
         let init = (t.sent == 0).then(|| Box::new((editor.raster_source(),t.spec.clone(),t.history.clone())));
         let gaps = t.gaps.partition_point(|&i| i < t.sent)..t.gaps.partition_point(|&i| i < through);
-        let offer = lift::Offer::queued(t, self.compact && !self.parallel, end);
+        let compact_serial = self.compact && !self.parallel && !t.retry;
+        let offer = lift::Offer::queued(t, compact_serial, end);
         let batch = Batch {
             offer: offer.clone(),
             // Read only with init. A thermal event must never split or
@@ -897,6 +903,7 @@ impl Paint {
         };
         match sent {
             Ok(()) => {
+                if t.sent == 0 { t.initial_compact_serial = compact_serial; }
                 t.offer = offer;
                 t.in_flight += 1;
                 t.sent = through;
@@ -935,6 +942,7 @@ impl Paint {
         if !t.retry {
             t.retry = true;
             t.offer = None;
+            t.initial_compact_serial = false;
             t.display = DisplayInk::default();
             t.ack = 0;
             t.sent = 0;
