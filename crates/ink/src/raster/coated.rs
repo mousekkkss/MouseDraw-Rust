@@ -264,8 +264,14 @@ impl Raster {
             && peak && fine && self.tight_motion(b.size >= 4096.);
         let extend = pressure && dabs.len() == 1;
         let prior = if !dabs.is_empty() { self.opening_live.take() } else { None };
+        // A 128px checkerboard assigns a complete Multiply table and
+        // all sixteen of its 32px blocks to the same writer. Clip spans
+        // before recording any block and keep absolute stamp coordinates.
+        // Each half must pass both pressure checks independently.
+        let whole_weights = self.partition.is_none()
+            || (b.size == 4096. && matches!(self.partition, Some((128, _))));
         let weight = recover && b.size >= 3072. && !terminal && !peak && fine
-            && dabs.len() == 1 && self.pages.is_empty() && self.partition.is_none()
+            && dabs.len() == 1 && self.pages.is_empty() && whole_weights
             && surface.immutable_pickup() && surface.unmasked_layer();
         let mut line = Line {
             paint: [[0;4]; WIDTH], peak: [0; WIDTH], touched: [false; WIDTH], sheet: [1.; WIDTH],
@@ -319,7 +325,7 @@ impl Raster {
             // The last group consumes and retires the first stamp in
             // bands. Lend its exact recipe once, before retiring any row.
             if last && index == 0 && recover && b.size == 4096. && fine && !peak
-                && self.partition.is_none() && surface.unmasked_layer() && surface.immutable_pickup()
+                && whole_weights && surface.unmasked_layer() && surface.immutable_pickup()
                 && !self.memory.refused()
                 && let Some(mask) = MultiplyMask::terminal(self, surface, ink, cap)
             {

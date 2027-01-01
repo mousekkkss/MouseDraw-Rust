@@ -3,6 +3,8 @@
 use super::*;
 use crate::{Dab, PaintMode, blend::Blend};
 
+mod partition;
+
 struct Mask(Sheet);
 impl Surface for Mask {
     fn size(&self) -> [u32; 2] { self.0.size() }

@@ -129,8 +129,9 @@ jobs:
               for variant in regular heap-trace; do
                 opts=()
                 if [ "$variant" = heap-trace ]; then opts+=(--features heap-trace); fi
-                cargo test --locked -p mousedraw-ink -p mousedraw-canvas "${opts[@]}" --lib -- terminal_mask_ --nocapture --test-threads=1 2>&1 |
+                cargo test --locked -p mousedraw-ink -p mousedraw-canvas "${opts[@]}" --lib -- terminal_mask_ opening::multiply::partition:: --nocapture --test-threads=1 2>&1 |
                   tee "$RUNNER_TEMP/terminal-$variant.log"
+                test "$(grep -cE 'opening::multiply::partition::.* \.\.\. ok' "$RUNNER_TEMP/terminal-$variant.log")" -ge 3
                 test "$(grep -cF 'terminal_mask_' "$RUNNER_TEMP/terminal-$variant.log")" -ge 6
               done
               cargo test --locked -p mousedraw-studio -p mousedraw-preview -p mousedraw-coop --features diagnostics --lib -- diagnostics paint::tests::lift
