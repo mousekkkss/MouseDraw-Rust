@@ -118,14 +118,58 @@ fn exact_bins_transparency_and_switch_to_sampled_histogram_match_every_index() {
         let doc = few(n);
         check(&doc, &s, &output(&doc, &s, CAP).unwrap());
     }
-    let doc = fixture([1031, 523], 3);
+    let mut doc = fixture([1031, 523], 3);
     for dither in [true, false] {
         let s = Settings { dither, ..s.clone() };
         check(&doc, &s, &output(&doc, &s, CAP).unwrap());
     }
     let scaled = Settings { image: Some([171, 109]), canvas: Some([179, 101]),
         area: Some([-7, 2, 1025, 534]), embed: true, rights: "sample & proof".into(), ..s };
+    // Built-in ICC serialization stamps the current second. Use one
+    // immutable sRGB profile for both the writer and the pixel oracle.
+    let profile = render::profile(&doc, &scaled).unwrap();
+    doc.assets.insert(interchange::ICC_KEY.into(), profile.into());
     check(&doc, &scaled, &output(&doc, &scaled, CAP).unwrap());
+}
+
+#[test]
+fn indexed_srgb_fallback_and_embedded_profile_keep_the_exact_creation_time() {
+    use mousedraw_filters::icc::{Kind, Profile};
+    let s = Settings { indexed: true, embed: true, ..Default::default() };
+    let mut doc = few(256);
+    let srgb = || Profile::builtin(Kind::Srgb).bytes().unwrap();
+    let before = srgb();
+    let generated = output(&doc, &s, CAP).unwrap();
+    let after = srgb();
+    let reader = png::Decoder::new(Cursor::new(&generated)).read_info().unwrap();
+    let icc = reader.info().icc_profile.as_deref().unwrap();
+    // The six big-endian ICC creation fields must be within the actual
+    // encode interval. Validate every other byte against a fresh sRGB.
+    let stamp = &icc[24..36];
+    assert!(&before[24..36] <= stamp && stamp <= &after[24..36]);
+    let mut expected = before.to_vec();
+    expected[24..36].copy_from_slice(stamp);
+    assert_eq!(icc, expected.as_slice());
+    doc.assets.insert(interchange::ICC_KEY.into(), expected.clone().into());
+    check(&doc, &s, &generated);
+    assert_eq!(generated, output(&doc, &s, CAP).unwrap());
+
+    // Deterministically replay the observed minute boundary without a
+    // sleep. Even one second of an assigned profile must survive exactly.
+    for (minute, second) in [(3, 59), (4, 0)] {
+        for (i, value) in [2027u16, 1, 1, 16, minute, second].into_iter().enumerate() {
+            expected[24 + 2*i..26 + 2*i].copy_from_slice(&value.to_be_bytes());
+        }
+        doc.assets.insert(interchange::ICC_KEY.into(), expected.clone().into());
+        let ordinary = output(&doc, &s, CAP).unwrap();
+        check(&doc, &s, &ordinary);
+        for cache in [Some(CAP), None] {
+            let mut reduced = Vec::new();
+            bounded::write(&mut reduced, &doc, &s, CAP, doc.dimensions(),
+                &Context::standalone(), cache).unwrap();
+            limits::identical(&ordinary, &reduced);
+        }
+    }
 }
 
 #[test]
