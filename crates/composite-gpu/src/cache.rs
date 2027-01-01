@@ -401,6 +401,144 @@ mod tests {
             .unwrap()
     }
 
+    fn opening(cols: u32) -> (mousedraw_canvas::Editor, Document) {
+        use mousedraw_canvas::{Brush, Editor, InkPoint, StrokeSpec, Tool};
+        use mousedraw_ink::{Paper, Texture};
+        let mut editor = Editor::new(Document::new(cols * EDGE, EDGE, Depth::Sixteen).unwrap());
+        let brush = Brush {
+            size: 2048., flow: 0.52, opacity: 0.76, stabilization: 0., pressure_size: false,
+            tip: Texture::colored(17, 19, (0..17 * 19).map(|i: u16| {
+                let c = i.wrapping_mul(2071);
+                [c, !c, c.rotate_left(7), 47291]
+            }).collect()),
+            texture: Texture::new(31, 27, vec![35121; 31 * 27]),
+            paper: Some(Paper { depth: 0.45, stretch: 1.1 }),
+            texture_strength: 0.55,
+            ..Brush::studio_default(Tool::Brush)
+        };
+        assert!(editor.begin(StrokeSpec { brush, tool: Tool::Brush, color: [65535; 4], seed: 18 }));
+        editor.pack_large_on_release();
+        editor.enable_opening_replay();
+        assert!(editor.try_push_batch_into(
+            &[InkPoint::new(cols as f32 * 64., 64., 0.81, 0)], &mut Vec::new()));
+        let held = editor.doc().clone();
+        assert_eq!(held.current_plane().len(), cols as usize);
+        assert!(Tile::any_opening());
+        (editor, held)
+    }
+
+    #[test]
+    fn upload_leases_hold_only_bounded_fresh_registers_and_end_with_the_batch() {
+        let (mut editor, held) = opening(10);
+        let before = held.current_plane().tile([0, 0]).unwrap();
+        let mut pins = Vec::new();
+        // A missing reservation is a fully supported path.
+        before.lease_opening(&mut pins, OPENING_BLOCKS);
+        assert_eq!((pins.capacity(), pins.len()), (0, 0));
+        pins.try_reserve_exact(16).unwrap();
+        before.lease_opening(&mut pins, 3);
+        assert_eq!(pins.len(), 3);
+        pins.clear();
+        let scene = view(&held);
+        let mut raw = SourceCache::default();
+        let mut outputs = OutputCache::default();
+        let mut update = outputs.update(&scene, 10);
+        assert_eq!(update.dirty.len(), 10);
+        let mut available = 0;
+        let mut retired = 0;
+        raw.prepare(&mut update.dirty, 10, |_, page, area| {
+            // Dropping all writer buffers inside the first upload is
+            // deterministic. The upload never owns a page lock.
+            if available + retired == 0 { editor.cancel(); }
+            assert_eq!(area, Upload::all());
+            if page.expired_opening() { retired += 1; } else { available += 1; }
+        });
+        assert_eq!((available, retired), (OPENING_BLOCKS / 16, 10 - OPENING_BLOCKS / 16));
+        assert!(held.current_plane().iter().all(|(_, tile)| tile.expired_opening()));
+        assert!(outputs.update(&scene, 10).dirty.is_empty());
+        before.lease_opening(&mut pins, 16);
+        assert!(pins.is_empty());
+    }
+
+    #[test]
+    fn expired_opening_replacement_uploads_complete_words_without_stealing_a_duplicate() {
+        for duplicate in [false, true] {
+            let (mut editor, held) = opening(2);
+            let previous = held.current_plane().tile([0, 0]).unwrap();
+            let mut words = previous.rectangle(0..EDGE, 0..EDGE, &mut Vec::new()).to_vec();
+            let mut raw = SourceCache::default();
+            let mut output = OutputCache::default();
+            let scene = view(&held);
+            raw.prepare(&mut output.update(&scene, 2).dirty, 2, |_, _, _| {});
+            let old_slot = raw.slot(previous);
+            editor.cancel();
+            assert!(previous.expired_opening());
+            words[(17 * EDGE + 73) as usize] = [777, 331, 4421, 0];
+            let next = Arc::new(Tile::from_pixels(words.clone()).unwrap());
+            // Without the early exit a complete old frame would have
+            // been recomputed just to discover this single pixel.
+            assert_eq!(Upload::changes(previous, &next), Some(Upload {
+                rows: 17..18, columns: 73..74,
+            }));
+            let mut updated = held.clone();
+            updated.active_mut().pixels.set([0, 0], Some(next.clone()));
+            if duplicate { updated.active_mut().pixels.set([1, 0], Some(previous.clone())); }
+            let scene = view(&updated);
+            let mut change = output.update(&scene, 2);
+            let mut count = 0;
+            raw.prepare(&mut change.dirty, 2, |slot, page, area| {
+                count += 1;
+                assert_eq!(slot == old_slot, !duplicate);
+                assert_eq!(area, Upload::all());
+                assert!(page.rectangle(area.columns, area.rows, &mut Vec::new()) == &words[..]);
+            });
+            assert_eq!(count, 1);
+            assert!(change.dirty.iter().all(|job| job.damage == Upload::all()));
+            if duplicate {
+                assert_eq!(raw.slot(previous), old_slot);
+                assert_ne!(raw.slot(&next), old_slot);
+            } else {
+                assert_eq!(raw.slot(&next), old_slot);
+            }
+            assert!(output.update(&scene, 2).dirty.is_empty());
+
+            // The unrelated old stamp is still alive. A normal raw
+            // page must continue using a single exact partial upload.
+            let mut ordinary = updated.clone();
+            ordinary.active_mut().pixels.row_mut(43, 61, 2 * EDGE)[0] = [341, 57, 971, 0];
+            let scene = view(&ordinary);
+            let mut changed = output.update(&scene, 2);
+            let one = Upload { rows: 61..62, columns: 43..44 };
+            let mut patches = 0;
+            raw.prepare(&mut changed.dirty, 2, |_, _, area| {
+                patches += 1;
+                assert_eq!(area, one);
+            });
+            assert_eq!(patches, 1);
+            assert_eq!(changed.dirty[0].damage, one);
+        }
+    }
+
+    #[test]
+    fn retained_tap_owns_real_registers_and_does_not_consume_an_upload_lease() {
+        let (mut editor, held) = opening(1);
+        let tile = held.current_plane().tile([0, 0]).unwrap();
+        let mut pins = Vec::with_capacity(16);
+        tile.lease_opening(&mut pins, 16);
+        assert_eq!(pins.len(), 16);
+        pins.clear();
+        let expected = tile.rectangle(0..EDGE, 0..EDGE, &mut Vec::new()).to_vec();
+        assert!(editor.end_at(mousedraw_canvas::InkPoint::new(64., 64., 0., 4167)));
+        assert!(!tile.expired_opening());
+        tile.lease_opening(&mut pins, 16);
+        assert!(pins.is_empty());
+        assert!(tile.rectangle(0..EDGE, 0..EDGE, &mut Vec::new()) == &expected[..]);
+        assert!(editor.undo());
+        assert!(editor.redo());
+        let next = editor.doc().current_plane().tile([0, 0]).unwrap();
+        assert!(next.rectangle(0..EDGE, 0..EDGE, &mut Vec::new()) == &expected[..]);
+    }
+
     #[test]
     fn covered_edits_do_not_rebuild_outputs_until_a_pixel_is_revealed() {
         let mut doc = Document::new(256, 128, Depth::Sixteen).unwrap();
