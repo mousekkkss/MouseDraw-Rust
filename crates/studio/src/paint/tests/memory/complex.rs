@@ -208,6 +208,7 @@ fn synthetic_layered_brush() {
     let edge = arg("MD_TEST_CANVAS_EDGE", 4096);
     let full = arg("MD_TEST_COVER_BACKGROUNDS", 0);
     let burst = arg("MD_TEST_BURST", 0) != 0;
+    let inject = burst && arg("MD_TEST_SYNTHETIC_TRIM", 1) != 0;
     let size = arg("MD_TEST_BRUSH_SIZE", 512);
     let layers = arg("MD_TEST_LAYERS", if edge > 4096 { 128 } else { 48 });
     let depth = match arg("MD_TEST_BITS", 8) {
@@ -253,7 +254,7 @@ fn synthetic_layered_brush() {
     desk.event(crate::Event::MemoryBudget {
         total_mib,
         available_mib: arg("MD_TEST_FREE", total_mib * 2 / 3),
-        low: false,
+        low: arg("MD_TEST_OS_LOW", 0) != 0,
     });
     let trace = arg("MD_TEST_SCRATCH_TRACE", 0) == 1;
     let channels = arg("MD_TEST_CENSUS", 0) == 1;
@@ -370,11 +371,11 @@ fn synthetic_layered_brush() {
         dispatch.push(start.elapsed().as_micros());
         if burst {
             desk.now += 0.2;
-            if i == 1 { desk.event(crate::Event::MemoryPressure); }
+            if inject && i == 1 { desk.event(crate::Event::MemoryPressure); }
             desk.poll_resources();
         }
         if let (Some(rows), Some(first_mark)) = (&mut paced, first_mark) {
-            let row = paced::drive(&mut desk, &point, i, start, first_mark, burst && i == 1);
+            let row = paced::drive(&mut desk, &point, i, start, first_mark, inject && i == 1);
             peak_backlog = peak_backlog.max(row.peak_backlog);
             samples.push((name, u128::from(row.total_us), u128::from(row.lift_us)));
             rows.push(row);

@@ -16,6 +16,8 @@ pub(super) struct Contact {
     skipped_frames: u64,
     prefixes: u64,
     first_prefix_ack: Option<usize>,
+    first_ink_us: Option<u64>,
+    first_ink_peak_kib: Option<usize>,
     first_motion_us: u64,
     pub(super) lift_us: u64,
     pub(super) total_us: u64,
@@ -179,6 +181,15 @@ pub(super) fn drive(
         frame = elapsed_slots + 1;
         row.memory();
 
+        // First dirty worker reply visible to the application. A late
+        // contact may publish only at the seal. This excludes the cursor
+        // and any predicted overlay, and does not time the GPU scanout.
+        if dirty && row.first_ink_us.is_none()
+            && desk.paint.trails.front().is_none_or(|t| !t.retry && t.ack > 0)
+        {
+            row.first_ink_us = Some(us(end.duration_since(start)));
+            row.first_ink_peak_kib = Some(row.frame_rss_kib);
+        }
         if let Some(t) = desk.paint.trails.front() {
             if !t.retry && dirty && t.ack >= first_mark && t.ack > last_visible {
                 if row.prefixes == 0 {
