@@ -143,7 +143,8 @@ impl Raster {
             let mut discs = Vec::new();
             let mut bounds = [w, h, 0, 0];
             let mut visits = 0u64;
-            let ok = group.len() > 1 && group.iter().copied().all(|dab| {
+            let minimum = if last && compact && b.size >= 256. { 1 } else { 2 };
+            let ok = group.len() >= minimum && group.iter().copied().all(|dab| {
                 if dab.color != ink || dab.texture != group[0].texture { return false; }
                 let head = prepare(dab);
                 let Some(circle) = head.circle(dab.flow, true) else { return false; };
@@ -162,8 +163,8 @@ impl Raster {
             let width = right.saturating_sub(left);
             let height = bottom.saturating_sub(top);
             // Bound both work and scratch on scattered or far-off-page
-            // input. The one-contact branch is exactly the usual draw call.
-            if !ok || discs.len() < 2 || width > EXTENT || height > EXTENT
+            // input. Only an eligible last group can consume one disc.
+            if !ok || discs.len() < minimum || width > EXTENT || height > EXTENT
                 || u64::from(width) * u64::from(height) > visits * 2
             {
                 for &dab in group {

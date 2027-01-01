@@ -573,9 +573,12 @@ impl Editor {
     pub fn start_segment(&mut self){
         if let Some(live)=&mut self.live{live.stroke.start_segment();}
     }
-    fn batchable(&self, points: &[InkPoint]) -> bool {
-        if points.len() < 3 || self.doc.edit_mask { return false; }
+    fn batchable(&self, points: &[InkPoint], release: bool) -> bool {
+        if self.doc.edit_mask { return false; }
         let Some(live) = self.live.as_ref() else { return false; };
+        if points.len() < 3 && !(release && live.pack_stroke && live.stroke.large_tail()) {
+            return false;
+        }
         live.restore.is_none() && live.lower.is_none() && live.before.base.selection.is_none()
             && live.stroke.can_batch_layer() && !self.doc.active_layer().alpha_lock
     }
@@ -585,7 +588,7 @@ impl Editor {
     pub fn try_end_batch_at(
         &mut self, points: &[InkPoint], raw: InkPoint, dabs: &mut Vec<Dab>,
     ) -> Option<bool> {
-        if !self.batchable(points) { return None; }
+        if !self.batchable(points, true) { return None; }
         Some(self.end_inner(Some(raw), Some((points, dabs))).0)
     }
 
@@ -593,7 +596,7 @@ impl Editor {
     /// False means nothing was consumed. The caller keeps its original
     /// one-event loop in that case (including restore and lower sampling).
     pub fn try_push_batch_into(&mut self, points: &[InkPoint], dabs: &mut Vec<Dab>) -> bool {
-        if !self.batchable(points) { return false; }
+        if !self.batchable(points, false) { return false; }
         let Some(live) = self.live.as_mut() else { return false; };
         let size = self.doc.dimensions();
         let mut target = Target {
@@ -655,7 +658,13 @@ impl Editor {
         self.end_inner(None, None).0
     }
     pub fn end_at(&mut self, raw: InkPoint) -> bool {
-        self.end_inner(Some(raw), None).0
+        // A lift may reach the worker in a packet with no new move.
+        // Avoid allocating a full-sized speculative deposit for it.
+        if self.batchable(&[], true) {
+            self.end_inner(Some(raw), Some((&[], &mut Vec::new()))).0
+        } else {
+            self.end_inner(Some(raw), None).0
+        }
     }
     /// End exactly once. Return (changed, compatible with the original 8-bit
     /// quantizer). A withdrawn virtual mask page would have turned black

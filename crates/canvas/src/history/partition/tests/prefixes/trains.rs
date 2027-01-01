@@ -136,3 +136,46 @@ fn short_suffix(doc: Document, size: u32, kind: &str, count: usize) {
     assert_eq!(hash(ed.doc().current_plane()), after);
     println!("double_train {} {prefix} 0 0 {end} {}", signature.finish(), bytes(&[frame, final_image]));
 }
+
+#[test]
+fn short_worker_lifts_preserve_prefix_gaps_and_each_undo() {
+    for (kind, count, depth) in [
+        ("round",0,Depth::Eight), ("grain",1,Depth::Sixteen),
+        ("rgb",2,Depth::Eight), ("paper",0,Depth::Sixteen),
+    ] {
+        let mut doc = Document::new(355, 231, depth).unwrap();
+        doc.active_mut().pixels.row_mut(33,72,355)[0] = [257,514,771,0];
+        let before = hash(doc.current_plane());
+        let mut spec = specimen(291, kind);
+        spec.brush.stabilization = 0.;
+        let points: Vec<_> = (0..6).map(|i| InkPoint::new(
+            92.1 + 27.8 * i as f32, 97.2 + (i % 3) as f32 * 17.3,
+            0.62 + i as f32 * 0.07, i * 4167)).collect();
+        let up = InkPoint::new(274., 135., 0., 29169);
+        for gap in [false,true] {
+            let mut outputs = Vec::new();
+            for worker in [false,true] {
+                let mut e = Editor::new(doc.clone());
+                assert!(e.begin(spec.clone()));
+                if worker { e.pack_on_release(); }
+                let mut dabs = Vec::new();
+                assert!(e.try_push_batch_into(&points[..4], &mut dabs));
+                let prefix = e.doc().current_plane().clone();
+                if gap { e.start_segment(); }
+                let rest = &points[4..4+count];
+                if worker && !gap && count != 0 {
+                    assert_eq!(e.try_end_batch_at(rest, up, &mut dabs), Some(true));
+                } else {
+                    if gap { assert!(e.try_end_batch_at(rest, up, &mut dabs).is_none()); }
+                    for &point in rest { e.push(point); }
+                    assert!(e.end_at(up));
+                }
+                let after = hash(e.doc().current_plane());
+                assert!(e.undo() && hash(e.doc().current_plane()) == before);
+                assert!(e.redo() && hash(e.doc().current_plane()) == after);
+                outputs.push((hash(&prefix), after));
+            }
+            assert_eq!(outputs[0], outputs[1], "{kind} gap={gap}");
+        }
+    }
+}

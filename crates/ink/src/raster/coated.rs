@@ -195,7 +195,8 @@ impl Raster {
             let mut heads = Vec::with_capacity(group.len());
             let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
             let mut visits = 0_u64;
-            let eligible = group.len() >= 2 && group.iter().all(|dab| {
+            let minimum = if last && b.size >= 256. { 1 } else { 2 };
+            let eligible = group.len() >= minimum && group.iter().all(|dab| {
                 if dab.color != ink || dab.texture != group[0].texture || dab.depth != 0. {
                     return false;
                 }
@@ -214,7 +215,7 @@ impl Raster {
             });
             let width = right.saturating_sub(left);
             let height = bottom.saturating_sub(top);
-            if !eligible || heads.len() < 2 || width > 8192 || height > 8192
+            if !eligible || heads.len() < minimum || width > 8192 || height > 8192
                 || u64::from(width) * u64::from(height) > visits * 2 {
                 for &dab in group {
                     self.draw_at(surface, Tool::Brush, b, Projection {

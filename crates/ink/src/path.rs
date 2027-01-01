@@ -247,6 +247,12 @@ impl Stroke {
             && self.raster.can_coat(&self.brush, self.color))
     }
 
+    /// A large, already started contact may finish without another
+    /// full group. Do not change isolated taps or the start of a gap.
+    pub fn large_tail(&self) -> bool {
+        self.brush.size >= 256. && self.cursor.point.is_some() && !self.cursor.break_before
+    }
+
     fn accepts_packet(&self, surface: &impl Surface) -> bool {
         !surface.mask_paint() && !surface.alpha_lock()
             && (self.can_batch() || (surface.immutable_pickup()
@@ -306,7 +312,7 @@ impl Stroke {
             return self.finish_at_into(raw, surface, out);
         }
         let Some(up) = raw.checked().filter(|_| {
-            points.len() >= 3 && self.accepts_packet(surface)
+            (points.len() >= 3 || self.large_tail()) && self.accepts_packet(surface)
         }) else {
             self.push_batch_into(points, surface, out);
             return self.finish_at_into(raw, surface, out);
