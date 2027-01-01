@@ -163,7 +163,15 @@ impl Tile {
         if marked < 48 || varied < 8 { return None; }
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(PIXELS).ok()?;
-        pixels.extend(src.iter().map(|&p| p.map(byte)));
+        // A fixed group of 16 RGBA pixels lets the compiler use packed
+        // integer operations without changing the rounding rule. Each
+        // full page has an integral number of groups, including padding.
+        let (groups, tail) = src.as_flattened().as_chunks::<64>();
+        if !tail.is_empty() { return None; }
+        for &channels in groups {
+            let row = channels.map(byte);
+            pixels.extend_from_slice(row.as_chunks::<4>().0);
+        }
         let opaque = pixels.iter().all(|c| c[3] == 255);
         let data = Samples::Rgba8(pixels.into_boxed_slice());
         Some(Self::new(Storage::Dense(Dense::pigment(data, Some(opaque)))))

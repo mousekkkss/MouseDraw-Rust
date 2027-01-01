@@ -37,6 +37,8 @@ fn shared_color_projection() {
         let dirty = plane.iter().map(|(k,_)| k).collect::<BTreeSet<_>>();
         let mut expected = plane.clone();
         assert!(!expected.quantize_eight(size,&dirty));
+        // Mode 1 is production including selection and clone-on-write.
+        // Modes 2..7 only materialize the projected byte buffers.
         let mut times: [Vec<u128>;MODES] = std::array::from_fn(|_| Vec::new());
         for round in 0..24 {
             for step in 0..MODES {
