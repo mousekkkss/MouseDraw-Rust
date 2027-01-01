@@ -6,6 +6,7 @@ use mousedraw_workset::Context;
 use std::sync::mpsc;
 
 mod failures;
+mod history;
 mod journal;
 mod paused;
 mod pause_pressure;
