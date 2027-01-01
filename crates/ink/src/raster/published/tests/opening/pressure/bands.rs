@@ -1,6 +1,7 @@
 //! Three consecutive 128-row bands of the same 4096 px bitmap. Keep the
 //! actual global block coordinates even when reusing a small test sheet.
 use super::*;
+mod window;
 
 const COUNT: usize = 3;
 struct Bands([Sheet; COUNT]);

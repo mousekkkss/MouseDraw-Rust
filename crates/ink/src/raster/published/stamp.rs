@@ -164,7 +164,17 @@ fn charge_complete_rgb_blocks_only_above_the_existing_budget() {
 
 impl Raster {
     pub(in crate::raster) fn defer_wide_opening(&self, bounds: [u32; 4]) -> bool {
-        self.budget_opening && self.pages.is_empty() && wide_over_budget(bounds)
+        if !self.budget_opening || !self.pages.is_empty() || !wide_over_budget(bounds) {
+            return false;
+        }
+        if !self.opening_window { return true; }
+        // Do not touch or retain this address-space reservation. Leave
+        // room for a second window during a possible display copy. The
+        // ordinary 48 MiB budget and every per-band check still apply.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        { memmap2::MmapMut::map_anon(2 * (48 << 20)).is_err() }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        { false }
     }
 
     /// For a medium RGB tip check before the first allocation, then at
@@ -263,6 +273,30 @@ impl Raster {
             matches!(&page.frozen, Some(Stored::Stamp { source, key: [u, v] })
                 if Arc::ptr_eq(prior, source) && u32::from(*u) == x && u32::from(*v) == y)
         })
+    }
+
+    // Optional bounded mix, entered only via an exact opening started
+    // on an empty raster. Real RGB blocks must stay real: they are never
+    // replaced or skipped by defer_stamp, recorded_span or carry_deferred.
+    // Only the implicit tail advances as a shared prefix. Reject mutable
+    // pages, masks, stale coordinates, cap changes and unrelated sources.
+    pub(in crate::raster) fn carries_opening(&self, prior: &Arc<Opening>, cap: u16) -> bool {
+        if !self.opening_window || !self.budget_opening {
+            return self.wholly_deferred(prior);
+        }
+        let mut implicit = false;
+        for (&(x, y), page) in self.pages.iter() {
+            match &page.frozen {
+                Some(Stored::Stamp { source, key: [u, v] })
+                    if Arc::ptr_eq(prior, source) && u32::from(*u) == x && u32::from(*v) == y =>
+                {
+                    implicit = true;
+                }
+                Some(Stored::Pixels(p)) if p.0.cap == cap && p.0.peaks.is_some() => {}
+                _ => return false,
+            }
+        }
+        implicit
     }
 
     /// Every deposited block already holds the new source. The remaining

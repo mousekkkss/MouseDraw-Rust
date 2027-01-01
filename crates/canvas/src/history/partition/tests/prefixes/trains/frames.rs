@@ -100,6 +100,8 @@ fn live_footprint() {
     ed.pack_large_on_release();
     if opening { ed.enable_opening_replay(); }
     if wide { ed.enable_budgeted_opening(); }
+    let window = wide && std::env::var_os("MD_TEST_OPENING_WINDOW").is_some();
+    if window { ed.enable_opening_window(); }
     let point = |i: usize| {
         let press = match mode {
             "plain" | "fixed" | "tap" | "gap" => 0.74,

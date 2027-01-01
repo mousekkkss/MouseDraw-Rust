@@ -66,6 +66,15 @@ impl Editor {
         }
     }
 
+    /// A compact device with adequate free memory can trade the same
+    /// fixed register budget for faster reads of a delayed display.
+    pub fn enable_opening_window(&mut self) {
+        self.enable_budgeted_opening();
+        if let Some(live) = &mut self.live {
+            live.stroke.allow_opening_window();
+        }
+    }
+
     /// A complete replay after a failed allocation. This hint cannot turn
     /// an incomplete preview into a final stroke or suppress any samples.
     pub fn recover_on_release(&mut self) {

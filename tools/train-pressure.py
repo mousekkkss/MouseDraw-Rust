@@ -124,6 +124,10 @@ if ADJACENT:
         assert "--wide-budget" in sys.argv
         BASE = "b736e8837d43d6b4096520154eea625666d18726"
         os.environ["MD_TEST_ROW_READ"] = "1"
+    if "--opening-window" in sys.argv:
+        assert "--row-read" in sys.argv
+        BASE = "0f4eed60e52dad9a0a6a419952374506f2111c6b"
+        os.environ["MD_TEST_OPENING_WINDOW"] = "1"
     if "--fixed-peak" in sys.argv:
         BASE = "febddf0f525f7266b9263d6400a1fe582cd37c8e"
     if "--quad-paint" in sys.argv:
@@ -179,6 +183,9 @@ def main():
                 test = parent.with_suffix("") / "trains" / "frames.rs"
                 (old / test).parent.mkdir(parents=True, exist_ok=True)
                 driver = test.read_text()
+                window = "    if window { ed.enable_opening_window(); }"
+                if window in driver and "enable_opening_window" not in (old / "crates/canvas/src/history/partition.rs").read_text():
+                    driver = driver.replace(window, "    let _ = window;")
                 flag = "    if opening { ed.enable_opening_replay(); }"
                 assert driver.count(flag) == 1
                 (old / test).write_text(driver if DIRECT or EDGE_SEAL or ADJACENT else driver.replace(flag, ""))

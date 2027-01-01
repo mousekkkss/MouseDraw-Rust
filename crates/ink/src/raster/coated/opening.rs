@@ -133,7 +133,7 @@ impl Opening {
         Some(Arc::new(opening))
     }
 
-    // Only a wholly deferred, stationary RGB writer can carry its entire
+    // Only the stationary RGB blocks with an exact recipe can carry that
     // prefix forward. Bound both the scan cost and the worst retained tip
     // and paper bytes when an old view outlives the contact.
     pub(super) const LIMIT: usize = 6;

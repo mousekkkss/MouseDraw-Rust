@@ -398,6 +398,9 @@ pub(crate) struct Raster {
     // Only set before an eligible first mark. Never reconfigure an
     // existing projection in response to a later platform event.
     pub(crate) budget_opening: bool,
+    // A roomy first contact may use a bounded number of real RGB bands
+    // before the deferred tail. This never changes an existing register.
+    pub(crate) opening_window: bool,
     // A fixed dry material can publish its A16 union and pressure
     // registers as the live projection. No recovered display recipes.
     pub(crate) shared_material: bool,

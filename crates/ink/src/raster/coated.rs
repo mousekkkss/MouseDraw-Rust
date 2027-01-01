@@ -351,7 +351,7 @@ impl Raster {
                 self.prepare_opening_directory(b.size, width, height);
                 self.opening_live = opening.clone();
             }
-            // A fully implicit opening can produce motion packets faster
+            // An opening with a deferred tail can produce motion packets faster
             // than a lift. Expanding it into two full-width registers on
             // the very next motion may exhaust the available memory.
             // Capture at most six marks, all accepted by the same fixed
@@ -359,7 +359,7 @@ impl Raster {
             let series = if pressure && b.size >= 2048. && material && color
                 && heads.len() == dabs.len() && !self.memory.refused()
                 && let Some(old) = prior.as_ref()
-                && old.len() + heads.len() <= Opening::LIMIT && self.wholly_deferred(old)
+                && old.len() + heads.len() <= Opening::LIMIT && self.carries_opening(old, cap)
             {
                 heads.iter().try_fold(old.clone(), |prefix, (head, _, _, dab, bounds)| {
                     Opening::follow(b, head, **dab, *bounds, cap, prefix)
