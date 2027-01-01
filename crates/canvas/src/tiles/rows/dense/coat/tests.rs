@@ -112,9 +112,9 @@ fn supersedes_previous_table_and_preserves_cold_baseline_snapshots_and_usage() {
     verify(page(&live), &second);
     assert!(page(&live).contiguous_pixels().is_none());
     assert_eq!(page(&live).pixel(1), pixels[1]);
-    assert!(live.resolve_coats(&BTreeSet::from([[7, 9]])));
+    assert!(live.resolve_coats(&BTreeSet::from([[7, 9]]), None));
     assert!(page(&live).has_coat());
-    assert!(live.resolve_coats(&BTreeSet::from([KEY])));
+    assert!(live.resolve_coats(&BTreeSet::from([KEY]), None));
     assert!(!page(&live).has_coat());
     verify(page(&live), &second);
     verify(page(&held), &first);
@@ -150,10 +150,53 @@ fn blank_and_opaque_pages_support_detached_writes_and_concurrent_promotion() {
             s.spawn(|| assert_eq!(p.row(7), &values[7 * SIDE..8 * SIDE]));
         });
         let mut finalized = held.clone();
-        assert!(finalized.resolve_coats(&BTreeSet::from([KEY])));
+        assert!(finalized.resolve_coats(&BTreeSet::from([KEY]), None));
         assert!(!p.has_coat() && Arc::ptr_eq(p, page(&finalized)));
         assert_eq!(p.buffer_bytes(), size_of::<Dense>() + BYTES);
         verify(p, &values);
+    }
+}
+
+#[test]
+fn finished_color_edges_bound_extra_packing_and_keep_the_previous_frame() {
+    let base = Tiles::default();
+    let blocks = table(&[0, 1, 4, 5, 8, 9]);
+    let pixels = expected(&vec![CLEAR; PIXELS], &blocks);
+    let restored = Tile::compact_samples(&pixels, true).unwrap();
+    assert!(restored.buffer_bytes() > BYTES / 4 && restored.buffer_bytes() <= 3 * BYTES / 4);
+    let mut live = base.clone();
+    let dirty = (0..48).map(|x| [x, 0]).collect::<BTreeSet<_>>();
+    for &key in &dirty { assert!(live.publish_coat(&base, key, blocks.clone())); }
+    let held = live.clone();
+    assert!(!multiply::Multiply::accepts(page(&held)));
+    assert!(live.resolve_coats(&dirty, Some([48 * EDGE, EDGE])));
+    for key in dirty {
+        let old = held.tile(key).unwrap();
+        let new = live.tile(key).unwrap();
+        assert!(old.has_coat() && !new.has_coat());
+        assert!(old.matches_pixels(&pixels) && new.matches_pixels(&pixels));
+        assert_eq!(new.buffer_bytes(), if key[0] < 32 { restored.buffer_bytes() } else { BYTES });
+    }
+    assert!(page(&held).contiguous_pixels().is_none());
+    drop(held);
+    assert!(page(&live).matches_pixels(&pixels));
+}
+
+#[test]
+fn color_edge_packing_skips_byte_small_and_incomplete_tiles() {
+    let base = Tiles::default();
+    let blocks = table(&[0, 1, 4, 5, 8, 9]);
+    let pixels = expected(&vec![CLEAR; PIXELS], &blocks);
+    for (count, size) in [
+        (48, None), (47, Some([EDGE, EDGE])),
+        (48, Some([EDGE - 1, EDGE])), (48, Some([EDGE, EDGE - 1])),
+    ] {
+        let dirty = (0..count).map(|x| [x, 0]).collect::<BTreeSet<_>>();
+        let mut live = base.clone();
+        assert!(live.publish_coat(&base, KEY, blocks.clone()));
+        assert!(live.resolve_coats(&dirty, size));
+        assert!(matches!(page(&live).storage(), Some(Storage::Raw(_))));
+        assert!(page(&live).matches_pixels(&pixels));
     }
 }
 
@@ -172,11 +215,11 @@ fn fragmented_finish_retries_each_allocation_without_mutating_held_previews() {
     assert!(image.publish_coat(&base, KEY, blocks));
     let frozen = image.clone();
     for fail in 0..=32 {
-        Tile::with_fragmented_ink(fail, || assert!(!image.resolve_coats(&dirty)));
+        Tile::with_fragmented_ink(fail, || assert!(!image.resolve_coats(&dirty, None)));
         assert!(Arc::ptr_eq(page(&frozen), page(&image)));
         assert!(page(&image).matches_pixels(&values));
     }
-    Tile::with_fragmented_ink(usize::MAX, || assert!(image.resolve_coats(&dirty)));
+    Tile::with_fragmented_ink(usize::MAX, || assert!(image.resolve_coats(&dirty, None)));
     assert!(page(&image).has_ink_strips() && !page(&image).has_coat());
     verify(page(&image), &values);
     assert_eq!(image.quantize_visible::<true>([105, 88], &dirty), Some(false));

@@ -208,11 +208,23 @@ impl Tiles {
     /// Keep any display snapshot alive. A failed decode leaves that
     /// page untouched; the stroke transaction can revert the entire
     /// plane before publishing history. Earlier pages are pixel-identical.
-    pub(crate) fn resolve_coats(&mut self, dirty: &BTreeSet<Coord>) -> bool {
+    pub(crate) fn resolve_coats(&mut self, dirty: &BTreeSet<Coord>, full_depth: Option<Coord>) -> bool {
+        // Only newly resolved, complete RGBA16 tiles missed the final
+        // band pass. Bound extra encoding work to 4 MiB of candidates,
+        // including unsuccessful attempts. Never revisit the plane.
+        let bounds = full_depth.filter(|_| dirty.len() >= sparse::MIN_DIRTY)
+            .map(|[w, h]| [w / EDGE, h / EDGE]);
+        let mut remaining = (4 << 20) / BYTES;
         for &key in dirty {
             if !self.tile(key).is_some_and(|page| page.has_coat()) { continue; }
             let Some(page) = self.page_or_new(key[0], key[1], || None) else { return false; };
-            if !Tile::prepare_raw(page, true) && Tile::prepare_strips(page, |_| Some(())).is_none() {
+            if Tile::prepare_raw(page, true) {
+                if remaining != 0 && bounds.is_some_and(|[w, h]| key[0] < w && key[1] < h)
+                    && sparse::seal_private_edge(page)
+                {
+                    remaining -= 1;
+                }
+            } else if Tile::prepare_strips(page, |_| Some(())).is_none() {
                 return false;
             }
         }

@@ -907,7 +907,7 @@ impl Editor {
         // The raster has been consumed. Resolve remaining display-only
         // prefixes one tile at a time before history or depth conversion.
         let withdrawn = if self.memory.refused()
-            || resolve_coats && !pixels.resolve_coats(&live.dirty)
+            || resolve_coats && !pixels.resolve_coats(&live.dirty, (!eight && !mask).then_some(size))
         {
             None
         } else if !eight {

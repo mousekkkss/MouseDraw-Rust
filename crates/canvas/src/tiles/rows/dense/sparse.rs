@@ -6,12 +6,32 @@ use std::mem::size_of_val;
 
 const WIDTH: usize = 8;
 const PROBES: usize = SIDE / 8;
+pub(super) const MIN_DIRTY: usize = 48;
 const _: () = assert!(SIDE == 16*WIDTH && PIXELS <= u16::MAX as usize);
 
 // Sampling can only reject an optional encoding. The encoder verifies
 // all eight bytes of every pixel, including RGB below zero alpha.
 fn clear_probes(src: &[Color]) -> impl Iterator<Item = usize> + '_ {
     (0..PROBES).filter(move |&i| src[(i*8+3)*SIDE + (i*43+9)%SIDE] == CLEAR)
+}
+
+/// Return true if we spent a full-page inspection, even if packing
+/// failed. A published page or a dense interior costs no such attempt.
+pub(super) fn seal_private_edge(page: &mut Arc<Tile>) -> bool {
+    let Some(tile) = Arc::get_mut(page) else { return false; };
+    let Some(Storage::Raw(raw)) = tile.storage() else { return false; };
+    if clear_probes(raw).nth(PROBES / 2 - 1).is_none() { return false; }
+    // Use the restore encoder, including its repeated-row priority.
+    // A self-contained Multiply base can share the next 32 KiB weight
+    // plane with a payload of up to 96 KiB. Keep the smaller limit for
+    // encodings that may require a full RGBA destination instead.
+    if !tile.is_empty() && let Some(packed) = Tile::compact_samples(raw, true) {
+        let bytes = packed.buffer_bytes();
+        if bytes <= BYTES / 4 || bytes <= 3 * BYTES / 4 && multiply::Multiply::accepts(&packed) {
+            *tile = packed;
+        }
+    }
+    true
 }
 
 impl Tiles {
@@ -22,7 +42,7 @@ impl Tiles {
         &mut self, deferred: &mut Option<u32>, end: u32, size: Coord, dirty: &BTreeSet<Coord>,
     ) {
         let Some(last) = end.checked_sub(1) else { return; };
-        if dirty.len() < 48 {
+        if dirty.len() < MIN_DIRTY {
             deferred.get_or_insert(last);
             return;
         }
@@ -43,18 +63,7 @@ impl Tiles {
         else { return; };
         for (&cx, page) in band {
             if !dirty.contains(&[cx, cy]) { continue; }
-            let Some(tile) = Arc::get_mut(page) else { continue; };
-            let Some(Storage::Raw(raw)) = tile.storage() else { continue; };
-            if clear_probes(raw).nth(PROBES / 2 - 1).is_none() || tile.is_empty() { continue; }
-            // Use the restore encoder, including its repeated-row priority.
-            // The final pack_stroke pass skips already packed pages. Bound
-            // the result to one A16 plane so a future multiply that needs
-            // a raw destination cannot cost more than raw + A16 weights.
-            if let Some(packed) = Tile::compact_samples(raw, true)
-                && packed.buffer_bytes() <= BYTES / 4
-            {
-                *tile = packed;
-            }
+            seal_private_edge(page);
         }
     }
 }
@@ -187,6 +196,48 @@ impl Sparse {
             }),
         }
     }
+}
+
+#[test]
+fn medium_edges_reuse_the_restore_encoding_only_with_a_safe_multiply_base() {
+    use mousedraw_ink::blend::{Blend, blend};
+    let mut base = Tiles::default();
+    let mut data = vec![CLEAR; PIXELS];
+    let mut pair = data.clone();
+    for i in 0..PIXELS {
+        if i % SIDE >= 48 { continue; }
+        let v = i as u16;
+        data[i] = [v + 1, !v, v.rotate_left(5), if v % 7 == 0 { 0 } else { v }];
+        pair[i] = [v + 1, 1007, 8003, v + 1];
+    }
+    let dirty = (0..48).map(|x| [x, 0]).collect::<BTreeSet<_>>();
+    for (x, src) in [(0, &data), (1, &pair)] {
+        base.set([x, 0], Some(Arc::new(Tile::from_pixels(src.clone()).unwrap())));
+    }
+    base.seal_sparse_bands(&mut None, 1, [48 * EDGE, EDGE], &dirty);
+    for (x, src) in [(0, &data), (1, &pair)] {
+        let restored = Tile::compact_samples(src, true).unwrap();
+        let bytes = restored.buffer_bytes();
+        assert!(bytes > BYTES / 4 && bytes <= 3 * BYTES / 4);
+        let page = base.tile([x, 0]).unwrap();
+        assert!(page.matches_pixels(src));
+        assert_eq!(multiply::Multiply::accepts(&restored), x == 0);
+        assert_eq!(page.buffer_bytes(), if x == 0 { bytes } else { BYTES });
+        if x == 0 { assert_eq!(page.restore_payload_bytes(), restored.restore_payload_bytes()); }
+    }
+    let mut painted = base.clone();
+    let ink = [97, 14011, 34323];
+    let weights = [123, 65001, 65535];
+    assert!(painted.write_multiply(&base, 0, 0, ink, &weights));
+    let mut expected = data.clone();
+    for (p, w) in expected.iter_mut().zip(weights) {
+        *p = blend(*p, [ink[0], ink[1], ink[2], w], u16::MAX, Blend::Multiply);
+    }
+    assert!(painted.tile([0, 0]).unwrap().matches_pixels(&expected));
+    assert!(base.tile([0, 0]).unwrap().matches_pixels(&data));
+    let mut nested = painted.clone();
+    assert!(!nested.write_multiply(&painted, 0, 0, ink, &weights));
+    assert!(nested.same(&painted));
 }
 
 #[test]

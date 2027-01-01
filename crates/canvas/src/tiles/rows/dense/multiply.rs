@@ -37,7 +37,7 @@ impl Multiply {
     // same immutable Arc even if a reader subsequently requests pixels().
     // The compact types below own their words and never read another tile.
     #[inline]
-    fn accepts(base: &Tile) -> bool {
+    pub(super) fn accepts(base: &Tile) -> bool {
         if matches!(base.storage(), Some(Storage::Raw(_))) { return true; }
         if base.contiguous_pixels().is_some() { return false; }
         match &base.body {
