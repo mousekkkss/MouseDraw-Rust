@@ -16,7 +16,9 @@ use std::{
     },
 };
 
+mod ownership;
 mod recall;
+use ownership::Account;
 use recall::{Prior, Recent};
 
 const SEGMENT_BYTES: u64 = 16 << 20;
@@ -31,14 +33,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-struct Account {
-    used: u64,
-    limit: u64,
-}
-
 struct Disk {
-    root: PathBuf,
-    account: Mutex<Account>,
+    account: Account,
     // The cache is owned by Spool, never by the segments it references.
     recent: Weak<Recent>,
     // Only weak handles live in the deduplication index. The cache can
@@ -66,8 +62,7 @@ impl Disk {
     // cold read. Leave large spools on the fast path while at least two
     // GiB of their configured allowance remain.
     fn compact_writes(&self) -> bool {
-        let account = lock(&self.account);
-        account.limit.saturating_sub(account.used) <= 2 << 30
+        self.account.remaining() <= 2 << 30
     }
 
     fn find(&self, key: Key) -> Option<Arc<Block>> {
@@ -114,25 +109,21 @@ struct Charge {
 
 impl Charge {
     fn reserve(&self, bytes: u64) -> Result<u64, String> {
-        let mut account = lock(&self.disk.account);
-        if bytes > account.limit.saturating_sub(account.used) {
-            drop(account);
+        if !self.disk.account.reserve(bytes) {
             if let Some(recent) = self.disk.recent.upgrade() {
                 recent.release();
             }
-            account = lock(&self.disk.account);
-            if bytes > account.limit.saturating_sub(account.used) {
+            if !self.disk.account.reserve(bytes) {
                 return Err(FULL.into());
             }
         }
-        account.used += bytes;
         Ok(self.size.fetch_add(bytes, Ordering::Relaxed))
     }
 }
 
 impl Drop for Charge {
     fn drop(&mut self) {
-        lock(&self.disk.account).used -= *self.size.get_mut();
+        self.disk.account.release(*self.size.get_mut());
     }
 }
 
@@ -145,7 +136,7 @@ struct Segment {
 
 impl Segment {
     fn open(disk: &Arc<Disk>) -> Result<Arc<Self>, String> {
-        let file = tempfile::tempfile_in(&disk.root).map_err(|_| WRITE)?;
+        let file = disk.account.create_file()?;
         Ok(Arc::new(Self {
             file: Mutex::new(file),
             charge: Charge {
@@ -535,8 +526,9 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// A local scratch area with a shared hard byte quota for all snapshots and
-/// outstanding writes. Opening a spool does not scan or delete existing files.
+/// All in-process writers in a scratch directory count live segments and
+/// pending writes together. Each independently opened spool applies its own
+/// limit to that total. Opening a spool never scans or deletes existing files.
 #[derive(Clone)]
 pub struct Spool {
     disk: Arc<Disk>,
@@ -551,18 +543,12 @@ impl Spool {
         }
         fs::create_dir_all(root).map_err(|_| WRITE)?;
         let root = root.canonicalize().map_err(|_| WRITE)?;
-        if !root.is_dir() {
-            return Err("暂存位置必须是目录".into());
-        }
+        let account = Account::open(root, limit_bytes)?;
         let recent = Arc::new(Recent::default());
         Ok(Self {
             disk: Arc::new(Disk {
-                root,
+                account,
                 recent: Arc::downgrade(&recent),
-                account: Mutex::new(Account {
-                    used: 0,
-                    limit: limit_bytes,
-                }),
                 blocks: Mutex::default(),
                 stale: AtomicUsize::new(0),
             }),
@@ -571,16 +557,16 @@ impl Spool {
     }
 
     pub fn used_bytes(&self) -> u64 {
-        lock(&self.disk.account).used
+        self.disk.account.used()
     }
     pub fn limit_bytes(&self) -> u64 {
-        lock(&self.disk.account).limit
+        self.disk.account.limit()
     }
 
     /// Lowering the limit cannot invalidate a user-owned history entry.
     /// New writes that no longer fit return an error until space is freed.
     pub fn set_limit(&self, limit_bytes: u64) {
-        lock(&self.disk.account).limit = limit_bytes;
+        self.disk.account.set_limit(limit_bytes);
     }
 
     /// Reclaim dead directory entries. File space is released automatically
