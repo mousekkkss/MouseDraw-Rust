@@ -3,6 +3,7 @@
 //! dirty page separately and drop its references before the next one.
 use super::*;
 use mousedraw_ink::CoatBlock;
+mod tint;
 
 const BLOCK: usize = 32;
 const ACROSS: usize = SIDE / BLOCK;
@@ -250,7 +251,13 @@ impl Tiles {
     /// Keep any display snapshot alive. A failed decode leaves that
     /// page untouched; the stroke transaction can revert the entire
     /// plane before publishing history. Earlier pages are pixel-identical.
+    #[cfg(test)]
     pub(crate) fn resolve_coats(&mut self, dirty: &BTreeSet<Coord>, full_depth: Option<Coord>) -> bool {
+        self.resolve_display(dirty, full_depth, None)
+    }
+
+    pub(crate) fn resolve_display(&mut self, dirty: &BTreeSet<Coord>, full_depth: Option<Coord>,
+                                   ink: Option<[u16; 3]>) -> bool {
         // Only newly resolved, complete RGBA16 tiles missed the final
         // band pass. Bound extra encoding work to 4 MiB of candidates,
         // including unsuccessful attempts. Never revisit the plane.
@@ -261,6 +268,9 @@ impl Tiles {
             let Some(holder) = self.tile(key) else { continue; };
             if !holder.has_coat() { continue; }
             let complete = bounds.is_some_and(|[w, h]| key[0] < w && key[1] < h);
+            if full_depth.is_some() && ink.is_some_and(|rgb| holder.seal_ink_coat(rgb)) {
+                continue;
+            }
             if complete && holder.seal_visible_coat() { continue; }
             let Some(page) = self.page_or_new(key[0], key[1], || None) else { return false; };
             if Tile::prepare_raw(page, true) {

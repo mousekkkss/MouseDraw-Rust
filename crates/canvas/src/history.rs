@@ -209,6 +209,14 @@ struct Target<'a> {
     change: &'a mut Change,
     dirty: &'a mut BTreeSet<Coord>,
 }
+impl Target<'_> {
+    fn finish_ink_band(&mut self, end: u32) {
+        let Some((Depth::Sixteen, deferred)) = &mut self.seal_band else { return; };
+        let tint = self.pigment.filter(|_| self.share_coats).map(|rgb| (self.baseline, rgb));
+        self.pixels.seal_finished_bands(deferred, end, self.size, self.dirty, tint);
+    }
+}
+
 impl Surface for Target<'_> {
     fn recover_multiply(&self) -> bool { self.retry_multiply }
 
@@ -278,16 +286,14 @@ impl Surface for Target<'_> {
         if self.memory.refused() { return; }
         match depth {
             Depth::Eight => self.pixels.seal_byte_band(y / tiles::EDGE, self.size, self.dirty),
-            Depth::Sixteen => self.pixels.seal_sparse_bands(deferred, bottom / tiles::EDGE, self.size, self.dirty),
+            Depth::Sixteen => self.finish_ink_band(bottom / tiles::EDGE),
         }
     }
 
     fn finish_terminal_band(&mut self, bottom: u32) {
         if self.share_coats && !bottom.is_multiple_of(tiles::EDGE) { self.tail.finish(self.pixels); }
-        if bottom % tiles::EDGE != 0 && let Some((Depth::Sixteen, deferred)) = &mut self.seal_band
-            && !self.memory.refused()
-        {
-            self.pixels.seal_sparse_bands(deferred, bottom.div_ceil(tiles::EDGE), self.size, self.dirty);
+        if bottom % tiles::EDGE != 0 && !self.memory.refused() {
+            self.finish_ink_band(bottom.div_ceil(tiles::EDGE));
         }
     }
 
@@ -925,7 +931,7 @@ impl Editor {
         // The raster has been consumed. Resolve remaining display-only
         // prefixes one tile at a time before history or depth conversion.
         let withdrawn = if self.memory.refused()
-            || resolve_coats && !pixels.resolve_coats(&live.dirty, (!eight && !mask).then_some(size))
+            || resolve_coats && !pixels.resolve_display(&live.dirty, (!eight && !mask).then_some(size), live.pigment)
         {
             None
         } else if !eight {

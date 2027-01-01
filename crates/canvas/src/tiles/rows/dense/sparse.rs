@@ -38,8 +38,16 @@ impl Tiles {
     /// `end` counts only completed bands. Remember the first one until
     /// the stroke reaches the threshold, then catch up exactly once,
     /// even if the current scanline is still inside the next band.
+    #[cfg(test)]
     pub(crate) fn seal_sparse_bands(
         &mut self, deferred: &mut Option<u32>, end: u32, size: Coord, dirty: &BTreeSet<Coord>,
+    ) {
+        self.seal_finished_bands(deferred, end, size, dirty, None);
+    }
+
+    pub(crate) fn seal_finished_bands(
+        &mut self, deferred: &mut Option<u32>, end: u32, size: Coord, dirty: &BTreeSet<Coord>,
+        tint: Option<(&Tiles, [u16; 3])>,
     ) {
         let Some(last) = end.checked_sub(1) else { return; };
         if dirty.len() < MIN_DIRTY {
@@ -47,7 +55,7 @@ impl Tiles {
             return;
         }
         for cy in deferred.take().unwrap_or(last)..end {
-            self.seal_sparse_band(cy, size, dirty);
+            self.seal_sparse_band(cy, size, dirty, tint);
         }
     }
 
@@ -55,6 +63,7 @@ impl Tiles {
     /// edge tiles one at a time without detaching a published prefix.
     fn seal_sparse_band(
         &mut self, cy: u32, [width, height]: Coord, dirty: &BTreeSet<Coord>,
+        tint: Option<(&Tiles, [u16; 3])>,
     ) {
         if cy >= height / EDGE { return; }
         let Some(band) = Arc::get_mut(&mut self.0)
@@ -64,6 +73,9 @@ impl Tiles {
         for (&cx, page) in band {
             if !dirty.contains(&[cx, cy]) { continue; }
             seal_private_edge(page);
+            if let Some((base, rgb)) = tint && let Some(tile) = Arc::get_mut(page) {
+                tile.pack_finished_ink(base.tile([cx, cy]).map(AsRef::as_ref), rgb);
+            }
         }
     }
 }
@@ -257,7 +269,7 @@ fn sealed_edges_keep_hidden_words_and_the_cold_restore_footprint() {
         tiles.set([x, 0], Some(Arc::new(Tile::from_pixels(data).unwrap())));
     }
     let dirty = (0..48).map(|x| [x, 0]).collect::<BTreeSet<_>>();
-    tiles.seal_sparse_band(0, [48*EDGE, EDGE], &dirty);
+    tiles.seal_sparse_band(0, [48*EDGE, EDGE], &dirty, None);
     tiles.pack_stroke(&dirty);
     for (x, data) in [(0, &edge), (1, &repeated)] {
         let page = tiles.tile([x, 0]).unwrap();
@@ -327,15 +339,15 @@ fn sparse_band_leaves_shared_incomplete_empty_and_unmarked_pages_alone() {
     assert!(raw(&tiles, [0, 0]));
     dirty.insert([0, 6]);
     let snapshot = tiles.clone();
-    tiles.seal_sparse_band(0, size, &dirty);
+    tiles.seal_sparse_band(0, size, &dirty, None);
     assert!(tiles.same(&snapshot));
     tiles.row_mut(0, EDGE, size[0])[0] = [7; 4];
-    tiles.seal_sparse_band(0, size, &dirty);
+    tiles.seal_sparse_band(0, size, &dirty, None);
     assert!(raw(&tiles, [0, 0]) && raw(&snapshot, [0, 0]));
     drop(snapshot);
     let held = tiles.tile([1, 0]).unwrap().clone();
-    tiles.seal_sparse_band(0, size, &dirty);
-    tiles.seal_sparse_band(6, size, &dirty);
+    tiles.seal_sparse_band(0, size, &dirty, None);
+    tiles.seal_sparse_band(6, size, &dirty, None);
     assert!(!raw(&tiles, [0, 0]));
     assert!(Arc::ptr_eq(&held, tiles.tile([1, 0]).unwrap()));
     for key in [[1, 0], [2, 0], [3, 0], [4, 0], [7, 0], [0, 1], [0, 6]] {
