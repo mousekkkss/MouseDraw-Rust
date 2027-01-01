@@ -400,6 +400,8 @@ impl Desk {
                 self.dock.release_textures();
                 self.catalogue.reset_graphics();
                 self.projection = Projection::default();
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                self.paint.protect_active_handoff(&self.editor);
                 self.resources.pressure_until = self.now + 15.;
                 self.resources.trim_gpu = true;
             }

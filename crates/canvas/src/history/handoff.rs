@@ -13,7 +13,8 @@ pub struct HandoffWindow {
 }
 
 impl Editor {
-    /// Called by the constrained serial producer at first submission.
+    /// Called by a constrained serial producer at first submission or a
+    /// partitioned producer on a subsequent system trim.
     /// The producer may replace both editors before the terminal reply.
     #[doc(hidden)]
     pub fn reserve_raster_handoff(&self) -> Option<HandoffWindow> {

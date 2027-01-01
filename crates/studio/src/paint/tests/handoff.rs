@@ -99,3 +99,32 @@ fn handoff_survives_refusal_and_expires_before_the_next_contact() {
         assert_eq!(ui.history_cursor(), usize::from(!fail_again));
     }
 }
+
+#[test]
+fn a_trim_during_a_dual_contact_can_protect_its_replay_without_repartitioning() {
+    for (total, compact, held) in [(512, true, true), (1024, true, false), (512, false, false)] {
+        let (mut p, mut ui, inbox) = start(total, false, compact);
+        let down = inbox.try_recv().unwrap();
+        assert!(down.parallel && !down.retry && !down.owner_handoff);
+        assert!(p.trails[0].handoff.is_none());
+        p.protect_active_handoff(&ui);
+        p.protect_active_handoff(&ui);
+        assert_eq!(p.trails[0].handoff.is_some(), held);
+        assert!(p.parallel && !p.trails[0].initial_compact_serial);
+        assert_eq!(p.trails[0].in_flight, 1);
+        assert!(inbox.try_recv().is_err());
+        refuse(&mut p, &mut ui, &down);
+        assert!(inbox.try_recv().unwrap().init.is_none());
+        p.protect_active_handoff(&ui);
+        let up = InkPoint::new(14., 16., 0., 8000);
+        p.release_at(&mut ui, up, Instant::now());
+        let retry = inbox.try_recv().unwrap();
+        assert!(retry.retry && retry.end && !retry.parallel);
+        assert_eq!(retry.owner_handoff, held);
+        assert_eq!(retry.points, down.points);
+        assert_eq!(retry.up, Some(up));
+        p.cancel(&mut ui);
+        p.protect_active_handoff(&ui);
+        assert!(!ui.drawing() && !ui.can_undo() && p.trails.is_empty());
+    }
+}

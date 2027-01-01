@@ -721,6 +721,20 @@ impl Paint {
         self.scarce_memory = total > 0 && (free < 192 || low && free <= 256);
     }
 
+    // A system trim can arrive after both partitions accepted the down.
+    // Do not restart the writers or change their ownership. Keep the
+    // usual small handoff available to the producer if a retry is needed.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn protect_active_handoff(&mut self, editor: &Editor) {
+        if let Some(t) = self.trails.front_mut()
+            && self.compact && t.initial_constrained && !t.initial_compact_serial
+            && t.sent != 0 && !t.retry && !t.seal_sent && t.spec.tool == Tool::Brush
+            && t.handoff.is_none()
+        {
+            t.handoff = editor.reserve_raster_handoff();
+        }
+    }
+
     pub(crate) fn set_workload(&mut self, urgent: bool, single_worker: bool, compact: bool) {
         self.urgent = urgent;
         self.parallel = !single_worker;
