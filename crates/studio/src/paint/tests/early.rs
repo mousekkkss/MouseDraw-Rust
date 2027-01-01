@@ -382,9 +382,18 @@ fn split_wide_release_can_overlap_storage_without_a_trim_but_never_under_an_alar
         assert!(!d.paint.trails[0].initial_compact_serial);
         d.poll_resources();
         assert_eq!(d.resources.cold.early_status(&d.editor).is_some(), expect, "{case}");
+        // Once a real lift has arrived a later pointer cancel must leave
+        // that tail alone. Resolve the held worker reply as a no-op.
         d.paint.cancel(&mut d.editor);
+        assert!(d.paint.busy());
+        assert_eq!(d.resources.cold.early_status(&d.editor).is_some(), expect);
+        let mut stopped = seal();
+        stopped.sealed = Some(false);
+        d.paint.acknowledge(&mut d.editor, &mut d.timing, stopped);
+        assert!(!d.paint.busy());
         d.poll_resources();
         assert!(d.resources.cold.early_status(&d.editor).is_none());
+        assert_eq!(d.editor.waiting_for(false), Some(id));
         assert_eq!(d.editor.doc().current_plane().pixel(0, 0), HIDDEN);
     }
 }
