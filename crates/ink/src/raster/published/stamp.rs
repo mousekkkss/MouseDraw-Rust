@@ -55,6 +55,20 @@ fn motion_probe(pages: usize, wide: bool) -> usize {
     pages.saturating_mul(SIDE * SIDE * bytes).clamp(4 << 20, max << 20)
 }
 
+// A retained motion frame can force the next non-terminal deposit to
+// copy both the original footprint and its growth. Leave the same growth
+// allowance for another move. This is a zero-touch address probe only.
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
+fn retained_probe(pages: usize) -> usize {
+    let block = SIDE * SIDE * (size_of::<Color>() + size_of::<u16>());
+    pages.saturating_mul(block).saturating_add(2 * motion_probe(pages, false)).min(48 << 20)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static RETAINED_ROOM: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(test)]
 #[test]
 fn wide_motion_covers_the_growth_of_the_verified_first_move() {
@@ -65,6 +79,18 @@ fn wide_motion_covers_the_growth_of_the_verified_first_move() {
     assert_eq!(motion_probe(1911, false), 1911 * 4096);
     assert_eq!(motion_probe(256, true), 4 << 20);
     assert_eq!(motion_probe(usize::MAX, true), 48 << 20);
+}
+
+#[test]
+fn retained_motion_probe_counts_the_full_color_and_ceiling_copy() {
+    let initial = 1911;
+    let moved = 2430;
+    let bytes = SIDE * SIDE * (size_of::<Color>() + size_of::<u16>());
+    let growth = (moved - initial) * bytes;
+    assert!(growth <= motion_probe(initial, false));
+    assert!(motion_probe(initial, false) < moved * bytes);
+    assert!(retained_probe(initial) >= growth + moved * bytes);
+    assert_eq!(retained_probe(usize::MAX), 48 << 20);
 }
 
 impl Page {
@@ -231,6 +257,20 @@ impl Raster {
         if self.pages.len() >= 256 && self.memory.direct_pages() {
             let spare = motion_probe(self.pages.len(), _wide);
             return memmap2::MmapMut::map_anon(spare).is_err();
+        }
+        false
+    }
+
+    // Called once, only after a real first mark and a successful ordinary
+    // motion probe. Keep the writer's registers fully materialized.
+    pub(in crate::raster) fn tight_retained_motion(&self) -> bool {
+        #[cfg(test)]
+        if let Some(room) = RETAINED_ROOM.get() {
+            return room < retained_probe(self.pages.len());
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if self.pages.len() >= 256 && self.memory.direct_pages() {
+            return memmap2::MmapMut::map_anon(retained_probe(self.pages.len())).is_err();
         }
         false
     }

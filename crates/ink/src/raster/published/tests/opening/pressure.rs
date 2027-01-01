@@ -99,6 +99,67 @@ fn expired_two_dab_view_does_not_pin_the_previous_footprint_or_double_composite_
     }
 }
 
+// The ordinary growth probe succeeds, but copying the visible movement
+// could still exhaust the writer. Use a small crop with the same real
+// two-frame lifetime and reject the first actual register copy.
+#[test]
+fn retained_motion_keeps_real_blocks_without_pinning_the_next_deposit() {
+    use crate::raster::published::stamp::RETAINED_ROOM;
+    struct Clear;
+    impl Drop for Clear { fn drop(&mut self) { RETAINED_ROOM.set(None); } }
+    let _clear = Clear;
+    let b = material();
+    let down = stamp();
+    let second = Dab { x: 65., ceiling: 0.27, flow: 0.43, ..down };
+    let third = Dab { x: 74., ceiling: 0.97, flow: 0.78, mirror: [true, false], ..down };
+    let end = Dab { x: 92., y: 41., ceiling: 0.54, angle: 0.73, ..down };
+    let mut gold = Sheet::new();
+    let mut reference = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
+    let frames = [down, second, third, end].map(|mark| {
+        reference.coated_packet(&mut gold, &b, INK, 157, &[mark], false);
+        gold.pixels.clone()
+    });
+    for (room, lease, deny) in [
+        (usize::MAX, false, 0), (usize::MAX, false, 1),
+        (6 << 20, false, 1), (6 << 20, true, 1),
+    ] {
+        let mut t = raster();
+        let mut screen = Sheet::new();
+        t.coated_packet(&mut screen, &b, INK, 157, &[down], false);
+        let n = t.pages.len();
+        let first = screen.table.clone();
+        assert!(n > 0 && screen.pixels == frames[0]);
+        RETAINED_ROOM.set(Some(room));
+        t.coated_packet(&mut screen, &b, INK, 157, &[second], false);
+        RETAINED_ROOM.set(None);
+        let motion = screen.table.clone();
+        assert!(screen.pixels == frames[1] && t.pages.len() > n);
+        assert!(!t.pages.values().any(implicit) && t.opening_live.is_none());
+        let weak = room != usize::MAX;
+        assert!(motion.iter().flatten().all(|block| block.lease_opening().is_some() == weak));
+        let pinned = lease.then(|| motion.iter().flatten().next().unwrap().lease_opening().unwrap());
+        let counts = copies(deny, || {
+            t.coated_packet(&mut screen, &b, INK, 157, &[third], false);
+        });
+        if !weak && deny == 0 {
+            assert!(counts[0] > 0 && counts[1] > 0);
+        } else if lease || !weak {
+            assert_eq!(counts, [1, 0]);
+            assert!(t.memory.refused());
+        } else {
+            assert_eq!(counts, [0, 0]);
+        }
+        if deny == 0 || weak && !lease {
+            assert!(!t.memory.refused() && screen.pixels == frames[2]);
+            t.coated_packet(&mut screen, &b, INK, 157, &[end], true);
+            assert!(!t.memory.refused() && screen.pixels == frames[3]);
+        }
+        drop((pinned, screen.table, t));
+        assert!(render(&screen.original, &first) == frames[0]);
+        assert!(render(&screen.original, &motion) == frames[1]);
+    }
+}
+
 fn check_expired_two_dab_view(size: f32) {
     let down = stamp();
     let mut b = material();

@@ -384,6 +384,15 @@ impl Raster {
                 series.clone()
             } else if extend && extension.is_some() {
                 prior.as_ref().and_then(|old| capture(Some(old.clone())))
+            } else if !pressure && share && fine && peak && color && material
+                && (2048.0..4096.0).contains(&b.size) && dabs.len() == 1
+                && let Some(old) = prior.as_ref()
+                && old.len() == 1 && self.tight_retained_motion()
+            {
+                // The move fits, but holding its display can leave too
+                // little room for the next writer to detach every block.
+                // Only the display gets a recipe. All new blocks are real.
+                Opening::follow(b, &heads[0].0, *heads[0].3, heads[0].4, cap, old.clone())
             } else { None };
             let wide = (b.size >= 4096. && color).then_some((left, right));
             let mut tail_recipe = (opening.is_none() || (b.size >= 4096. && !color)).then_some(false);
