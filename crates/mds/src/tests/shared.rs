@@ -1,6 +1,8 @@
 use super::*;
 use std::sync::atomic::{AtomicBool,Ordering};
 
+mod uniform;
+
 const CAP:usize=8<<20;
 const HIDDEN:[u16;4]=[37,65_101,15_953,0];
 
