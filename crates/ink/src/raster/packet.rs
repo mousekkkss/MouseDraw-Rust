@@ -266,6 +266,7 @@ impl Raster {
                     if compact { rows.finish(&mut self.coverage.0, y); }
                     else { rows.finish(&mut self.pages, y); }
                 }
+                if last { surface.finish_scanline(y); }
             }
         }
     }

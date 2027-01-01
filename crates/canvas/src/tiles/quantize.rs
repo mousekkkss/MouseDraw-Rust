@@ -14,6 +14,22 @@ fn quantize(pixels: &mut [Color]) {
 }
 
 impl Tiles {
+    /// Seal only completed full bands. Iteration may still visit the
+    /// next band, so never include an incomplete edge or a live prefix.
+    pub(crate) fn seal_byte_band(
+        &mut self, cy: u32, size: Coord, dirty: &BTreeSet<Coord>,
+    ) {
+        if dirty.len() < 48 || (cy + 1) * EDGE > size[1] { return; }
+        let Some(band) = Arc::make_mut(&mut self.0).get_mut(&cy) else { return; };
+        for (&cx, page) in Arc::make_mut(band).iter_mut() {
+            if (cx + 1) * EDGE <= size[0] && dirty.contains(&[cx, cy])
+                && let Some(converted) = page.quantized_prefix()
+            {
+                *page = Arc::new(converted);
+            }
+        }
+    }
+
     /// Return whether an invalidated page was withdrawn before final conversion.
     /// Unlike checking for empty pages after pruning, this distinguishes a
     /// rewind from a newly painted value equal to the mask's default.
@@ -45,6 +61,7 @@ impl Tiles {
             // page. A missing mask reads the layer default, not transparent.
             let Some(band)=bands.get_mut(&cy) else {withdrawn=true;continue;};
             let Some(tile)=Arc::make_mut(band).get_mut(&cx) else {withdrawn=true;continue;};
+            if wide && tile.stored_rgba8() { continue; }
             if COMPACT && w == SIDE && h == SIDE && (wide || Arc::strong_count(tile) > 1)
                 && let Some(converted) = tile.quantized_prefix()
             {
@@ -89,6 +106,43 @@ mod tests {
         for (key,tile) in a.iter() {
             assert!(b.tile(key).is_some_and(|t| t.read_pixels()==tile.read_pixels()), "different tile {key:?}");
         }
+    }
+
+    #[test]
+    fn completed_bands_keep_the_visible_snapshot_and_leave_edges_unrounded() {
+        let mut plane = Tiles::default();
+        let mut touched = BTreeSet::new();
+        let size = [30 * EDGE - 1, 3 * EDGE - 17];
+        for y in 0..3 {
+            for x in 0..30 {
+                let k = [x, y];
+                let input = (0..SIDE*SIDE).map(|i| {
+                    let v = (i as u16).wrapping_mul(7103);
+                    [v, !v, v.rotate_left(7), if i % 3 == 0 { 0 } else { v }]
+                }).collect();
+                plane.set(k, Some(Arc::new(Tile::from_pixels(input).unwrap())));
+                if k != [4, 1] { touched.insert(k); }
+            }
+        }
+        let held = plane.clone();
+        let mut oracle = plane.clone();
+        reference(&mut oracle, size, &touched);
+        plane.seal_byte_band(1, size, &touched);
+        plane.seal_byte_band(2, size, &touched);
+        for (key, page) in plane.iter() {
+            let source = held.tile(key).unwrap();
+            if key[1] == 1 && key[0] < 29 && touched.contains(&key) {
+                assert!(page.buffer_bytes() < 65*1024);
+                assert!(page.same_pixels(oracle.tile(key).unwrap()));
+                assert!(!page.same_pixels(source));
+            } else {
+                assert!(Arc::ptr_eq(page, source));
+            }
+        }
+        let sealed = plane.tile([5,1]).unwrap().clone();
+        assert!(!plane.quantize_compact(size,&touched));
+        assert!(Arc::ptr_eq(plane.tile([5,1]).unwrap(), &sealed));
+        identical(&plane,&oracle);
     }
 
     #[test]

@@ -160,6 +160,16 @@ fn byte(v: u16) -> u8 {
 }
 
 impl Tile {
+    /// Fully byte-expanded RGBA is a fixed point of the regular
+    /// eight-bit quantizer. Reusing this page avoids an expansion and
+    /// a second conversion after an ordered final pass.
+    pub(in crate::tiles) fn stored_rgba8(&self) -> bool {
+        let Storage::Dense(page) = &self.storage else { return false; };
+        page.opaque.is_some() && matches!(
+            page.encoded.read().unwrap_or_else(|e| e.into_inner()).as_ref(),
+            Some(Samples::Rgba8(_)))
+    }
+
     /// The display still owns the full working page. Write final 8-bit
     /// values into their own half-size page instead of copying all 16-bit
     /// words only to overwrite them. Skip sparse and uniform candidates

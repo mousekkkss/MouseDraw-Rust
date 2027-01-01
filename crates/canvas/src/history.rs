@@ -155,6 +155,7 @@ impl Suspended {
     }
 }
 struct Target<'a> {
+    seal_eight: bool,
     memory: &'a mousedraw_ink::StrokeMemory,
     discarded: &'a mut [Color; tiles::SIDE],
     pixels: &'a mut Tiles,
@@ -169,6 +170,12 @@ struct Target<'a> {
     dirty: &'a mut BTreeSet<Coord>,
 }
 impl Surface for Target<'_> {
+    fn finish_scanline(&mut self, y: u32) {
+        if self.seal_eight && (y + 1) % tiles::EDGE == 0 && !self.memory.refused() {
+            self.pixels.seal_byte_band(y / tiles::EDGE, self.size, self.dirty);
+        }
+    }
+
     fn size(&self) -> [u32; 2] {
         self.size
     }
@@ -600,6 +607,7 @@ impl Editor {
         let Some(live) = self.live.as_mut() else { return false; };
         let size = self.doc.dimensions();
         let mut target = Target {
+            seal_eight: false,
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels: self.doc.active_mut().plane_mut(false),
@@ -626,6 +634,7 @@ impl Editor {
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
+            seal_eight: false,
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels,
@@ -683,6 +692,7 @@ impl Editor {
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
+            seal_eight: eight && live.pack_stroke && pending.is_some() && !mask,
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels,

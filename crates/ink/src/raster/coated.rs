@@ -337,6 +337,7 @@ impl Raster {
                 if let Some(rows) = &tail {
                     rows.finish(&mut self.pages, y);
                 }
+                if last { surface.finish_scanline(y); }
             }
         }
     }

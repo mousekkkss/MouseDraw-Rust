@@ -84,6 +84,11 @@ pub trait Surface {
     fn row(&self, x: u32, y: u32) -> &[Color];
     fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color];
 
+    /// The final group has made its last visit to this scanline. All
+    /// its earlier rows have been consumed, and no prefix is pending.
+    #[inline]
+    fn finish_scanline(&mut self, _y: u32) {}
+
     /// Commit a non-empty portion of the next row. A surface can use a
     /// lossless representation without lending a full mutable pixel page.
     #[inline]
