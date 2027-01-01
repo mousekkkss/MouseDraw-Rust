@@ -117,10 +117,50 @@ impl MultiplyMask {
 impl Opening {
     pub(in crate::raster) fn active() -> bool { ACTIVE.load(Ordering::Relaxed) != 0 }
 
+    // Probe a bounded address window only. The first pass includes the
+    // initial deposit and a retained frame, the second only a potential
+    // copy of the actual materialized RGBA16 and A16 planes.
+    fn display_pressure(blocks: usize, copies: usize) -> bool {
+        if blocks < 256 { return false; }
+        let block = SIDE * SIDE * (size_of::<Color>() + size_of::<u16>());
+        let bytes = blocks.saturating_mul(block).min(8 << 20) * copies;
+        #[cfg(test)]
+        if let Some(room) = super::FIRST_ROOM.get() { return room < bytes; }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        { memmap2::MmapMut::map_anon(bytes).is_err() }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        { let _ = bytes; false }
+    }
+
+    pub(in crate::raster) fn first_display(
+        b: &Brush, head: &Head<'_>, dab: Dab, bounds: [u32; 4], cap: u16,
+    ) -> Option<Arc<Self>> {
+        if !(1024.0..2048.).contains(&b.size) || !dab.radius.is_finite() || dab.radius <= 0. {
+            return None;
+        }
+        let [x, y, r, end] = bounds;
+        let blocks = |lo: u32, hi: u32| hi.div_ceil(SIDE as u32).saturating_sub(lo / SIDE as u32) as usize;
+        if !Self::display_pressure(blocks(x, r).saturating_mul(blocks(y, end)), 2) {
+            return None;
+        }
+        Self::record(b, head, dab, bounds, cap, None)
+    }
+
+    pub(super) fn keep_display(blocks: usize) -> bool {
+        Self::display_pressure(blocks, 1)
+    }
+
     pub(super) fn capture(b: &Brush, head: &Head<'_>, dab: Dab, bounds: [u32; 4],
                           cap: u16, previous: Option<Arc<Self>>) -> Option<Arc<Self>>
     {
-        if dab.break_before || dab.radius < 512. || b.dual.is_some() || b.sequence.is_some() {
+        if dab.radius < 512. { return None; }
+        Self::record(b, head, dab, bounds, cap, previous)
+    }
+
+    fn record(b: &Brush, head: &Head<'_>, dab: Dab, bounds: [u32; 4],
+              cap: u16, previous: Option<Arc<Self>>) -> Option<Arc<Self>>
+    {
+        if dab.break_before || b.dual.is_some() || b.sequence.is_some() {
             return None;
         }
         if previous.as_ref().is_some_and(|p| p.previous.is_some() || p.cap != cap) {

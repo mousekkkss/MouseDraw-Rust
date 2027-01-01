@@ -16,6 +16,7 @@ thread_local! {
     pub(in crate::raster) static JOINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(in crate::raster) static RECORDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(in crate::raster) static SEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(in crate::raster) static FIRST_ROOM: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 pub(super) use opening::Opening;
 pub use opening::MultiplyMask;
@@ -254,13 +255,14 @@ impl Raster {
             && surface.share_coats() && surface.immutable_pickup() && surface.unmasked_layer();
         #[cfg(feature = "heap-trace")]
         let mut cost = timing::Timing::new(b.size >= 1024. && color && !dabs.is_empty(), terminal, publish);
-        let replay = std::mem::take(&mut self.opening_replay) && publish && !terminal
-            && dabs.len() == 1 && self.pages.is_empty() && b.size >= 2048. && peak && fine;
+        let first_rgb = std::mem::take(&mut self.opening_replay) && publish && !terminal
+            && dabs.len() == 1 && self.pages.is_empty() && peak && fine;
+        let replay = first_rgb && b.size >= 2048.;
         // Just one new motion dab after a recoverable down. If the
         // address space is tight, its untouched blocks may be replayed
         // independently. Keep the normal deposit for all overlaps.
-        let pressure = self.opening_live.is_some() && publish && !terminal && !replay
-            && (dabs.len() == 1 || b.size >= 2048. && (2..Opening::LIMIT).contains(&dabs.len()))
+        let pressure = self.opening_live.is_some() && b.size >= 2048. && publish && !terminal && !replay
+            && (1..Opening::LIMIT).contains(&dabs.len())
             && peak && fine && self.tight_motion(b.size >= 4096.);
         let extend = pressure && dabs.len() == 1;
         let prior = if !dabs.is_empty() { self.opening_live.take() } else { None };
@@ -347,6 +349,11 @@ impl Raster {
                 Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap, previous)
             };
             let opening = if replay && material { capture(None) } else { None };
+            // A smaller opening may lend a weak view, but must never
+            // defer a block, extend a recipe or promote a partial band.
+            let display = if first_rgb && !replay && material && color && !self.memory.refused() {
+                Opening::first_display(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
+            } else { None };
             if opening.is_some() {
                 self.prepare_opening_directory(b.size, width, height);
                 self.opening_live = opening.clone();
@@ -682,7 +689,7 @@ impl Raster {
                         let ok = if guard {
                             self.guarded_publish(surface, tx, y / EDGE, cap, head)
                         } else {
-                            self.publish(surface, tx, y / EDGE, cap, head)
+                            self.publish(surface, tx, y / EDGE, cap, head.or(display.as_ref()))
                         };
                         if !ok {
                             self.memory.refuse();
@@ -707,6 +714,15 @@ impl Raster {
             if let (Some(old), Some(next)) = (&prior, series) {
                 self.carry_deferred(old, &next);
                 self.opening_live = Some(next);
+            }
+            if let Some(first) = display && !self.memory.refused() {
+                // Sparse tips may hit far fewer blocks than their bounds.
+                // A tap still transfers the real registers at pen-up.
+                if Opening::keep_display(self.pages.len()) {
+                    self.opening_live = Some(first);
+                } else {
+                    surface.finish_opening();
+                }
             }
             if last { surface.finish_terminal_band(bottom); }
         }
