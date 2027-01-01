@@ -244,7 +244,7 @@ impl HistoryTools{
     }
     pub(super) fn install_comps(&mut self,d:&mut Desk,reply:Response)->Result<()>{
         if let Some((doc,title))=reply.changed{
-            d.editor.edit(&title,|current|{*current=doc;Ok(())})?;
+            d.editor.edit_document(&title, doc)?;
             d.after_history();
             d.message=reply.note.unwrap_or(title);
         }

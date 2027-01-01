@@ -64,7 +64,7 @@ impl Panel{
                 self.change(edit,None,d);self.select(Tool::Paste);
             }
             Work::Document(next)=>{
-                d.editor.edit("消失点",move|doc|{*doc=next;Ok(())})?;
+                d.editor.edit_document("消失点", next)?;
                 d.after_history();d.message.clear();self.closed=true;
             }
             Work::File(path)=>{

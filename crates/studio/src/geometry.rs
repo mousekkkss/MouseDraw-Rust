@@ -321,7 +321,7 @@ impl Desk{
         if s.frame.mode==Mode::Free&&!s.frame.carried(){self.geometry.last=Some(s.frame.affine);}
         let action=self.action_transform(name,&s.frame,s.options);
         if let Some(doc)=s.result.take(){
-            if let Err(e)=self.editor.edit(name,move|d|{*d=doc;Ok(())}){self.message=e;}
+            if let Err(e)=self.editor.edit_document(name, doc){self.message=e;}
             else{self.action_committed(action);self.after_history();}
             return true;
         }

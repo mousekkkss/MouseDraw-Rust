@@ -204,7 +204,7 @@ impl Desk{
             let job=self.measures.job.take().unwrap();
             let saved=result.and_then(|result|{
                 if !job.current(self){return Err("工程、图层或选区已变化，未应用测量结果".into());}
-                self.editor.edit(job.label,move|doc|{*doc=result.doc;Ok(())})?;
+                self.editor.edit_document(job.label, result.doc)?;
                 self.message=result.notice;self.accept_measure(result.book,job.focus,job.after);
                 Ok(())
             });

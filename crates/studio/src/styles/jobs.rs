@@ -160,7 +160,7 @@ impl Panel{
             }
             Reply::Applied(next)=>{
                 if !self.stamp.as_ref().is_some_and(|s|s.valid(d)){return Err("图层已变化，样式草稿未写回".into())}
-                d.editor.edit(if self.group{"图层组样式"}else{"图层样式"},move|doc|{*doc=next;Ok(())})?;
+                d.editor.edit_document(if self.group{"图层组样式"}else{"图层样式"}, next)?;
                 d.after_history();self.close();
             }
             Reply::Assets(items)=>{

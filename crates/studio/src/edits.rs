@@ -133,7 +133,7 @@ impl Desk{
                 }
                 if let Some(doc)=out.doc{
                     let old=if doc.selection.is_none(){self.editor.doc().selection.clone()}else{None};
-                    if let Err(e)=self.editor.edit(&job.label,move|d|{*d=doc;Ok(())}){
+                    if let Err(e)=self.editor.edit_document(&job.label, doc){
                         self.message=e;
                         return;
                     }

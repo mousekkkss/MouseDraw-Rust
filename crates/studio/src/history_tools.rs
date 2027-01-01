@@ -161,7 +161,7 @@ impl HistoryTools{
             Done::Source(s)=>{d.message=format!("恢复来源 · {}",s.title);self.book().source=Some(s);}
             Done::Project(doc,title)=>d.open_generated(doc,title),
             Done::Replace(doc,title)=>{
-                d.editor.edit(&title,|current|{*current=doc;Ok(())})?;
+                d.editor.edit_document(&title, doc)?;
                 d.after_history();d.message=title;
             }
             Done::Jump(rev,id,doc,remove)=>self.finish_jump(d,rev,Some((id,doc)),remove)?,

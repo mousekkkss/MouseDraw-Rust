@@ -485,10 +485,7 @@ impl Desk {
                 if let Some(title) = title {
                     self.open_generated(doc, title);
                 } else {
-                    self.editor.edit("置入素材", move |d| {
-                        *d = doc;
-                        Ok(())
-                    })?;
+                    self.editor.edit_document("置入素材", doc)?;
                     self.keep_current();
                     self.after_history();
                 }

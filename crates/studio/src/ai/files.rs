@@ -298,7 +298,7 @@ impl Files{
             }
             Loaded::Paint(doc)=>{
                 if d.editor.revision()!=target.revision{return Err("绘画已有更新，请重新栅格化".into());}
-                d.editor.edit("栅格化精修",|dst|{*dst=doc;Ok(())})?;
+                d.editor.edit_document("栅格化精修", doc)?;
                 "已将精修置入独立图层".into()
             }
             Loaded::Subject(data)=>{self.subject=Some(data);"已选本地主体蒙版".into()}

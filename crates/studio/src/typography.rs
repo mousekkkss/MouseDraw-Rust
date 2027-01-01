@@ -63,7 +63,7 @@ impl Typography{
             match result{
                 Ok((doc,metrics))=>{
                     let action=if form.creative.raster{"文字转换为图片"}else if form.layer.is_some(){"编辑文字"}else{"添加文字"};
-                    if let Err(e)=d.editor.edit(action,move|current|{*current=doc;Ok(())}){
+                    if let Err(e)=d.editor.edit_document(action, doc){
                         form.message=e;
                     }else{
                         d.after_history();

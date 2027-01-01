@@ -101,7 +101,7 @@ impl Desk{
             Answer::Document(next,focus)=>{
                 let old=self.editor.doc().selection.clone();
                 let changed=old.as_ref().is_some_and(|a|next.selection.as_ref().is_none_or(|b|!a.same(b)));
-                self.editor.edit(title,|d|{*d=*next;Ok(())})?;
+                self.editor.edit_document(title, *next)?;
                 if changed{self.shell.last_selection=old;}
                 if let Some(c)=focus{self.edit_channel(&c);}
             }

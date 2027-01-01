@@ -153,7 +153,7 @@ impl Desk{
         let label=s.spec.kind.label();
         if let Some((doc,changed))=s.result.take(){
             if changed{
-                match self.editor.edit(label,move|d|{*d=doc;Ok(())}){
+                match self.editor.edit_document(label, doc){
                     Ok(())=>{self.message.clear();self.after_history();}
                     Err(e)=>self.message=e,
                 }

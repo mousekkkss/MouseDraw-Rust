@@ -139,7 +139,7 @@ impl Desk{
             if !job.stamp.current(self){return Err("画布已变化，未应用路径运算".into());}
             let old=self.editor.doc().selection.clone();
             let selection_changed=old.as_ref().is_some_and(|v|next.selection.as_ref().is_none_or(|s|!s.same(v)));
-            self.editor.edit(job.label,|doc|{*doc=next;Ok(())})?;
+            self.editor.edit_document(job.label, next)?;
             if selection_changed{self.shell.last_selection=old;}
             if job.pen{self.paths.draft=None;}
             if let Some(target)=focus{self.paths.focus(target);}

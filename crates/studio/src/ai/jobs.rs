@@ -354,7 +354,7 @@ impl Jobs{
             }
             return Err("画稿已更新，请重新选择置入方式".into());
         }
-        d.editor.edit("置入生成图层",|doc|{*doc=done.document;Ok(())})?;
+        d.editor.edit_document("置入生成图层", done.document)?;
         d.message=if done.late{"画稿已有新内容，结果已作为隐藏图层保留"}else{"生成结果已置入新图层"}.into();
         self.note(d.message.clone());self.product=None;
         Ok(true)

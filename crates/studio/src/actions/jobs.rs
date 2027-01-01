@@ -68,7 +68,7 @@ impl Actions{
                         let rows=work.rows().to_vec();
                         let doc=work.finish()?;
                         let old=if doc.selection.is_none(){d.editor.doc().selection.clone()}else{None};
-                        d.editor.edit(&format!("播放动作 · {}",player.name),|before|{*before=doc;Ok(())})?;
+                        d.editor.edit_document(&format!("播放动作 · {}",player.name), doc)?;
                         if old.is_some(){d.shell.last_selection=old;}
                         d.set_action_layers(&rows);
                         d.after_history();

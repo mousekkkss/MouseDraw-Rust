@@ -220,7 +220,7 @@ impl State{
         if !p.origin.matches(d){return Err("工程内容有变化，未覆盖原稿".into())}
         if p.draft.copy{d.open_generated(out,"颜色转换副本".into());}
         else{
-            d.editor.edit("转换配置文件",|doc|{*doc=out;Ok(())})?;
+            d.editor.edit_document("转换配置文件", out)?;
             d.after_history();
         }
         self.panel=None;

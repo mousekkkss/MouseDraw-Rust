@@ -112,7 +112,7 @@ impl Session{
                     Ok(after)=>{
                         let name=if self.q.changed(){if self.q.copy{"内容识别缩放副本"}else{"内容识别缩放"}}else{"保存缩放保护通道"};
                         let action=d.action_scaling(name,&self.q,&self.setup);
-                        d.editor.edit(name,|before|{*before=after;Ok(())})?;
+                        d.editor.edit_document(name, after)?;
                         d.action_committed(action);
                         d.after_history();d.message=format!("已完成{name}");return Ok(true);
                     }
