@@ -106,6 +106,9 @@ struct Entry {
 }
 struct Live {
     before: Plane,
+    // Reserved only if the owner starts archiving this immutable before-image.
+    // Cancellation and empty transactions discard it with the contact.
+    archive_id: Option<HistoryId>,
     discarded: Box<[Color; tiles::SIDE]>,
     pack_stroke: bool,
     raster_only: bool,
@@ -771,6 +774,7 @@ impl Editor {
         self.live = Some(Live {
             discarded: Box::new([tiles::CLEAR; tiles::SIDE]),
             before: self.capture_plane(),
+            archive_id: None,
             pack_stroke: false,
             raster_only: false,
             retry: false,
@@ -1042,7 +1046,7 @@ impl Editor {
         if eight {
             self.change.include(&live.dirty);
         }
-        self.commit(Resident::Plane(live.before), Change::Tiles(live.dirty), cost, label.into());
+        self.commit(Resident::Plane(live.before), Change::Tiles(live.dirty), cost, label.into(), live.archive_id);
         (true,compatible)
     }
     /// Install confirmed spans from the ordered raster lane. The visible paper and the
@@ -1070,13 +1074,15 @@ impl Editor {
                 let live = self.live.take().unwrap();
                 let cost = live.dirty.len() * tiles::BYTES;
                 let label=restore::label(live.restore.as_deref());
-                self.commit(Resident::Plane(live.before), Change::Tiles(live.dirty), cost, label.into());
+                self.commit(Resident::Plane(live.before), Change::Tiles(live.dirty), cost, label.into(), live.archive_id);
             } else {
                 self.cancel();
             }
         }
     }
-    fn commit(&mut self, doc: Resident, change: Change, cost: usize, label: Cow<'static, str>) {
+    fn commit(&mut self, doc: Resident, change: Change, cost: usize, label: Cow<'static, str>,
+        archive_id: Option<HistoryId>)
+    {
         if self.nonlinear&&!self.redo.is_empty(){
             self.branch_commit(doc,cost,label);
             return;
@@ -1087,7 +1093,7 @@ impl Editor {
             }
         }
         self.undo.push_back(Entry {
-            key: HistoryId::fresh(),
+            key: archive_id.unwrap_or_else(HistoryId::fresh),
             doc: Some(doc),
             state: self.state,
             change,
@@ -1118,7 +1124,7 @@ impl Editor {
         let cost=dirty.len()*tiles::BYTES;
         self.change.include(&dirty);
         let change=Change::Tiles(dirty);
-        self.commit(Resident::Plane(old),change,cost,Cow::Owned(label.to_owned()));
+        self.commit(Resident::Plane(old),change,cost,Cow::Owned(label.to_owned()),None);
         Ok(())
     }
     /// Atomic metadata or tool edit. A failed edit leaves document and history unchanged.
@@ -1191,7 +1197,7 @@ impl Editor {
         }
         self.change = Change::All;
         self.plane_base = Default::default();
-        self.commit(Resident::full(old), Change::All, cost, Cow::Owned(label.to_owned()));
+        self.commit(Resident::full(old), Change::All, cost, Cow::Owned(label.to_owned()), None);
         Ok(())
     }
     pub fn add_layer(&mut self) -> Result<(), String> {

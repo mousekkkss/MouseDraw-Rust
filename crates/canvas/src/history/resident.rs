@@ -68,6 +68,38 @@ impl Resident {
 }
 
 impl Editor {
+    /// Offer the original plane to a storage worker once per live stroke.
+    /// Both thresholds count tiles. Only the two immutable roots are cloned,
+    /// even if a different prefix is already visible. Older resident entries
+    /// and a pending redo always take precedence.
+    ///
+    /// A verified receipt still needs a successful `park(id)` after commit.
+    /// It is safe to drop an unneeded offer. The regular post-commit snapshot
+    /// remains available if no receipt is adopted.
+    pub fn prepare_live_snapshot(&mut self, min_pages: usize, min_dirty: usize)
+        -> Option<(HistoryId, ColdSnapshot)>
+    {
+        let live = self.live.as_mut()?;
+        if live.archive_id.is_some() || live.raster_only || live.restore.is_some()
+            || live.before.base.edit_mask || !same_target(&live.before.base, &self.doc)
+            || live.before.pixels.len() < min_pages || live.dirty.len() < min_dirty
+            || self.memory.refused() || !self.redo.is_empty() || self.used != 0
+            // A resident entry can have zero charged tiles.
+            || self.undo.iter().rev().any(|entry| entry.doc.is_some())
+        {
+            return None;
+        }
+        let id = HistoryId::fresh();
+        live.archive_id = Some(id);
+        Some((id, ColdSnapshot(Resident::Plane(live.before.clone()))))
+    }
+
+    /// Hold an early receipt only while this very contact is uncommitted.
+    /// Once false, park by ID or discard the receipt if the entry is gone.
+    pub fn preparing(&self, id: HistoryId) -> bool {
+        self.live.as_ref().is_some_and(|live| live.archive_id == Some(id))
+    }
+
     /// Only a plane change can keep this reference. Switching layer, mask,
     /// selection, directory, session or any arbitrary edit invalidates it.
     /// The editor never owns a directory after the last resident is parked.

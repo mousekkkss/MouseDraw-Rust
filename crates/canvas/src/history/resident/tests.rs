@@ -1,6 +1,7 @@
 use super::*;
 use crate::Selection;
 use std::time::Instant;
+mod live;
 
 fn scene(count: usize) -> Document {
     let mut d = Document::new(16384, 16384, Depth::Sixteen).unwrap();
