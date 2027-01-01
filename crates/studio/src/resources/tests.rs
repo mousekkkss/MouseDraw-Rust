@@ -660,6 +660,51 @@ fn repeated_cold_reads_can_outlast_the_trim_clock() {
 }
 
 #[test]
+fn even_a_majority_free_on_small_devices_can_need_both_history_directions_on_disk() {
+    use mousedraw_canvas::{Depth, Tile, Tiles, tiles::{EDGE, PIXELS}};
+    use std::{collections::BTreeSet, sync::Arc};
+    for (total_mib, free) in [(384, 192), (512, 256), (512, 384)] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut d = Desk::new(temp.path().to_owned(), true, None);
+        let budget = |available_mib, low| crate::Event::MemoryBudget { total_mib, available_mib, low };
+        d.event(budget(free, false));
+        d.editor = Editor::new(Document::new(32 * EDGE, 8 * EDGE, Depth::Sixteen).unwrap());
+        for value in 1..=3 {
+            let keys: BTreeSet<_> = (0..256).map(|p| [p % 32, p / 32]).collect();
+            let tile = Tile::from_pixels(vec![[value, 9001, 23, 0]; PIXELS]).unwrap();
+            let page = Arc::new(tile.compact_rows().unwrap());
+            let mut pixels = Tiles::default();
+            for &key in &keys { pixels.set(key, Some(page.clone())); }
+            d.editor.edit_plane("layers", pixels, keys).unwrap();
+            if value == 1 {
+                d.poll_resources();
+                drain(&mut d);
+                assert_eq!(d.editor.parked().count(), 0);
+                d.event(budget(free, true));
+                d.poll_resources();
+                drain(&mut d);
+                assert_eq!(d.editor.parked().count(), 0);
+                d.event(budget(free, false));
+            }
+            d.poll_resources();
+            drain(&mut d);
+            assert_eq!(d.editor.parked().count(), value as usize);
+        }
+        d.now += 20.;
+        d.poll_resources();
+        assert!(!d.low_memory());
+        for (redo, v) in [(false, 2), (false, 1), (true, 2), (true, 3)] {
+            d.step_history(redo);
+            drain(&mut d);
+            assert_eq!(d.editor.doc().current_plane().pixel(3, 5), [v, 9001, 23, 0]);
+            assert_eq!(d.editor.parked().count(), 3);
+            assert_eq!(d.editor.history_bytes(), 0);
+        }
+        assert!(d.resources.warning.is_empty());
+    }
+}
+
+#[test]
 fn idle_history_can_be_adopted_by_the_very_next_contact() {
     let temp = tempfile::tempdir().unwrap();
     let mut d = Desk::new(temp.path().to_owned(), true, None);

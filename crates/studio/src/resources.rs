@@ -584,10 +584,15 @@ impl Desk {
         // this policy for the first, still resident edit.
         let between = !drawing && r.compact() && resident > hot
             && self.memory.is_some_and(|(free, total, os_low)| {
-                if os_low || free == 0 || free >= total / 2 { return false; }
+                if os_low || free == 0 { return false; }
+                // On sub-GiB systems even "most of RAM free" can mean
+                // less than the live image + both sides of a large undo.
+                // Do not turn this into an unsolicited first-step spill.
+                let small = (1..=512).contains(&total) && free <= 384;
+                if free >= total / 2 && !small { return false; }
                 let bytes = (free as usize).saturating_mul(MIB);
                 if free <= 384 && resident >= bytes / 12
-                    && (low || r.adaptive.limited() && self.editor.parked().next().is_some())
+                    && (low || (small || r.adaptive.limited()) && self.editor.parked().next().is_some())
                 {
                     return true;
                 }
