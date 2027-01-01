@@ -1,6 +1,8 @@
 use super::*;
 use std::io::{Cursor,Read};
 #[cfg(target_os = "linux")]
+mod codec;
+#[cfg(target_os = "linux")]
 mod reserve;
 const CAP:usize=48<<20;
 fn example()->Document{
