@@ -100,13 +100,22 @@ impl<const N: usize> Line<N> {
     ) {
         let mut cell = crate::texture::cells::Cell::EMPTY;
         let mut at = indices.start;
-        if COLOR && INNER && CELL && !per_tip && row.adjacent_color() {
+        let group = if COLOR { CELL && !per_tip } else { indices.len() >= 24 };
+        if INNER && group && row.adjacent_samples() {
             if dab.flow == 0. { return; }
             while indices.end - at >= 4 {
-                #[cfg(test)]
-                crate::tests::measurement::RGB_GROUPS.with(|v| v.set(v.get() + 1));
-                let samples = row.color_group(x + at as u32, dab.color, &mut cell);
-                for (lane, (coverage, ink)) in samples.into_iter().enumerate() {
+                let samples = if COLOR {
+                    #[cfg(test)]
+                    crate::tests::measurement::RGB_GROUPS.with(|v| v.set(v.get() + 1));
+                    row.color_group(x + at as u32, dab.color, &mut cell)
+                } else {
+                    #[cfg(test)]
+                    crate::tests::measurement::MASK_GROUPS.with(|v| v.set(v.get() + 1));
+                    row.mask_group(x + at as u32).map(|amount| (amount, dab.color))
+                };
+                for (lane, (amount, ink)) in samples.into_iter().enumerate() {
+                    let i = at + lane;
+                    let coverage = if !COLOR && per_tip { amount * self.sheet[i] } else { amount };
                     // A fine deposit may change a local ceiling even if
                     // the equivalent word would round down to zero.
                     let word = if FINE && PEAK {
@@ -117,12 +126,11 @@ impl<const N: usize> Line<N> {
                         if w == 0 { continue; }
                         w
                     };
-                    let i = at + lane;
                     if PEAK {
                         let factor = if material { self.sheet[i] } else { 1. };
                         self.peak[i] = self.peak[i].max(unit(dab.ceiling * factor));
                     }
-                    self.ink::<FINE, true>(i, ink, word, f64::from(coverage) * f64::from(dab.flow));
+                    self.ink::<FINE, COLOR>(i, ink, word, f64::from(coverage) * f64::from(dab.flow));
                 }
                 at += 4;
             }

@@ -430,25 +430,36 @@ impl ImageRow<'_> {
     }
 
     #[inline]
-    pub(crate) fn adjacent_color(&self) -> bool {
+    pub(crate) fn adjacent_samples(&self) -> bool {
         let p = &self.head.primary;
         Cell::adjacent(self.view, 0.5 * p.cos * p.inv_x, 0.5 * p.sin * p.inv_y)
     }
 
-    /// Interior RGB samples only. Reproject each actual pixel from
-    /// document coordinates, including reflection. No stepped UVs.
+    /// Interior samples only. Reproject each physical pixel including
+    /// reflection. No stepping or rounding of UV increments.
     #[inline(always)]
-    pub(crate) fn color_group(
-        &self, left: u32, ink: crate::Color, cell: &mut Cell,
-    ) -> [(f32, crate::Color); 4] {
+    fn group_uv(&self, left: u32) -> [[f32; 2]; 4] {
         let p = &self.head.primary;
-        let uv = std::array::from_fn(|i| {
+        std::array::from_fn(|i| {
             let dx = ((left + i as u32) as f32 + 0.5) - p.x;
             let u = (dx * p.cos + self.sin_y) * p.inv_x;
             let v = (self.cos_y - dx * p.sin) * p.inv_y;
             [0.5 * (p.orient_u(u) + 1.), 0.5 * (v + 1.)]
-        });
-        cell.group(self.view, uv, ink).map(|(coverage, c)| (p.area * coverage, c))
+        })
+    }
+
+    #[inline(always)]
+    pub(crate) fn color_group(
+        &self, left: u32, ink: crate::Color, cell: &mut Cell,
+    ) -> [(f32, crate::Color); 4] {
+        let area = self.head.primary.area;
+        cell.group(self.view, self.group_uv(left), ink).map(|(coverage, c)| (area * coverage, c))
+    }
+
+    #[inline(always)]
+    pub(crate) fn mask_group(&self, left: u32) -> [f32; 4] {
+        let area = self.head.primary.area;
+        self.view.mask_group(self.group_uv(left)).map(|coverage| area * coverage)
     }
 
     /// After the interior guard, both axes have two valid neighbours.

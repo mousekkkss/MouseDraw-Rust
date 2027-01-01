@@ -832,6 +832,33 @@ impl View<'_> {
         Stamp { rgb: self.rgb, indices, words, tx: x - col as f32, ty: y - row as f32 }
     }
 
+    /// Only the *source words* may be shared. Keep every sample's own
+    /// f32 phase, including a rotation that crosses a row mid-group.
+    #[inline(always)]
+    pub(crate) fn mask_group(self, uv: [[f32; 2]; 4]) -> [f32; 4] {
+        debug_assert!(self.rgb.is_none());
+        let points = uv.map(|[u, v]| {
+            debug_assert!(self.interior(u, v));
+            [u * self.w as f32 - 0.5, v * self.h as f32 - 0.5]
+        });
+        let origin = points.map(|[x, y]| [x as u32, y as u32]);
+        if origin[0] != origin[3] || origin[0] != origin[1] || origin[0] != origin[2] {
+            return uv.map(|[u, v]| self.interior_stamp(u, v).coverage());
+        }
+        let [col, row] = origin[0];
+        let at = (row * self.w + col) as usize;
+        let next = at + self.w as usize;
+        let [a, b, c, d] = [at, at + 1, next, next + 1]
+            .map(|i| f32::from(self.data[i]) * (1. / 65535.));
+        points.map(|[x, y]| {
+            let tx = x - col as f32;
+            let ty = y - row as f32;
+            let top = a + (b - a) * tx;
+            let bottom = c + (d - c) * tx;
+            top + (bottom - top) * ty
+        })
+    }
+
     pub(crate) fn repeat_mode(&self, reference: bool) -> Address {
         if reference { return Address::Repeat; }
         if self.w.is_power_of_two() && self.h.is_power_of_two() {

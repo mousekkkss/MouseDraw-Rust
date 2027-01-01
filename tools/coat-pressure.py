@@ -29,6 +29,10 @@ if "--cells" in sys.argv:
     BASE = "1323819cf29eed4abc2887d1f14a7b5a8e0e0bb3"
 
 
+if "--alpha-group" in sys.argv:
+    BASE = "8876ab6daad7a942c25aea84383a131678bae64c"
+
+
 def main(paired):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
