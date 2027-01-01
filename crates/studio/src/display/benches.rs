@@ -142,3 +142,5 @@ fn cold_navigation_frame() {
         }
     }
 }
+
+mod updates;

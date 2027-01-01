@@ -306,11 +306,7 @@ impl Projection {
             );
             mid.distance_sq(tip).to_bits()
         });
-        let cold = keys.iter().copied().filter(|&k| {
-            self.draw_level(k, level) == level
-                && self.tiles.get(&(k,level)).is_none_or(|v|v.dirty)
-        });
-        let mut frame = grid::Frame::new(doc, level, cold);
+        let mut frame = self.prepare_cells(doc, level, &keys);
         let mut mesh = Mesh::default();
         for key in keys {
             let [x, y] = key;
@@ -365,6 +361,14 @@ impl Projection {
         }
         false
     }
+    fn prepare_cells<'a>(&self, doc: &'a Document, level: u32, keys: &[Coord]) -> grid::Frame<'a> {
+        let cold = keys.iter().copied().filter(|&k| {
+            self.draw_level(k, level) == level
+                && self.tiles.get(&(k,level)).is_none_or(|v|v.dirty)
+        });
+        grid::Frame::new(doc, level, cold)
+    }
+
     fn draw_level(&self, key: Coord, requested: u32) -> u32 {
         if self.navigation.expires.is_none() || self.tiles.contains_key(&(key,requested)) {
             return requested;
