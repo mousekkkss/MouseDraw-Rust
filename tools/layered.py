@@ -312,6 +312,14 @@ def main():
                 (prior / source.parent).mkdir(parents=True, exist_ok=True)
                 # Keep the workload identical when building pre-compact APIs.
                 text = source.read_text()
+                if name == "memory/complex.rs" and "pub fn stroke_refused(" not in (
+                        prior / "crates/canvas/src/history.rs").read_text():
+                    # Early editors only expose end_at(). The extra replay
+                    # check is for current --proof seeds, never comparison
+                    # builds. Keep the current refusal check intact.
+                    assert not args.proof and not os.environ.get("MD_TEST_SERIAL_TRUTH")
+                    text = text.replace("editor.end_at(point(32)) && !editor.stroke_refused()",
+                                        "editor.end_at(point(32))")
                 if base.startswith("987dde0"):
                     text = text.replace("mds::load_for_editing(", "mds::load_with_limit(")
                     if name in ("memory.rs", "memory/profile.rs"):
