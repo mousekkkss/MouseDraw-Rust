@@ -238,7 +238,7 @@ impl Raster {
         // address space is tight, its untouched blocks may be replayed
         // independently. Keep the normal deposit for all overlaps.
         let extend = self.opening_live.is_some() && publish && !terminal && !replay
-            && dabs.len() == 1 && peak && fine && self.tight_motion();
+            && dabs.len() == 1 && peak && fine && self.tight_motion(b.size >= 4096.);
         let prior = if !dabs.is_empty() { self.opening_live.take() } else { None };
         let mut line = Line {
             paint: [[0;4]; WIDTH], peak: [0; WIDTH], touched: [false; WIDTH], sheet: [1.; WIDTH],

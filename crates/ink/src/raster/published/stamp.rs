@@ -37,15 +37,38 @@ impl Stored {
     }
 }
 
+// A wide dry RGB motion can add half the original footprint in one
+// pressure change. Each additional 32x32 page would carry 8 KiB of
+// pigment and 2 KiB of peaks. Leave a sixth of the probe for directory
+// growth and the next destination band. This only selects equivalent
+// representations, and is bounded independently of the document size.
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
+fn motion_probe(pages: usize, wide: bool) -> usize {
+    let (bytes, max) = if wide { (6, 48) } else { (4, 16) };
+    pages.saturating_mul(SIDE * SIDE * bytes).clamp(4 << 20, max << 20)
+}
+
+#[cfg(test)]
+#[test]
+fn wide_motion_covers_the_growth_of_the_verified_first_move() {
+    // 7424 down, 11214 after the next dab in the 8K 4096px fixture.
+    let growth = (11214 - 7424) * SIDE * SIDE * (size_of::<Color>() + size_of::<u16>());
+    assert!((16 << 20) < growth && motion_probe(7424, true) > growth);
+    assert_eq!(motion_probe(7424, false), 16 << 20);
+    assert_eq!(motion_probe(1911, false), 1911 * 4096);
+    assert_eq!(motion_probe(256, true), 4 << 20);
+    assert_eq!(motion_probe(usize::MAX, true), 48 << 20);
+}
+
 impl Raster {
     /// One non-resident probe per eligible stroke. It cannot observe
     /// application memory and never retains or touches the reservation.
-    pub(in crate::raster) fn tight_motion(&self) -> bool {
+    pub(in crate::raster) fn tight_motion(&self, _wide: bool) -> bool {
         #[cfg(test)]
         if super::tests::DEFER_MOTION.get() { return true; }
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if self.pages.len() >= 256 && self.memory.direct_pages() {
-            let spare = self.pages.len().saturating_mul(SIDE * SIDE * 4).clamp(4 << 20, 16 << 20);
+            let spare = motion_probe(self.pages.len(), _wide);
             return memmap2::MmapMut::map_anon(spare).is_err();
         }
         false
