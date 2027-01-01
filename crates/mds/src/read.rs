@@ -4,7 +4,7 @@ use crate::{
     AssetState, Axis, BUDGET, Cache, Context, DAMAGED, Document, INVALID, LIMIT, PlaneState,
     Result, Version, block::*, directory::*, fields, io, thumbnail, tick,
 };
-use mousedraw_canvas::{Coord, Depth, Layer, Selection, Tile, Tiles};
+use mousedraw_canvas::{Coord, Depth, Layer, PIXELS, Selection, SelectionPage, Tile, Tiles};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
@@ -1051,17 +1051,43 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         }
         Ok(layer)
     }
+    fn selection_page(&mut self, block: Block) -> Result<Arc<SelectionPage>> {
+        block.check(ALPHA, u64::MAX)?;
+        let mut words = Vec::new();
+        let count = PIXELS;
+        #[cfg(test)]
+        let count = crate::tests::selection_cache::request(count);
+        crate::prepare_buffer(&mut words, count, 0u16)?;
+        // Verify the little-endian bytes in their final allocation. The
+        // compressed scratch is shared with the layer decoder for this load.
+        block.read_into(self.input, 0, bytemuck::cast_slice_mut(&mut words), &mut self.compressed)?;
+        #[cfg(target_endian = "big")]
+        for v in &mut words {
+            *v = u16::from_le(*v);
+        }
+        let page = Arc::new(SelectionPage::new(words)?);
+        self.remember(block);
+        Ok(page)
+    }
     fn selection(&mut self, s: A16, size: Coord) -> Result<Selection> {
         let entries = self.entries(s.plane, ALPHA, &|| "选区".into())?;
         let mut selection = Selection::new(size, s.base);
+        // Keep only a few verified blocks from this one selection. Equality
+        // includes the address, codec and lengths, not just the digest.
+        // Admission and COW still charge every logical page in full.
+        let mut recent: [Option<(Block, Arc<SelectionPage>)>; 4] = std::array::from_fn(|_| None);
+        let mut next = 0;
         for ([x, y], block) in entries {
             self.pulse()?;
-            match self.block(block) {
-                Ok(data) => {
-                    let mut values = Vec::new();
-                    values.try_reserve_exact(data.len()/2).map_err(|_| BUDGET)?;
-                    values.extend(data.chunks_exact(2).map(|v| u16::from_le_bytes([v[0], v[1]])));
-                    selection.set_page([x, y], values)?;
+            if let Some((_, page)) = recent.iter().flatten().find(|(key, _)| *key == block) {
+                selection.set_shared_page([x, y], Arc::clone(page))?;
+                continue;
+            }
+            match self.selection_page(block) {
+                Ok(page) => {
+                    selection.set_shared_page([x, y], Arc::clone(&page))?;
+                    recent[next] = Some((block, page));
+                    next = (next + 1) % recent.len();
                 }
                 Err(e) if e == BUDGET => return Err(e),
                 Err(e) => self.warn(format!("选区图块 ({x},{y}) 损坏，已恢复为默认选区。{e}"))?,

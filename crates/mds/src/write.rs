@@ -499,18 +499,26 @@ impl<W: Write> Writer<'_, W> {
         } else {
             // Selection::iter sorts by coordinate tuple (x,y). Plane
             // records on disk are canonical row-major (y,x).
-            let mut pages: Vec<_> = selection.iter().collect();
+            let iter = selection.iter();
+            let count = iter.size_hint().1.ok_or(LOW_MEMORY)?;
+            #[cfg(test)]
+            let count = crate::tests::selection_cache::request(count);
+            let mut pages = buffer(count)?;
+            pages.extend(iter);
             pages.sort_unstable_by_key(|(p, _)| [p[1], p[0]]);
             let mut index = buffer(pages.len().checked_mul(ENTRY).ok_or(LOW_MEMORY)?)?;
+            #[cfg(target_endian = "big")]
+            let mut encoded = buffer::<u16>(mousedraw_canvas::PIXELS)?;
             for (coord, values) in pages {
                 self.pulse()?;
                 #[cfg(target_endian = "little")]
                 let bytes = bytemuck::cast_slice(values);
                 #[cfg(target_endian = "big")]
-                let bytes = &values
-                    .iter()
-                    .flat_map(|v| v.to_le_bytes())
-                    .collect::<Vec<_>>();
+                let bytes = {
+                    encoded.clear();
+                    encoded.extend(values.iter().map(|v| v.to_le()));
+                    bytemuck::cast_slice(&encoded)
+                };
                 record(&mut index, coord, self.put(ALPHA, bytes)?);
             }
             self.index(&index)?
