@@ -7,7 +7,7 @@ use crate::{
     Recovery, Result, Saved, Stamp, Stats, Version,
     block::*,
     io,
-    read::cover,
+    read::{cover, PageMode},
     tick,
     write::{self, Capture, Cover, Staged},
 };
@@ -147,7 +147,7 @@ pub fn load_with_limit(
     budget: usize,
     ctx: &Context,
 ) -> Result<(Document, Stamp)> {
-    load_checked(path.as_ref(), budget, ctx, false)
+    load_checked(path.as_ref(), budget, ctx, PageMode::Strict)
 }
 
 /// Open an editable native file using verified, sample-packed pages when
@@ -158,10 +158,21 @@ pub fn load_for_editing(
     budget: usize,
     ctx: &Context,
 ) -> Result<(Document, Stamp)> {
-    load_checked(path.as_ref(), budget, ctx, true)
+    load_checked(path.as_ref(), budget, ctx, PageMode::Editable)
 }
 
-fn load_checked(path: &Path, budget: usize, ctx: &Context, local: bool)
+/// Keep native placement on the original compact-page CPU limit. The
+/// local editor's separate allowance for uniform grids is not available
+/// to documents opened as external import sources.
+pub fn load_for_placement(
+    path: impl AsRef<Path>,
+    budget: usize,
+    ctx: &Context,
+) -> Result<(Document, Stamp)> {
+    load_checked(path.as_ref(), budget, ctx, PageMode::Placement)
+}
+
+fn load_checked(path: &Path, budget: usize, ctx: &Context, mode: PageMode)
     -> Result<(Document, Stamp)>
 {
     ctx.checkpoint()?;
@@ -169,7 +180,7 @@ fn load_checked(path: &Path, budget: usize, ctx: &Context, local: bool)
     let before = info(&file)?;
     let (head,incomplete) = Head::current(&mut file)?;
     let mut reader = Reader::at(file, head, budget)?;
-    let (doc, cache, _) = reader.materialize_checked(budget, false, ctx, local)?;
+    let (doc, cache, _) = reader.materialize_checked(budget, false, ctx, mode)?;
     check_path(path, &reader.input)?;
     if info(&reader.input)? != before || Head::current(&mut reader.input)? != (head,incomplete) {
         return Err(CONFLICT.into());
@@ -315,7 +326,8 @@ fn load_generation(
     for _ in 0..HISTORY_LIMIT {
         ctx.checkpoint()?;
         if reader.head.version.generation == generation {
-            let doc = reader.materialize_checked(budget, false, ctx, local)?.0;
+            let mode = if local { PageMode::Editable } else { PageMode::Strict };
+            let doc = reader.materialize_checked(budget, false, ctx, mode)?.0;
             drop(reader);
             check_path(path,&input)?;
             if info(&input)?!=before||Head::read(&mut input)?!=head{return Err(CONFLICT.into());}

@@ -55,6 +55,7 @@ fn entire_verified_uniform_grid() {
         let len = fs::metadata(&path).unwrap().len();
         let original = fs::read(&path).unwrap();
         assert_eq!(load_with_limit(&path, cap << 20, &ctx).err().as_deref(), Some(BUDGET));
+        assert_eq!(load_for_placement(&path, cap << 20, &ctx).err().as_deref(), Some(BUDGET));
         assert_eq!(load_for_editing(&path, (cap - 1) << 20, &ctx).err().as_deref(), Some(BUDGET));
         for limit in [control, cap] {
             let budget = limit << 20;

@@ -45,7 +45,7 @@ const MAX_REFERENCES:usize=2<<20;
 impl<R:Read+Seek> Loader<'_,R>{
     pub(super) fn admit_shared(
         &mut self,estimate:usize,budget:usize,planes:impl Iterator<Item=Plane>+Clone,
-        local: bool,
+        mode: super::PageMode,
     )->Result<()>{
         self.ctx.checkpoint()?;
         let references=planes.clone().try_fold(0usize,|n,p|n.checked_add(p.count())).ok_or(BUDGET)?;
@@ -81,7 +81,7 @@ impl<R:Read+Seek> Loader<'_,R>{
                 tick(self.ctx,visited)?;
                 first(&mut pages, block)?;
                 if pages.len()>available {
-                    if !local { return Err(BUDGET.into()); }
+                    if mode == super::PageMode::Strict { return Err(BUDGET.into()); }
                     // Studio may reopen a document whose exact resident
                     // pages fit even when every plane expanded would not.
                     // Bound CPU work as well as retained pixels. Do not
@@ -91,6 +91,16 @@ impl<R:Read+Seek> Loader<'_,R>{
                     self.retained_left = Some(budget.checked_sub(fixed)
                         .and_then(|n| n.checked_sub(2 * BYTES)).ok_or(BUDGET)?);
                     self.pages_left = references.min(available.saturating_mul(4));
+                    if mode == super::PageMode::Editable {
+                        // A uniform page needs no sample classification or
+                        // per-pixel packing after the mandatory digest pass.
+                        // Keep the original work bound on all general pages,
+                        // and a combined ceiling of 4x the editor budget.
+                        // Charge the full directory and every new slab from
+                        // retained_left independently of this CPU bound.
+                        let total = references.min((budget / BYTES).saturating_mul(4));
+                        self.uniform_left = total.saturating_sub(self.pages_left);
+                    }
                     self.compact = true;
                     return self.ctx.checkpoint();
                 }

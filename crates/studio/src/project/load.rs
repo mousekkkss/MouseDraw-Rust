@@ -126,7 +126,11 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
                 mds::load_version_for_editing(&path, generation, limit, ctx)?
             }
             ReadMode::Import | ReadMode::Library | ReadMode::Resume => {
-                let (doc, stamp) = mds::load_for_editing(&path, limit, ctx)?;
+                let (doc, stamp) = if mode == ReadMode::Import {
+                    mds::load_for_placement(&path, limit, ctx)?
+                } else {
+                    mds::load_for_editing(&path, limit, ctx)?
+                };
                 if let Some(newer)=stamp.incomplete_newer(){
                     // A partially transferred cloud file can end exactly
                     // at an older, valid root. Never make this fallback the

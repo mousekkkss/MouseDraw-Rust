@@ -23,7 +23,7 @@ pub use read::{Reader, Summary, decode, decode_with_limit,tile_charge,plane_char
 pub use store::journal::JournalCache;
 pub use thumbnail::sample_flat_preview;
 pub use store::{
-    checkpoint, checkpoint_log, checkpoint_log_with_limit, compact, compact_with_limit, history, load, load_for_editing, load_version,
+    checkpoint, checkpoint_log, checkpoint_log_with_limit, compact, compact_with_limit, history, load, load_for_editing, load_for_placement, load_version,
     load_version_for_editing, load_version_with_limit, load_with_limit,
     preview, recover, recover_with_limit, save, save_with_limit, stamp,
     HISTORY_RESERVATION, history_from, history_with_limit, stamp_with_limit,

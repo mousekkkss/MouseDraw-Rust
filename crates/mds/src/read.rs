@@ -14,6 +14,10 @@ use std::{
 };
 mod styled;
 mod sharing;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageMode { Strict, Placement, Editable }
+
 pub use sharing::{tile_charge,plane_charge,document_charge,editable_postload_charge};
 #[derive(Clone,Copy,PartialEq)]
 enum Channel{Paint,Mask,Vector}
@@ -608,7 +612,7 @@ impl<R: Read + Seek> Reader<R> {
         let estimate=count.saturating_mul(mousedraw_canvas::tiles::BYTES + 512).saturating_add(required);
         let mut loader = Loader::new(&mut self.input, self.body.grid(), false, ctx);
         if estimate>budget {
-            loader.admit_shared(estimate,budget,std::iter::once(info.pixels).chain(info.mask), false)?;
+            loader.admit_shared(estimate,budget,std::iter::once(info.pixels).chain(info.mask), PageMode::Strict)?;
         }
         let mut layer=loader.layer(&info)?;
         for field in self.body.fields.iter().filter(|r|r.layer==Some(id)){
@@ -638,11 +642,11 @@ impl<R: Read + Seek> Reader<R> {
         repair: bool,
         ctx: &Context,
     ) -> Result<(Document, Cache, Vec<String>)> {
-        self.materialize_checked(budget, repair, ctx, false)
+        self.materialize_checked(budget, repair, ctx, PageMode::Strict)
     }
 
     pub(crate) fn materialize_checked(
-        &mut self, budget: usize, repair: bool, ctx: &Context, local: bool,
+        &mut self, budget: usize, repair: bool, ctx: &Context, mode: PageMode,
     ) -> Result<(Document, Cache, Vec<String>)> {
         #[cfg(test)]
         let mut timing = crate::tests::load_profile::Clock::start();
@@ -657,11 +661,11 @@ impl<R: Read + Seek> Reader<R> {
             let planes=self.body.layers.iter()
                 .flat_map(|layer|std::iter::once(layer.pixels).chain(layer.mask))
                 .chain(self.body.planes.values().copied());
-            loader.admit_shared(estimate,budget,planes,local && !repair)?;
+            loader.admit_shared(estimate, budget, planes, if repair { PageMode::Strict } else { mode })?;
         }
         // Keep the scope of shared cold descriptors inside one verified
         // local editing load. External streams and repair stay unchanged.
-        if local && !repair && loader.compact {
+        if mode != PageMode::Strict && !repair && loader.compact {
             loader.cold_batch = Some(Default::default());
         }
         #[cfg(test)]
@@ -800,6 +804,7 @@ struct Loader<'a, R> {
     compressed: Vec<u8>,
     planes: HashMap<Block, (Tiles, Arc<PlaneState>, bool)>,
     pages_left: usize,
+    uniform_left: usize,
     retained_left: Option<usize>,
     cold_batch: Option<mousedraw_canvas::tiles::ColdBatch>,
     damaged: HashSet<Block>,
@@ -825,6 +830,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             compressed: Vec::new(),
             planes: HashMap::new(),
             pages_left: usize::MAX,
+            uniform_left: 0,
             retained_left: None,
             cold_batch: None,
             damaged: HashSet::new(),
@@ -887,7 +893,14 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             return Ok(tile.clone());
         }
         if self.damaged.contains(&block){return Err(DAMAGED.into());}
-        self.pages_left=self.pages_left.checked_sub(1).ok_or(BUDGET)?;
+        // Only the fixed eight-byte RGBA encoding gets the dedicated
+        // slots. All descriptor, integrity and retained-byte checks below
+        // apply regardless of which counter is consumed.
+        if block.codec == 2 && self.uniform_left != 0 {
+            self.uniform_left -= 1;
+        } else {
+            self.pages_left = self.pages_left.checked_sub(1).ok_or(BUDGET)?;
+        }
         // A raw page keeps the destination of the verified read. A
         // compact page leaves it for the next iteration. A damaged read
         // cannot escape this scratch buffer or enter the shared ledger.
@@ -919,7 +932,13 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         {
             #[cfg(test)]
             { timing.batch = true; }
-            batch.compact(&self.samples, self.compact)
+            // read_into has verified the entire expanded body and its
+            // digest. The solid codec can only repeat this exact word.
+            if block.codec == 2 {
+                Some(batch.uniform(self.samples[0]))
+            } else {
+                batch.compact(&self.samples, self.compact)
+            }
         } else if self.compact || cold {
             Tile::compact_samples(&self.samples, self.compact).map(|page| {
                 let bytes = page.buffer_bytes();

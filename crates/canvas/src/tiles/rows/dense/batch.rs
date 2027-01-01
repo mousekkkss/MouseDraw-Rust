@@ -71,13 +71,23 @@ impl ColdBatch {
     /// and both Arc counters, exactly once for the reader's limit.
     pub fn compact(&mut self, src: &[Color], aggressive: bool) -> Option<(Tile, usize)> {
         let tile = Tile::pack_samples(src, aggressive, false, Some(self))?;
+        Some(Self::charged(tile))
+    }
+
+    /// Build a group slot directly when the source describes a single
+    /// verified, repeated color, including hidden RGB below zero alpha.
+    pub fn uniform(&mut self, color: Color) -> (Tile, usize) {
+        Self::charged(self.solid(color))
+    }
+
+    fn charged(tile: Tile) -> (Tile, usize) {
         let charge = match &tile.body {
             Body::Ordinary(..) => tile.buffer_bytes(),
             Body::Solid(0, group, _) => reserved(group),
             Body::Ramp(0, group, _) => reserved(group),
             _ => 0,
         };
-        Some((tile, charge))
+        (tile, charge)
     }
 
     pub(super) fn solid(&mut self, color: Color) -> Tile {
