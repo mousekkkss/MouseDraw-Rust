@@ -53,6 +53,17 @@ pub enum Destination {
     Named(PathBuf, SaveKind),
     Compact(usize),
 }
+impl Destination {
+    fn is_copy(&self) -> bool {
+        matches!(self, Self::Named(_, SaveKind::Copy | SaveKind::Legacy))
+    }
+}
+#[derive(Clone, Copy)]
+enum Retry {
+    Allocation,
+    Directory { revision: u64, bytes: usize },
+    Copy(u64),
+}
 struct Commit {
     path: PathBuf,
     compatibility: Option<&'static str>,
@@ -61,6 +72,9 @@ struct Commit {
 struct WriteJob {
     kind: Destination,
     revision: u64,
+    // The exact reservation survives a queue reissue, too. The memory
+    // ceiling may already have changed by the time we poll the ticket.
+    bytes: usize,
     // An already reissued save no longer has an admission marker.
     automatic: bool,
     task: Ticket<Commit>,
@@ -72,7 +86,6 @@ struct WriteJob {
 }
 struct Start {
     entered: Arc<AtomicBool>,
-    bytes: usize,
 }
 struct Reissue {
     kind: Destination,
@@ -122,9 +135,10 @@ pub struct Writes {
     queued: std::collections::VecDeque<Destination>,
     active: Option<WriteJob>,
     reissue: Option<Reissue>,
-    // This permits a fresh automatic capture after a proven pre-commit
-    // refusal. Never hold a snapshot or a user-chosen path for the retry.
+    // This permits a fresh automatic library capture. Never hold a
+    // snapshot or a user-chosen path for the retry.
     auto_retry: Option<f64>,
+    retry: Option<Retry>,
     pub failed: Option<String>,
     pub summary: String,
     // A close decision never marks pixels saved or applies to a future revision.
@@ -160,6 +174,7 @@ impl Writes {
             active: None,
             reissue: None,
             auto_retry: None,
+            retry: None,
             failed: None,
             summary: String::new(),
             discard: None,
@@ -185,9 +200,47 @@ impl Writes {
         {
             return;
         }
+        // A separate copy cannot resolve a conflict on the main file.
+        if !kind.is_copy() || matches!(self.retry, Some(Retry::Copy(_))) {
+            self.clear_failure();
+        }
+        self.queued.push_back(kind);
+    }
+    fn clear_failure(&mut self) {
         self.failed = None;
         self.auto_retry = None;
-        self.queued.push_back(kind);
+        self.retry = None;
+    }
+    fn reject(&mut self, now: f64, message: String, retry: Option<Retry>) {
+        if matches!(retry, Some(Retry::Copy(_))) && self.failed.is_some()
+            && !matches!(self.retry, Some(Retry::Copy(_)))
+        {
+            // The copy still has its own alert. Keep the original library
+            // failure and its retry policy, including a hard stop.
+            return;
+        }
+        self.failed = Some(message);
+        self.auto_retry = retry.map(|_| now + RETRY_SECONDS);
+        self.retry = retry;
+    }
+    fn library_ready(&self, now: f64, revision: u64, established: bool, pool: &Scheduler) -> bool {
+        if self.failed.is_none() {
+            return true;
+        }
+        if !self.auto_retry.is_some_and(|at| now >= at) {
+            return false;
+        }
+        match self.retry {
+            Some(Retry::Allocation) => true,
+            Some(Retry::Directory { revision: attempted, bytes }) => {
+                attempted != revision || pool.stats().memory_limit > bytes
+            }
+            // Only an existing stamped original can be saved without a
+            // further edit. For a new canvas don't invent a destination
+            // just because a one-off copy failed.
+            Some(Retry::Copy(attempted)) => established || attempted != revision,
+            None => false,
+        }
     }
     pub(super) fn confirm_discard(&mut self, editor: &Editor) {
         if !editor.drawing() {
@@ -490,7 +543,6 @@ impl Project {
         }else{(estimate.min(limit),None)};
         let admission = self.io.reissue.is_none().then(|| Start {
             entered: Arc::new(AtomicBool::new(false)),
-            bytes: reservation,
         });
         let entered = admission.as_ref().map(|s| s.entered.clone());
         let task = pool.submit(Priority::Save, reservation, move |ctx| {
@@ -539,6 +591,7 @@ impl Project {
         Ok(WriteJob {
             kind,
             revision,
+            bytes: reservation,
             automatic,
             task,
             compact_retry,
@@ -562,18 +615,26 @@ impl Project {
                 return;
             }
             Err(e) => {
-                self.io.auto_retry = (job.automatic && matches!(job.kind, Destination::Library)
-                    && mds::save_allocation_refused(&e)).then_some(now + RETRY_SECONDS);
+                let retry = if job.kind.is_copy() {
+                    Some(Retry::Copy(job.revision))
+                } else if matches!(job.kind, Destination::Library) {
+                    if mds::save_needs_more_memory(&e) {
+                        Some(Retry::Directory { revision: job.revision, bytes: job.bytes })
+                    } else if job.automatic && mds::save_allocation_refused(&e) {
+                        Some(Retry::Allocation)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let message = format!("{}  保存失败  {e}", self.title);
-                self.io.failed = Some(message.clone());
+                self.io.reject(now, message.clone(), retry);
                 feedback.alert = Some(message);
                 return;
             }
         };
-        let copy = matches!(
-            job.kind,
-            Destination::Named(_, SaveKind::Legacy | SaveKind::Copy)
-        );
+        let copy = job.kind.is_copy();
         if let Some(saved) = &done.saved {
             let s = &saved.stats;
             self.io.summary = format!(
@@ -585,6 +646,9 @@ impl Project {
             );
         }
         if copy {
+            if matches!(self.io.retry, Some(Retry::Copy(_))) {
+                self.io.clear_failure();
+            }
             let mut message = format!("已保存本机副本  {}", name(&done.path));
             if let Some(note) = done.compatibility {
                 message.push('\n');
@@ -593,8 +657,7 @@ impl Project {
             feedback.alert = Some(message);
             feedback.share = Some(done.path);
         } else if let Some(saved) = done.saved {
-            self.io.failed = None;
-            self.io.auto_retry = None;
+            self.io.clear_failure();
             self.io.generation_count = saved.stamp.generation;
             self.base = Some(saved.stamp);
             self.title = name(&done.path);
@@ -642,7 +705,7 @@ impl Project {
             if result.is_err()
                 && let Some(start) = &job.admission
                 && !start.entered.load(Ordering::Acquire)
-                && start.bytes > pool.stats().memory_limit
+                && job.bytes > pool.stats().memory_limit
             {
                 if self.io.discard.is_none() && !followed_by_flush {
                     self.io.reissue = Some(Reissue {
@@ -702,9 +765,10 @@ impl Project {
             let due = dirty
                 && !self.io.embedded
                 && enabled
-                && (self.io.failed.is_none() || self.io.auto_retry.is_some_and(|at| now >= at))
                 && (now - self.io.first >= FORCE_AFTER
-                    || !controlled && now - self.io.last >= delay as f64 / 1000.);
+                    || !controlled && now - self.io.last >= delay as f64 / 1000.)
+                && self.io.library_ready(now, editor.revision(),
+                    self.path.is_some() && self.base.is_some(), pool);
             if self.io.reissue.is_some() && controlled {
                 return out;
             }
@@ -735,7 +799,9 @@ impl Project {
                 match result {
                     Ok(job) => {
                         if automatic { admission.slots -= 1; }
-                        if self.io.auto_retry.take().is_some() { self.io.failed = None; }
+                        if !job.kind.is_copy() && self.io.auto_retry.is_some() {
+                            self.io.clear_failure();
+                        }
                         self.io.reissue = None;
                         self.io.active = Some(job);
                         self.io.first = now;
@@ -754,9 +820,14 @@ impl Project {
                         self.io.reissue = None;
                         #[cfg(feature="diagnostics")]
                         {out.schedule_error=true;}
-                        self.io.auto_retry = (refused && automatic && matches!(kind, Destination::Library))
-                            .then_some(now + RETRY_SECONDS);
-                        self.io.failed = Some(e.clone());
+                        let retry = if kind.is_copy() {
+                            Some(Retry::Copy(editor.revision()))
+                        } else if refused && automatic && matches!(kind, Destination::Library) {
+                            Some(Retry::Allocation)
+                        } else {
+                            None
+                        };
+                        self.io.reject(now, e.clone(), retry);
                         out.alert = Some(e);
                     }
                 }

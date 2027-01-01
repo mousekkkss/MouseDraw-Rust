@@ -5,7 +5,7 @@ use crate::Stamp;
 
 const MIB:usize=1<<20;
 pub(crate) const COMPACT_LIMIT:&str="整理历史的索引超过本次内存额度，请减少保留版本数或提高工作内存预算。原文件未修改";
-const SAVE_LIMIT:&str="保存工程所需的目录和索引超过工作内存额度，请提高内存预算。原文件未修改";
+pub(crate) const SAVE_LIMIT:&str="保存工程所需的目录和索引超过工作内存额度，请提高内存预算。原文件未修改";
 
 struct Inventory {
     root:usize,

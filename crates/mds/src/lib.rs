@@ -33,6 +33,12 @@ pub use write::{encode,encode_embedded,encode_embedded_with_limit,embedded_reser
 /// Cancellation, damaged input and commit conflicts must not be retried.
 pub fn compact_needs_more_memory(error:&str)->bool{error==write::COMPACT_LIMIT}
 
+/// The precise directory estimate exceeded this job's reservation before
+/// opening the destination. Retrying unchanged input needs a larger budget.
+pub fn save_needs_more_memory(error: &str) -> bool {
+    error == write::SAVE_LIMIT
+}
+
 /// Only an explicit writer refusal before publication may be retried
 /// as transient memory pressure. Conflicts and I/O failures stay visible.
 pub fn save_allocation_refused(error: &str) -> bool {

@@ -173,7 +173,7 @@ mod ledger;
 #[cfg(test)]
 mod handoff;
 pub use reservation::{compact_reservation,embedded_reservation,log_reservation,save_reservation};
-pub(crate) use reservation::{check_save,rebind_cost,COMPACT_LIMIT};
+pub(crate) use reservation::{check_save,rebind_cost,COMPACT_LIMIT,SAVE_LIMIT};
 
 pub(crate) struct Capture<'a> {
     pub version: Version,

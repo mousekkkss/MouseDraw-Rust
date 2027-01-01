@@ -6,6 +6,7 @@ use mousedraw_workset::Context;
 use std::sync::mpsc;
 
 mod failures;
+mod retry;
 
 thread_local! {
     static REFUSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -136,7 +137,7 @@ fn only_proven_uncommitted_automatic_refusals_recapture_the_latest_revision() {
         let task = pool.submit(Priority::Save, 1, move |_| Err(error.to_owned())).unwrap();
         desk.projects.current.io.active = Some(WriteJob {
             kind: Destination::Library, automatic, revision: desk.editor.revision(),
-            task, compact_retry: None, admission: None,
+            task, bytes: 1, compact_retry: None, admission: None,
         });
         barrier(&pool);
         desk.now = 1.;
