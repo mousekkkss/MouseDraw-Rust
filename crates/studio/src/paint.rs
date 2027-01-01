@@ -272,6 +272,8 @@ fn begin(editor:&mut Editor,spec:StrokeSpec,history:Option<HistoryInk>)->bool{
 struct Batch {
     offer: Option<lift::Offer>,
     retry: bool,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    owner_handoff: bool,
     parallel: bool,
     compact: bool,
     shared_opening: bool,
@@ -325,6 +327,8 @@ impl Lane {
         let _ = self.tx.try_send(Batch {
             offer: None,
             retry: false,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            owner_handoff: false,
             parallel: false,
             compact: false,
             shared_opening: false,
@@ -385,8 +389,11 @@ impl Lane {
                                 break;
                             }
                             editor.publish_raster_only();
-                            if batch.retry { editor.recover_on_release(); }
-                            else if batch.compact && !batch.parallel {
+                            if batch.retry {
+                                editor.recover_on_release();
+                                #[cfg(any(target_os = "linux", target_os = "android"))]
+                                if batch.owner_handoff { editor.use_owner_handoff(); }
+                            } else if batch.compact && !batch.parallel {
                                 editor.pack_large_on_release();
                                 if batch.shared_opening { editor.enable_opening_replay(); }
                             }
@@ -507,6 +514,10 @@ impl Lane {
 }
 struct Trail {
     offer: Option<lift::Offer>,
+    // Stays with the point log even when refusal replaces both editors
+    // and the ticket. Only the front contact can have a reservation.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    handoff: Option<mousedraw_canvas::history::HandoffWindow>,
     // The worker chooses its writer only when it accepts the init batch.
     // Subsequent pressure hints cannot turn a split contact into a serial one.
     initial_compact_serial: bool,
@@ -706,6 +717,8 @@ impl Paint {
         self.retained += 1;
         self.trails.push_back(Trail {
             offer: None,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            handoff: None,
             initial_compact_serial: false,
             retry: false,
             id: self.serial,
@@ -878,6 +891,8 @@ impl Paint {
         self.diagnostics.restart();
         self.lane = None;
         if let Some(t) = self.trails.front_mut() {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            { t.handoff = None; }
             if t.ack > 0 && (t.display.full_prefix || t.display.frozen || t.display.turn_ack!=0) {
                 // Old confirmed pixels remain on screen until poll replays
                 // the point log. Their old prefix cannot be painted again.
@@ -929,6 +944,8 @@ impl Paint {
             // Read only with init. A thermal event must never split or
             // recombine the tile ownership of an ongoing contact.
             retry: t.retry,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            owner_handoff: t.retry && t.handoff.is_some(),
             parallel: self.parallel && !t.retry,
             compact: self.compact || t.retry,
             shared_opening: self.shared_opening && compact_serial && init.is_some() && !end,
@@ -949,6 +966,16 @@ impl Paint {
             submitted: Instant::now(),
         };
         let submitted = batch.submitted;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if batch.init.is_some() && !t.retry {
+            // A full mailbox can defer the very first submission. Reuse
+            // its window only if the eventual writer is still constrained.
+            if compact_serial && constrained && t.spec.tool == Tool::Brush {
+                if t.handoff.is_none() { t.handoff = editor.reserve_raster_handoff(); }
+            } else {
+                t.handoff = None;
+            }
+        }
         // During a lifecycle flush only, cancelled batches can occupy
         // every slot without a reply to wait on. Their mailbox has been
         // dropped by abandon(). Never wait with a live reply outstanding.
@@ -981,6 +1008,8 @@ impl Paint {
     // terminal batch can omit the live masks and shared display copies.
     fn allocation_refused(&mut self, editor: &mut Editor) {
         let Some(t) = self.trails.front_mut() else { return; };
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if t.retry { t.handoff = None; }
         self.trim_after_shortage = true;
         editor.cancel();
         t.ticket = std::sync::Arc::new(());
@@ -1044,6 +1073,11 @@ impl Paint {
             self.allocation_refused(editor);
             return;
         }
+        // Return the address space before committing history or preparing
+        // the next contact. Stale packets and provisional prefixes cannot
+        // release the active contact's window.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if p.sealed.is_some() { t.handoff = None; }
         if let Some(work) = p.work {
             if p.sealed.is_none() && t.ack != 0 && work.started >= work.submitted {
                 t.pacing.observe(p.ack - t.ack, p.completed.saturating_duration_since(work.started));
@@ -1449,6 +1483,8 @@ mod tests {
     mod queued;
     mod lift;
     mod lift_safety;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    mod handoff;
     #[cfg(target_os = "linux")]
     mod refusal;
     pub(super) mod memory;

@@ -13,6 +13,8 @@ use resident::{Plane, Resident};
 mod partition;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod handoff;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use handoff::HandoffWindow;
 #[cfg(test)]
 mod measurement;
 #[cfg(test)]
@@ -106,6 +108,8 @@ struct Live {
     pack_stroke: bool,
     raster_only: bool,
     retry: bool,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    owner_handoff: bool,
     compact_wide: bool,
     constrained_return: bool,
     wide: bool,
@@ -729,6 +733,8 @@ impl Editor {
             pack_stroke: false,
             raster_only: false,
             retry: false,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            owner_handoff: false,
             compact_wide: false,
             constrained_return: false,
             wide,
