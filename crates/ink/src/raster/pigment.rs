@@ -60,8 +60,8 @@ impl Pigment {
     #[inline]
     pub(super) fn blank(memory: &StrokeMemory) -> Option<Self> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if memory.direct_pages() && let Some(page) = Self::direct() {
-            return Some(page);
+        if memory.direct_pages() {
+            return Self::bounded(memory, None);
         }
         memory.words([0; 4], LEN).map(Self::Heap)
     }
@@ -69,16 +69,48 @@ impl Pigment {
     pub(super) fn duplicate(memory: &StrokeMemory, src: &[Color]) -> Option<Self> {
         debug_assert_eq!(src.len(), LEN);
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if memory.direct_pages() && let Some(mut page) = Self::direct() {
-            page.copy_from_slice(src);
-            return Some(page);
+        if memory.direct_pages() {
+            return Self::bounded(memory, Some(src));
         }
         memory.copy_words(src).map(Self::Heap)
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[cold]
-    fn direct() -> Option<Self> {
+    fn bounded(memory: &StrokeMemory, src: Option<&[Color]>) -> Option<Self> {
+        if let Some(mut page) = Self::direct(false) {
+            if let Some(data) = src { page.copy_from_slice(data); }
+            return Some(page);
+        }
+        // A failed 4 MiB probe usually means an existing heap can reuse
+        // old blocks. Refuse the transaction only after both backings
+        // have declined. No partially initialized data is published.
+        let mut colors = Vec::new();
+        if colors.try_reserve_exact(LEN).is_ok() {
+            match src {
+                Some(data) => colors.extend_from_slice(data),
+                None => colors.resize(LEN, [0; 4]),
+            }
+            return Some(Self::Heap(colors.into_boxed_slice()));
+        }
+        Self::last(memory, src)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cold]
+    fn last(memory: &StrokeMemory, src: Option<&[Color]>) -> Option<Self> {
+        if !memory.direct_pages() { return None; }
+        if let Some(mut page) = Self::direct(true) {
+            if let Some(data) = src { page.copy_from_slice(data); }
+            return Some(page);
+        }
+        memory.refuse();
+        None
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cold]
+    fn direct(last: bool) -> Option<Self> {
         use memmap2::MmapMut;
         use std::cell::Cell;
         const BYTES: usize = LEN * size_of::<Color>();
@@ -91,7 +123,7 @@ impl Pigment {
         thread_local! {
             static WINDOW: Cell<(u8, bool)> = const { Cell::new((0, false)) };
         }
-        let available = WINDOW.with(|slot| {
+        let available = last || WINDOW.with(|slot| {
             let (n, old) = slot.get();
             if n == 0 {
                 let ok = MmapMut::map_anon(4 << 20).is_ok();
@@ -103,7 +135,11 @@ impl Pigment {
             }
         });
         if !available { return None; }
+        // After a real heap refusal leave 1 MiB untouched throughout
+        // this individual attempt, as for a full destination page.
+        let guard = if last { Some(MmapMut::map_anon(1 << 20).ok()?) } else { None };
         let data = MmapMut::map_anon(BYTES).ok()?;
+        drop(guard);
         if bytemuck::try_cast_slice::<u8, Color>(&data[..]).ok()?.len() != LEN { return None; }
         Some(Self::Direct(data))
     }
@@ -112,6 +148,29 @@ impl Pigment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn final_attempt_preserves_blank_and_copied_blocks_and_never_clears_refusal() {
+        let memory = StrokeMemory::tracked();
+        assert!(Pigment::last(&memory, None).is_none());
+        memory.release_color_pages();
+        if (LEN * size_of::<Color>()).is_multiple_of(rustix::param::page_size()) {
+            let mut first = Pigment::last(&memory, None).unwrap();
+            assert!(first.iter().all(|p| *p == [0; 4]));
+            first[LEN-1] = [65535, 314, 159, 0];
+            let next = Pigment::last(&memory, Some(&first)).unwrap();
+            assert_eq!(&*first, &*next);
+            assert_ne!(first.as_ptr(), next.as_ptr());
+            assert!(!memory.refused());
+        } else {
+            assert!(Pigment::last(&memory, None).is_none());
+            assert!(memory.refused());
+        }
+        memory.refuse();
+        assert!(Pigment::last(&memory, None).is_none());
+        assert!(memory.refused());
+    }
 
     #[test]
     fn transient_color_is_zeroed_independent_and_can_outlive_its_writer() {
