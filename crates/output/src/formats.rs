@@ -1,6 +1,7 @@
 use super::*;
 use image::{ImageEncoder,ExtendedColorType,codecs::jpeg::{JpegEncoder,PixelDensity}};
 use std::io;
+mod webp;
 
 pub(super) fn metadata(s:&Settings)->String{
     if s.rights.is_empty()&&s.contact.is_empty(){return String::new();}
@@ -81,6 +82,9 @@ pub(super) fn compressed<W:Write>(sink:W,doc:&Document,s:&Settings,budget:usize,
         Ok(())
     })?;
     ctx.checkpoint()?;
+    if !jpg && webp::bounded(ctx,n){
+        return webp::write(sink,doc,s,[w,h],&mut pixels,ctx);
+    }
     let profile=render::profile(doc,s)?;
     let packet=metadata(s);
     if jpg{
