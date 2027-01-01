@@ -70,70 +70,14 @@ fn apply<const GROUP: usize, const METHOD: usize>(input: &Line, out: &mut Output
     }
 }
 
-// A lane is always an independent pixel. Its four weighted additions
-// stay in the original source order, even when all texels are shared.
-#[inline(always)]
-fn tap_group<const N: usize>(cell: &mut Cell, view: View<'_>, input: &[[f32; 2]], out: &mut [(u32, Color)]) {
-    let mut xx = [0.; N];
-    let mut yy = [0.; N];
-    let mut index = [0; N];
-    for p in 0..N {
-        let x = input[p][0] * view.w as f32 - 0.5;
-        let y = input[p][1] * view.h as f32 - 0.5;
-        let (col, row) = (x as u32, y as u32);
-        index[p] = (row * view.w + col) as usize;
-        xx[p] = x - col as f32;
-        yy[p] = y - row as f32;
-    }
-    if index.iter().any(|&i| i != index[0]) {
-        for (&[u,v], dst) in input.iter().zip(out) {
-            *dst = cell.sample::<true>(view, u, v).finish(INK);
-        }
-        return;
-    }
-    if cell.index != index[0] { cell.update(view, index[0]); }
-    let [a, dx, b, dy] = cell.alpha;
-    let mut top = [0.; N];
-    let mut bottom = [0.; N];
-    let mut u = [0.; N];
-    let mut v = [0.; N];
-    for i in 0..N {
-        top[i] = a + dx * xx[i];
-        bottom[i] = b + dy * xx[i];
-        u[i] = f64::from(xx[i]);
-        v[i] = f64::from(yy[i]);
-    }
-    let mut total = [0.; N];
-    let mut channels = [[0.; N]; 3];
-    for tap in 0..4 {
-        for i in 0..N {
-            let w = (if tap & 1 == 0 {1. - u[i]} else {u[i]})
-                * (if tap < 2 {1. - v[i]} else {v[i]}) * cell.weights[tap];
-            total[i] += w;
-            for (channel, rgb) in channels.iter_mut().zip(cell.rgb[tap]) { channel[i] += rgb * w; }
-        }
-    }
-    if !total.contains(&0.) {
-        for channel in &mut channels {
-            for i in 0..N { channel[i] /= total[i]; }
-        }
-        for i in 0..N {
-            let coverage = top[i] + (bottom[i] - top[i]) * yy[i];
-            let [r,g,b] = channels.map(|c| pigment_word(c[i]));
-            out[i] = (coverage.to_bits(), [r,g,b,INK[3]]);
-        }
-    } else {
-        for i in 0..N {
-            let coverage = top[i] + (bottom[i] - top[i]) * yy[i];
-            out[i] = Sample { coverage, total: total[i], value: channels.map(|c| c[i]) }.finish(INK);
-        }
-    }
-}
-
 fn grouped<const N: usize>(input: &Line, out: &mut Output, view: View<'_>) {
     let mut cache = Cell::EMPTY;
     for (src, dst) in input.chunks_exact(N).zip(out.chunks_exact_mut(N)) {
-        tap_group::<N>(&mut cache, view, src, dst);
+        let input: [[f32; 2]; N] = src.try_into().unwrap();
+        let taps = cache.group(view, input, INK);
+        for ((coverage, color), record) in taps.into_iter().zip(dst) {
+            *record = (coverage.to_bits(), color);
+        }
     }
 }
 
@@ -186,5 +130,35 @@ fn measure_ordered_projections() {
         }
         let result = ns.map(|mut t| { t.sort_unstable(); t[4] });
         println!("projection_kernel {size} {result:?}");
+    }
+}
+
+#[test]
+fn adjacent_words_match_scalar_even_at_transparent_and_half_word_boundaries() {
+    for alpha in [0, 1, 32767, 65535] {
+        let mut data = [alpha; 16];
+        data[1] = 0;
+        data[4] = 0;
+        data[5] = 0;
+        let colors = std::array::from_fn::<_, 16, _>(|i| {
+            let v = (i as u16).wrapping_mul(12107);
+            [v, v ^ 65535, 1 + (i % 2) as u16]
+        });
+        let view = View { w: 4, h: 4, data: &data, rgb: Some(&colors) };
+        let mut cell = Cell::EMPTY;
+        for origin in [0.125f32, 0.24999999, 0.25, 0.375, 0.49999997, 0.5, 0.62499] {
+            for step in [0., 0.00001, 0.025, 0.0625] {
+                for y in [0.125, 0.25, 0.375, 0.5, 0.624] {
+                    let xy: [_; 4] = std::array::from_fn(|i| [origin + step * i as f32, y]);
+                    for pts in [xy, [xy[3], xy[2], xy[1], xy[0]]] {
+                        let result = cell.group(view, pts, INK);
+                        for ((a, c), [u, v]) in result.into_iter().zip(pts) {
+                            let truth = view.interior_stamp(u, v);
+                            assert_eq!((a.to_bits(), c), (truth.coverage().to_bits(), truth.ink(INK)));
+                        }
+                    }
+                }
+            }
+        }
     }
 }

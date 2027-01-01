@@ -39,6 +39,80 @@ impl Cell {
         view.colored() && dx.abs()*view.w as f32 + dy.abs()*view.h as f32 <= 0.5
     }
 
+    /// Only consider grouping when consecutive samples are likely to
+    /// remain in a cell for about seven or more output pixels. The
+    /// address of each lane is still checked, including due to rounding.
+    #[inline]
+    pub(crate) fn adjacent(view: View<'_>, dx: f32, dy: f32) -> bool {
+        dx.abs() * view.w as f32 + dy.abs() * view.h as f32 <= 0.14
+    }
+
+    // A lane is always an independent pixel. Its four weighted additions
+    // stay in the original source order, even when all texels are shared.
+    #[inline(always)]
+    pub(crate) fn group<const N: usize>(
+        &mut self, view: View<'_>, input: [[f32; 2]; N], ink: Color,
+    ) -> [(f32, Color); N] {
+        let mut out = [(0., ink); N];
+        let mut xx = [0.; N];
+        let mut yy = [0.; N];
+        let mut index = [0; N];
+        for p in 0..N {
+            let x = input[p][0] * view.w as f32 - 0.5;
+            let y = input[p][1] * view.h as f32 - 0.5;
+            let (col, row) = (x as u32, y as u32);
+            index[p] = (row * view.w + col) as usize;
+            xx[p] = x - col as f32;
+            yy[p] = y - row as f32;
+        }
+        if index.iter().any(|&i| i != index[0]) {
+            for ([u,v], dst) in input.into_iter().zip(&mut out) {
+                let one = self.sample::<true>(view, u, v);
+                *dst = (one.coverage, one.ink(ink));
+            }
+            return out;
+        }
+        if self.index != index[0] { self.update(view, index[0]); }
+        let [a, dx, b, dy] = self.alpha;
+        let mut top = [0.; N];
+        let mut bottom = [0.; N];
+        let mut u = [0.; N];
+        let mut v = [0.; N];
+        for i in 0..N {
+            top[i] = a + dx * xx[i];
+            bottom[i] = b + dy * xx[i];
+            u[i] = f64::from(xx[i]);
+            v[i] = f64::from(yy[i]);
+        }
+        let mut total = [0.; N];
+        let mut channels = [[0.; N]; 3];
+        for tap in 0..4 {
+            for i in 0..N {
+                let w = (if tap & 1 == 0 {1. - u[i]} else {u[i]})
+                    * (if tap < 2 {1. - v[i]} else {v[i]}) * self.weights[tap];
+                total[i] += w;
+                for (channel, rgb) in channels.iter_mut().zip(self.rgb[tap]) { channel[i] += rgb * w; }
+            }
+        }
+        if !total.contains(&0.) {
+            for channel in &mut channels {
+                for i in 0..N { channel[i] /= total[i]; }
+            }
+            for i in 0..N {
+                let coverage = top[i] + (bottom[i] - top[i]) * yy[i];
+                let [r,g,b] = channels.map(|c| pigment_word(c[i]));
+                out[i] = (coverage, [r,g,b,ink[3]]);
+            }
+        } else {
+            for i in 0..N {
+                let coverage = top[i] + (bottom[i] - top[i]) * yy[i];
+                let sample = Sample { coverage, total: total[i], value: channels.map(|c| c[i]) };
+                out[i] = (coverage, sample.ink(ink));
+            }
+        }
+        out
+    }
+
     pub(crate) const EMPTY: Self = Self { index: usize::MAX, alpha:[0.;4], weights:[0.;4], rgb:[[0.;3];4] };
 
     #[inline]

@@ -429,6 +429,28 @@ impl ImageRow<'_> {
         Cell::useful(self.view, 0.5*p.cos*p.inv_x, 0.5*p.sin*p.inv_y)
     }
 
+    #[inline]
+    pub(crate) fn adjacent_color(&self) -> bool {
+        let p = &self.head.primary;
+        Cell::adjacent(self.view, 0.5 * p.cos * p.inv_x, 0.5 * p.sin * p.inv_y)
+    }
+
+    /// Interior RGB material only. Reproject each actual pixel from
+    /// document coordinates, including reflection. No stepped UVs.
+    #[inline(always)]
+    pub(crate) fn color_group(
+        &self, left: u32, ink: crate::Color, cell: &mut Cell,
+    ) -> [(f32, crate::Color); 4] {
+        let p = &self.head.primary;
+        let uv = std::array::from_fn(|i| {
+            let dx = ((left + i as u32) as f32 + 0.5) - p.x;
+            let u = (dx * p.cos + self.sin_y) * p.inv_x;
+            let v = (self.cos_y - dx * p.sin) * p.inv_y;
+            [0.5 * (p.orient_u(u) + 1.), 0.5 * (v + 1.)]
+        });
+        cell.group(self.view, uv, ink).map(|(coverage, c)| (p.area * coverage, c))
+    }
+
     /// After the interior guard, both axes have two valid neighbours.
     /// Keep one cell per row of one impression, never across tip changes.
     #[inline(always)]

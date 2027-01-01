@@ -99,7 +99,21 @@ impl<const N: usize> Line<N> {
         material: bool, per_tip: bool,
     ) {
         let mut cell = crate::texture::cells::Cell::EMPTY;
-        for i in indices {
+        let mut at = indices.start;
+        if FINE && PEAK && COLOR && INNER && CELL && material && !per_tip && row.adjacent_color() {
+            if dab.flow == 0. { return; }
+            while indices.end - at >= 4 {
+                let samples = row.color_group(x + at as u32, dab.color, &mut cell);
+                for (lane, (coverage, ink)) in samples.into_iter().enumerate() {
+                    if coverage == 0. { continue; }
+                    let i = at + lane;
+                    self.peak[i] = self.peak[i].max(unit(dab.ceiling * self.sheet[i]));
+                    self.ink::<true, true>(i, ink, 0, f64::from(coverage) * f64::from(dab.flow));
+                }
+                at += 4;
+            }
+        }
+        for i in at..indices.end {
             let px = (x + i as u32) as f32 + 0.5;
             let factor = if per_tip { self.sheet[i] } else { 1. };
             let (word, coverage, ink) = row.coated::<FINE, PEAK, COLOR, INNER, CELL>(

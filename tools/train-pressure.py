@@ -99,6 +99,12 @@ if FIRST:
         BASE = "7e368cf7fd5775f8a155257b923ff3a42e281c8d" if DIRECT else "2153ab0457bc7101451dcf550e75a812c4fbc1f7"
 
 
+ADJACENT = "--adjacent-rgb" in sys.argv
+if ADJACENT:
+    assert OPENING and not EDGE_SEAL and not DIRECT and "--compare" in sys.argv
+    BASE = "8fe96dc96f8107686b47ac9bf327c354e7e984f5"
+
+
 def run(binary, rev, seq, params, reference):
     with tempfile.TemporaryFile() as fp:
         with subprocess.Popen([binary, "frames::live_footprint" if MOTION else "trains::independent_footprint", "--ignored", "--nocapture",
@@ -149,7 +155,7 @@ def main():
                 driver = test.read_text()
                 flag = "    if opening { ed.enable_opening_replay(); }"
                 assert driver.count(flag) == 1
-                (old / test).write_text(driver if DIRECT or EDGE_SEAL else driver.replace(flag, ""))
+                (old / test).write_text(driver if DIRECT or EDGE_SEAL or ADJACENT else driver.replace(flag, ""))
                 # Keep rounding separate from the A16 ownership experiment.
                 for rel in ("color.rs", "color/measure.rs"):
                     ink = Path("crates/ink/src") / rel
@@ -193,7 +199,7 @@ def main():
         if MOTION:
             types = ["plain", "fixed", "rise", "return"]
         if FIRST:
-            sizes = [1024, 2048, 4096] if DIRECT or EDGE_SEAL else [2048, 4096]
+            sizes = [1024, 2048, 4096] if DIRECT or EDGE_SEAL or ADJACENT else [2048, 4096]
             types = ["tap", "gap", "plain", "fixed", "rise", "return"]
         for seq, rev in enumerate(order):
             for bits, size, kind in product([8, 16], sizes, types):
