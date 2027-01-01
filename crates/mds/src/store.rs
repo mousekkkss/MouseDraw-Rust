@@ -652,6 +652,58 @@ mod tests {
     }
 
     #[test]
+    fn truncated_and_damaged_raw_attachments_leave_the_previous_commit_intact() {
+        use crate::tests::raw_blocks::{attached, packed_limit};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("attachment.mds");
+        let ctx = Context::standalone();
+        let mut empty = Document::new(17, 13, Depth::Sixteen).unwrap();
+        empty.active_mut().pixels.row_mut(1, 0, 17)[0] = [571, 23, 17, 0];
+        checkpoint(&path, &empty, None, 1, &ctx).unwrap();
+        let original = fs::read(&path).unwrap();
+        let edited = attached();
+        for truncate in [true, false] {
+            let base = load(&path, &ctx).unwrap().1;
+            let mut temp = tempfile::tempfile_in(dir.path()).unwrap();
+            let mut staged = packed_limit(8192, || write::stage(
+                &mut temp, &edited, Capture {
+                    version: write::version(2, 2), previous: Some(base.head),
+                    prior: base.cache.as_deref(), at: base.len(),
+                    cover: Cover::Journal, disk: Some(dir.path()),
+                }, &ctx,
+            )).unwrap();
+            let blob = staged.cache.assets["source"].parts.parts[0];
+            assert_eq!(blob.codec, 0);
+            let offset = blob.end().unwrap() - base.len() - 1;
+            if truncate {
+                temp.set_len(offset).unwrap();
+            } else {
+                temp.seek(SeekFrom::Start(offset)).unwrap();
+                let mut byte = [0u8];
+                temp.read_exact(&mut byte).unwrap();
+                temp.seek(SeekFrom::Start(offset)).unwrap();
+                temp.write_all(&[byte[0] ^ 1]).unwrap();
+            }
+            let err = append(&path, &base, &mut temp, &mut staged, &ctx).unwrap_err();
+            assert_eq!(err, if truncate { INVALID } else { crate::DAMAGED });
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert!(!base.cache.as_ref().unwrap().ledger.lock().unwrap().contains_key(&blob.digest));
+            let (doc, intact) = load(&path, &ctx).unwrap();
+            assert_eq!(intact.head, base.head);
+            assert!(doc.assets.is_empty());
+            assert_eq!(doc.active_layer().pixels.pixel(1, 0), [571, 23, 17, 0]);
+        }
+        let base = stamp(&path).unwrap();
+        let saved = packed_limit(8192, || checkpoint_log(&path, &edited, Some(&base), 3, &ctx)).unwrap();
+        let (doc, current) = load(&path, &ctx).unwrap();
+        assert_eq!(current, saved.stamp);
+        assert_eq!(current.generation, 2);
+        assert_eq!(doc.assets, edited.assets);
+        let previous = load_version(&path, 1, &ctx).unwrap();
+        assert_eq!(previous.active_layer().pixels.pixel(1, 0), [571, 23, 17, 0]);
+    }
+
+    #[test]
     fn later_chunk_damage_rolls_back_the_whole_small_window_append() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("readback.mds");

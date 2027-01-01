@@ -53,15 +53,29 @@ pub(crate) struct Staged {
 
 impl Staged {
     pub fn verify(&self, input: &mut (impl Read + Seek), shift: u64, ctx: &Context) -> Result<()> {
+        self.head.root.check(ROOT, u64::MAX)?;
+        let end = self.head.root.end()?;
         let mut blocks = buffer(self.fresh.len())?;
         blocks.extend(self.fresh.values().copied());
         blocks.sort_unstable_by_key(|b| b.at);
         let mut raw = Vec::new();
         let mut compressed = Vec::new();
+        let mut window = [0u8; RAW_WINDOW];
         for (index, block) in blocks.into_iter().enumerate() {
             tick(ctx, index)?;
-            block.check(block.kind, u64::MAX)?;
+            let upper = if block == self.head.root { end } else { self.head.root.at };
             let n = block.raw as usize;
+            if n > mousedraw_canvas::tiles::BYTES {
+                // Do not pin the preceding tile's input and output while
+                // checking a large attachment, cover or directory.
+                raw = Vec::new();
+                compressed = Vec::new();
+            }
+            if block.codec == 0 {
+                block.verify_raw(input, shift, upper, &mut window, ctx)?;
+                continue;
+            }
+            block.check(block.kind, upper)?;
             if n <= mousedraw_canvas::tiles::BYTES {
                 if raw.len() < n { crate::prepare_buffer(&mut raw, n, 0).map_err(|_|LOW_MEMORY)?; }
                 block.read_into(input, shift, &mut raw[..n], &mut compressed)?;
@@ -72,6 +86,7 @@ impl Staged {
                 block.read_into(input, shift, &mut large, &mut Vec::new())?;
             }
         }
+        if ctx.cancelled() { ctx.checkpoint()?; }
         Ok(())
     }
 
@@ -246,6 +261,7 @@ impl<W: Write> Writer<'_, W> {
     }
 
     fn put(&mut self, kind: u8, bytes: &[u8]) -> Result<Block> {
+        let raw = u32::try_from(bytes.len()).map_err(|_| crate::INVALID)?;
         let key = digest(kind, bytes);
         if let Some(&block) = self.pending.get(&key) {
             self.stats.deduplicated_blocks += 1;
@@ -266,43 +282,65 @@ impl<W: Write> Writer<'_, W> {
             ALPHA => 2,
             _ => 0,
         };
-        let (codec, payload) = if unit != 0 && bytes.chunks_exact(unit).all(|b| b == &bytes[..unit])
+        let mut unbuffered = false;
+        let (codec, payload) = if unit != 0 && bytes.len() >= unit
+            && bytes.chunks_exact(unit).all(|b| b == &bytes[..unit])
         {
             (2, &bytes[..unit])
         } else if kind == THUMB {
             (0, bytes)
         } else {
             let size = snap::raw::max_compress_len(bytes.len());
-            crate::prepare_buffer(&mut self.packed, size, 0).map_err(|_| LOW_MEMORY)?;
-            let n = self
-                .encoder
-                .compress(bytes, &mut self.packed)
-                .map_err(|_| "工程分块压缩失败")?;
-            if n < bytes.len() {
-                (1, &self.packed[..n])
-            } else {
+            #[cfg(test)]
+            let size = if size > self.packed.capacity() {
+                crate::tests::raw_blocks::packed_request(size)
+            } else { size };
+            let extra = size.saturating_sub(self.packed.len());
+            if self.packed.try_reserve_exact(extra).is_err() {
+                // Only a failed scratch allocation may bypass compression.
+                // The original immutable bytes are already a valid codec 0
+                // payload, including the short final part of an attachment.
+                if kind != BLOB && bytes.len() < RAW_WINDOW { return Err(LOW_MEMORY.into()); }
+                self.packed = Vec::new();
+                unbuffered = true;
                 (0, bytes)
+            } else {
+                self.packed.resize(size, 0);
+                let n = self.encoder.compress(bytes, &mut self.packed)
+                    .map_err(|_| "工程分块压缩失败")?;
+                if n < bytes.len() { (1, &self.packed[..n]) } else { (0, bytes) }
             }
         };
         let block = Block {
             at: self.next,
             stored: payload.len() as u32,
-            raw: bytes.len() as u32,
+            raw,
             codec,
             kind,
             digest: key,
         };
         block.check(kind, u64::MAX)?;
+        let end = block.end()?;
         if let Some(dir) = self.disk
-            && block.end()? > self.checked
+            && (unbuffered || end > self.checked)
         {
+            // The raw fallback can be much larger than the normal payload.
+            // Check its actual cost even inside a previously sampled range.
             space(dir, u64::from(block.stored))?;
-            self.checked = block.end()?.saturating_add(4 << 20);
+            self.checked = if unbuffered { end } else { end.saturating_add(4 << 20) };
         }
-        self.out.write_all(payload).map_err(io)?;
+        if unbuffered {
+            for (i, part) in payload.chunks(RAW_WINDOW).enumerate() {
+                tick(self.ctx, i)?;
+                self.out.write_all(part).map_err(io)?;
+            }
+            if self.ctx.cancelled() { self.ctx.checkpoint()?; }
+        } else {
+            self.out.write_all(payload).map_err(io)?;
+        }
         self.pending.try_reserve(1).map_err(|_| LOW_MEMORY)?;
         self.pending.insert(key, block);
-        self.next = block.end()?;
+        self.next = end;
         self.stats.written_bytes += u64::from(block.stored);
         self.stats.encoded_blocks += 1;
         self.stats.encoded_tiles += u64::from(matches!(kind, RGBA | ALPHA));
@@ -828,6 +866,7 @@ impl Repack {
             stats: writer.stats,
             fresh: writer.pending,
         };
+        drop((writer.packed, writer.encoder));
         staged.verify(output, 0, ctx)?;
         staged.publish();
         head.write(output)?;

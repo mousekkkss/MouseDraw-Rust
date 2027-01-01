@@ -1,7 +1,7 @@
 //! All numbers are little endian. No platform-sized value crosses the wire.
 //! Slots are sector-separated, independently hashed commit pointers. They
 //! are the only bytes ever overwritten by an incremental save.
-use crate::{DAMAGED, INVALID, Result, Version, io};
+use crate::{Context, DAMAGED, INVALID, Result, Version, io, tick};
 use mousedraw_canvas::{PIXELS, tiles};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -15,6 +15,7 @@ pub(crate) const BLOCK: usize = 52;
 pub(crate) const ENTRY: usize = 4 + BLOCK;
 pub(crate) const MAX_ROOT: usize = 16 << 20;
 pub(crate) const PART: usize = 1 << 20;
+pub(crate) const RAW_WINDOW: usize = 16 << 10;
 pub(crate) const THUMB_LIMIT: usize = 2 << 20;
 pub(crate) const RGBA: u8 = 1;
 pub(crate) const ALPHA: u8 = 2;
@@ -117,6 +118,35 @@ impl Block {
         crate::prepare_buffer(&mut raw, self.raw as usize, 0)?;
         self.read_into(input, 0, &mut raw, &mut Vec::new())?;
         Ok(raw)
+    }
+
+    /// Verify the actual bytes of an uncompressed staging block. The digest
+    /// includes the type byte once, just as in digest(), across all reads.
+    pub fn verify_raw(
+        self, input: &mut (impl Read + Seek), origin: u64, upper: u64,
+        window: &mut [u8; RAW_WINDOW], ctx: &Context,
+    ) -> Result<()> {
+        self.check(self.kind, upper)?;
+        if self.codec != 0 { return Err(INVALID.into()); }
+        let position = self.at.checked_sub(origin).ok_or(INVALID)?;
+        if ctx.cancelled() { ctx.checkpoint()?; }
+        if input.seek(SeekFrom::Start(position)).map_err(io)? != position {
+            return Err(INVALID.into());
+        }
+        let mut hash = Sha256::new().chain_update([self.kind]);
+        let mut left = self.raw as usize;
+        let mut chunks = 0;
+        while left != 0 {
+            let n = left.min(window.len());
+            input.read_exact(&mut window[..n]).map_err(|_| DAMAGED)?;
+            hash.update(&window[..n]);
+            left -= n;
+            chunks += 1;
+            tick(ctx, chunks)?;
+        }
+        let actual: Hash = hash.finalize().into();
+        if actual != self.digest { return Err(DAMAGED.into()); }
+        Ok(())
     }
 
     /// Decode directly into the caller's final words or bounded validation

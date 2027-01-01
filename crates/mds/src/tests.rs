@@ -18,6 +18,7 @@ mod incomplete;
 pub(crate) mod termination;
 mod reservation;
 pub(crate) mod save_buffers;
+pub(crate) mod raw_blocks;
 mod shared;
 mod styled;
 
