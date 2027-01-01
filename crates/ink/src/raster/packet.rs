@@ -12,6 +12,9 @@ use crate::{Brush, Color, Contact, Dab, Surface, Symmetry, TipShape, Tool};
 
 const LIMIT: usize = 64;
 const SPAN: u32 = 4096;
+// Two adjacent scanline chunks cover a moving, full-width 4096px tip.
+// Keep the same 24 KiB maximum for density and texture together.
+const EXTENT: u32 = 2 * SPAN;
 
 mod uniform;
 
@@ -115,7 +118,7 @@ impl Raster {
             let height = bottom.saturating_sub(top);
             // Bound both work and scratch on scattered or far-off-page
             // input. The one-contact branch is exactly the usual draw call.
-            if !ok || discs.len() < 2 || width > SPAN || height > SPAN
+            if !ok || discs.len() < 2 || width > EXTENT || height > EXTENT
                 || u64::from(width) * u64::from(height) > visits * 2
             {
                 for &dab in group {
@@ -127,6 +130,10 @@ impl Raster {
                 }
                 continue;
             }
+            #[cfg(test)]
+            if width > SPAN || height > SPAN {
+                crate::tests::measurement::WIDE_PACKETS.with(|v| v.set(v.get() + 1));
+            }
             let first = prepare(group[0]);
             let paper = first.texture();
             let fine = b.contact == Contact::Fine;
@@ -134,8 +141,9 @@ impl Raster {
             let read_only = last && prior;
             #[cfg(test)]
             let read_only = read_only && !crate::tests::measurement::fill_terminal_cache();
-            let mut alpha = vec![0_u16; width as usize];
-            let mut factors = if paper.is_some() { vec![1.; width as usize] } else { Vec::new() };
+            let span = width.min(SPAN) as usize;
+            let mut alpha = vec![0_u16; span];
+            let mut factors = if paper.is_some() { vec![1.; span] } else { Vec::new() };
             let mut runs = Vec::with_capacity(discs.len());
             for y in top..bottom {
                 runs.clear();
@@ -157,54 +165,53 @@ impl Raster {
                 let mut next = x;
                 while next < stop {
                     let x = next;
+                    next = stop.min(x.saturating_add(SPAN));
                     if let Some((edge, odd)) = self.partition {
                         let cell = x / edge;
-                        next = stop.min((cell + 1).saturating_mul(edge));
+                        next = next.min((cell + 1).saturating_mul(edge));
                         if (((cell ^ (y / edge)) & 1) != 0) != odd {
                             continue;
                         }
-                    } else {
-                        next = stop;
                     }
                     let line = &mut alpha[..(next-x) as usize];
-                line.fill(0);
-                if prior {
-                    if compact { self.coverage.load(x, y, line); }
-                    else { self.load(x, y, line); }
-                }
-                if let Some(texture) = paper {
-                    let projected = &mut factors[..line.len()];
-                    if (last && !prior) || b.size > 960. {
-                        // A wide footprint would recycle the bounded tile cache
-                        // before its next reader. Project only this exact span.
-                        let py = y as f32 + 0.5;
-                        for (i, dst) in projected.iter_mut().enumerate() {
-                            let px = (x + i as u32) as f32 + 0.5;
-                            *dst = texture.modulate(texture.sample(px, py));
-                        }
-                    } else if read_only {
-                        self.project_tail(texture, x, y, projected);
-                    } else {
-                        self.project(texture, x, y, projected);
+                    line.fill(0);
+                    if prior {
+                        if compact { self.coverage.load(x, y, line); }
+                        else { self.load(x, y, line); }
                     }
-                }
-                if fine {
-                    accumulate::<true>(&runs, x, line, &factors, |r, p, f, a| {
-                        let amount = r.density(p, f);
-                        (f64::from(a) + f64::from(u16::MAX-a) * amount + 0.5) as u16
-                    });
-                } else {
-                    accumulate::<false>(&runs, x, line, &factors, |r, p, f, a| {
-                        a + mul(u16::MAX-a, r.textured(p, f))
-                    });
-                }
-                if compact && (!last || prior) {
-                    self.present_coverage(surface, ink, cap, [x, y], line, last);
-                } else if last {
-                    self.seal_row(surface, ink, cap, x, y, line, prior);
-                } else {
-                    self.present(surface, ink, cap, x, y, line);
-                }
+                    if let Some(texture) = paper {
+                        let projected = &mut factors[..line.len()];
+                        if (last && !prior) || b.size > 960. {
+                            // A wide footprint would recycle the bounded tile cache
+                            // before its next reader. Project only this exact span.
+                            let py = y as f32 + 0.5;
+                            for (i, dst) in projected.iter_mut().enumerate() {
+                                let px = (x + i as u32) as f32 + 0.5;
+                                *dst = texture.modulate(texture.sample(px, py));
+                            }
+                        } else if read_only {
+                            self.project_tail(texture, x, y, projected);
+                        } else {
+                            self.project(texture, x, y, projected);
+                        }
+                    }
+                    if fine {
+                        accumulate::<true>(&runs, x, line, &factors, |r, p, f, a| {
+                            let amount = r.density(p, f);
+                            (f64::from(a) + f64::from(u16::MAX-a) * amount + 0.5) as u16
+                        });
+                    } else {
+                        accumulate::<false>(&runs, x, line, &factors, |r, p, f, a| {
+                            a + mul(u16::MAX-a, r.textured(p, f))
+                        });
+                    }
+                    if compact && (!last || prior) {
+                        self.present_coverage(surface, ink, cap, [x, y], line, last);
+                    } else if last {
+                        self.seal_row(surface, ink, cap, x, y, line, prior);
+                    } else {
+                        self.present(surface, ink, cap, x, y, line);
+                    }
                 }
             }
         }

@@ -546,3 +546,4 @@ fn coated_packets_preserve_each_sample_boundary_small_pressure_and_immutable_bas
 }
 
 mod throughput;
+mod wide;
