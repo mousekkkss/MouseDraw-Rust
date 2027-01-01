@@ -20,6 +20,11 @@ def main(experiment):
         series = (("shallow-mul4", "shallow-color4", "shallow-cross4")
                   if experiment == "streak" else ("shallow-cross8", "shallow-cross16"))
         cases = [CASES[name][0] for name in series]
+    elif experiment == "series":
+        base = "d2be22497fa182caf82f8357fa1544c8b09bad22"
+        series = ("shallow-color4", "shallow-cross4", "shallow-cross8", "shallow-color4")
+        cases = [CASES[name][0] for name in series[:-1]]
+        cases.append((4096, 1536, 4096, 48, 16, 4096, 0, 0))
     elif experiment == "retain":
         base = "76fb85e6fa68743c3c34027a7394a93783efd7b3"
         cases = [CASES["shallow-rgb4"][0], CASES["shallow-huge"][0],

@@ -189,6 +189,31 @@ impl Raster {
         surface.tight_multiply(bytes as usize)
     }
 
+    /// Strictly uniform source and origin, including blocks outside
+    /// this packet. Mixed, mutable and even partially promoted planes
+    /// must continue to read and update their own registers.
+    pub(in crate::raster) fn wholly_deferred(&self, prior: &Arc<Opening>) -> bool {
+        !self.pages.is_empty() && self.pages.iter().all(|(&(x, y), page)| {
+            matches!(&page.frozen, Some(Stored::Stamp { source, key: [u, v] })
+                if Arc::ptr_eq(prior, source) && u32::from(*u) == x && u32::from(*v) == y)
+        })
+    }
+
+    /// Every deposited block already holds the new source. The remaining
+    /// writer blocks had zero hits from this packet, so appending it is
+    /// exact there too. Older display tables keep their original Arcs.
+    pub(in crate::raster) fn carry_deferred(&mut self, prior: &Arc<Opening>, next: &Arc<Opening>) {
+        for map in self.pages.maps_mut() {
+            for page in map.values_mut() {
+                if let Some(Stored::Stamp { source, .. }) = &mut page.frozen
+                    && Arc::ptr_eq(source, prior)
+                {
+                    *source = next.clone();
+                }
+            }
+        }
+    }
+
     /// A terminal scanline may cross several 32x32 blocks. Reuse the
     /// immutable recipe only when its identity and *all* its coordinates
     /// agree. A missing or promoted block uses the per-block reader.

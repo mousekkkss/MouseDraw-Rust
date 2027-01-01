@@ -192,3 +192,86 @@ fn wide_opening_mixed_bands_preserve_pressure_through_overlaps_and_multi_dab_pac
         }
     }
 }
+
+#[test]
+fn fully_implicit_color_motion_and_frozen_frames_keep_each_unprojected_deposit() {
+    let b = Brush { size: 4096., ..material() };
+    let first = Dab { x: -1978.75, y: 193.125, radius: 2048., angle: 0., ..stamp() };
+    let marks = [
+        first,
+        Dab { x: 2045.75, angle: -0.045, flow: 0.61, ceiling: 0.28, ..first },
+        Dab { x: 2019.5, flow: 0.000001, ceiling: 0.97, mirror: [true, false], ..first },
+        Dab { x: 1963., angle: 0.1, flow: 0.35, ceiling: 0.63, ..first },
+        Dab { x: -1972.5, angle: 0.02, flow: 0.51, mirror: [false, true], ..first },
+        Dab { x: 38.75, angle: 0.77, flow: 0.77, ceiling: 0.31, ..first },
+        Dab { x: 65.125, angle: -0.92, flow: 0.41, ..first },
+    ];
+    for (schedule, terminal) in [
+        (&[1, 2, 3, 4, 5, 6][..], false),
+        (&[1, 2, 4, 6][..], true),
+        (&[1, 4, 6][..], true),
+    ] {
+        let mut gold = Sheet::new();
+        let mut seen = Sheet::new();
+        let mut a = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
+        let mut t = raster();
+        let mut old = Vec::new();
+        let mut i = 0;
+        for &end in schedule {
+            let packet = &marks[i..end];
+            a.coated_packet(&mut gold, &b, INK, 157, packet, false);
+            mixed(0, || t.coated_packet(&mut seen, &b, INK, 157, packet, false));
+            assert!(seen.pixels == gold.pixels, "prefix length {end}");
+            assert!(t.wholly_deferred(t.opening_live.as_ref().expect("motion recipe")));
+            assert_eq!(t.pages.len(), a.pages.len());
+            for (key, page) in t.pages.iter() {
+                let mut copy = page.snapshot().unwrap();
+                copy.thaw(&t.memory).unwrap();
+                assert!(copy.channels() == a.pages[key].channels(), "raw prefix length {end}");
+            }
+            old.push((seen.table.clone(), gold.pixels.clone()));
+            i = end;
+        }
+        // A seventh dab cannot extend the descriptor, even on a low-memory
+        // host. Both a live promotion and the seal read the same words.
+        a.coated_packet(&mut gold, &b, INK, 157, &marks[i..], terminal);
+        mixed(0, || t.coated_packet(&mut seen, &b, INK, 157, &marks[i..], terminal));
+        assert!(t.opening_live.is_none() && !t.memory.refused());
+        assert!(seen.pixels == gold.pixels);
+        if !terminal {
+            assert!(t.pages.values().any(|p| !implicit(p)));
+        }
+        drop(t);
+        for (frame, expected) in old {
+            assert!(render(&seen.original, &frame) == expected);
+            for (i, entry) in frame.iter().enumerate() {
+                let Some(block) = entry else { continue; };
+                let index = |p: usize| (i / 4 * SIDE + p / SIDE) * W + i % 4 * SIDE + p % SIDE;
+                let mut slice: Vec<_> = (17..91).map(|p| seen.original[index(p)]).collect();
+                block.compose(17, &mut slice);
+                for (p, v) in (17..91).zip(slice) {
+                    assert_eq!(v, expected[index(p)]);
+                    assert_eq!(v, block.pixel(p, seen.original[index(p)]));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_changed_sheet_or_break_cannot_extend_a_fully_deferred_prefix() {
+    let b = Brush { size: 4096., ..material() };
+    let first = Dab { x: 64.25, y: 62.125, radius: 2048., angle: 0., ..stamp() };
+    for broken in [false, true] {
+        let mut seen = Sheet::new();
+        let mut t = raster();
+        mixed(0, || t.coated_packet(&mut seen, &b, INK, 157, &[first], false));
+        let prior = t.opening_live.clone().unwrap();
+        assert!(t.wholly_deferred(&prior));
+        let mut next = b.clone();
+        if !broken { next.texture_angle += 0.23; }
+        let dab = Dab { break_before: broken, ..first };
+        mixed(0, || t.coated_packet(&mut seen, &next, INK, 157, &[dab], false));
+        assert!(t.opening_live.is_none() && !t.memory.refused());
+    }
+}

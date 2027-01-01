@@ -255,8 +255,10 @@ impl Raster {
         // Just one new motion dab after a recoverable down. If the
         // address space is tight, its untouched blocks may be replayed
         // independently. Keep the normal deposit for all overlaps.
-        let extend = self.opening_live.is_some() && publish && !terminal && !replay
-            && dabs.len() == 1 && peak && fine && self.tight_motion(b.size >= 4096.);
+        let pressure = self.opening_live.is_some() && publish && !terminal && !replay
+            && (dabs.len() == 1 || b.size >= 4096. && (2..Opening::LIMIT).contains(&dabs.len()))
+            && peak && fine && self.tight_motion(b.size >= 4096.);
+        let extend = pressure && dabs.len() == 1;
         let prior = if !dabs.is_empty() { self.opening_live.take() } else { None };
         let weight = recover && b.size >= 3072. && !terminal && !peak && fine
             && dabs.len() == 1 && self.pages.is_empty() && self.partition.is_none()
@@ -336,7 +338,23 @@ impl Raster {
             };
             let opening = if replay && material { capture(None) } else { None };
             if opening.is_some() { self.opening_live = opening.clone(); }
-            let extension = if extend && material {
+            // A fully implicit opening can produce motion packets faster
+            // than a lift. Expanding it into two full-width registers on
+            // the very next motion may exhaust the available memory.
+            // Capture at most six marks, all accepted by the same fixed
+            // paper. Never replace a real register, even a clean one.
+            let series = if pressure && b.size >= 4096. && material && color
+                && heads.len() == dabs.len() && !self.memory.refused()
+                && let Some(old) = prior.as_ref()
+                && old.len() + heads.len() <= Opening::LIMIT && self.wholly_deferred(old)
+            {
+                heads.iter().try_fold(old.clone(), |prefix, (head, _, _, dab, bounds)| {
+                    Opening::follow(b, head, **dab, *bounds, cap, prefix)
+                })
+            } else { None };
+            let extension = if series.is_some() {
+                series.clone()
+            } else if extend && material {
                 capture(None)
             } else if weight && !material && sheet.is_some() && self.tight_mask(surface, width, height) {
                 Opening::multiply(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
@@ -345,7 +363,9 @@ impl Raster {
             // must not pin the opening during a seal. The first stamp
             // already established a fine RGB tip of at least 2048 px.
             // Newly covered pages still use the cheaper single stamp above.
-            let pair = if extend && extension.is_some() {
+            let pair = if series.is_some() {
+                series.clone()
+            } else if extend && extension.is_some() {
                 prior.as_ref().and_then(|old| capture(Some(old.clone())))
             } else { None };
             let wide = (b.size >= 4096. && color).then_some((left, right));
@@ -425,13 +445,12 @@ impl Raster {
                         parts(x, y, n, |key, at, range| {
                             if let Some(page) = self.pages.get(&key) {
                                 if let Some(super::published::Stored::Stamp { source, key }) = &page.frozen {
-                                    // Earlier rows in this same impression have
-                                    // already reserved the entire 32x32 block.
-                                    if deferred.is_some_and(|s| std::sync::Arc::ptr_eq(s, source)) { return; }
-                                    // A prior row can already have tagged the block with
-                                    // both marks. The current row must start at mark one.
+                                    // An earlier row may already represent the entire
+                                    // new packet. Reconstruct only the older prefix for
+                                    // dirty detection, even on a newly covered block.
                                     let source = match together {
                                         Some((first, both)) if std::sync::Arc::ptr_eq(both, source) => first,
+                                        _ if deferred.is_some_and(|s| std::sync::Arc::ptr_eq(s, source)) => return,
                                         _ => source,
                                     };
                                     if !source.seed_row(sheet, x, y, range.clone(), &mut line) {
@@ -639,6 +658,10 @@ impl Raster {
                     rows.finish(self.pages.maps_mut(), y);
                 }
                 if last { surface.finish_scanline(y); }
+            }
+            if let (Some(old), Some(next)) = (&prior, series) {
+                self.carry_deferred(old, &next);
+                self.opening_live = Some(next);
             }
             if last { surface.finish_terminal_band(bottom); }
         }

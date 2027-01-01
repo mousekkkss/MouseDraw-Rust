@@ -1,5 +1,5 @@
-//! Exact recipe for a first display or a previously untouched block of
-//! one subsequent mark. Never invert a projected display into pigment.
+//! Exact recipe for a first display, a follow-up mark, or a bounded
+//! fully deferred prefix. Never invert a projected display into pigment.
 use super::*;
 use crate::head::{OpeningHead, Rectangle};
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -110,6 +110,28 @@ impl Opening {
         };
         ACTIVE.fetch_add(1, Ordering::Relaxed);
         Some(Arc::new(opening))
+    }
+
+    // Only a wholly deferred, stationary RGB writer can carry its entire
+    // prefix forward. Bound both the scan cost and the worst retained tip
+    // and paper bytes when an old view outlives the contact.
+    pub(super) const LIMIT: usize = 6;
+
+    pub(super) fn len(&self) -> usize {
+        1 + self.previous.as_ref().map_or(0, |prior| prior.len())
+    }
+
+    pub(super) fn follow(b: &Brush, head: &Head<'_>, dab: Dab, bounds: [u32; 4],
+                         cap: u16, prior: Arc<Self>) -> Option<Arc<Self>> {
+        if prior.len() >= Self::LIMIT || prior.cap != cap || prior.head.is_mask()
+            || !prior.head.same_sheet(head.texture()?)
+        {
+            return None;
+        }
+        let mut next = Self::capture(b, head, dab, bounds, cap, None)?;
+        if next.bytes().checked_add(prior.bytes())? > 1 << 20 { return None; }
+        Arc::get_mut(&mut next)?.previous = Some(prior);
+        Some(next)
     }
 
     // A constant, unpressurized ceiling has no per-pixel peak plane.
@@ -277,12 +299,44 @@ impl Opening {
         });
     }
 
+    // Longer prefixes always share the same stationary paper. Resolve it
+    // once per sampled pixel and apply each deposit to raw registers. This
+    // bounded walk never composites a previous preview onto a newer one.
+    fn visit_series(
+        &self, key: [u16; 2], mut at: usize, len: usize,
+        mut apply: impl FnMut(usize, &[Color], &[u16]),
+    ) {
+        let head = self.head.bind();
+        let sheet = head.texture().expect("stationary material");
+        let [ox, oy] = key.map(|v| u32::from(v) * SIDE as u32);
+        let mut written = 0;
+        while written < len {
+            let n = (len - written).min(SIDE - at % SIDE);
+            let x = ox + (at % SIDE) as u32;
+            let y = oy + (at / SIDE) as u32;
+            let mut line = Line {
+                paint: [[0; 4]; SIDE], peak: [0; SIDE],
+                touched: [false; SIDE], sheet: [1.; SIDE],
+            };
+            for (i, v) in line.sheet[..n].iter_mut().enumerate() {
+                *v = sheet.factor((x + i as u32) as f32 + 0.5, y as f32 + 0.5);
+            }
+            assert!(self.seed_row(Some(sheet), x, y, 0..n, &mut line));
+            apply(written, &line.paint[..n], &line.peak[..n]);
+            written += n;
+            at += n;
+        }
+    }
+
     fn visit(
         &self, key: [u16; 2], mut at: usize, len: usize,
         mut apply: impl FnMut(usize, &[Color], &[u16]),
     ) {
         assert!(at <= SIDE * SIDE && len <= SIDE * SIDE - at);
         if let Some(first) = &self.previous {
+            if first.previous.is_some() {
+                return self.visit_series(key, at, len, apply);
+            }
             return self.visit_pair(first, key, at, len, apply);
         }
         let [ox, oy] = key.map(|v| u32::from(v) * SIDE as u32);
