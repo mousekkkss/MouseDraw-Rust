@@ -176,6 +176,7 @@ def run(binary, label, case, seq, seed, single):
         if env.get("MD_TEST_RECOVERY_COUNTS"):
             print("pressure_counts", label, case, seq, result.count("contact_replay_start"),
                   result.count("contact_replay_refused"), flush=True)
+            print("joined_lifts", label, case, seq, result.count("contact_joined_lift"), flush=True)
         if tracing:
             for line in result.splitlines():
                 if "lean_step " in line:

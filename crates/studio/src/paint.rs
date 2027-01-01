@@ -4,6 +4,7 @@
 #[cfg(feature="diagnostics")]
 pub(crate) mod diagnostics;
 mod pacing;
+mod lift;
 use mousedraw_canvas::{Change, Document, Editor, InkPoint, StrokeSpec, Tiles, Tool, rgba8};
 use mousedraw_canvas::history::HistoryInk;
 use mousedraw_ink::{Dab, PreviewSampler};
@@ -269,6 +270,7 @@ fn begin(editor:&mut Editor,spec:StrokeSpec,history:Option<HistoryInk>)->bool{
     match history{None=>editor.begin(spec),Some(source)=>editor.begin_history(spec,source)}
 }
 struct Batch {
+    offer: Option<lift::Offer>,
     retry: bool,
     parallel: bool,
     compact: bool,
@@ -319,6 +321,7 @@ impl Lane {
         // Wake an idle writer. A full inbox already holds expired batches.
         // Both cases cause the same reset before the next live contact.
         let _ = self.tx.try_send(Batch {
+            offer: None,
             retry: false,
             parallel: false,
             compact: false,
@@ -351,13 +354,14 @@ impl Lane {
                 if let Some(force) = _split { split.switch(force); }
                 let mut split_id = 0;
                 let mut dabs = Vec::new();
-                'receive: while let Ok(batch) = inbox.recv() {
+                'receive: while let Ok(mut batch) = inbox.recv() {
                     if batch.ticket.strong_count() == 0 {
                         active = None;
                         split.reset();
                         wake.notify();
                         continue;
                     }
+                    lift::Offer::start(&mut batch);
                     let work = Some(pacing::Work { submitted: batch.submitted, started: Instant::now() });
                     if let Some(next) = batch.redirect { out = next; }
                     if let Some(init) = batch.init {
@@ -476,6 +480,7 @@ impl Lane {
     }
 }
 struct Trail {
+    offer: Option<lift::Offer>,
     retry: bool,
     id: u64,
     ticket: std::sync::Arc<()>,
@@ -657,6 +662,7 @@ impl Paint {
             .then(|| editor.doc().active_layer().pixels.clone());
         self.retained += 1;
         self.trails.push_back(Trail {
+            offer: None,
             retry: false,
             id: self.serial,
             ticket: std::sync::Arc::new(()),
@@ -788,6 +794,7 @@ impl Paint {
             self.retained += usize::from(up.is_some());
             t.up = up;
             t.display.seal(up);
+            if let Some(raw) = up { lift::Offer::seal(t, raw); }
         }
         self.dispatch(editor);
     }
@@ -824,6 +831,7 @@ impl Paint {
                 // the point log. Their old prefix cannot be painted again.
                 t.display = DisplayInk::default();
             }
+            t.offer = None;
             t.ack = 0;
             t.sent = 0;
             t.in_flight = 0;
@@ -860,7 +868,9 @@ impl Paint {
         let end = !more && t.released.is_some();
         let init = (t.sent == 0).then(|| Box::new((editor.raster_source(),t.spec.clone(),t.history.clone())));
         let gaps = t.gaps.partition_point(|&i| i < t.sent)..t.gaps.partition_point(|&i| i < through);
+        let offer = lift::Offer::queued(t, self.compact && !self.parallel, end);
         let batch = Batch {
+            offer: offer.clone(),
             // Read only with init. A thermal event must never split or
             // recombine the tile ownership of an ongoing contact.
             retry: t.retry,
@@ -888,6 +898,7 @@ impl Paint {
         };
         match sent {
             Ok(()) => {
+                t.offer = offer;
                 t.in_flight += 1;
                 t.sent = through;
                 t.seal_sent = end;
@@ -917,9 +928,14 @@ impl Paint {
         if std::env::var_os("MD_TEST_RECOVERY_COUNTS").is_some() {
             if t.retry { eprintln!("contact_replay_refused"); }
             else { eprintln!("contact_replay_start"); }
+            if std::env::var_os("MD_TEST_SHALLOW_TRACE").is_some() {
+                eprintln!("lean_step replay id={} retry={} ack={} sent={} seal={} waiting={}",
+                    t.id, t.retry, t.ack, t.sent, t.seal_sent, t.in_flight);
+            }
         }
         if !t.retry {
             t.retry = true;
+            t.offer = None;
             t.display = DisplayInk::default();
             t.ack = 0;
             t.sent = 0;
@@ -1325,6 +1341,7 @@ pub(crate) use tests::memory::layered_fixture;
 #[cfg(test)]
 mod tests {
     mod queued;
+    mod lift;
     #[cfg(target_os = "linux")]
     mod refusal;
     pub(super) mod memory;
