@@ -43,36 +43,83 @@ impl Multiply {
         else { blend(before, [r, g, b, weight], u16::MAX, Blend::Multiply) }
     }
 
+    #[inline]
     pub(super) fn pixel(&self, i: usize) -> Color {
         Self::apply(self.rgb, self.base.pixel(i), self.weights[i])
     }
 
-    pub(super) fn fill(&self, at: usize, out: &mut [Color]) {
-        if let Some(Storage::Raw(raw)) = self.base.storage() {
-            let data = &raw[at..at + out.len()];
-            for ((to, &from), &a) in out.iter_mut().zip(data).zip(&self.weights[at..]) {
-                *to = Self::apply(self.rgb, from, a);
+    // The full-opacity Multiply case of ink::blend::compute. Keep its f64
+    // operation order through the final rounding, including partial coverage.
+    // Only the constant source channels are normalized outside the loop.
+    fn compose(rgb: [u16; 3], weights: &[u16], out: &mut [Color], solid: bool) {
+        const WHITE: f64 = u16::MAX as f64;
+        const ZERO: [u16; SIDE] = [0; SIDE];
+        debug_assert_eq!(weights.len(), out.len());
+        let tint = rgb.map(|v| f64::from(v) / WHITE);
+        let pack = |v: f64| (v * WHITE + 0.5) as u16;
+        for (row, strip) in weights.chunks(SIDE).enumerate() {
+            // The destination already contains the exact base, including
+            // hidden colors. A strip may start in the middle of a scanline.
+            if strip == &ZERO[..strip.len()] { continue; }
+            let start = row * SIDE;
+            if solid && row != 0 && strip == &weights[start - SIDE..start - SIDE + strip.len()] {
+                out.copy_within(start - SIDE..start - SIDE + strip.len(), start);
+                continue;
             }
-        } else {
-            Tile::copy_region_or_clear(Some(self.base.as_ref()), at, out);
-            for (to, &a) in out.iter_mut().zip(&self.weights[at..]) {
-                *to = Self::apply(self.rgb, *to, a);
+            for (dst, &w) in out[start..].iter_mut().zip(strip) {
+                if w == 0 { continue; }
+                if dst[3] == 0 {
+                    *dst = [rgb[0], rgb[1], rgb[2], w];
+                    continue;
+                }
+                let da = f64::from(dst[3]) / WHITE;
+                let sa = (f64::from(w) * WHITE) / (WHITE * WHITE);
+                let remain = da * (1. - sa);
+                let cov = remain + sa;
+                let channel = |i: usize| {
+                    let a = f64::from(dst[i]) / WHITE;
+                    let mixed = a * tint[i];
+                    if da == 1. && cov == 1. {
+                        pack(a * remain + sa * mixed)
+                    } else {
+                        pack((a * remain + sa * ((1. - da) * tint[i] + da * mixed)) / cov)
+                    }
+                };
+                *dst = [channel(0), channel(1), channel(2), pack(cov)];
             }
         }
     }
 
+    pub(super) fn fill(&self, at: usize, out: &mut [Color]) {
+        if let [pixel] = out { *pixel = self.pixel(at); return; }
+        Tile::copy_region_or_clear(Some(self.base.as_ref()), at, out);
+        let solid = out.len() > SIDE && self.base.packed_solid().is_some();
+        Self::compose(self.rgb, &self.weights[at..at + out.len()], out, solid);
+    }
+
     pub(super) fn alpha(&self, at: usize, out: &mut [u16]) {
-        if let Some(Storage::Raw(raw)) = self.base.storage() {
-            for (i, a) in out.iter_mut().enumerate() {
-                *a = Self::apply(self.rgb, raw[at + i], self.weights[at + i])[3];
+        if let Some(Storage::Dense(page)) = self.base.storage() {
+            page.copy_alpha(at, out);
+        } else {
+            // Keep indexed rows cold even when a caller crosses a boundary.
+            let mut pos = at;
+            let mut rest = &mut out[..];
+            while !rest.is_empty() {
+                let n = rest.len().min(SIDE - pos % SIDE);
+                let (line, next) = rest.split_at_mut(n);
+                self.base.copy_alpha_span(pos, line);
+                rest = next;
+                pos += n;
             }
-            return;
         }
-        // Decode a sparse base once per strip.
-        let mut line = [CLEAR; SIDE];
-        for (y, dst) in out.chunks_mut(SIDE).enumerate() {
-            self.fill(at + y * SIDE, &mut line[..dst.len()]);
-            for (a, p) in dst.iter_mut().zip(&line) { *a = p[3]; }
+        // Coverage is independent of RGB. Its denominator is odd, so
+        // rounding the residual to a word cannot encounter a half tie.
+        let weights = &self.weights[at..at + out.len()];
+        for (dst, strip) in out.chunks_mut(SIDE).zip(weights.chunks(SIDE)) {
+            if strip == &[0u16; SIDE][..strip.len()] { continue; }
+            for (a, &w) in dst.iter_mut().zip(strip) {
+                *a = w + mousedraw_ink::blend::mul(*a, u16::MAX - w);
+            }
         }
     }
 }
@@ -223,9 +270,7 @@ impl Dense {
             }
         };
         let Body::Ordinary(_, Storage::Raw(mut raw)) = base.body else { unreachable!() };
-        for (v, &a) in raw.iter_mut().zip(values.weights.iter()) {
-            *v = Multiply::apply(values.rgb, *v, a);
-        }
+        Multiply::compose(values.rgb, &values.weights, &mut raw, false);
         assert!(self.full.set(raw).is_ok());
         true
     }
@@ -237,6 +282,73 @@ mod compact;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_multiply_and_alpha_match_ink_for_every_weight() {
+        let mut pixels = vec![CLEAR; PIXELS];
+        let mut mask = vec![0; PIXELS];
+        for first in (0..=usize::from(u16::MAX)).step_by(PIXELS) {
+            let mut weights = RawPage::<u16>::zeroed(false).unwrap();
+            let mut data = Vec::with_capacity(PIXELS);
+            for (i, w) in weights.iter_mut().enumerate() {
+                *w = (first + i) as u16;
+                let n = w.wrapping_mul(40507);
+                let a = match i % 11 {
+                    0 => 0, 1 => 1, 2 => 65534, 3 => 65535, _ => n,
+                };
+                data.push([n.rotate_left(7), !n, n.wrapping_mul(1831), a]);
+            }
+            let base = Arc::new(Tile::from_pixels(data).unwrap());
+            let mut page = Multiply { base, weights, rgb: [0; 3] };
+            for rgb in [[0, 65535, 1], [65201, 1037, 32059]] {
+                page.rgb = rgb;
+                page.fill(0, &mut pixels);
+                page.alpha(0, &mut mask);
+                for i in 0..PIXELS {
+                    let w = page.weights[i];
+                    let expected = blend(page.base.pixel(i), [rgb[0], rgb[1], rgb[2], w],
+                                         u16::MAX, Blend::Multiply);
+                    assert_eq!(pixels[i], expected, "weight {w}");
+                    assert_eq!(mask[i], expected[3], "alpha at weight {w}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unaligned_multiply_strips_skip_holes_and_only_reuse_identical_coverage() {
+        let rgb = [501, 63871, 14929];
+        let start = SIDE - 3;
+        for color in [[131, 50821, 191, 0], [17, 2039, 65534, 39217]] {
+            let base = Arc::new(Tile::compact_samples(&vec![color; PIXELS], true).unwrap());
+            assert_eq!(base.packed_solid(), Some(color));
+            let mut weights = RawPage::<u16>::zeroed(false).unwrap();
+            for row in [0, 3, 4, 5, 6] {
+                let index = start + row * SIDE;
+                weights[index] = 1;
+                weights[index + 3] = 65535;
+                weights[index + SIDE - 1] = 65123;
+            }
+            weights[start + 4 * SIDE - 1] = 31;
+            weights[PIXELS - 1] = 941;
+            let page = Multiply { base, rgb, weights };
+            for (at, n) in [
+                (start, SIDE * 6 + 7), (start + SIDE, SIDE * 2), (start + 3, 1),
+                (PIXELS - SIDE - 1, SIDE + 1), (PIXELS - 1, 1), (PIXELS, 0),
+            ] {
+                let mut out = vec![[4711; 4]; n];
+                let mut mask = vec![4711; n];
+                page.fill(at, &mut out);
+                page.alpha(at, &mut mask);
+                for i in 0..n {
+                    let expected = Multiply::apply(rgb, color, page.weights[at + i]);
+                    assert_eq!(out[i], expected);
+                    assert_eq!(mask[i], expected[3]);
+                }
+            }
+            assert!(page.base.contiguous_pixels().is_none());
+        }
+    }
 
     #[test]
     fn live_weights_patch_holes_and_zeroes_without_modifying_a_readers_pixels() {
