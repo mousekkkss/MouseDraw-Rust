@@ -510,6 +510,7 @@ impl Desk {
         }
     }
     pub fn finish_ink(&mut self) {
+        self.resources.cold.interrupt_preparation();
         self.cancel_pick();
         self.cancel_swatch();
         self.abort_finger_hold();

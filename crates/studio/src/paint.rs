@@ -925,6 +925,20 @@ impl Paint {
     pub fn busy(&self) -> bool {
         !self.trails.is_empty()
     }
+    // The storage worker may borrow the before-image only after a real
+    // release. Never start a speculative write in front of a queued pen.
+    pub(crate) fn large_ending(&self, editor: &Editor) -> bool {
+        self.lane.is_some() && self.trails.len() == 1 && !self.sharing
+            && self.trails.front().is_some_and(|t| {
+                t.seal_sent && t.in_flight == 1 && t.ack > 0 && t.sent == t.points.len()
+                    && t.released.is_some() && t.up.is_some() && !t.retry
+                    && t.initial_compact_serial && t.initial_constrained
+                    && t.spec.tool == Tool::Brush && t.spec.brush.size >= 4096.
+                    && t.history.is_none() && t.gaps.is_empty()
+                    && !t.offer.as_ref().is_some_and(lift::Offer::prefix_only)
+            })
+            && editor.doc().depth == mousedraw_canvas::Depth::Sixteen && !editor.doc().edit_mask
+    }
     pub(crate) fn pending_contact_id(&self) -> Option<u64> {
         self.trails.back().map(|t| t.id)
     }
@@ -1154,7 +1168,9 @@ impl Paint {
     }
 
     fn acknowledge(&mut self, editor: &mut Editor, timing: &mut Timing, p: Packet) {
-        self.try_park(editor);
+        let after_commit = p.sealed.is_some()
+            && self.pending_park.as_ref().is_some_and(|notice| notice.preparing(editor));
+        if !after_commit { self.try_park(editor); }
         let Some(t) = self.trails.front_mut() else {
             return;
         };
@@ -1208,6 +1224,9 @@ impl Paint {
                 let ok = begin(editor,next.spec.clone(),next.history.clone());
                 debug_assert!(ok);
             }
+            // Release the display baseline and let a queued contact share
+            // its directory before retiring the old pixels, before dispatch.
+            if after_commit { self.try_park(editor); }
         }
     }
     fn complete(&mut self, editor: &Editor, changed: bool) {
@@ -1576,6 +1595,7 @@ pub(crate) use tests::memory::layered_fixture;
 #[cfg(test)]
 mod tests {
     mod queued;
+    mod early;
     mod lift;
     mod lift_safety;
     #[cfg(any(target_os = "linux", target_os = "android"))]

@@ -126,6 +126,12 @@ impl Adaptive {
         self.under_load() || self.limited && (!compact || free_mib < 192)
     }
 
+    // The pen backlog includes the samples already in the terminal packet.
+    // Its owner separately checks that no later input is waiting.
+    pub(super) fn defer_early_spill(&self) -> bool {
+        self.saving || self.moderate || self.hot || self.late || self.transferring
+    }
+
     pub(super) fn urgent(&self) -> bool {
         (self.queued || self.late) && !self.saving && !self.moderate && !self.hot && !self.limited
     }

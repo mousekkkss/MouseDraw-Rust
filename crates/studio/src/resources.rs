@@ -12,6 +12,7 @@ use std::{
 };
 
 mod park;
+mod early;
 pub(crate) use park::Notice as ParkNotice;
 
 const MIB: usize = 1 << 20;
@@ -65,6 +66,7 @@ struct Spill {
     root: PathBuf,
     task: Ticket<(Spool, FrozenDocument)>,
     expedited: bool,
+    early: bool,
 }
 struct Retrieve {
     id: HistoryId,
@@ -94,6 +96,8 @@ pub struct ColdHistory {
     saving: Option<Spill>,
     trim_after_io: bool,
     pending: Option<std::sync::Arc<park::Pending>>,
+    // At most one unclaimed proof. Retire its scratch files off the UI.
+    withdrawn: Option<park::Ready>,
     reading: Option<Retrieve>,
     repeat: Option<Repeat>,
     retry_at: f64,
@@ -113,6 +117,7 @@ impl ColdHistory {
     pub fn pause(&mut self) {
         self.reading = None;
         self.repeat = None;
+        self.interrupt_preparation();
         self.take_spill();
         self.trim_after_io = false;
         self.repetitions = 0;
@@ -159,7 +164,13 @@ impl ColdHistory {
         expired
     }
     fn prune(&mut self, editor: &Editor, pool: &Scheduler) {
-        let expired = self.take_expired(editor);
+        let mut expired = self.take_expired(editor);
+        if let Some(ready) = &self.withdrawn
+            && expired.try_reserve(1).is_ok()
+        {
+            expired.extend(ready.get().cloned());
+            self.withdrawn = None;
+        }
         if expired.is_empty() {
             return;
         }
@@ -262,6 +273,7 @@ impl Resources {
         }
         if limits.scratch == 0 || limits.ram < self.limits.ram {
             // An earlier snapshot may no longer fit the restore budget.
+            self.cold.interrupt_preparation();
             self.cold.take_spill();
         }
         self.trim_gpu |= self.limits.vram > limits.vram || !limits.accelerated;
@@ -288,6 +300,11 @@ impl Resources {
         let Some((id, snapshot)) = editor.cold_snapshot(keep) else {
             return Ok(());
         };
+        self.submit_spill(root, keep, id, snapshot, false)
+    }
+    fn submit_spill(&mut self, root: PathBuf, keep: usize, id: HistoryId,
+        snapshot: mousedraw_canvas::history::ColdSnapshot, early: bool) -> Result<(), String>
+    {
         let limit = u64::from(self.limits.scratch) << 20;
         let spool = self
             .spool
@@ -324,10 +341,12 @@ impl Resources {
             };
             let frozen = disk.freeze_snapshot(snapshot, prior.as_ref(), restore_limit - MIB, ctx)?;
             let _ = ready.set(frozen.clone());
+            #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+            if early { early::trace("verified", id); }
             Ok((disk, frozen))
         })?;
         self.cold.pending = Some(pending);
-        self.cold.saving = Some(Spill { id, root, task, expedited: keep == 0 });
+        self.cold.saving = Some(Spill { id, root, task, expedited: keep == 0, early });
         Ok(())
     }
 }
@@ -532,6 +551,7 @@ impl Desk {
         let hot = self.resources.hot_history(self.history_tools.hot_limit(self.android), low);
         let next = self.poll_retrieve(hot);
         self.poll_standby(&pool, interactive, low);
+        self.poll_early_spill(&pool, hot, next.is_none());
         let r = &mut self.resources;
         let limit = r.limits.bytes();
         // Protect active painting. The historical byte count estimates changed
@@ -543,6 +563,9 @@ impl Desk {
             self.editor.set_spillable_history_limit(hard, r.limits.steps as usize);
         }
         if let Some(req) = &mut r.cold.saving
+            // A successful result can be delivered at any point. Keep both
+            // receipt and ticket until the owner publishes the actual entry.
+            && !(req.early && self.editor.preparing(req.id))
             && let Some(result) = req.task.try_take()
         {
             let req = r.cold.take_spill().unwrap();
@@ -554,8 +577,16 @@ impl Desk {
                     }
                     if self.editor.park(req.id) {
                         r.cold.older.insert(req.id, snapshot);
+                        #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+                        if req.early { early::trace("park", req.id); }
                     }
-                    r.warning.clear();
+                    if !req.early { r.warning.clear(); }
+                }
+                Err(_) if req.early => {
+                    // Let the regular post-commit policy try the resident
+                    // entry. Only its own failure should trigger backoff.
+                    #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+                    early::trace("failed", req.id);
                 }
                 Err(e) => {
                     r.warning = e;
@@ -689,7 +720,7 @@ impl Desk {
         {
             ctx.request_repaint_after(delay.max(Duration::from_millis(50)));
         }
-        if self.resources.cold.busy() {
+        if self.resources.cold.needs_watchdog(&self.editor) {
             // The scheduler publishes the ticket, then wakes the host.
             // Poll quickly on a host without callbacks. Otherwise keep
             // a watchdog for suspended views and dropped notifications.

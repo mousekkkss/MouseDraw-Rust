@@ -30,6 +30,10 @@ impl Pending {
 pub(crate) struct Notice(Weak<Pending>);
 
 impl Notice {
+    pub(crate) fn preparing(&self, editor: &Editor) -> bool {
+        self.0.upgrade().is_some_and(|slot| editor.preparing(slot.id))
+    }
+
     // Only consider an already submitted large plane. The byte count
     // alone may refer to a long run of small edits, or the very first
     // stroke over an empty layer. Keep no live plane in the notice.
@@ -50,9 +54,11 @@ impl Notice {
     // A true return means it may be worth another poll during a long drain.
     pub(crate) fn poll(&mut self, editor: &mut Editor) -> bool {
         let Some(slot) = self.0.upgrade() else { return false; };
-        if slot.ready.get().is_none() { return true; }
+        if slot.ready.get().is_none() || editor.preparing(slot.id) { return true; }
         if editor.park(slot.id) {
             slot.adopted.store(true, Ordering::Release);
+            #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+            early::trace("notice_park", slot.id);
         }
         self.0 = Weak::new();
         false
@@ -60,6 +66,24 @@ impl Notice {
 }
 
 impl ColdHistory {
+    // A synchronous flush must not wait for speculative storage. Cancellation
+    // is cooperative. Keep any unclaimed result out of the archive directory
+    // and let the normal idle retirement queue release its last disk owner.
+    pub(crate) fn interrupt_preparation(&mut self) {
+        if !self.saving.as_ref().is_some_and(|job| job.early) { return; }
+        let hold = self.pending.as_ref().filter(|slot| slot.archive().is_none())
+            .map(|slot| slot.ready.clone());
+        #[cfg(all(test, feature = "heap-trace", target_os = "linux"))]
+        if let Some(slot) = &self.pending { early::trace("withdraw", slot.id); }
+        drop(self.take_spill());
+        if let Some(ready) = hold
+            && (ready.get().is_some() || Arc::strong_count(&ready) > 1)
+        {
+            debug_assert!(self.withdrawn.is_none());
+            self.withdrawn = Some(ready);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn staged_receipt(&mut self, id: HistoryId) -> (Notice, Arc<OnceLock<FrozenDocument>>) {
         let ready = Ready::default();
