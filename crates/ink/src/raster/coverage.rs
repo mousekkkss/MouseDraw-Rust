@@ -246,11 +246,15 @@ impl Raster {
         fine: bool,
     ) -> (usize, usize) {
         let mut factors = [1.; TILE_ROW];
-        let cached = cache && span.pixels.len() <= TILE_ROW && paper.stationary();
+        let n = span.pixels.len();
+        let cached = n <= TILE_ROW && paper.stationary() && (cache || n >= 32);
         if cached {
-            let n = span.pixels.len();
             let factors = &mut factors[..n];
-            self.project(paper, span.x, span.y, factors);
+            if cache {
+                self.project(paper, span.x, span.y, factors);
+            } else {
+                paper.factor_row(&mut self.paper.repeat, span.x, span.y, factors);
+            }
             if n >= 32 {
                 let mut line = [0; TILE_ROW];
                 let line = &mut line[..n];

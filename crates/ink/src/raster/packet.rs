@@ -184,11 +184,7 @@ impl Raster {
                         if (last && !prior) || b.size > 960. {
                             // A wide footprint would recycle the bounded tile cache
                             // before its next reader. Project only this exact span.
-                            let py = y as f32 + 0.5;
-                            for (i, dst) in projected.iter_mut().enumerate() {
-                                let px = (x + i as u32) as f32 + 0.5;
-                                *dst = texture.modulate(texture.sample(px, py));
-                            }
+                            texture.factor_row(&mut self.paper.repeat, x, y, projected);
                         } else if read_only {
                             self.project_tail(texture, x, y, projected);
                         } else {
@@ -235,7 +231,7 @@ impl Raster {
         }
     }
 
-    fn project_tail(&self, texture: &Paper<'_>, mut x: u32, y: u32, mut factors: &mut [f32]) {
+    fn project_tail(&mut self, texture: &Paper<'_>, mut x: u32, y: u32, mut factors: &mut [f32]) {
         while !factors.is_empty() {
             let key = (x / SIDE as u32, y / SIDE as u32);
             let column = x as usize % SIDE;
@@ -245,11 +241,7 @@ impl Raster {
                     *dst = texture.modulate(src);
                 }
             } else {
-                let py = y as f32 + 0.5;
-                for (i, dst) in factors[..n].iter_mut().enumerate() {
-                    let px = (x + i as u32) as f32 + 0.5;
-                    *dst = texture.modulate(texture.sample(px, py));
-                }
+                texture.factor_row(&mut self.paper.repeat, x, y, &mut factors[..n]);
             }
             x += n as u32;
             factors = &mut factors[n..];

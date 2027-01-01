@@ -35,6 +35,7 @@ struct Tile {
 #[derive(Default)]
 pub(super) struct Samples {
     table: Vec<Option<Box<Tile>>>,
+    pub(super) repeat: crate::texture::Repeat,
 }
 
 impl Samples {
@@ -67,11 +68,7 @@ impl Samples {
         let iy = y as usize % SIDE;
         let row = &mut tile.rows[iy];
         if tile.ready & (1 << iy) == 0 {
-            let py = y as f32 + 0.5;
-            let x = key.0 * SIDE as u32;
-            for (i, sample) in row.iter_mut().enumerate() {
-                *sample = paper.sample((x + i as u32) as f32 + 0.5, py);
-            }
+            paper.raw_row(&mut self.repeat, key.0 * SIDE as u32, y, row);
             tile.ready |= 1 << iy;
         }
         row

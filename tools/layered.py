@@ -168,6 +168,7 @@ def main():
     cli.add_argument("case", choices=CASES)
     cli.add_argument("--compare", action="store_true")
     cli.add_argument("--parked", action="store_true")
+    cli.add_argument("--coefficients", action="store_true")
     cli.add_argument("--texture-base", action="store_true")
     cli.add_argument("--locality", action="store_true")
     cli.add_argument("--arenas", action="store_true")
@@ -217,6 +218,9 @@ def main():
                 base = "378e6e9648609ce48c1c4d0784de7acf877d0ce2"
             if args.case.startswith("reclaim"):
                 base = "53bb98f32a9524b26f8b9f3e0fe4e88f06bfd261"
+            if args.coefficients:
+                assert args.case.startswith(("cross", "grain")) or args.case in ("h2", "h4")
+                base = "839f5ec132a2066bf78317eaf6ef80e9ad7e0ede"
             prior = path / "prior"
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", prior, base], check=True)

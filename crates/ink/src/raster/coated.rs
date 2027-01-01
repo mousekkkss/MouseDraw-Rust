@@ -272,14 +272,7 @@ impl Raster {
                         }
                     });
                     if let Some(paper) = sheet {
-                        let py = y as f32 + 0.5;
-                        for (i, sample) in line.sheet[..n].iter_mut().enumerate() {
-                            let px = (x + i as u32) as f32 + 0.5;
-                            // A stationary per-tip transfer uses the same strength for
-                            // every mark. Modulate once per destination, just as for paper.
-                            *sample = if material { paper.factor(px, py) }
-                                else { paper.modulate(paper.sample(px, py)) };
-                        }
+                        paper.factor_row(&mut self.paper.repeat, x, y, &mut line.sheet[..n]);
                     }
                     #[cfg(test)]
                     crate::tests::measurement::COATED.with(|v| v.set(v.get() + n));

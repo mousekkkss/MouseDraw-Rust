@@ -525,6 +525,28 @@ impl Paper<'_> {
         self.view.sample(u, v, self.address)
     }
 
+    pub(crate) fn raw_row(&self, cache: &mut crate::texture::Repeat, x: u32, y: u32, row: &mut [f32]) {
+        debug_assert!(self.stationary());
+        let axes = [self.u[0], self.u[1], self.v[0], self.v[1]];
+        if cache.project(self.view, self.address, axes, [x, y], row) { return; }
+        for (i, dst) in row.iter_mut().enumerate() {
+            *dst = self.sample((x + i as u32) as f32 + 0.5, y as f32 + 0.5);
+        }
+    }
+
+    /// Only the repeating sheet is invariant. Modulate separately for
+    /// every pass, retaining pressure, contrast and gradient precision.
+    pub(crate) fn factor_row(&self, cache: &mut crate::texture::Repeat, x: u32, y: u32, row: &mut [f32]) {
+        self.raw_row(cache, x, y, row);
+        if self.gradient.is_some() {
+            for (i, dst) in row.iter_mut().enumerate() {
+                *dst = self.modulate_at(*dst, (x + i as u32) as f32 + 0.5, y as f32 + 0.5);
+            }
+        } else {
+            for dst in row { *dst = self.modulate(*dst); }
+        }
+    }
+
     #[inline]
     pub(crate) fn factor(&self, x: f32, y: f32) -> f32 {
         if let Some([cx, cy, u0, v0]) = self.anchor {
