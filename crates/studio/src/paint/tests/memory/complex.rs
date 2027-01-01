@@ -145,13 +145,34 @@ fn counters<const N: usize>(keys: [&str; N]) -> [usize; N] {
         .split_whitespace().next()?.parse::<usize>().ok()).unwrap_or(0))
 }
 
+// The test thread may be using the main heap or an anonymous arena.
+// Report only aggregate KiB. An unavailable main mapping returns zero.
+fn heap_kib() -> usize {
+    use std::io::Read;
+    let mut bytes = [0; 8192];
+    let Ok(mut file) = std::fs::File::open("/proc/self/maps") else { return 0; };
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let Ok(n) = file.read(&mut bytes[pos..]) else { break; };
+        if n == 0 { break; }
+        pos += n;
+    }
+    bytes[..pos].split(|b| *b == b'\n').find_map(|line| {
+        if !line.ends_with(b"[heap]") { return None; }
+        let range = std::str::from_utf8(line).ok()?.split_ascii_whitespace().next()?;
+        let (start, end) = range.split_once('-')?;
+        let length = usize::from_str_radix(end, 16).ok()?.checked_sub(usize::from_str_radix(start, 16).ok()?)?;
+        Some(length >> 10)
+    }).unwrap_or(0)
+}
+
 fn trace_space(doc: &Document, stage: &str) {
     let counters = counters(["VmSize:", "VmData:", "VmExe:", "VmLib:", "VmStk:", "VmPeak:", "Threads:"]);
     let payload = doc.layers.iter()
         .flat_map(|l| std::iter::once(&l.pixels).chain(l.mask.iter()))
         .flat_map(|plane| plane.iter()).map(|(_, p)| p.buffer_bytes()).sum::<usize>();
     let active = doc.current_plane().iter().map(|(_, p)| p.buffer_bytes()).sum::<usize>();
-    eprintln!("lean_step virtual {stage} {counters:?} doc={} active={}", payload >> 10, active >> 10);
+    eprintln!("lean_step virtual {stage} {counters:?} doc={} active={} heap={}", payload >> 10, active >> 10, heap_kib());
 }
 
 // Linux only. The seed runs in a separate process.

@@ -11,6 +11,11 @@ on:
         description: Limit a shallow run to one memory tier for rapid failure reproduction
         options: [all, '512', '1024', '2048', '3072', '4096']
         default: all
+      scenario:
+        type: choice
+        description: Optional one-based case within a single shallow memory tier
+        options: [all, '1', '2', '3']
+        default: all
       repeat_tight:
         type: boolean
         default: false
@@ -50,12 +55,19 @@ jobs:
           key: ui-1.96-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: ui-1.96-
       - name: Measure exact application strokes under process caps
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          MEMORY_TIER: ${{ inputs.tier }}
         run: |
           set -euo pipefail
           opts=()
           if [[ "$SUITE" == cycle-latest ]]; then opts+=(--compare --hour-baseline); fi
           if [[ "$SUITE" == repeat-proof ]]; then opts+=(--proof); fi
           if [[ "$SUITE" == shallow* && "${{ inputs.repeat_tight }}" == true ]]; then opts+=(--proof); fi
+          if [[ "$SCENARIO" != all && -n "$SCENARIO" ]]; then
+            [[ "$SUITE" == shallow* && "$MEMORY_TIER" != all && "$SCENARIO" =~ ^[1-3]$ ]]
+            opts+=(--scenario "$SCENARIO")
+          fi
           if [[ "$SUITE" == shallow-trace ]]; then
             if ! command -v gdb >/dev/null; then
               sudo apt-get update -qq

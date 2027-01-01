@@ -225,6 +225,7 @@ def run(binary, label, case, seq, seed, single):
 def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("case", choices=CASES)
+    cli.add_argument("--scenario", type=int, choices=[1, 2, 3])
     cli.add_argument("--compare", action="store_true")
     cli.add_argument("--parked", action="store_true")
     cli.add_argument("--prefixes", action="store_true")
@@ -396,7 +397,11 @@ def main():
             os.environ["MD_TEST_UNIQUE_PLANES"] = "1"
         if args.case == "burst" or args.case.startswith(("stack", "restore-", "dense", "distinct", "churn", "repeat", "quota")):
             os.environ["MD_TEST_BURST"] = "1"
+        if args.scenario and (not args.case.startswith("shallow") or args.scenario > len(CASES[args.case])):
+            raise ValueError("invalid scenario for this tier")
         for ix, case in enumerate(CASES[args.case]):
+            if args.scenario and args.scenario != ix + 1:
+                continue
             if args.case.startswith("shallow"):
                 os.environ.update(MD_TEST_FREE=str(case[1]), MD_TEST_BURST="1", MD_TEST_RECOVERY_COUNTS="1")
             # Keep the 5-contact, all-history stress separate. The unmodified
