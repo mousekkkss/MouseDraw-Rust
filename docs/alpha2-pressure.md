@@ -301,3 +301,27 @@
 在 512 MiB 档、224 MiB 限制、4K 48 层 2048 px 逐帧输入时，尝试在写者尚未开始第二包时一次补至四个原始移动点。[30 次回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53133780115)全部完成，但 30 次都重放了彩色笔画。[另外 6 次诊断](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53133780001)均在只确认了落笔点后拒绝新页。第二个实验在普通堆分配已经失败时仍为一个 8 KiB 块检查最后一段可用空间，另保留 1 MiB 未触碰的窗口。[18 次回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53134357846)及[6 次诊断](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53134357789)也全部重放。两项都没有减少这个瓶颈，撤回两项改动。
 
 另行保留了在写入第一行之前，先用同样的精确混色判定是否真的会改变图块。只有确实要替换的独占预览才可以交还给写者。[128 × 128 彩色页测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53134583723)中独占页零次复制，保留旧帧的读者需要 16 个颜色块，持有的旧画面和每个新像素均与标量结果相符。也覆盖首次复制被拒绝、已饱和的画面和取消。
+
+## 低余量、工程提交与休眠
+
+- [低余量切换](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53136045902)和[调度检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53135999154)覆盖系统低内存标记、已知总容量但可用不足 1 MiB、1 至 191 MiB、192 MiB 和恢复后再次分配。没有样本时的零值另行处理。新增判断供新笔画和大平面的紧缩回读选择使用，不借此削减已有撤销步数。[工作区回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53136045824)运行通过。
+- 压缩数据只使用映射尾部也要按真实系统页长向上计费。额度不足时回退到可拒绝的堆分配。[页边界与透明 RGB](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53136273109)包括模拟的 4 KiB 和 16 KiB 页长，并有[读取对照](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53136273940)。未据此推定 16 KiB 页设备的实际占用。
+- `f70897c` 让图层表和名称在界面准备保存快照时可以报告内存不足。活动笔画仍取已提交的前一版，笔画和撤销历史不变。[图层目录拒绝分配](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53138263360)和[自动保存与另存故障注入](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53138230419)覆盖日志、主文件、排队副本、最新修订及另存路径。只有自动写入工作库且明确未提交的瞬时内存错误允许在 5 秒后重新取快照。未对冲突、用户取消、手动指定的目标或未知 I/O 错误启用这种自动重试。[中断测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53138263244)使用单独进程。
+- `042a7f7` 在界面只保留相邻历史的只读句柄，最多四项。后台只展开下一份目录并移交所有权。收到有效回执后才将仍匹配的历史交给磁盘管理。当前画稿单独检查修订号。[单项和连续休眠回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53138754182)覆盖中途失败、重新激活、蒙版、隐藏颜色、过期回执和撤销重做。活动画稿还要在主线程取一次快照。小对象、扩展元数据树和部分引用计数对象仍可能遇到不可恢复的分配失败。
+
+### 共享图块目录、增量写入和损坏跳过
+
+`b0dbcdd` 为有序像素目录及弱引用表预留空间，再开始解码。32 条内保持单一短表，更多条目使用不超过 4096 字节的条目块和一层索引。映射不同位置的相同摘要仍要单独核实。正常读取、修复和暂存保留各自的准入规则。缺失的蒙版图块仍取默认值。[拒绝头部和后续分块预留](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53138538193)检查读取和修复返回原预算错误、写入未发布新一代、旧文件字节保持不变、释放压力后可写入且可读取旧修订。另有[强制中断验证](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53138754296)。
+
+[第一版目录](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53138538981)在 x86-64 的 1,024 条目查询中曾从 730 增至 2,168 µs。改为读取当前面时同步前进旧目录游标，只在大批删除时做独立查找。[稀疏缺页和大批删除](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53139389445)分别与按坐标查询逐次比对。[最终同机交替回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53139294715)以 `8daa69a` 为基线，`790fcc4` 为比较版本。每一边有三个新进程，取中位数。
+
+| 场景 | x86-64 前 → 后 | ARM64 前 → 后 |
+| --- | ---: | ---: |
+| 1,024 条目顺序查询，64 遍，µs | 805 → 133 | 1,897 → 240 |
+| 16,384 条目顺序查询，4 遍，µs | 2,097 → 155 | 2,574 → 244 |
+| 16K 进程峰值 KiB | 17,424 → 13,388 | 15,780 → 11,668 |
+| 16K 打开 ms | 3.436 → 2.831 | 8.853 → 7.722 |
+| 修改一个图块后增量提交 ms | 5.318 → 3.646 | 10.685 → 8.397 |
+| 再次打开 ms | 9.368 → 6.487 | 19.168 → 16.121 |
+
+这里的 16K 工程仅有一层，所有坐标和蒙版共享同一页，修改后检查独立页面和未变化的蒙版。使用 64 MiB 读取预算，初始写入和提交均跳过封面。RSS 也包含目录微基准、初始工程创建和文件回读。可复现入口是 `precision.yml` 的 `mds-stamp-pair`。稀疏图层、独立高熵图块和完整应用的耗时需参考各自的测试。
