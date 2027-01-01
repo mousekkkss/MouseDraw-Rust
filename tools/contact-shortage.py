@@ -11,10 +11,11 @@ import tempfile
 from layered import prepare
 
 
-def trial(target, mode, extra, baseline):
+def trial(target, mode, extra, baseline, lane):
     env = dict(os.environ, MALLOC_ARENA_MAX="1", MALLOC_MMAP_THRESHOLD_="32768",
                MD_DAB_CASE=mode)
-    key = "history::partition::tests::pressure::bounded_stroke"
+    key = ("paint::tests::refusal::constrained_paint_lane" if lane else
+           "history::partition::tests::pressure::bounded_stroke")
     cmd = [target, key, "--ignored", "--exact", "--nocapture", "--test-threads=1"]
     with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           stdin=subprocess.PIPE, text=True) as child:
@@ -49,18 +50,26 @@ def trial(target, mode, extra, baseline):
     if not committed and (extra >= 96 or f"pressure_stroke {mode} false" not in text):
         print("shortage_invalid", mode, extra, text[-250:])
         return False
-    print("shortage_safe", mode, extra, "complete" if committed else "refused", "undo_redo_retry")
+    replayed = f"pressure_replay {mode} true" in text
+    if lane and extra == 3 and not replayed:
+        print("shortage_not_triggered", mode, extra)
+        return False
+    print("shortage_safe", mode, extra, "complete" if committed else "refused", "undo_redo_retry", replayed)
     return True
 
 
 def main():
     with tempfile.TemporaryDirectory() as work:
         target = Path(work) / "pressure"
-        prepare(Path.cwd(), target, "canvas")
+        lane = "--lane" in sys.argv
+        prepare(Path.cwd(), target, "studio" if lane else "canvas")
         failed = []
-        for mode in ["bitmap16", "pigment16", "over16", "wet16", "smudge16", "over8", "seal8"]:
-            for extra in (1, 3, 8, 17, 96):
-                if not trial(target, mode, extra, "--baseline" in sys.argv):
+        modes = ["bitmap16", "pigment16", "over16", "wet16", "smudge16", "over8", "seal8"]
+        if lane:
+            modes = ["serial16", "pair16", "pair8", "serial_hold16", "pair_hold16", "pair_hold8"]
+        for mode in modes:
+            for extra in ((3, 17, 96) if lane else (1, 3, 8, 17, 96)):
+                if not trial(target, mode, extra, "--baseline" in sys.argv, lane):
                     failed.append((mode, extra))
         assert not failed, failed
 
