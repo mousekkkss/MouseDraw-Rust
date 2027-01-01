@@ -291,6 +291,28 @@ fn budgeted_rgb(doc: &Document, spec: &StrokeSpec) -> bool {
     layer.mask.is_none() && !layer.alpha_lock && brush.supports_coated_packets(spec.color)
 }
 
+// A normal parallel writer cannot use the exact A16 union over the
+// immutable input. Only switch ownership at down, on a constrained
+// plane large enough to displace the two ordinary full-color writers.
+fn compact_coat(doc: &Document, spec: &StrokeSpec) -> bool {
+    use mousedraw_ink::{PaintMode, blend::Blend};
+    let b = &spec.brush;
+    if b.size != 4096. || doc.depth != mousedraw_canvas::Depth::Sixteen
+        || spec.tool != Tool::Brush || doc.edit_mask || doc.selection.is_some()
+        || doc.active_layer().pixels.len() < 512
+    {
+        return false;
+    }
+    if b.paint_mode == PaintMode::default() {
+        return b.paper_enabled() && budgeted_rgb(doc, spec);
+    }
+    let layer = doc.active_layer();
+    b.paint_mode == PaintMode::Color(Blend::Multiply)
+        && b.tip.as_ref().is_some_and(|tip| tip.rgb().is_none())
+        && b.texture.is_some() && b.texture_strength > 0. && !b.dynamic_ceiling()
+        && layer.mask.is_none() && !layer.alpha_lock && b.supports_coated_packets(spec.color)
+}
+
 struct Batch {
     offer: Option<lift::Offer>,
     retry: bool,
@@ -548,9 +570,9 @@ struct Trail {
     // The worker chooses its writer only when it accepts the init batch.
     // Subsequent pressure hints cannot turn a split contact into a serial one.
     initial_compact_serial: bool,
-    // A wide RGB layer can already consume both partition workspaces.
+    // A wide layer can already consume both partition workspaces.
     // The first accepted batch alone determines physical ownership.
-    single_rgb: bool,
+    single_coat: bool,
     initial_constrained: bool,
     retry: bool,
     id: u64,
@@ -775,7 +797,7 @@ impl Paint {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             handoff: None,
             initial_compact_serial: false,
-            single_rgb: false,
+            single_coat: false,
             initial_constrained: false,
             retry: false,
             id: self.serial,
@@ -856,7 +878,7 @@ impl Paint {
                 return;
             }
         }
-        if self.shared_opening && self.compact && (!self.parallel || t.single_rgb) && t.offer.is_some()
+        if self.shared_opening && self.compact && (!self.parallel || t.single_coat) && t.offer.is_some()
             && editor.doc().depth == mousedraw_canvas::Depth::Sixteen
         {
             lift::Offer::first_motion(t, editor.doc().dimensions());
@@ -914,7 +936,7 @@ impl Paint {
             t.up = up;
             t.display.seal(up);
             if let Some(raw) = up {
-                let single = self.compact && (!self.parallel || t.single_rgb);
+                let single = self.compact && (!self.parallel || t.single_coat);
                 lift::Offer::seal(t, raw, single);
             }
         }
@@ -977,7 +999,7 @@ impl Paint {
             }
             t.offer = None;
             t.initial_compact_serial = false;
-            t.single_rgb = false;
+            t.single_coat = false;
             t.initial_constrained = false;
             t.ack = 0;
             t.sent = 0;
@@ -1024,17 +1046,13 @@ impl Paint {
         let init = (t.sent == 0).then(|| Box::new((editor.raster_source(),t.spec.clone(),t.history.clone())));
         let gaps = t.gaps.partition_point(|&i| i < t.sent)..t.gaps.partition_point(|&i| i < through);
         let constrained = self.shared_opening && editor.doc().depth == mousedraw_canvas::Depth::Sixteen;
-        // Two independent partitions cannot lend an exact initial RGB
-        // projection to the renderer. On a constrained 16-bit writer a
-        // second full pigment + ceiling copy can collide with the seal.
-        // Restrict the exception to a large existing plane (>=64 MiB of
-        // logical tiles) and a recoverable, stationary material.
-        let single_rgb = t.single_rgb || constrained && self.parallel && self.compact && !t.retry && !end
+        // A single writer can project a stationary RGB prefix or carry
+        // a constant-color Multiply as weights over the previous plane.
+        let single_coat = t.single_coat || constrained && self.parallel && self.compact && !t.retry && !end
             && init.as_deref().is_some_and(|(doc, spec, history)| {
-                history.is_none() && budgeted_rgb(doc, spec) && spec.brush.paper_enabled()
-                    && doc.active_layer().pixels.len() >= 512
+                history.is_none() && compact_coat(doc, spec)
             });
-        let parallel = self.parallel && !single_rgb;
+        let parallel = self.parallel && !single_coat;
         let compact_serial = self.compact && !parallel && !t.retry;
         let offer = lift::Offer::queued(t, compact_serial, end, constrained);
         let opening = if compact_serial && !end && let Some((doc, spec, history)) = init.as_deref() {
@@ -1097,7 +1115,7 @@ impl Paint {
             Ok(()) => {
                 if t.sent == 0 {
                     t.initial_compact_serial = compact_serial;
-                    t.single_rgb = single_rgb;
+                    t.single_coat = single_coat;
                     t.initial_constrained = constrained;
                 }
                 t.offer = offer;
@@ -1147,7 +1165,7 @@ impl Paint {
             t.retry = true;
             t.offer = None;
             t.initial_compact_serial = false;
-            t.single_rgb = false;
+            t.single_coat = false;
             t.initial_constrained = false;
             t.display = DisplayInk::default();
             t.ack = 0;

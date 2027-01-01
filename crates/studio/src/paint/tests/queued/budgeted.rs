@@ -174,3 +174,50 @@ fn only_a_second_wide_colour_material_changes_ownership_and_only_at_down() {
         assert_eq!(next.opening, Opening::Off);
     }
 }
+
+#[test]
+fn only_the_fixed_single_color_multiply_can_share_a_large_plane() {
+    use mousedraw_canvas::{PIXELS, Tile};
+    use mousedraw_ink::{PaintMode, blend::Blend};
+    let tile = Arc::new(Tile::from_pixels(vec![[1301, 3102, 19, 117]; PIXELS]).unwrap());
+    let mut doc = Document::new(4096, 4096, Depth::Sixteen).unwrap();
+    for i in 0..511 {
+        doc.active_mut().pixels.set([i % 32, i / 32], Some(tile.clone()));
+    }
+    let mut spec = rgb();
+    spec.brush.tip = Texture::new(3, 1, vec![1, 21995, 60321]);
+    spec.brush.texture = Texture::new(2, 2, vec![0, 617, 61412, 389]);
+    spec.brush.texture_strength = 0.78;
+    spec.brush.paint_mode = PaintMode::Color(Blend::Multiply);
+    assert!(!compact_coat(&doc, &spec));
+    doc.active_mut().pixels.set([31, 15], Some(tile));
+    assert!(compact_coat(&doc, &spec));
+    let mut variant = spec.clone();
+    variant.brush.paint_mode = PaintMode::Color(Blend::Screen);
+    assert!(!compact_coat(&doc, &variant));
+    variant = spec.clone();
+    variant.brush.tip = rgb().brush.tip;
+    assert!(!compact_coat(&doc, &variant));
+    variant = spec.clone();
+    variant.brush.paper = Some(mousedraw_ink::Paper { depth: 0.61, stretch: 1.25 });
+    assert!(!compact_coat(&doc, &variant));
+    doc.active_mut().alpha_lock = true;
+    assert!(!compact_coat(&doc, &spec));
+    doc.active_mut().alpha_lock = false;
+    for (budget, single) in [(512, true), (1024, false), (8192, false)] {
+        let mut ui = Editor::new(doc.clone());
+        let (mut paint, inbox) = writer(false, true);
+        paint.opening_budget(Some((352, budget, false)));
+        assert!(paint.start(&mut ui, spec.clone(), InkPoint::new(91., 21., 0.75, 1)));
+        let first = inbox.try_recv().unwrap();
+        assert_eq!(!first.parallel, single);
+        assert_eq!(first.opening == Opening::Shared, single);
+        assert!(paint.parallel);
+        paint.opening_budget(Some((4500, 8192, false)));
+        paint.point(&mut ui, InkPoint::new(130., 42., 0.31, 4167));
+        paint.dispatch(&ui);
+        let next = inbox.try_recv().unwrap();
+        assert_eq!(!next.parallel, single);
+        assert!(next.init.is_none() && next.opening == Opening::Off);
+    }
+}
