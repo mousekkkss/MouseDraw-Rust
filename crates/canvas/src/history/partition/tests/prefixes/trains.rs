@@ -23,7 +23,8 @@ fn independent_footprint() {
         }
     }
     let before = hash(doc.current_plane());
-    let mut spec = specimen(size, kind);
+    let ribbon = kind.starts_with("strip");
+    let mut spec = specimen(size, if ribbon { "rgb" } else { kind });
     let b = &mut spec.brush;
     b.stabilization = 0.;
     b.controls.pigment_jitter = if kind == "rgb" { [0.14, 0.17] } else { [0.; 2] };
@@ -40,6 +41,17 @@ fn independent_footprint() {
         }),
         ..Default::default()
     });
+    if ribbon {
+        b.controls.ribbon = Some(mousedraw_ink::Ribbon::default());
+        if kind != "strip_dual" { b.dual = None; }
+        if kind == "strip_wet" {
+            b.controls.wet_edges = Some(mousedraw_ink::WetEdges { strength: 0.82, width: 0.018 });
+        }
+        if kind == "strip_axes" {
+            b.symmetry = mousedraw_ink::Symmetry::X;
+            b.tip = Texture::new(39, 31, (0..39*31).map(|i| (i as u16).wrapping_mul(907)).collect());
+        }
+    }
     let mut ed = Editor::new(doc);
     assert!(ed.begin(spec));
     ed.pack_on_release();

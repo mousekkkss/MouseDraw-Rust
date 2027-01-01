@@ -11,6 +11,11 @@ from layered import prepare
 BASE = "1a553d351aeba95972a50b0b4f2546deb8fceea1"
 
 
+STRIP = "--strip" in sys.argv
+if STRIP:
+    BASE = "e5834aa5c53108763612ca029376d1173127e82a"
+
+
 def run(binary, rev, seq, params, reference):
     with tempfile.TemporaryFile() as fp:
         with subprocess.Popen([binary, "trains::independent_footprint", "--ignored", "--nocapture",
@@ -44,9 +49,10 @@ def main():
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), folder / "current", "canvas")
         reference = {}
+        types = (["strip", "strip_dual", "strip_wet", "strip_axes"] if STRIP else
+                 ["round", "grain", "paper", "rgb"])
         for seq, rev in enumerate(order):
-            for bits, size, kind in product([8, 16], [256, 512, 1024, 2048, 4096],
-                                            ["round", "grain", "paper", "rgb"]):
+            for bits, size, kind in product([8, 16], [256, 512, 1024, 2048, 4096], types):
                 run(folder / rev, rev, seq, f"{bits} {size} {kind}", reference)
             assert len(reference) == 40
 
