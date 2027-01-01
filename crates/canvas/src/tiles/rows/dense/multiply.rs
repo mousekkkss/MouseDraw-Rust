@@ -24,7 +24,31 @@ pub(super) struct Multiply {
     weights: RawPage<u16>,
 }
 
+// A checked, one-pointer allocation just like Handle. Failure after
+// reserving the weight page must still allow a normal RGBA fallback.
+pub(super) struct WeightTable(Box<[Multiply; 1]>);
+
+impl std::ops::Deref for WeightTable {
+    type Target = Multiply;
+    fn deref(&self) -> &Multiply { &self.0[0] }
+}
+
+impl std::ops::DerefMut for WeightTable {
+    fn deref_mut(&mut self) -> &mut Multiply { &mut self.0[0] }
+}
+
 impl Multiply {
+    fn encode(self) -> Option<Handle> {
+        let mut slot = Vec::new();
+        let count = 1;
+        #[cfg(test)]
+        let count = if restore::REFUSE.replace(false) { usize::MAX } else { count };
+        slot.try_reserve_exact(count).ok()?;
+        slot.push(self);
+        let table = WeightTable(slot.into_boxed_slice().try_into().ok()?);
+        Dense::pigment(Samples::Multiply(table), None)
+    }
+
     pub(super) fn bytes(&self) -> usize {
         // Conservative while the undo entry also holds the same base.
         // A cold reload needs a full page. A legacy borrower can also pin
@@ -62,6 +86,59 @@ impl Multiply {
     fn apply([r, g, b]: [u16; 3], before: Color, weight: u16) -> Color {
         if weight == 0 { before }
         else { blend(before, [r, g, b, weight], u16::MAX, Blend::Multiply) }
+    }
+
+    // Adjacent history can supply an already decoded base. A scan can
+    // borrow a complete row of these independent cold encodings even
+    // when point reads would be too expensive for the interactive writer.
+    fn accepts_restore(base: &Tile) -> bool {
+        if Self::accepts(base) { return true; }
+        let Some(Storage::Dense(page)) = base.storage() else { return false; };
+        if page.opaque.is_none() || page.full.get().is_some() { return false; }
+        let Ok(state) = page.encoded.try_read() else { return false; };
+        matches!(&*state, Some(Samples::Ranges(_) | Samples::Rgba8(_) | Samples::Rgb8(..)
+            | Samples::Rgb16(..) | Samples::SharedBytes(..) | Samples::Pair(..)))
+    }
+
+    // Find any equivalent representation of a *finished* pixel. Rounding
+    // can make several weights interchangeable. None of these values are
+    // the unprojected opacity registers of a live stroke.
+    fn equivalent(rgb: [u16; 3], before: Color, after: Color) -> Option<u16> {
+        if before == after { return Some(0); }
+        const M: u64 = u16::MAX as u64;
+        // The alpha increase is round(w * (M - a) / M). On an opaque
+        // base use the largest visible channel decrease instead, which
+        // is round(w * c * (M - tint) / M²). Both scales are odd.
+        let (delta, slope, scale) = if before[3] == u16::MAX {
+            if after[3] != u16::MAX { return None; }
+            let i = (0..3).max_by_key(|&i| before[i].abs_diff(after[i]))?;
+            let decrease = before[i].checked_sub(after[i])?;
+            let slope = u64::from(before[i]) * (M - u64::from(rgb[i]));
+            if slope == 0 { return None; }
+            (decrease, slope, M * M)
+        } else {
+            (after[3].checked_sub(before[3])?, M - u64::from(before[3]), M)
+        };
+        let center = u64::from(delta) * scale;
+        let mut lo = center.saturating_sub(scale / 2).div_ceil(slope).max(1);
+        let mut hi = ((center + scale / 2) / slope).min(M);
+        // Each channel moves monotonically away from its initial value.
+        // A differing channel discards one half of the candidate interval.
+        // Only the original blend, checked in all four words, can accept.
+        while lo <= hi {
+            let weight = (lo + hi) / 2;
+            let actual = Self::apply(rgb, before, weight as u16);
+            if actual == after { return Some(weight as u16); }
+            let i = (0..4).find(|&i| actual[i] != after[i])?;
+            if actual[i] < after[i] && before[i] < after[i]
+                || actual[i] > after[i] && before[i] > after[i]
+            {
+                lo = weight + 1;
+            } else {
+                hi = weight - 1;
+            }
+        }
+        None
     }
 
     #[inline]
@@ -142,6 +219,41 @@ impl Multiply {
                 *a = w + mousedraw_ink::blend::mul(*a, u16::MAX - w);
             }
         }
+    }
+}
+
+impl Tile {
+    /// Optional storage hint for a cold history read. Never expand a
+    /// page, wait for a promotion, or retain a reference to its base.
+    pub fn multiply_tint(&self) -> Option<[u16; 3]> {
+        let Storage::Dense(page) = self.storage()? else { return None; };
+        if page.opaque.is_some() || page.full.get().is_some() { return None; }
+        let state = page.encoded.try_read().ok()?;
+        let Samples::Multiply(value) = state.as_ref()? else { return None; };
+        Some(value.rgb)
+    }
+
+    /// Try storing a verified RGBA page over a neighbouring immutable
+    /// tile. The hint alone never proves identity. An unchanged page,
+    /// mismatch or allocation failure leaves both inputs untouched.
+    pub fn from_multiply_against(base: &Arc<Self>, rgb: [u16; 3], rgba: &[Color]) -> Option<Self> {
+        if rgba.len() != PIXELS || !Multiply::accepts_restore(base) { return None; }
+        let mut weights = None;
+        let mut scratch = [CLEAR; SIDE];
+        for (y, row) in rgba.chunks_exact(SIDE).enumerate() {
+            let at = y * SIDE;
+            let source = base.scan(at, &mut scratch);
+            if source == row { continue; }
+            // Reject a mismatched first row before reserving any storage.
+            let mut strip = [0; SIDE];
+            for ((w, &before), &after) in strip.iter_mut().zip(source).zip(row) {
+                *w = Multiply::equivalent(rgb, before, after)?;
+            }
+            if weights.is_none() { weights = Some(RawPage::<u16>::zeroed(true)?); }
+            weights.as_mut()?[at..at + SIDE].copy_from_slice(&strip);
+        }
+        let values = Multiply { base: base.clone(), rgb, weights: weights? };
+        Some(Self::new(Storage::Dense(values.encode()?)))
     }
 }
 
@@ -231,11 +343,7 @@ impl Tiles {
 
     fn install_multiply(&mut self, key: [u32; 2], base: Arc<Tile>, rgb: [u16; 3], weights: RawPage<u16>) -> Option<()> {
         let values = Multiply { base, rgb, weights };
-        let page = Dense {
-            encoded: RwLock::new(Some(Samples::Multiply(Box::new(values)))),
-            full: OnceLock::new(), source: None, opaque: None,
-        };
-        let next = Arc::new(Tile::new(Storage::Dense(observed!(HANDLE, Handle::new(page))?)));
+        let next = Arc::new(Tile::new(Storage::Dense(observed!(HANDLE, values.encode())?)));
         *observed!(DIRECTORY, self.page_or_new(key[0], key[1], || None))? = next;
         Some(())
     }
@@ -299,12 +407,14 @@ impl Dense {
             Some(Storage::Dense(page)) if page.opaque.is_none() && page.full.get().is_some() => (),
             _ => return false,
         }
-        let Some(Samples::Multiply(mut values)) = state.take() else { unreachable!() };
+        let Some(Samples::Multiply(mut table)) = state.take() else { unreachable!() };
+        let [mut values] = *table.0;
         let base = match Arc::try_unwrap(values.base) {
             Ok(tile) => tile,
             Err(base) => {
                 values.base = base;
-                *state = Some(Samples::Multiply(values));
+                *table.0 = [values];
+                *state = Some(Samples::Multiply(table));
                 return false;
             }
         };
@@ -321,6 +431,9 @@ impl Dense {
 
 #[cfg(test)]
 mod compact;
+
+#[cfg(test)]
+mod restore;
 
 #[cfg(test)]
 mod tests {

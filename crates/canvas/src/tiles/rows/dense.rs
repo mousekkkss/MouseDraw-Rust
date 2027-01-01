@@ -108,7 +108,7 @@ enum Samples {
     // Fits alongside the other sample formats. Never allocate a second
     // descriptor after the last available range payload was reserved.
     Ranges(ranges::Ranges),
-    Multiply(Box<multiply::Multiply>),
+    Multiply(multiply::WeightTable),
     Ramps(Box<runs::Ramps>),
     Sparse(Box<Sparse>),
     Palette(Box<Palette>),
