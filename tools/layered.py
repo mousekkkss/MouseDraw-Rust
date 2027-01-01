@@ -11,6 +11,10 @@ import tempfile
 TEST = "paint::tests::memory::complex::synthetic_layered_brush"
 # Device report, address-space limit, canvas, layers, bits, size, local texture, full layers.
 CASES = {
+    "cross2048": [(2048, 864, 8192, 48, 16, 2048, 0, 0)],
+    "cross3072": [(3072, 1024, 8192, 128, 8, 3072, 0, 0)],
+    "cross4096": [(4096, 1408, 8192, 128, 16, 4096, 0, 0)],
+    "cross16k": [(4096, 1480, 16384, 128, 8, 4096, 0, 0)],
     "grain512": [(512, 320, 2048, 24, 8, 256, 0, 0)],
     "grain1024": [(1024, 512, 2048, 24, 16, 256, 1, 0)],
     "grain2048": [(2048, 768, 4096, 48, 8, 512, 1, 0)],
@@ -167,6 +171,8 @@ def main():
         order = ["current"]
         if args.compare:
             base = "987dde0351204d3a8ed8443ccc55defd63cb4b2f"
+            if args.case.startswith("cross"):
+                base = "672d8cfc6204609508be50ff96d2853f95851087"
             if args.texture_base:
                 assert args.case.startswith("grain")
                 base = "061ed6520ca05e0fac20479516715801be2fc8f0"
@@ -248,7 +254,7 @@ def main():
         for ix, case in enumerate(CASES[args.case]):
             # Keep the 5-contact, all-history stress separate. The unmodified
             # release cannot spill the 4,096px series within its restore cap.
-            single = args.case == "wide" and case[5] == 4096
+            single = args.case.startswith("cross") or (args.case == "wide" and case[5] == 4096)
             seed = path / f"generated-{ix}"
             first = None
             for seq, label in enumerate(order):
