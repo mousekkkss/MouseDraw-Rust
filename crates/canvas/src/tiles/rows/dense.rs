@@ -88,6 +88,7 @@ impl Tint {
 }
 
 mod sparse;
+mod runs;
 mod palette;
 mod duo;
 mod grid;
@@ -96,6 +97,7 @@ use sparse::Sparse;
 use palette::Palette;
 
 enum Samples {
+    Ramps(Box<runs::Ramps>),
     Sparse(Box<Sparse>),
     Palette(Box<Palette>),
     Pair(duo::Order, [u16; 2], Box<[[u16; 2]]>),
@@ -159,6 +161,7 @@ impl Samples {
 
     fn bytes(&self) -> usize {
         match self {
+            Self::Ramps(v) => v.bytes(),
             Self::Sparse(v) => v.bytes(),
             Self::Palette(v) => v.bytes(),
             Self::Rgba8(v) => std::mem::size_of_val(&**v),
@@ -174,6 +177,7 @@ impl Samples {
     fn fill(&self, at: usize, out: &mut [Color]) {
         let range = at..at + out.len();
         match self {
+            Self::Ramps(v) => v.fill(at, out),
             Self::Sparse(v) => v.fill(at, out),
             Self::Palette(v) => v.fill(at, out),
             Self::Pair(order, fixed, src) => order.fill(*fixed, &src[range], out),
@@ -268,6 +272,7 @@ impl Dense {
         let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
         let range = start..start + dst.len();
         match &*guard {
+            Some(Samples::Ramps(v)) => v.alpha(start,dst),
             Some(Samples::Sparse(v)) => v.alpha(start,dst),
             Some(Samples::Palette(v)) => v.alpha(start,dst),
             Some(Samples::Pair(order, fixed, src)) => order.alpha(*fixed, &src[range], dst),
@@ -319,6 +324,15 @@ impl Tile {
     pub fn compact_samples(src: &[Color], dense: bool) -> Option<Self> {
         if src.len() != PIXELS { return None; }
         if let Some(rows) = Rows::pack(src) {
+            if dense && let Some(lines) = runs::Ramps::pack(&rows) {
+                let page = Dense {
+                    encoded: RwLock::new(Some(Samples::Ramps(lines))),
+                    full: OnceLock::new(),
+                    source: None,
+                    opaque: Some(rows.data.iter().all(|p| p[3] == u16::MAX)),
+                };
+                return Some(Self::new(Storage::Dense(Box::new(page))));
+            }
             return Some(Self::new(Storage::Rows(rows)));
         }
         if !dense { return None; }
@@ -366,6 +380,13 @@ impl Tile {
                     for &col in columns {
                         let x = usize::from(col);
                         scratch[x] = v.pixel(at + x);
+                    }
+                    &scratch[..]
+                }
+                Some(Samples::Ramps(v)) => {
+                    for &col in columns {
+                        let x = usize::from(col);
+                        scratch[x] = v.pixel(y, x);
                     }
                     &scratch[..]
                 }
