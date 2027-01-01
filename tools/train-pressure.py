@@ -82,10 +82,16 @@ if "--exact-over" in sys.argv:
     BASE = "0691661c3269e7704861c42d847fd03f10f35f8e"
 
 
-MOTION = "--motion" in sys.argv
+FIRST = "--first-display" in sys.argv
+MOTION = "--motion" in sys.argv or FIRST
 if MOTION:
     assert OPENING and "--compare" in sys.argv
     BASE = "7325c367784e8b9c774d63c25a48f94e2429087f"
+
+
+if FIRST:
+    BASE = "782df9582d91d655535db21f7f522e54084ffb09"
+    os.environ["MD_OPENING_READ"] = "1"
 
 
 def run(binary, rev, seq, params, reference):
@@ -105,7 +111,12 @@ def run(binary, rev, seq, params, reference):
     print("train_pressure", rev, seq, params, row, usage.ru_maxrss, flush=True)
     if MOTION:
         reads = [line.split("projection ", 1)[1] for line in output.splitlines() if "projection " in line]
-        assert len(reads) == 4
+        assert len(reads) == (0 if params.endswith(" tap") else 4)
+        if FIRST:
+            timings = [line.split("opening_read ", 1)[1] for line in output.splitlines() if "opening_read " in line]
+            assert len(timings) == 2
+            for line in timings:
+                print("delayed_read", rev, seq, params, line)
         for line in reads:
             print("projection_pressure", rev, seq, params, line)
 
@@ -130,7 +141,10 @@ def main():
             if MOTION:
                 test = parent.with_suffix("") / "trains" / "frames.rs"
                 (old / test).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(test, old / test)
+                driver = test.read_text()
+                flag = "    if opening { ed.enable_opening_replay(); }"
+                assert driver.count(flag) == 1
+                (old / test).write_text(driver.replace(flag, ""))
                 # Keep rounding separate from the A16 ownership experiment.
                 for rel in ("color.rs", "color/measure.rs"):
                     ink = Path("crates/ink/src") / rel
@@ -165,6 +179,9 @@ def main():
             types = [f"rgb_lift{n}" for n in (0, 1, 2, 3)]
         if MOTION:
             types = ["plain", "fixed", "rise", "return"]
+        if FIRST:
+            sizes = [2048, 4096]
+            types = ["tap", "gap", "plain", "fixed", "rise", "return"]
         for seq, rev in enumerate(order):
             for bits, size, kind in product([8, 16], sizes, types):
                 run(folder / rev, rev, seq, f"{bits} {size} {kind}", reference)

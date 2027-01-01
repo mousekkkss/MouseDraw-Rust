@@ -16,6 +16,45 @@ fn scan(plane: &Tiles) -> u64 {
     h.finish()
 }
 
+// Simulate the actual GPU upload rectangle and repeated small dirty
+// windows. No adapter, command submission, fence or scanout is involved.
+fn gather(frame: &Tiles, phase: &str, staging: &mut Vec<[u16; 4]>) -> u64 {
+    let mut h = DefaultHasher::new();
+    let mut times = Vec::with_capacity(frame.len());
+    let mut total = 0;
+    for (key, tile) in frame.iter() {
+        let start = Instant::now();
+        let rectangle = tile.rectangle(0..128, 0..128, staging);
+        std::hint::black_box(rectangle);
+        let ns = start.elapsed().as_nanos();
+        total += ns;
+        times.push(ns);
+        key.hash(&mut h);
+        rectangle.hash(&mut h);
+    }
+    let strips = Instant::now();
+    for (_, tile) in frame.iter() {
+        for y in [0, 53, 117] {
+            let patch = tile.rectangle(17..113, y..y + 11, staging);
+            patch.hash(&mut h);
+        }
+    }
+    let strip_us = strips.elapsed().as_micros();
+    let picks = Instant::now();
+    for (_, tile) in frame.iter() {
+        for i in 0..31 {
+            tile.pixel(i * 449 % (128 * 128)).hash(&mut h);
+        }
+    }
+    let pick_us = picks.elapsed().as_micros();
+    times.sort_unstable();
+    let n = times.len();
+    let percentile = |pct: usize| times[(n * pct).div_ceil(100) - 1];
+    println!("opening_read {phase} {n} {total} {} {} {} {strip_us} {pick_us}",
+        percentile(50), percentile(95), percentile(99));
+    h.finish()
+}
+
 #[test]
 #[ignore = "measure shared live pigment and its actual projection"]
 fn live_footprint() {
@@ -28,6 +67,7 @@ fn live_footprint() {
     };
     let size = items.next().unwrap().parse::<u32>().unwrap();
     let mode = items.next().unwrap();
+    let opening = std::env::var_os("MD_OPENING_READ").is_some();
     let mut doc = Document::new(1792, 1391, depth).unwrap();
     for y in (8..1391u32).step_by(69) {
         for x in (0..1792u32).step_by(128) {
@@ -55,9 +95,10 @@ fn live_footprint() {
     }
     assert!(ed.begin(spec));
     ed.pack_large_on_release();
+    if opening { ed.enable_opening_replay(); }
     let point = |i: usize| {
         let press = match mode {
-            "plain" | "fixed" => 0.74,
+            "plain" | "fixed" | "tap" | "gap" => 0.74,
             "rise" => 0.6 + i as f32 * 0.028,
             "return" => 0.94 - i as f32 * 0.025,
             _ => unreachable!(),
@@ -66,12 +107,46 @@ fn live_footprint() {
         InkPoint::new(466.8 + x as f32 * 134., 536.6 + i as f32 * 21.7,
             press, i as u64 * 4167)
     };
-    let path: [InkPoint; 13] = std::array::from_fn(point);
+    let mut path: [InkPoint; 13] = std::array::from_fn(point);
+    if mode == "gap" {
+        path[0].x = 8.;
+        path[0].y = 16.;
+        for p in &mut path[1..] { p.x += 310.; p.y += 290.; }
+    }
     let mut up = point(12);
     up.x -= 54.;
     up.time_us += 4167;
     up.pressure = 0.;
     let mut dabs = Vec::new();
+    let mut staging = Vec::with_capacity(128 * 128);
+    let mut original = None;
+    if mode == "tap" {
+        let down = Instant::now();
+        assert!(ed.try_push_batch_into(&path[..1], &mut dabs));
+        let prefix = down.elapsed().as_micros();
+        let first = ed.doc().current_plane().clone();
+        let cold = gather(&first, "live", &mut staging);
+        let mut lift = path[0];
+        lift.pressure = 0.;
+        lift.time_us = 4167;
+        dabs.clear();
+        let start = Instant::now();
+        let changed = ed.try_end_batch_at(&[], lift, &mut dabs).unwrap_or_else(|| ed.end_at(lift));
+        let end = start.elapsed().as_micros();
+        assert!(changed);
+        let result = ed.doc().current_plane().clone();
+        let after = scan(&result);
+        assert_eq!(cold, gather(&first, "held", &mut staging));
+        assert_ne!(before, after);
+        assert!(ed.undo());
+        assert_eq!(scan(ed.doc().current_plane()), before);
+        assert!(ed.redo());
+        assert_eq!(scan(ed.doc().current_plane()), after);
+        let mut h = DefaultHasher::new();
+        (cold, after).hash(&mut h);
+        println!("double_train {} {prefix} 0 0 {end} {}", h.finish(), bytes(&[first, result]));
+        return;
+    }
     let mut frames = Vec::with_capacity(4);
     let mut hashes = [0u64; 4];
     let mut times = [0u128; 4];
@@ -90,6 +165,7 @@ fn live_footprint() {
         hashes[i] = scan(&frame);
         reads[i] = read.elapsed().as_micros();
         assert_ne!(hashes[i], if i == 0 { before } else { hashes[i-1] });
+        if opening && i == 0 { original = Some(gather(&frame, "live", &mut staging)); }
         frames.push(frame);
     }
     let mut h = DefaultHasher::new();
@@ -100,6 +176,10 @@ fn live_footprint() {
         assert_eq!(hashes[i], current);
         current.hash(&mut h);
         println!("projection {i} {} {delayed}", reads[i]);
+    }
+    if let Some(cold) = original {
+        assert_eq!(cold, gather(&frames[0], "held", &mut staging));
+        cold.hash(&mut h);
     }
     assert!(ed.undo());
     assert_eq!(scan(ed.doc().current_plane()), before);
