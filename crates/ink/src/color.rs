@@ -95,16 +95,34 @@ fn fixed_channel(bias: f64, delta: i32, ratio: f64) -> u16 {
 
 /// Source-over for one published Mono span. Coverage already includes
 /// the two independently rounded A16 pressure and opacity products.
-#[inline]
-pub(crate) fn fixed_over(tint: Color) -> impl Fn(Color, u16) -> Color {
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    { move |dst, amount| integer_over(dst, tint, amount) }
+pub(crate) struct FixedTint {
+    tint: Color,
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    {
+    bias: [f64; 4],
+}
+
+#[inline]
+pub(crate) fn fixed_over(tint: Color) -> FixedTint {
+    FixedTint {
+        tint,
         // Keep the final addition in [2^52, 2^53) at unit spacing. The
         // extra 65536 vanishes when taking the low word of the result.
-        let bias = tint.map(|v| 4_503_599_627_370_496.0 + 65_536.0 + f64::from(v));
-        move |dst: Color, amount: u16| {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        bias: tint.map(|v| 4_503_599_627_370_496.0 + 65_536.0 + f64::from(v)),
+    }
+}
+
+impl FixedTint {
+    // A closure returned per span could leave one call per pixel
+    // on x86-64. Inline the arithmetic into the consuming row instead.
+    #[inline(always)]
+    pub(crate) fn apply(&self, dst: Color, amount: u16) -> Color {
+        let tint = self.tint;
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        { integer_over(dst, tint, amount) }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let bias = self.bias;
             if amount == 0 { return dst; }
             if amount == u16::MAX || dst[3] == 0 { return [tint[0], tint[1], tint[2], amount]; }
             if dst[3] == u16::MAX { return mix_rgb(dst, tint, amount); }

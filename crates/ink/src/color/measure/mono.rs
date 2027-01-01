@@ -19,7 +19,7 @@ fn projector<const MODE: usize>(tint: Color) -> impl Fn(Color, u16) -> Color {
     let bias = tint.map(|v| BIAS + f64::from(v));
     move |dst: Color, amount: u16| {
         if MODE == 0 { return over_span(dst, tint, amount); }
-        if MODE == 1 { return fixed(dst, amount); }
+        if MODE == 1 { return fixed.apply(dst, amount); }
         if amount == 0 { return dst; }
         if amount == u16::MAX || dst[3] == 0 { return [tint[0], tint[1], tint[2], amount]; }
         if dst[3] == u16::MAX { return mix_rgb(dst, tint, amount); }
@@ -190,7 +190,7 @@ fn direct_row<const MODE: usize, const IN_PLACE: bool>(
         let base = if IN_PLACE { *pixel } else { src.base[i] };
         *pixel = match MODE {
             2 => over_span(base, tint, amount),
-            3 => fixed(base, amount),
+            3 => fixed.apply(base, amount),
             4 => inline_delta(&prepared, base, amount),
             5 => separate_delta(&prepared, base, amount),
             _ => unreachable!(),

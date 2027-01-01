@@ -295,11 +295,11 @@ impl Frozen<Mono> {
         let project = crate::color::fixed_over(mono.tint);
         if let Some(peaks) = &self.0.peaks {
             for ((base, &a), &peak) in line.iter_mut().zip(alpha).zip(&peaks[at..end]) {
-                *base = project(*base, mul(a, mul(cap, peak)));
+                *base = project.apply(*base, mul(a, mul(cap, peak)));
             }
         } else {
             for (base, &a) in line.iter_mut().zip(alpha) {
-                *base = project(*base, mul(a, cap));
+                *base = project.apply(*base, mul(a, cap));
             }
         }
     }
