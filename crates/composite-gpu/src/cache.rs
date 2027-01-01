@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
+mod bands;
 mod grid;
 struct Entry<T> {
     slot: u32,
@@ -108,7 +109,7 @@ pub(crate) struct OutputCache {
     pool: Pool<Coord, Vec<Identity>>,
     pub grid: grid::Grid,
     dimensions: Coord,
-    level: u32,
+    bands: bands::Bands,
 }
 
 impl Default for OutputCache {
@@ -117,18 +118,21 @@ impl Default for OutputCache {
             pool: Pool::new(),
             grid: grid::Grid::default(),
             dimensions: [0; 2],
-            level: 0,
+            bands: bands::Bands::default(),
         }
     }
 }
 
 impl OutputCache {
     pub fn update<'a>(&mut self, scene: &'a Scene, capacity: u32) -> Update<'a> {
-        if self.dimensions != scene.size || self.level != scene.level {
+        if self.dimensions != scene.size {
             self.dimensions = scene.size;
-            self.level = scene.level;
             self.pool = Pool::new();
+            self.bands = bands::Bands::default();
         }
+        let capacity = self.bands.prepare(
+            &mut self.pool, scene.level, capacity, scene.tiles.len() as u32,
+        );
         self.pool
             .reserve(capacity, scene.tiles.iter().map(|s| s.coord));
         self.grid.begin(scene.grid);
@@ -137,17 +141,27 @@ impl OutputCache {
             let coord = stack.coord;
             let capture = || stack.leaves.iter().map(|l| l.identity(coord)).collect();
             let slot = if let Some(entry) = self.pool.entries.get_mut(&coord) {
-                if !stack.matches(&entry.value) {
+                let changed = !stack.matches(&entry.value);
+                let (slot, ready) = self.bands.claim(entry.slot, changed);
+                if changed || !ready {
+                    // A signature shared with the other level does not imply
+                    // this level has a baseline for a partial recomposition.
+                    let previous = if changed {
+                        std::mem::replace(&mut entry.value, capture())
+                    } else {
+                        Vec::new()
+                    };
                     dirty.push(Job {
                         damage: Upload::all(),
-                        previous: std::mem::replace(&mut entry.value, capture()),
+                        previous: if ready { previous } else { Vec::new() },
                         stack,
-                        slot: entry.slot,
+                        slot,
                     });
                 }
-                entry.slot
+                slot
             } else {
-                let slot = self.pool.insert(coord, capture());
+                let logical = self.pool.insert(coord, capture());
+                let (slot, _) = self.bands.claim(logical, true);
                 dirty.push(Job { previous: Vec::new(), damage: Upload::all(), stack, slot });
                 slot
             };
@@ -390,6 +404,7 @@ impl SourceCache {
 
 #[cfg(test)]
 mod tests {
+    mod levels;
     mod replay;
 
     use super::*;

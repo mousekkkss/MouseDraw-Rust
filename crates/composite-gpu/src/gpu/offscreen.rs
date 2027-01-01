@@ -3,6 +3,7 @@
 use super::*;
 use crate::paint;
 mod flat;
+mod levels;
 mod navigation;
 mod presentation;
 use std::sync::Arc;

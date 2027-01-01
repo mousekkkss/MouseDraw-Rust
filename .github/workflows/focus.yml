@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: ${{ (inputs.group == 'mask-conflict' || inputs.group == 'gpu-navigation') && '0' || '1' }}
+          fetch-depth: ${{ (inputs.group == 'mask-conflict' || startsWith(inputs.group, 'gpu-')) && '0' || '1' }}
       - name: Verify tracked inputs
         run: python3 tools/public_tree.py
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -112,21 +112,26 @@ jobs:
               cargo test --locked --release -p mousedraw-canvas --lib -- --test-threads=2
               cargo test --locked --release -p mousedraw-canvas --lib composite::pressure:: -- --ignored --nocapture --test-threads=1
               ;;
-            gpu-navigation)
-              base=6d152e4f088242f8cacc8287a0ccd662ea96b938
-              file=crates/composite-gpu/src/present.wgsl
+            gpu-navigation|gpu-zoom)
+              if [[ "$GROUP" == gpu-zoom ]]; then
+                base=de8436336a9c2cad9ddc29d69f07533c0522668e
+                file=crates/composite-gpu/src/cache.rs
+              else
+                base=6d152e4f088242f8cacc8287a0ccd662ea96b938
+                file=crates/composite-gpu/src/present.wgsl
+              fi
               git merge-base --is-ancestor "$base" HEAD
-              cp "$file" "$RUNNER_TEMP/current.wgsl"
-              git show "$base:$file" > "$RUNNER_TEMP/before.wgsl"
+              cp "$file" "$RUNNER_TEMP/current.source"
+              git show "$base:$file" > "$RUNNER_TEMP/before.source"
               bash tools/runner-packages.sh projection &
               setup=$!
               export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
               for side in before current; do
-                cp "$RUNNER_TEMP/$side.wgsl" "$file"
+                cp "$RUNNER_TEMP/$side.source" "$file"
                 cargo test --locked --release -p mousedraw-composite-gpu --lib --no-run --message-format=json-render-diagnostics |
                   jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/executable"
                 cp "$(cat "$RUNNER_TEMP/executable")" "$RUNNER_TEMP/$side"
-                if cmp -s "$RUNNER_TEMP/before.wgsl" "$RUNNER_TEMP/current.wgsl"; then
+                if cmp -s "$RUNNER_TEMP/before.source" "$RUNNER_TEMP/current.source"; then
                   break
                 fi
               done
