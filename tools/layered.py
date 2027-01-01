@@ -331,6 +331,20 @@ def main():
                 (prior / source.parent).mkdir(parents=True, exist_ok=True)
                 # Keep the workload identical when building pre-compact APIs.
                 text = source.read_text()
+                if name == "memory/complex.rs":
+                    # This separate real-time mode needs recent worker internals.
+                    # Old revisions only run the identical unpaced path below.
+                    assert not args.paced and not os.environ.get("MD_TEST_PACED_PAINT")
+                    text = text.replace("mod paced;", "")
+                    for start, end, block in [
+                        ("    let mut paced = ", "    for (i, name) in names.split", ""),
+                        ("        let first_mark = paced.", "        let start = Instant::now();", ""),
+                        ("        if let (Some(rows), Some(first_mark)) = ", "            for t in 1..32 {", "        {\n"),
+                        ("    if let Some(rows) = paced {", '    eprintln!(\n        "layered_brush ', ""),
+                    ]:
+                        a = text.index(start)
+                        text = text[:a] + block + text[text.index(end, a):]
+                    assert "paced::" not in text
                 if name == "memory/complex.rs" and "pub fn stroke_refused(" not in (
                         prior / "crates/canvas/src/history.rs").read_text():
                     # Early editors only expose end_at(). The extra replay
