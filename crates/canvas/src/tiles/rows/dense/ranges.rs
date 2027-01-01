@@ -16,191 +16,194 @@ pub(super) struct Ranges {
     map: MmapMut,
 }
 
+// Each nibble is the number of words after the first: 0, 4, 8, 12
+// or 15 (sixteen literal values). A random read can find all four
+// starting positions without walking three variable-length slices.
 #[inline]
-fn width(k: usize) -> usize {
-    if k == 4 { N } else { 1 + k * (N / 4) }
+fn layout(tags: u16) -> [(usize, usize); 4] {
+    let t = usize::from(tags);
+    let (r, g, b) = (t & 15, (t >> 4) & 15, (t >> 8) & 15);
+    [(0, r), (1 + r, g), (2 + r + g, b), (3 + r + g + b, t >> 12)]
 }
 
 #[inline]
-fn span(s: &[Color]) -> (Color, u16, usize) {
-    let mut lo = s[0];
+fn span(s: &[Color; N]) -> (Color, u16, usize) {
+    // Two pixels per reduction chain. Both sides of the cast are u16
+    // arrays with identical alignment; the compiler can use 128-bit lanes.
+    let pairs: &[[u16; 8]; 8] = bytemuck::cast_ref(s);
+    let mut lo = pairs[0];
     let mut hi = lo;
-    for px in &s[1..] {
-        for k in 0..4 {
+    for px in &pairs[1..] {
+        for k in 0..8 {
             lo[k] = lo[k].min(px[k]);
             hi[k] = hi[k].max(px[k]);
         }
     }
-    let mut codes = 0;
-    let mut words = 0;
+    let mut base = CLEAR;
+    let mut tags = 0;
+    let mut words = 4;
     for i in 0..4 {
-        let spread = hi[i] - lo[i];
-        let k = (16 - spread.leading_zeros()).div_ceil(4) as usize;
-        codes |= (k as u16) << (4*i);
-        words += width(k);
+        base[i] = lo[i].min(lo[i+4]);
+        let spread = hi[i].max(hi[i+4]) - base[i];
+        let bits = 16 - (spread.leading_zeros() & !3);
+        let extra = bits.min(15) as u16;
+        tags |= extra << (4*i);
+        words += usize::from(extra);
     }
-    (lo, codes, words)
+    (base, tags, words)
 }
 
+// Combine four independent u16 values in each word. Subtracting the
+// lane minimum never borrows from a neighbour, and adding it back never
+// carries. By-value casts preserve lane order on either endian.
+const ONES: u64 = 0x0001_0001_0001_0001;
+const LOW: u64 = 255 * ONES;
+const HIGH: u64 = 0x0f00 * ONES;
+
 #[inline]
-fn store(dst: &mut [u16], src: &[Color], channel: usize, base: u16, k: usize) {
-    if k == 4 {
-        for i in 0..N { dst[i] = src[i][channel]; }
-        return;
-    }
+fn store(dst: &mut [u16], src: [u16; N], base: u16, extra: usize) {
+    if extra == 15 { dst.copy_from_slice(&src); return; }
     dst[0] = base;
-    if k == 0 { return; }
-    let rest = &mut dst[1..];
-    if k >= 2 {
-        // Two low bytes per word. No alignment or endian assumptions.
-        for i in 0..8 {
-            let a = src[i][channel] - base;
-            let b = src[i+8][channel] - base;
-            rest[i] = (a & 255) | (b << 8);
-        }
-    }
-    if k & 1 != 0 {
-        let top = if k == 3 { &mut rest[8..] } else { rest };
-        let shift = if k == 3 { 8 } else { 0 };
-        for i in 0..4 {
-            let v = |j: usize| (src[i+j][channel] - base) >> shift;
-            top[i] = v(0) | (v(4) << 4) | (v(8) << 8) | (v(12) << 12);
-        }
-    }
-}
-
-#[inline]
-fn read(src: &[u16], k: usize, i: usize) -> u16 {
-    if k == 4 { return src[i]; }
-    let base = src[0];
-    if k == 0 { return base; }
-    let nibble = |at: usize| (src[at + (i & 3)] >> (4*(i/4))) & 15u16;
-    if k == 1 { return base + nibble(1usize); }
-    let byte = (src[1 + (i & 7)] >> (8*(i/8))) & 255;
-    if k == 2 { base + byte } else { base + byte + (nibble(9usize) << 8) }
-}
-
-#[inline]
-fn lane(src: &[u16], k: usize, dst: &mut [u16; N]) {
-    if k == 4 {
-        dst.copy_from_slice(&src[..N]);
+    if extra == 0 { return; }
+    let bias = u64::from(base) * ONES;
+    let words: [u64; 4] = bytemuck::cast(src);
+    let [a, b, c, d] = words.map(|v| v - bias);
+    let dst = dst[1..].as_chunks_mut::<4>().0;
+    if extra == 4 {
+        dst[0] = bytemuck::cast(a | (b << 4) | (c << 8) | (d << 12));
     } else {
-        let b = src[0];
-        if k == 0 { dst.fill(b); return; }
-        if k == 1 {
-            for i in 0..4 {
-                let v = src[i+1];
-                dst[i] = b + (v & 15);
-                dst[i+4] = b + ((v >> 4) & 15);
-                dst[i+8] = b + ((v >> 8) & 15);
-                dst[i+12] = b + (v >> 12);
-            }
-        } else {
-            for i in 0..8 {
-                let v = src[i+1];
-                dst[i] = b + (v & 255);
-                dst[i+8] = b + (v >> 8);
-            }
-            if k == 3 {
-                for i in 0..4 {
-                    let v = src[i+9];
-                    dst[i] += (v & 15) << 8;
-                    dst[i+4] += (v & 240) << 4;
-                    dst[i+8] += v & 3840;
-                    dst[i+12] += (v >> 12) << 8;
-                }
-            }
+        dst[0] = bytemuck::cast((a & LOW) | ((c & LOW) << 8));
+        dst[1] = bytemuck::cast((b & LOW) | ((d & LOW) << 8));
+        if extra == 12 {
+            let top = ((a & HIGH) >> 8) | ((b & HIGH) >> 4) | (c & HIGH) | ((d & HIGH) << 4);
+            dst[2] = bytemuck::cast(top);
         }
     }
+}
+
+#[inline]
+fn read(src: &[u16], at: usize, extra: usize, i: usize) -> u16 {
+    if extra == 15 { return src[at + i]; }
+    let base = src[at];
+    if extra == 0 { return base; }
+    let nibble = |off: usize| (src[at + off + (i & 3)] >> (4*(i/4))) & 15;
+    if extra == 4 { return base + nibble(1); }
+    let byte = (src[at + 1 + (i & 7)] >> (8*(i/8))) & 255;
+    if extra == 8 { base + byte } else { base + byte + (nibble(9) << 8) }
+}
+
+#[inline]
+fn lane(src: &[u16], extra: usize) -> [u16; N] {
+    if extra == 15 { return *src.first_chunk::<N>().unwrap(); }
+    let bias = u64::from(src[0]) * ONES;
+    if extra == 0 { return [src[0]; N]; }
+    let chunks = src[1..].as_chunks::<4>().0;
+    let a: u64 = bytemuck::cast(chunks[0]);
+    let delta = if extra == 4 {
+        [a, a >> 4, a >> 8, a >> 12].map(|v| v & (15 * ONES))
+    } else {
+        let b: u64 = bytemuck::cast(chunks[1]);
+        let mut low = [a, b, a >> 8, b >> 8].map(|v| v & LOW);
+        if extra == 12 {
+            let top: u64 = bytemuck::cast(chunks[2]);
+            let high = [top << 8, top << 4, top, top >> 4];
+            for i in 0..4 { low[i] |= high[i] & HIGH; }
+        }
+        low
+    };
+    bytemuck::cast(delta.map(|v| v + bias))
 }
 
 impl Ranges {
     pub(super) fn pack(src: &[Color]) -> Option<Box<Self>> {
         if src.len() != PIXELS { return None; }
-        // Sampling only rules an attempt out. The second pass counts
-        // every word of every group, including invisible RGB.
+        let groups = src.as_chunks::<N>().0;
+        // Reject noisy pages before initializing the full working tables.
+        // Probe positions and the cutoff are independent of the full scan.
+        let mut probes = [(CLEAR, 0u16, 0u16); 32];
         let mut guess = 0;
-        for i in 0..32 {
-            let at = (i*173 % GROUPS)*N;
-            guess += span(&src[at..at+N]).2;
+        let position = |i: usize| i * 173 % GROUPS;
+        for (i, probe) in probes.iter_mut().enumerate() {
+            let (base, tags, n) = span(&groups[position(i)]);
+            *probe = (base, tags, n as u16);
+            guess += n;
         }
         if guess * (GROUPS / 32) + INDEX > BYTES / 2 * 15 / 16 { return None; }
+        // A nonzero first word is the probe's length until the size
+        // pass replaces it with the final offset.
+        let mut headers = [[0u16; 2]; GROUPS];
         let mut bases = [CLEAR; GROUPS];
-        let mut headers = [0u16; INDEX];
-        let mut total = INDEX;
-        for (i, part) in src.chunks_exact(N).enumerate() {
-            let (base, tags, n) = span(part);
-            bases[i] = base;
-            headers[2*i] = total as u16;
-            headers[2*i+1] = tags;
-            total += n;
-            if total > MAX_WORDS { return None; }
+        for (i, &(base, tags, n)) in probes.iter().enumerate() {
+            bases[position(i)] = base;
+            headers[position(i)] = [n, tags];
         }
-        // The writable anonymous mapping is private to this constructor.
-        // It is released with the last reader, even across worker heaps.
+        let mut total = INDEX;
+        for (i, part) in groups.iter().enumerate() {
+            let probe = headers[i][0];
+            let n = if probe == 0 {
+                let (base, code, n) = span(part);
+                bases[i] = base;
+                headers[i][1] = code;
+                n
+            } else {
+                usize::from(probe)
+            };
+            headers[i][0] = total as u16;
+            total += n;
+            // The rest must contain at least one word per channel.
+            if total + (GROUPS - 1 - i) * 4 > MAX_WORDS { return None; }
+        }
         let mut map = MmapMut::map_anon(total * 2).ok()?;
         let words: &mut [u16] = bytemuck::try_cast_slice_mut(&mut map).ok()?;
-        words[..INDEX].copy_from_slice(&headers);
-        let mut at = INDEX;
-        for (i, part) in src.chunks_exact(N).enumerate() {
-            let mut tags = headers[2*i+1];
-            for c in 0..4 {
-                let k = usize::from(tags & 15);
-                let n = width(k);
-                store(&mut words[at..at+n], part, c, bases[i][c], k);
-                at += n;
-                tags >>= 4;
+        words[..INDEX].copy_from_slice(headers.as_flattened());
+        for ((part, base), &[offset, tags]) in groups.iter().zip(&bases).zip(&headers) {
+            let dst = &mut words[usize::from(offset)..];
+            if tags == 0 {
+                dst[..4].copy_from_slice(base);
+                continue;
+            }
+            // Transpose once. Each packed lane now has fixed contiguous
+            // input instead of 16 strided reads per variable channel.
+            let mut columns = [[0; N]; 4];
+            for i in 0..N {
+                for c in 0..4 { columns[c][i] = part[i][c]; }
+            }
+            for (c, (at, extra)) in layout(tags).into_iter().enumerate() {
+                store(&mut dst[at..at+extra+1], columns[c], base[c], extra);
             }
         }
-        debug_assert_eq!(at, total);
         Some(Box::new(Self { map }))
     }
 
     pub(super) fn bytes(&self) -> usize { self.map.len() + size_of::<Self>() }
 
     #[inline]
-    fn group(&self, at: usize) -> (usize, &[u16]) {
-        let words: &[u16] = bytemuck::cast_slice(&self.map);
-        let i = (at / N)*2;
-        (usize::from(words[i+1]), &words[usize::from(words[i])..])
+    fn group(words: &[u16], at: usize) -> (u16, &[u16]) {
+        let [offset, tags] = words.as_chunks::<2>().0[at / N];
+        (tags, &words[usize::from(offset)..])
     }
 
     #[inline]
     pub(super) fn pixel(&self, i: usize) -> Color {
-        let (mut tags, mut src) = self.group(i);
-        std::array::from_fn(|_| {
-            let k = tags & 15;
-            let v = read(src, k, i % N);
-            src = &src[width(k)..];
-            tags >>= 4;
-            v
-        })
+        let (tags, src) = Self::group(bytemuck::cast_slice(&self.map), i);
+        if tags == 0 { return *src.first_chunk::<4>().unwrap(); }
+        layout(tags).map(|(at, extra)| read(src, at, extra, i % N))
     }
 
     pub(super) fn fill(&self, mut at: usize, mut out: &mut [Color]) {
+        let words = bytemuck::cast_slice(&self.map);
         while !out.is_empty() {
             let n = (N - at%N).min(out.len());
-            let (mut tags, mut src) = self.group(at);
+            let (tags, src) = Self::group(words, at);
             let (part, rest) = out.split_at_mut(n);
-            if n == N {
-                let mut columns = [[0u16; N]; 4];
-                for values in &mut columns {
-                    let k = tags & 15;
-                    lane(src, k, values);
-                    src = &src[width(k)..];
-                    tags >>= 4;
-                }
-                for i in 0..N {
-                    part[i] = [columns[0][i], columns[1][i], columns[2][i], columns[3][i]];
-                }
+            if let Ok(full) = <&mut [Color; N]>::try_from(&mut *part) {
+                let [r, g, b, a] = layout(tags).map(|(p, extra)| lane(&src[p..], extra));
+                for i in 0..N { full[i] = [r[i], g[i], b[i], a[i]]; }
             } else {
-                for c in 0..4 {
-                    let k = tags & 15;
+                for (c, (p, extra)) in layout(tags).into_iter().enumerate() {
                     for (j, v) in part.iter_mut().enumerate() {
-                        v[c] = read(src, k, at%N + j);
+                        v[c] = read(src, p, extra, at%N + j);
                     }
-                    src = &src[width(k)..];
-                    tags >>= 4;
                 }
             }
             at += n;
@@ -209,18 +212,17 @@ impl Ranges {
     }
 
     pub(super) fn alpha(&self, mut at: usize, mut out: &mut [u16]) {
+        let words = bytemuck::cast_slice(&self.map);
         while !out.is_empty() {
             let n = (N - at%N).min(out.len());
-            let (tags, src) = self.group(at);
-            let offset = width(tags & 15) + width((tags>>4) & 15) + width((tags>>8) & 15);
-            let k = tags >> 12;
-            let src = &src[offset..];
+            let (tags, src) = Self::group(words, at);
+            let (p, extra) = layout(tags)[3];
             let (part, rest) = out.split_at_mut(n);
             if let Ok(full) = <&mut [u16; N]>::try_from(&mut *part) {
-                lane(src, k, full);
+                *full = lane(&src[p..], extra);
             } else {
                 for (j, a) in part.iter_mut().enumerate() {
-                    *a = read(src, k, at%N + j);
+                    *a = read(src, p, extra, at%N + j);
                 }
             }
             at += n;
@@ -242,17 +244,64 @@ mod tests {
                     [start + v; 4]
                 });
                 let (lo, tags, _) = span(&values);
-                let code = usize::from(tags & 15);
+                let extra = usize::from(tags & 15);
+                let code = (16 - span_max.leading_zeros()).div_ceil(4) as usize;
+                assert_eq!(extra + 1, if code == 4 { N } else { 1 + code * 4 });
                 let mut words = [0u16; N];
-                store(&mut words[..width(code)], &values, 2, lo[2], code);
-                let mut all = [0; N];
-                lane(&words, code, &mut all);
+                let encoded = &mut words[..extra+1];
+                store(encoded, values.map(|p| p[2]), lo[2], extra);
+                let all = lane(encoded, extra);
                 for i in 0..N {
                     assert_eq!(all[i], values[i][0]);
-                    assert_eq!(read(&words, code, i), values[i][0]);
+                    assert_eq!(read(encoded, 0, extra, i), values[i][0]);
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_mixed_layout_keeps_the_original_word_count_and_exact_lanes() {
+        let mut src = Vec::with_capacity(PIXELS);
+        let mut words = INDEX;
+        for g in 0..GROUPS {
+            // Enumerate all 5^4 combinations, including literal and flat groups.
+            let codes = [g, g/5, g/25, g/125].map(|v| v % 5);
+            let max = codes.map(|k| [0u16, 15, 255, 4095, 65535][k]);
+            for code in codes { words += if code == 4 { N } else { 1 + code * 4 }; }
+            for i in 0..N {
+                src.push(std::array::from_fn(|c| {
+                    let base = if (g+c) % 2 == 0 { 0 } else { u16::MAX - max[c] };
+                    let phase = (i + g + 3*c) % N;
+                    base + (u32::from(max[c]) * phase as u32 / (N-1) as u32) as u16
+                }));
+            }
+        }
+        let page = Ranges::pack(&src).unwrap();
+        assert_eq!(page.bytes(), size_of::<Ranges>() + words*2);
+        let mut full = vec![CLEAR; PIXELS];
+        page.fill(0, &mut full);
+        assert_eq!(full, src);
+        let mut alpha = vec![0; PIXELS];
+        page.alpha(0, &mut alpha);
+        for (i, &value) in src.iter().enumerate() {
+            assert_eq!(page.pixel(i), value);
+            assert_eq!(alpha[i], value[3]);
+        }
+    }
+
+    #[test]
+    fn exact_capacity_and_probe_cutoffs_are_inclusive() {
+        let mut src = vec![CLEAR; PIXELS];
+        for part in src.chunks_exact_mut(N) { part[0] = [65535, 65535, 4095, 255]; }
+        // 16 + 16 + 13 + 9 words per group, plus the index.
+        assert_eq!(Ranges::pack(&src).unwrap().map.len(), MAX_WORDS * 2);
+        src[0] = [65535, 4095, 4095, 4095];
+        assert!(Ranges::pack(&src).is_none());
+        src.fill(CLEAR);
+        for i in 0..32 { src[(i*173 % GROUPS)*N] = [65535, 65535, 4095, 4095]; }
+        assert!(Ranges::pack(&src).is_some());
+        src[0][2] = 4096;
+        assert!(Ranges::pack(&src).is_none());
     }
 
     #[test]
