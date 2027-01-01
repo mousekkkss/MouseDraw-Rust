@@ -72,6 +72,20 @@ struct Retrieve {
     origin: u64,
     task: Ticket<Document>,
 }
+// The next queued key during a constrained history run. Never retain a
+// document, a decoded plane or a scheduler reservation while waiting.
+#[derive(Clone, Copy)]
+struct Repeat {
+    id: HistoryId,
+    redo: bool,
+    origin: u64,
+}
+impl Repeat {
+    fn current(self, editor: &Editor) -> bool {
+        self.origin == editor.revision() && !editor.drawing()
+            && editor.waiting_for(self.redo) == Some(self.id)
+    }
+}
 #[derive(Default)]
 pub struct ColdHistory {
     pub(crate) older: HashMap<HistoryId, FrozenDocument>,
@@ -80,6 +94,7 @@ pub struct ColdHistory {
     saving: Option<Spill>,
     pending: Option<std::sync::Arc<park::Pending>>,
     reading: Option<Retrieve>,
+    repeat: Option<Repeat>,
     retry_at: f64,
     repetitions: usize,
 }
@@ -96,6 +111,7 @@ impl ColdHistory {
 
     pub fn pause(&mut self) {
         self.reading = None;
+        self.repeat = None;
         self.take_spill();
         self.repetitions = 0;
     }
@@ -105,7 +121,7 @@ impl ColdHistory {
         }
     }
     pub fn busy(&self) -> bool {
-        self.reading.is_some() || self.saving.is_some()
+        self.reading.is_some() || self.saving.is_some() || self.repeat.is_some()
     }
     fn prune(&mut self, editor: &Editor, pool: &Scheduler) {
         if self.older.is_empty() {
@@ -310,15 +326,22 @@ impl Desk {
         if self.shared_history(redo) {
             return;
         }
-        if let Some(pending) = &self.resources.cold.reading {
-            if pending.redo == redo {
-                self.resources.cold.repetitions = (self.resources.cold.repetitions + 1).min(64);
+        let cold = &mut self.resources.cold;
+        if let Some(next) = cold.repeat.or_else(|| cold.reading.as_ref().map(|r| Repeat {
+            id: r.id, origin: r.origin, redo: r.redo,
+        }))
+        {
+            let current = next.current(&self.editor);
+            if current && next.redo == redo {
+                cold.repetitions = (cold.repetitions + 1).min(64);
             } else {
-                self.resources.cold.reading = None;
-                self.resources.cold.repetitions = 0;
+                cold.reading = None;
+                cold.repeat = None;
+                cold.repetitions = 0;
                 self.message.clear();
             }
-            return;
+            // A key on a new branch still belongs to the new branch.
+            if current { return; }
         }
         let Some(id) = self.editor.waiting_for(redo) else {
             if if redo {
@@ -332,6 +355,9 @@ impl Desk {
             }
             return;
         };
+        self.start_retrieve(id, redo, false);
+    }
+    fn start_retrieve(&mut self, id: HistoryId, redo: bool, repeated: bool) {
         let schedule = || -> Result<Retrieve, String> {
             let archive = self
                 .resources
@@ -374,16 +400,20 @@ impl Desk {
                 self.message = "正在读取本地历史记录…".into();
                 self.context.request_repaint();
             }
+            Err(e) if repeated && Scheduler::queue_full(&e) => {
+                // The spill did not reserve a read slot. Keep the key until
+                // the interactive slot opens, without starting another spill.
+                self.resources.cold.repeat = Some(Repeat { id, redo, origin: self.editor.revision() });
+                self.message = "正在等待读取本地历史记录…".into();
+            }
             Err(e) => {
                 self.resources.cold.repetitions = 0;
                 self.message = e;
             }
         }
     }
-    fn poll_retrieve(&mut self) {
-        let Some(req) = &mut self.resources.cold.reading else {
-            return;
-        };
+    fn poll_retrieve(&mut self, hot: usize) -> Option<Repeat> {
+        let req = self.resources.cold.reading.as_mut()?;
         if req.origin != self.editor.revision()
             || self.editor.drawing()
             || self.editor.waiting_for(req.redo) != Some(req.id)
@@ -391,11 +421,9 @@ impl Desk {
             self.resources.cold.reading = None;
             self.resources.cold.repetitions = 0;
             self.message = "已保留新的编辑操作".into();
-            return;
+            return None;
         }
-        let Some(result) = req.task.try_take() else {
-            return;
-        };
+        let result = req.task.try_take()?;
         let req = self.resources.cold.reading.take().unwrap();
         match result.and_then(|doc| self.editor.resume_history(req.redo, req.id, doc)) {
             Ok(true) => {
@@ -403,6 +431,12 @@ impl Desk {
                 self.message.clear();
                 while self.resources.cold.repetitions > 0 && self.resources.cold.reading.is_none() {
                     self.resources.cold.repetitions -= 1;
+                    if self.resources.compact() && self.resources.limits.scratch != 0
+                        && self.editor.history_bytes() > hot
+                        && let Some(id) = self.editor.waiting_for(req.redo)
+                    {
+                        return Some(Repeat { id, redo: req.redo, origin: self.editor.revision() });
+                    }
                     self.step_history(req.redo);
                 }
             }
@@ -415,6 +449,7 @@ impl Desk {
                 self.message = format!("无法恢复历史记录  {e}");
             }
         }
+        None
     }
     pub fn poll_resources(&mut self) {
         let low = self.low_memory();
@@ -447,13 +482,13 @@ impl Desk {
         let interactive = drawing || self.timing.interacting();
         pool.set_drawing(interactive);
         pool.adapt(load);
-        self.poll_retrieve();
+        let hot = self.resources.hot_history(self.history_tools.hot_limit(self.android), low);
+        let next = self.poll_retrieve(hot);
         self.poll_standby(&pool, interactive, low);
         let r = &mut self.resources;
         let limit = r.limits.bytes();
         // Protect active painting. The historical byte count estimates changed
         // planes; shared current pixels and other process allocations are separate.
-        let hot = r.hot_history(self.history_tools.hot_limit(self.android), low);
         let hard = if r.limits.scratch == 0 { hot } else { limit };
         if r.limits.scratch == 0 {
             self.editor.set_history_limit(hard, r.limits.steps as usize);
@@ -548,6 +583,7 @@ impl Desk {
             && resident > hot
             && r.limits.scratch > 0
             && !r.cold.busy()
+            && (next.is_none() || between)
             && self.now >= r.cold.retry_at
             && let Err(e) = r.begin_spill(&self.editor, &self.data,
                 if advance || between { 0 } else if low || urgent { 1 } else { 4 })
@@ -564,6 +600,21 @@ impl Desk {
             spill.task.promote_pending_save();
             spill.expedited = true;
         }
+        // Only a fresh repeat can admit a spill above. A waiting repeat
+        // counts as busy, so completion cannot put a second write ahead
+        // of it. A refused write, changed policy or full disk releases
+        // the read immediately with the original still resident.
+        if let Some(step) = next.or_else(|| r.cold.repeat.take()) {
+            if drawing || !step.current(&self.editor) {
+                r.cold.repetitions = 0;
+                self.message = "已保留新的编辑操作".into();
+            } else if between && r.limits.scratch != 0 && r.cold.saving.is_some() {
+                r.cold.repeat = Some(step);
+                self.message = "正在暂存上一条历史记录…".into();
+            } else {
+                self.start_retrieve(step.id, step.redo, true);
+            }
+        }
     }
     pub fn resource_wake(&self, ctx: &egui::Context) {
         self.resources.standby.wake(ctx, self.now);
@@ -576,7 +627,8 @@ impl Desk {
             // The scheduler publishes the ticket, then wakes the host.
             // Poll quickly on a host without callbacks. Otherwise keep
             // a watchdog for suspended views and dropped notifications.
-            let delay = match (self.wake.active(), self.resources.cold.reading.is_some()) {
+            let reading = self.resources.cold.reading.is_some() || self.resources.cold.repeat.is_some();
+            let delay = match (self.wake.active(), reading) {
                 (true, true) => 96,
                 (true, false) => 320,
                 (false, true) => 8,
