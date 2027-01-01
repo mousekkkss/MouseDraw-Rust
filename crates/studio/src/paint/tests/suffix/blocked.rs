@@ -103,6 +103,111 @@ fn outstanding_down_preserves_the_submillisecond_gate_and_supplies_the_next_wake
 }
 
 #[test]
+fn only_moves_deferred_together_can_bypass_the_gate_on_an_idle_writer() {
+    // (depth, native records, actual moves). A missing record stands for
+    // one event handled by the UI before reaching the painting tool.
+    for (depth, records, actual) in [
+        (Depth::Sixteen, 1, 1),
+        (Depth::Sixteen, 6, 5),
+        (Depth::Sixteen, 7, 6),
+        (Depth::Eight, 7, 7),
+    ] {
+        let (mut app, mut raster, work, reply) = setup(depth);
+        let held = Instant::now();
+        app.intake.held = Some((held, held));
+        let d = &mut app.desk;
+        let mut spec = contact(false);
+        spec.brush = Brush {
+            size: 13., opacity: 1., stabilization: 0., ..Brush::studio_default(Tool::Brush)
+        };
+        assert!(d.paint.start(&mut d.editor, spec, point(0)));
+        let down = work.try_recv().unwrap();
+        let start = d.paint.trails[0].submitted.unwrap();
+        assert!(reply.try_send(execute(&mut raster, &down)).is_ok());
+        app.worker_ready(|| {});
+        let d = &mut app.desk;
+        assert!(d.paint.trails[0].display.predict);
+        assert_eq!(d.paint.trails[0].in_flight, 0);
+        // Accumulate exactly seven pending moves in every arm. Neither
+        // old singles nor the native record count prove coalescing.
+        for i in 1..=7 - actual {
+            assert!(!d.paint.begin_native_history(1));
+            d.paint.point(&mut d.editor, point(i));
+            d.paint.packet_complete(&mut d.editor, &mut d.timing, start + Duration::from_micros(i * 50));
+            assert!(work.try_recv().is_err());
+        }
+        assert_eq!(d.paint.begin_native_history(records), records >= 6);
+        for i in 8 - actual..=7 { d.paint.point(&mut d.editor, point(i)); }
+        assert!(work.try_recv().is_err());
+        let preview = d.paint.trails[0].display.dabs.clone();
+        assert!(!preview.is_empty());
+        d.paint.packet_complete(&mut d.editor, &mut d.timing, start + Duration::from_micros(446));
+        if depth != Depth::Sixteen || actual < 6 {
+            assert!(work.try_recv().is_err());
+            d.paint.packet_complete(&mut d.editor, &mut d.timing, start + Duration::from_millis(1));
+        }
+        let moves = work.try_recv().unwrap();
+        assert_eq!(moves.points, (1..=7).map(point).collect::<Vec<_>>());
+        assert_eq!(d.paint.trails[0].display.dabs, preview);
+        assert!(work.try_recv().is_err());
+        d.paint.cancel(&mut d.editor);
+        assert!(!d.paint.busy() && !d.editor.can_undo());
+    }
+}
+
+#[test]
+fn coalesced_history_for_the_next_pen_waits_for_its_predecessors_pixels() {
+    let (mut app, mut raster, work, reply) = setup(Depth::Sixteen);
+    let held = Instant::now();
+    app.intake.held = Some((held, held));
+    let d = &mut app.desk;
+    let mut direct = Editor::new(raster.doc().clone());
+    assert!(d.paint.start(&mut d.editor, contact(false), point(0)));
+    let down = work.try_recv().unwrap();
+    d.paint.release_at(&mut d.editor, point(1), Instant::now());
+    let end = work.try_recv().unwrap();
+    assert!(end.end && end.up == Some(point(1)));
+    let submitted = d.paint.trails[0].submitted.unwrap();
+    assert!(d.paint.start(&mut d.editor, contact(true), point(0)));
+    assert!(d.paint.begin_native_history(6));
+    for i in 1..=6 { d.paint.point(&mut d.editor, point(i)); }
+    d.paint.packet_complete(&mut d.editor, &mut d.timing, submitted + Duration::from_micros(446));
+    assert!(work.try_recv().is_err() && d.paint.queued_contact());
+    assert!(reply.try_send(execute(&mut raster, &down)).is_ok());
+    assert!(reply.try_send(execute(&mut raster, &end)).is_ok());
+    app.worker_ready(|| {});
+    let next = work.try_recv().unwrap();
+    assert_ne!(next.id, down.id);
+    assert_eq!((next.offset, next.end), (0, false));
+    assert_eq!(next.points, (0..=6).map(point).collect::<Vec<_>>());
+    assert!(work.try_recv().is_err());
+    assert_eq!(app.desk.paint.committed, 1);
+    assert!(reply.try_send(execute(&mut raster, &next)).is_ok());
+    app.worker_ready(|| {});
+    let d = &mut app.desk;
+    d.paint.release_at(&mut d.editor, point(7), Instant::now());
+    let up = work.try_recv().unwrap();
+    assert!(up.end && up.up == Some(point(7)) && up.points.is_empty());
+    assert!(reply.try_send(execute(&mut raster, &up)).is_ok());
+    app.worker_ready(|| {});
+    assert_eq!(app.desk.paint.committed, 1);
+    app.intake.held = None;
+    let d = &mut app.desk;
+    d.paint.poll(&mut d.editor, &mut d.timing);
+    assert_eq!((d.paint.committed, d.paint.recorded.len()), (2, 2));
+    assert!(direct.begin(contact(false)));
+    direct.push(point(0));
+    assert!(direct.end_at(point(1)));
+    let first = Editor::new(direct.doc().clone());
+    assert!(direct.begin(contact(true)));
+    for i in 0..=6 { direct.push(point(i)); }
+    assert!(direct.end_at(point(7)));
+    same_plane(&d.editor, &direct);
+    assert!(d.editor.undo());
+    same_plane(&d.editor, &first);
+}
+
+#[test]
 fn blocked_android_frame_consumes_only_prefixes_and_preserves_the_real_up() {
     for depth in [Depth::Eight, Depth::Sixteen] {
         let (mut app, mut raster, work, reply) = setup(depth);

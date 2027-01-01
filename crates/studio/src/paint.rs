@@ -658,6 +658,9 @@ pub struct Paint {
     #[cfg(test)]
     legacy_dispatch: bool,
     native_history: usize,
+    // Actual 16-bit moves held by this callback. A native packet may
+    // also contain a down, ignored records, or events consumed by tools.
+    deferred_moves: u8,
     #[cfg(test)]
     pub(crate) overlap_frames: bool,
     #[cfg(feature="diagnostics")]
@@ -723,6 +726,7 @@ impl Paint {
             #[cfg(test)]
             legacy_dispatch: false,
             native_history: 0,
+            deferred_moves: 0,
             #[cfg(feature="diagnostics")]
             diagnostics:Default::default(),
             #[cfg(test)]
@@ -878,6 +882,7 @@ impl Paint {
     pub(crate) fn begin_native_history(&mut self, records: usize) -> bool {
         // A long suffix may itself take multiple frame intervals. Let its
         // first real prefix start immediately, even at a low refresh rate.
+        self.deferred_moves = 0;
         self.native_history = if (6..=12).contains(&records) { records } else { 0 };
         self.native_history != 0
     }
@@ -886,6 +891,7 @@ impl Paint {
     /// hardware up. No additional callback is needed to finish this stroke.
     pub(crate) fn begin_lift_history(&mut self, records: usize) -> bool {
         if (13..=48).contains(&records) {
+            self.deferred_moves = 0;
             self.native_history = records;
             true
         } else {
@@ -907,6 +913,7 @@ impl Paint {
         if self.native_history > 0 {
             self.native_history -= 1;
             if editor.doc().depth == mousedraw_canvas::Depth::Sixteen {
+                self.deferred_moves = self.deferred_moves.saturating_add(1);
                 return;
             }
         }
@@ -1410,6 +1417,7 @@ impl Paint {
     /// the next opportunity. The ordinary frame path has no time gate.
     pub(crate) fn packet_complete(&mut self,editor:&mut Editor,timing:&mut Timing,now:Instant){
         self.native_history = 0;
+        let deferred = std::mem::take(&mut self.deferred_moves);
         if self.lane.is_none(){return;}
         let Some(t)=self.trails.front() else{return;};
         // Between native packets an already queued contact can start as
@@ -1417,9 +1425,13 @@ impl Paint {
         // frame boundary so the desk never becomes idle between frames.
         if t.seal_sent && self.trails.len()==1{return;}
         if t.points.len()==t.sent && t.released.is_none(){return;}
-        // A multi-point backlog is already coalesced. Even on a sub-ms
-        // callback take any ready reply before leaving that backlog idle.
-        if t.released.is_none() && t.points.len() - t.sent < 8 && t.submitted.is_some_and(|at|
+        // Six or seven moves can already be one coalesced native packet.
+        // Once the last reply has landed, no worker wake remains to send
+        // it while the surface is held. Keep the ordinary gate for single
+        // events and for a writer still processing its previous prefix.
+        let pending = t.points.len() - t.sent;
+        let idle_history = t.in_flight == 0 && deferred >= 6 && pending >= 6;
+        if t.released.is_none() && pending < 8 && !idle_history && t.submitted.is_some_and(|at|
             now.saturating_duration_since(at)<Duration::from_millis(1)){return;}
         if t.in_flight!=0{self.take_ready(editor,timing);}
         if self.lane.is_some(){self.dispatch(editor);}
