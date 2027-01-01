@@ -80,7 +80,12 @@ impl Opening {
         &self, sheet: Option<&crate::head::Paper<'_>>, x: u32, y: u32,
         range: std::ops::Range<usize>, line: &mut Line<N>,
     ) -> bool {
-        if self.previous.is_some() || !sheet.is_some_and(|p| self.head.same_sheet(p)) {
+        if !sheet.is_some_and(|p| self.head.same_sheet(p)) { return false; }
+        // Resolve the oldest raw register first. A display projection
+        // must never feed the second deposit, even at sub-word opacity.
+        if let Some(first) = &self.previous
+            && !first.seed_row(sheet, x, y, range.clone(), line)
+        {
             return false;
         }
         let [l, top, r, bottom] = self.bounds;
@@ -111,10 +116,6 @@ impl Opening {
     pub(in crate::raster) fn compose(
         &self, key: [u16; 2], at: usize, dst: &mut [Color],
     ) {
-        if let Some(first) = &self.previous {
-            self.compose_pair(first, key, at, dst);
-            return;
-        }
         self.visit(key, at, dst.len(), |offset, paint, peaks| {
             for ((base, &p), &peak) in dst[offset..].iter_mut().zip(paint).zip(peaks) {
                 *base = over_span(*base, p, mul(p[3], mul(self.cap, peak)));
@@ -126,14 +127,18 @@ impl Opening {
     /// including the earlier ceiling under holes and sub-word deposits.
     /// A live view still leases its original registers. Never composite
     /// the two projections over each other or read the mutable writer.
-    fn compose_pair(&self, first: &Self, key: [u16; 2], mut at: usize, mut dst: &mut [Color]) {
-        assert!(at <= SIDE * SIDE && dst.len() <= SIDE * SIDE - at);
+    fn visit_pair(
+        &self, first: &Self, key: [u16; 2], mut at: usize, len: usize,
+        mut apply: impl FnMut(usize, &[Color], &[u16]),
+    ) {
+        debug_assert!(first.previous.is_none());
+        let mut written = 0;
         let [ox, oy] = key.map(|v| u32::from(v) * SIDE as u32);
         let head = self.head.bind();
         let sheet = head.texture().expect("fixed material");
         let [l, top, r, bottom] = self.bounds;
-        while !dst.is_empty() {
-            let count = dst.len().min(SIDE - at % SIDE);
+        while written < len {
+            let count = (len - written).min(SIDE - at % SIDE);
             let x = ox + (at % SIDE) as u32;
             let y = oy + (at / SIDE) as u32;
             let mut line = Line {
@@ -154,12 +159,9 @@ impl Opening {
                     line.merge::<true, true, true>(&[run], x, count, true, false);
                 }
             }
-            for (i, base) in dst[..count].iter_mut().enumerate() {
-                let p = line.paint[i];
-                *base = over_span(*base, p, mul(p[3], mul(self.cap, line.peak[i])));
-            }
+            apply(written, &line.paint[..count], &line.peak[..count]);
             at += count;
-            dst = &mut dst[count..];
+            written += count;
         }
     }
 
@@ -169,7 +171,6 @@ impl Opening {
     pub(in crate::raster) fn registers(
         &self, key: [u16; 2], at: usize, paint: &mut [Color], peaks: &mut [u16],
     ) {
-        debug_assert!(self.previous.is_none());
         debug_assert_eq!(paint.len(), peaks.len());
         self.visit(key, at, paint.len(), |offset, src, ceiling| {
             let to = offset..offset + src.len();
@@ -183,6 +184,9 @@ impl Opening {
         mut apply: impl FnMut(usize, &[Color], &[u16]),
     ) {
         assert!(at <= SIDE * SIDE && len <= SIDE * SIDE - at);
+        if let Some(first) = &self.previous {
+            return self.visit_pair(first, key, at, len, apply);
+        }
         let [ox, oy] = key.map(|v| u32::from(v) * SIDE as u32);
         let [l, top, r, bottom] = self.bounds;
         let head = self.head.bind();

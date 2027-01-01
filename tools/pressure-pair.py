@@ -14,7 +14,10 @@ def main(experiment):
     # Production link profile on both sides, including the whole application.
     os.environ["CARGO_PROFILE_RELEASE_LTO"] = "thin"
     compare = None
-    if experiment == "interior":
+    if experiment == "prefix":
+        base = "65221636a7ff4ca9262023b8fc9eb30f0add9c4b"
+        cases = [CASES["shallow512"][2], CASES["shallow-budget"][0], CASES["shallow-dense"][0]]
+    elif experiment == "interior":
         base = "d413b52c9f9d913957e93001efa2b2a513850d8a"
         cases = [CASES["shallow512"][2], CASES["shallow-budget"][0], CASES["shallow-dense"][0]]
     elif experiment == "adaptive":

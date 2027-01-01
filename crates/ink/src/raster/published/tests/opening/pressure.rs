@@ -168,3 +168,56 @@ fn no_two_mark_recipe_after_intermediate_draw_or_invalid_extension() {
         assert!(render(&screen.original, &screen.table) == screen.pixels);
     }
 }
+
+#[test]
+fn a_starved_first_band_and_its_overlap_keep_exact_raw_ink_across_lift_and_readers() {
+    struct Clear;
+    impl Drop for Clear { fn drop(&mut self) { DEFER_FIRST.set(false); } }
+    let _clear = Clear;
+    for terminal in [false, true] {
+        for flow in [0.000001, 0.44] {
+            let brush = material();
+            let down = stamp();
+            let mut reference = raster();
+            let mut restricted = raster();
+            let mut expected = Sheet::new();
+            let mut actual = Sheet::new();
+            reference.coated_packet(&mut expected, &brush, INK, 157, &[down], false);
+            DEFER_FIRST.set(true);
+            restricted.coated_packet(&mut actual, &brush, INK, 157, &[down], false);
+            DEFER_FIRST.set(false);
+            let first = restricted.opening_live.clone().unwrap();
+            assert!(!restricted.pages.is_empty() && restricted.pages.values().all(implicit));
+            assert!(expected.pixels == actual.pixels);
+            let first_pixels = expected.pixels.clone();
+            let first_table = actual.table.clone();
+            let motion = Dab { x: 74.125, angle: -0.37, mirror: [true, false],
+                ceiling: 0.9, flow, ..down };
+            reference.coated_packet(&mut expected, &brush, INK, 157, &[motion], false);
+            extend_with(&mut restricted, &mut actual, &brush, motion);
+            assert!(expected.pixels == actual.pixels);
+            let later = actual.table.clone();
+            let motion_pixels = expected.pixels.clone();
+            let mut overlap = false;
+            for (key, page) in restricted.pages.iter() {
+                let Some(Stored::Stamp { source, .. }) = &page.frozen else { panic!("materialized"); };
+                let mut writable = page.snapshot().unwrap();
+                writable.thaw(&restricted.memory).unwrap();
+                let (paint, pressure) = writable.channels();
+                let (gold, peak) = reference.pages[key].channels();
+                assert!(paint == gold && pressure == peak);
+                if first_table[key.1 as usize * 4 + key.0 as usize].is_some() {
+                    overlap |= !Arc::ptr_eq(&first, source);
+                }
+            }
+            assert!(overlap && !restricted.memory.refused());
+            let next = Dab { x: 79.5, y: 39.625, flow: 0.51, angle: 1.16, ..down };
+            reference.coated_packet(&mut expected, &brush, INK, 157, &[next], terminal);
+            restricted.coated_packet(&mut actual, &brush, INK, 157, &[next], terminal);
+            assert!(expected.pixels == actual.pixels && !restricted.memory.refused());
+            drop((restricted, first));
+            assert!(render(&actual.original, &first_table) == first_pixels);
+            assert!(render(&actual.original, &later) == motion_pixels);
+        }
+    }
+}

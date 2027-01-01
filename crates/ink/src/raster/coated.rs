@@ -331,9 +331,15 @@ impl Raster {
             let pair = if extend && extension.is_some() {
                 prior.as_ref().and_then(|old| capture(Some(old.clone())))
             } else { None };
+            let mut tail_recipe = (opening.is_none() || b.size >= 4096.).then_some(false);
+            let together = prior.as_ref().zip(pair.as_ref());
             let mut current_scan = crate::EMPTY_SCAN;
             let mut prior_scan = crate::EMPTY_SCAN;
             for y in top..bottom {
+                if tail_recipe.is_none() && (y == top || y.is_multiple_of(EDGE)) {
+                    tail_recipe = self.opening_pressure();
+                }
+                let deferred = if tail_recipe == Some(true) { opening.as_ref() } else { extension.as_ref() };
                 runs.clear();
                 let (mut x, mut stop) = (right, left);
                 for (head, circle, rectangle, dab, [l, t, r, end]) in &heads {
@@ -381,9 +387,14 @@ impl Raster {
                             if let Some(super::published::Stored::Stamp { source, key }) = &page.frozen {
                                 // Earlier rows in this same impression have
                                 // already reserved the entire 32x32 block.
-                                if !extension.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, source))
-                                    && !source.seed_row(sheet, x, y, range.clone(), &mut line)
-                                {
+                                if deferred.is_some_and(|s| std::sync::Arc::ptr_eq(s, source)) { return; }
+                                // A prior row can already have tagged the block with
+                                // both marks. The current row must start at mark one.
+                                let source = match together {
+                                    Some((first, both)) if std::sync::Arc::ptr_eq(both, source) => first,
+                                    _ => source,
+                                };
+                                if !source.seed_row(sheet, x, y, range.clone(), &mut line) {
                                     source.registers(*key, at, &mut line.paint[range.clone()], &mut line.peak[range]);
                                 }
                                 return;
@@ -429,8 +440,8 @@ impl Raster {
                     if !last {
                         parts(x, y, n, |key, at, range| {
                             if !line.touched[range.clone()].contains(&true) { return; }
-                            if let Some(source) = extension.as_ref()
-                                && self.defer_new(key, source) { return; }
+                            if let Some(source) = deferred
+                                && self.defer_stamp(key, source, together) { return; }
                             #[cfg(any(test, feature = "heap-trace"))]
                             if share && !color && peak {
                                 super::published::trace::span(&self.pages, key, at, ink, cap,
