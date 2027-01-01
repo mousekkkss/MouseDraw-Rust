@@ -260,23 +260,29 @@ impl Upload {
         (packed, u64::from(samples))
     }
 
-    // Find exact horizontal bounds for short pen and mask edits. For a
-    // broad stroke retain the original single contiguous row upload rather
-    // than rescanning all the touched pixels or splitting the GPU command.
+    // A broad dab often spans the tile near its middle. Probe there first,
+    // then check every remaining row until the width is provably full.
+    // When one edge is known, decode only the opposite margin.
     fn changes(old: &Tile, next: &Tile) -> Option<Self> {
         let rows = changed_rows(old, next);
         if rows.is_empty() { return None; }
-        if rows.len() > 8 { return Some(Self { rows, columns: 0..EDGE }); }
+        let probe = rows.start + (rows.end - rows.start) / 2;
         let mut a = [[0; 4]; EDGE as usize];
         let mut b = [[0; 4]; EDGE as usize];
-        let (mut first, mut end) = (EDGE as usize, 0);
-        for y in rows.clone() {
-            let at = (y * EDGE) as usize;
-            let p = old.scan(at, &mut a);
-            let q = next.scan(at, &mut b);
+        let side = EDGE as usize;
+        let (mut first, mut end) = (side, 0);
+        for y in std::iter::once(probe).chain(rows.start..probe).chain(probe + 1..rows.end) {
+            let lo = if first == 0 { end } else { 0 };
+            let hi = if end == side { first } else { side };
+            let at = y as usize * side + lo;
+            let p = old.scan(at, &mut a[..hi - lo]);
+            let q = next.scan(at, &mut b[..hi - lo]);
+            if p == q { continue; }
+            // The left search runs only when lo == 0. The right search
+            // uses offsets within the potentially shortened row.
             if let Some(i) = (0..first).find(|&x| p[x] != q[x]) { first = i; }
-            if let Some(i) = (end..EDGE as usize).rfind(|&x| p[x] != q[x]) { end = i + 1; }
-            if first == 0 && end == EDGE as usize { break; }
+            if let Some(i) = (end - lo..p.len()).rfind(|&x| p[x] != q[x]) { end = lo + i + 1; }
+            if first == 0 && end == side { break; }
         }
         debug_assert!(first < end);
         Some(Self { rows, columns: first as u32..end as u32 })
@@ -404,6 +410,7 @@ impl SourceCache {
 
 #[cfg(test)]
 mod tests {
+    mod columns;
     mod levels;
     mod replay;
 

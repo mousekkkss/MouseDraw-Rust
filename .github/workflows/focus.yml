@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [lock-graph, gpu-motion, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [lock-graph, gpu-columns, gpu-motion, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -128,8 +128,13 @@ jobs:
                 tee "$RUNNER_TEMP/motion.log"
               grep -q '1 passed' "$RUNNER_TEMP/motion.log"
               ;;
-            gpu-navigation|gpu-zoom)
-              if [[ "$GROUP" == gpu-zoom ]]; then
+            gpu-navigation|gpu-zoom|gpu-columns)
+              test_fn=sparse_navigation_frames
+              if [[ "$GROUP" == gpu-columns ]]; then
+                base=5bee8cf3d718d1bd73f4b4d7a3bb50e8d03191d8
+                file=crates/composite-gpu/src/cache.rs
+                test_fn=layered_motion_frames
+              elif [[ "$GROUP" == gpu-zoom ]]; then
                 base=de8436336a9c2cad9ddc29d69f07533c0522668e
                 file=crates/composite-gpu/src/cache.rs
               else
@@ -159,7 +164,7 @@ jobs:
               fi
               for side in "${order[@]}"; do
                 echo "gpu_navigation_test $side"
-                "$RUNNER_TEMP/$side" sparse_navigation_frames --ignored --nocapture --test-threads=1 2>&1 |
+                "$RUNNER_TEMP/$side" "$test_fn" --ignored --nocapture --test-threads=1 2>&1 |
                   tee "$RUNNER_TEMP/view.log"
                 grep -q '1 passed' "$RUNNER_TEMP/view.log"
               done
