@@ -33,6 +33,7 @@ impl Tile {
         let Storage::Dense(page) = &self.storage else {
             match &self.storage {
                 Storage::Raw(raw) => grid.copy(|i| raw[i]),
+                Storage::Solid(p) => grid.copy(|_| p.value),
                 Storage::Rows(r) => grid.copy(|i| r.row(i / SIDE)[i % SIDE]),
                 Storage::Dense(_) => unreachable!(),
             }
