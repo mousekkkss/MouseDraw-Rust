@@ -5,6 +5,9 @@ use super::*;
 use mousedraw_canvas::{Color, EDGE, InkPoint, PIXELS, SIDE, StrokeSpec, Tile, Tool};
 use sha2::{Digest, Sha256};
 
+#[cfg(target_os = "linux")]
+mod crash;
+
 const CENTER: usize = 64 * SIDE + 64;
 
 // Independent full-depth originals. Keep a transparent centre for the
@@ -78,7 +81,15 @@ fn moment(_name: &str) {
 fn exercise(scene: Document, pages: u32, changed: u32) {
     moment("fixture");
     let dir = tempfile::tempdir().unwrap();
-    let mut d = Desk::new(dir.path().to_owned(), true, None);
+    overlap(scene, pages, changed, dir.path(), None);
+}
+
+// A separate process can stop here without unwinding the desk. The regular
+// overlap test always continues through the second main-file commit.
+type AtJournal = fn(&Desk, u64, u64, Color) -> !;
+
+fn overlap(scene: Document, pages: u32, changed: u32, dir: &Path, stop: Option<AtJournal>) {
+    let mut d = Desk::new(dir.to_owned(), true, None);
     let pool = Scheduler::new(1, 16, d.resources.limits.bytes()).unwrap();
     pool.set_parallel_limits(Some((48 << 20, 1)));
     d.resources.pool = Ok(pool.clone());
@@ -162,6 +173,9 @@ fn exercise(scene: Document, pages: u32, changed: u32) {
     inspect(&main, layer, 1, next, 127, [0; 4]);
     assert!(d.editor.committed_unsaved());
     moment("new_log");
+    if let Some(stop) = stop {
+        stop(&d, next, last, ink);
+    }
     d.now = 19.;
     d.tick_writes(&pool);
     let pending = d.projects.current.io.active.as_ref().unwrap();
