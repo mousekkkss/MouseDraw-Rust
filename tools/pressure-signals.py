@@ -1,4 +1,8 @@
 """Exercise OS budget signals independently of a tight virtual address cap."""
+from contextlib import redirect_stdout
+from hashlib import sha256
+from io import StringIO
+import json
 from pathlib import Path
 import os
 import subprocess
@@ -8,11 +12,64 @@ import tempfile
 from layered import STREAKS, prepare, run
 
 
+MEASUREMENT = Path("crates/studio/src/paint/tests/memory/complex.rs")
+
+
+def prepare_signal(root, binary, prior=False):
+    # Only this synthetic measurement is overlaid on the detached baseline.
+    # Its existing paced driver and fixture must already match byte for byte.
+    if prior:
+        target = root / MEASUREMENT
+        assert target.is_file() and target.resolve() == root.resolve() / MEASUREMENT
+        target.write_bytes(MEASUREMENT.read_bytes())
+    harness = sha256()
+    for name in (MEASUREMENT, MEASUREMENT.with_suffix("") / "paced.rs",
+                 MEASUREMENT.parent.with_suffix(".rs")):
+        body = (root / name).read_bytes()
+        assert body == name.read_bytes(), f"different measurement harness: {name}"
+        harness.update(sha256(body).digest())
+    print("signal_harness", binary.name, harness.hexdigest(),
+          "overlay", str(MEASUREMENT) if prior else "none", flush=True)
+    prepare(root, binary)
+    return harness.digest()
+
+
+def measure(binary, build, case, seq, seed, free, low):
+    # Keep layered.run's full serial, history, frame and reopen checks.
+    # Its return tuple contains only image digests, so also check the report.
+    output = StringIO()
+    try:
+        with redirect_stdout(output):
+            result = run(binary, build, case, seq, seed, False)
+    finally:
+        print(output.getvalue(), end="", flush=True)
+    if not result:
+        return None
+    row, = [json.loads(line.removeprefix("a2_layer ")) for line in output.getvalue().splitlines()
+            if line.startswith("a2_layer ")]
+    assert row["history_verified"] and row["limit_mib"] == row["total_mib"] == 8192
+    assert len(row["samples"]) == 5 and len(row["switch_us"]) == 10
+    report = row["history_signal"]
+    assert (report["free_mib"], report["low"]) == (free, bool(low))
+    delayed = (free, low) == (0, 1)
+    assert report["delayed"] is delayed and report["direct_steps"] == 10 - int(delayed)
+    retry = report["retry"]
+    if delayed:
+        assert 1 <= retry["undo"] <= 5 and retry["target"] == 5 - retry["undo"]
+        assert retry["recovered_free_mib"] == 2048
+        assert row["switch_us"][retry["undo"] - 1] == [True, retry["switch_us"], retry["drain_us"]]
+    else:
+        assert retry is None
+    print("signal_history", build, seq, "delayed_retry" if delayed else "direct",
+          json.dumps(report, separators=(",", ":")), flush=True)
+    return result
+
+
 def main(base=None):
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     os.environ.update(CARGO_PROFILE_RELEASE_LTO="thin", MD_TEST_SERIAL_TRUTH="1",
                       MD_TEST_PACED_PAINT="1", MD_TEST_RECOVERY_COUNTS="1",
-                      MD_TEST_BURST="1", MD_TEST_SYNTHETIC_TRIM="0",
+                      MD_TEST_BURST="1", MD_TEST_SYNTHETIC_TRIM="0", MD_TEST_PRESSURE_SIGNALS="1",
                       MD_TEST_BRUSHES=STREAKS["shallow-color4"][1])
     # Substantial address headroom on every run. No anonymous reservation
     # should be refused. Change only the platform's reported budget.
@@ -25,9 +82,11 @@ def main(base=None):
             assert len(base) == 40 and all(c in "0123456789abcdef" for c in base)
             subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", root / "before", base], check=True)
-            prepare(root / "before", root / "prior")
+            prior = prepare_signal(root / "before", root / "prior", prior=True)
             order = ["prior", "current", "current", "prior", "current", "prior"]
-        prepare(Path.cwd(), root / "current")
+        current = prepare_signal(Path.cwd(), root / "current")
+        if base is not None:
+            assert prior == current
         seed = root / "seed"
         truth = None
         failures = []
@@ -35,7 +94,7 @@ def main(base=None):
             for i, (free, low) in enumerate(signals):
                 os.environ.update(MD_TEST_FREE=str(free), MD_TEST_OS_LOW=str(low))
                 print("case_pair", "signal", i, build, seq, "free", free, "low", low, flush=True)
-                result = run(root / build, build, case, seq, seed, False)
+                result = measure(root / build, build, case, seq, seed, free, low)
                 if not result:
                     failures.append([i, build, seq])
                     continue

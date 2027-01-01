@@ -133,6 +133,58 @@ fn settle_history(desk: &mut crate::desk::Desk) -> u128 {
     start.elapsed().as_micros()
 }
 
+const RECOVERED_FREE_MIB: u32 = 2048;
+
+// Count submissions even when an already running job finishes during the
+// check. A refusal before the scheduler must not admit *or* reject a job.
+fn submissions(desk: &crate::desk::Desk) -> (u64, u64) {
+    let stats = desk.resources.queue().unwrap().stats();
+    (stats.completed + stats.cancelled + (stats.queued + stats.running) as u64, stats.rejected)
+}
+
+// The OS signal run keeps zero headroom through every contact and resident
+// undo. Exercise the first genuine cold read before reporting more free RAM.
+fn refuse_cold_undo(desk: &mut crate::desk::Desk, target: usize, total: u32) -> u128 {
+    const LOW: &str = "系统可用内存过低，暂时无法恢复较早的历史记录";
+    assert_eq!(desk.memory, Some((0, total, true)));
+    assert!(!desk.resources.cold.busy());
+    assert_ne!(desk.message, LOW);
+    let id = desk.editor.waiting_for(false).expect("cold undo required");
+    let cursor = desk.editor.history_cursor();
+    assert_eq!(cursor, target + 1);
+    let timeline = |editor: &Editor| {
+        let points = (0..editor.history_len()).map(|i| {
+            let p = editor.history_point(i).unwrap();
+            (p.revision, p.label.to_owned(), p.parked)
+        }).collect::<Vec<_>>();
+        (editor.revision(), editor.history_bytes(), points, editor.parked().collect::<Vec<_>>())
+    };
+    let history = timeline(&desk.editor);
+    let picture = fingerprint(desk.editor.doc()).0;
+    let jobs = submissions(desk);
+    let start = Instant::now();
+    desk.step_history(false);
+    let refused_us = start.elapsed().as_micros();
+    assert_eq!(desk.message, LOW);
+    assert_eq!(desk.editor.history_cursor(), cursor);
+    assert_eq!(desk.editor.waiting_for(false), Some(id));
+    assert!(!desk.resources.cold.busy());
+    assert_eq!(submissions(desk), jobs);
+    assert_eq!(timeline(&desk.editor), history);
+    assert_eq!(fingerprint(desk.editor.doc()).0, picture);
+    // Only the platform report changes. Do not expire trim, reconfigure a
+    // quota, pump a resource frame or move the history cursor ourselves.
+    desk.event(crate::Event::MemoryBudget {
+        total_mib: total, available_mib: RECOVERED_FREE_MIB, low: false,
+    });
+    assert_eq!(desk.memory, Some((RECOVERED_FREE_MIB, total, false)));
+    assert_eq!(desk.editor.waiting_for(false), Some(id));
+    assert_eq!(desk.editor.history_cursor(), cursor);
+    assert_eq!(submissions(desk), jobs);
+    assert!(!desk.resources.cold.busy());
+    refused_us
+}
+
 // Address-space pressure can come from executable mappings and reserved
 // heap arenas even when the pixel payload would easily fit. These are
 // Linux diagnostics only. Never emit file names or address mappings.
@@ -494,15 +546,31 @@ fn synthetic_layered_brush() {
     let mut steps = Vec::new();
     let mut switched = Sha256::new();
     let mut verify_us = 0u128;
+    let signals = std::env::var("MD_TEST_PRESSURE_SIGNALS").is_ok_and(|v| v == "1");
+    let initial_budget = desk.memory.unwrap();
+    let expect_delay = signals && initial_budget == (0, total_mib, true);
+    let mut delayed = None;
     let mut jump = |desk: &mut crate::desk::Desk, redo: bool, i: usize| {
-        let start = Instant::now();
+        let mut start = Instant::now();
         let parked = desk.editor.waiting_for(redo).is_some();
         if trace_shallow {
             trace_space(desk.editor.doc(), if redo { "redo" } else { "undo" });
             eprintln!("lean_step history redo={redo} to={i} parked={parked} used={} resident={:?}",
                       desk.editor.history_bytes(), rss());
         }
+        let retry = expect_delay && delayed.is_none() && !redo && parked;
+        let previous = if retry {
+            let refused_us = refuse_cold_undo(desk, i, total_mib);
+            delayed = Some((steps.len(), i, refused_us, start.elapsed().as_micros()));
+            let previous = submissions(desk);
+            start = Instant::now();
+            Some(previous)
+        } else { None };
         desk.step_history(redo);
+        if let Some((accepted, rejected)) = previous {
+            assert!(desk.resources.cold.busy(), "retry did not schedule the cold read");
+            assert_eq!(submissions(desk), (accepted + 1, rejected));
+        }
         // Measure the visible editor switch separately from any consecutive
         // write-back. Do not send the next command before the prior read.
         if cold && desk.editor.history_cursor() != i {
@@ -536,6 +604,22 @@ fn synthetic_layered_brush() {
         jump(&mut desk, true, i);
     }
     let restore_us = restore.elapsed().as_micros();
+    assert_eq!(delayed.is_some(), expect_delay, "zero headroom must exercise a refused cold undo");
+    let history_signal = signals.then(|| {
+        let retry = delayed.map(|(index, target, refused_us, delay_us)| {
+            let (parked, switch_us, drain_us) = steps[index];
+            assert!(parked && index < samples.len());
+            serde_json::json!({
+                "undo":index + 1, "target":target, "refused_us":refused_us,
+                "check_and_recover_us":delay_us - refused_us, "recovered_free_mib":RECOVERED_FREE_MIB,
+                "switch_us":switch_us, "drain_us":drain_us,
+            })
+        });
+        serde_json::json!({
+            "free_mib":initial_budget.0, "low":initial_budget.2, "delayed":retry.is_some(),
+            "direct_steps":steps.len() - usize::from(retry.is_some()), "retry":retry,
+        })
+    });
     if verify { eprintln!("history_check {:x} {verify_us}", switched.finalize()); }
     let scratch = desk.resources.spool.as_ref().map_or(0, |(_, disk)| disk.used_bytes());
     if trace { eprintln!("trace_final {scratch}"); }
@@ -619,7 +703,7 @@ fn synthetic_layered_brush() {
             "bits":if depth==Depth::Eight{8}else{16},"loaded_bytes":loaded_bytes,
             "rss_hwm_kib":memory,"churn":churn,"retaining":retaining,"pages_open":pages_open,"pages_finish":pages_finish,
             "painted_bytes":painted_bytes,"open_us":open_us,"save_us":save_us,
-            "checkpoints":checkpoints,"switch_us":steps,"reclaim":reclaim,"original":original,
+            "checkpoints":checkpoints,"switch_us":steps,"history_signal":history_signal,"reclaim":reclaim,"original":original,
             "written_bytes":saved.stats.written_bytes,"encoded_tiles":saved.stats.encoded_tiles,
             "shared_planes":saved.stats.shared_planes,"shared_tiles":saved.stats.shared_tiles,
             "storage":storage,"idle_us":idle_us,"parked":parked,"history":history,"restore_us":restore_us,
