@@ -284,8 +284,13 @@ impl Raster {
                 continue;
             }
             let sheet = heads[0].0.texture();
+            if recover && !last && b.size >= 3072. && self.pages.is_empty()
+                && u64::from(width) * u64::from(height) >= 2048 * 2048
+            {
+                self.pages.partition();
+            }
             let tail = if last {
-                super::packet::TailRows::clip(&mut self.pages, [left, top, right, bottom])
+                super::packet::TailRows::clip(self.pages.maps_mut(), [left, top, right, bottom])
             } else {
                 None
             };
@@ -523,7 +528,7 @@ impl Raster {
                     }
                 }
                 if let Some(rows) = &tail {
-                    rows.finish(&mut self.pages, y);
+                    rows.finish(self.pages.maps_mut(), y);
                 }
                 if last { surface.finish_scanline(y); }
             }

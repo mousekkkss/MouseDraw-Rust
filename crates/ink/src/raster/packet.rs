@@ -46,10 +46,10 @@ pub(super) struct TailRows {
 
 impl TailRows {
     pub(super) fn clip<T>(
-        pages: &mut super::HashMap<super::Key, T>,
+        pages: &mut [super::HashMap<super::Key, T>],
         [left, top, right, bottom]: [u32; 4],
     ) -> Option<Self> {
-        if pages.is_empty() { return None; }
+        if pages.iter().all(super::HashMap::is_empty) { return None; }
         #[cfg(test)]
         if retirement::HOLD.get() { return None; }
         let side = SIDE as u32;
@@ -59,23 +59,27 @@ impl TailRows {
         let mut end = cols.start;
         // One pass over the prefix. Bound subsequent removals by the
         // occupied columns even when the last stamp is much wider.
-        pages.retain(|&(x, y), _| {
-            if !cols.contains(&x) || !rows.contains(&y) { return false; }
-            first = first.min(x);
-            end = end.max(x + 1);
-            true
-        });
+        for map in pages {
+            map.retain(|&(x, y), _| {
+                if !cols.contains(&x) || !rows.contains(&y) { return false; }
+                first = first.min(x);
+                end = end.max(x + 1);
+                true
+            });
+        }
         (first < end).then_some(Self { first, end, bottom })
     }
 
     #[inline]
-    pub(super) fn finish<T>(&self, pages: &mut super::HashMap<super::Key, T>, y: u32) {
+    pub(super) fn finish<T>(&self, pages: &mut [super::HashMap<super::Key, T>], y: u32) {
         let side = SIDE as u32;
         if y + 1 != self.bottom && !(y + 1).is_multiple_of(side) { return; }
         // Drop the boxed words without growing, shrinking or rebuilding
         // the index. The next band can reuse the released allocations.
         for x in self.first..self.end {
-            pages.remove(&(x, y / side));
+            let key = (x, y / side);
+            let bucket = super::bands::bank(key, pages.len());
+            pages[bucket].remove(&key);
         }
     }
 }
@@ -215,9 +219,9 @@ impl Raster {
             let tail = if !last || !prior {
                 None
             } else if compact {
-                TailRows::clip(&mut self.coverage.0, bounds)
+                TailRows::clip(std::slice::from_mut(&mut self.coverage.0), bounds)
             } else {
-                TailRows::clip(&mut self.pages, bounds)
+                TailRows::clip(self.pages.maps_mut(), bounds)
             };
             let read_only = last && prior;
             #[cfg(test)]
@@ -287,8 +291,8 @@ impl Raster {
                 }
                 // Empty rows and checkerboard gaps still end a band.
                 if let Some(rows) = &tail {
-                    if compact { rows.finish(&mut self.coverage.0, y); }
-                    else { rows.finish(&mut self.pages, y); }
+                    if compact { rows.finish(std::slice::from_mut(&mut self.coverage.0), y); }
+                    else { rows.finish(self.pages.maps_mut(), y); }
                 }
                 if last { surface.finish_scanline(y); }
             }
@@ -540,11 +544,11 @@ mod retirement {
         }
         let side = SIDE as u32;
         let bounds = [2 * side + 3, side + 1, 5 * side, 3 * side + 1];
-        let tail = TailRows::clip(&mut pages, bounds).unwrap();
+        let tail = TailRows::clip(std::slice::from_mut(&mut pages), bounds).unwrap();
         assert_eq!(pages.len(), 9);
         for y in bounds[1]..bounds[3] {
             for x in 2..5 { assert!(pages.contains_key(&(x, y / side))); }
-            tail.finish(&mut pages, y);
+            tail.finish(std::slice::from_mut(&mut pages), y);
             if (y + 1).is_multiple_of(side) { assert_eq!(pages.len(), 3 * (3 - y / side) as usize); }
         }
         assert!(pages.is_empty());

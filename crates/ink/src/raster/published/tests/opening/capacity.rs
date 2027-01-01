@@ -33,7 +33,7 @@ fn full_table_hits_thaw_once_without_growing_and_new_keys_still_grow() {
         // Control: reserving a slot before the lookup, as in the previous writer.
         let (mut control, _) = full(request, true);
         let cap = control.pages.capacity();
-        assert!(control.memory.room(&mut control.pages));
+        assert!(control.memory.room(control.pages.bucket_mut(KEY)));
         let reserved = control.pages.capacity();
         assert!(reserved > cap);
         drop(control);

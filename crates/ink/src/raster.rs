@@ -6,6 +6,8 @@ use crate::{Brush, Color, Dab, Surface, Tool};
 use std::collections::HashMap;
 
 mod pull;
+mod bands;
+use bands::Pages;
 mod round;
 mod packet;
 mod coated;
@@ -122,9 +124,10 @@ impl Page {
     // use this gate, before allocating any new pigment or stamp handle.
     #[inline]
     #[cfg_attr(feature = "heap-trace", track_caller)]
-    fn slot<'a>(pages: &'a mut HashMap<Key, Page>, key: Key, mem: &crate::StrokeMemory,
+    fn slot<'a>(pages: &'a mut Pages, key: Key, mem: &crate::StrokeMemory,
                 new: impl FnOnce() -> Option<Self>) -> Option<&'a mut Self> {
         use std::collections::hash_map::Entry;
+        let pages = pages.bucket_mut(key);
         if pages.len() == pages.capacity() {
             if mem.refused() { return None; }
             if !pages.is_empty() && pages.contains_key(&key) {
@@ -156,7 +159,7 @@ impl Page {
     }
 
     #[inline]
-    fn prepare<'a>(pages: &'a mut HashMap<Key, Page>, key: Key,
+    fn prepare<'a>(pages: &'a mut Pages, key: Key,
         mem: &crate::StrokeMemory, dynamic: bool, shared: bool, ink: Option<Color>) -> Option<&'a mut Self>
     {
         let page = Self::slot(pages, key, mem, || Self::allocate(dynamic, shared, ink, mem))?;
@@ -307,7 +310,7 @@ struct Epoch {
 }
 
 impl Epoch {
-    fn save_coverage(&mut self, pages: &HashMap<Key, Page>, key: Key) {
+    fn save_coverage(&mut self, pages: &Pages, key: Key) {
         if self.full() { return; }
         if self.pages.len() == self.pages.capacity() && self.pages.try_reserve(1).is_err() {
             self.copied = Self::LIMIT;
@@ -395,7 +398,7 @@ pub(crate) struct Raster {
     opening_live: Option<std::sync::Arc<coated::Opening>>,
     settled: Option<Settled>,
     other_settled: Vec<Option<Settled>>,
-    pages: HashMap<Key, Page>,
+    pages: Pages,
     memory: crate::StrokeMemory,
     coverage: coverage::Coverage,
     epochs: Vec<Epoch>,
@@ -1005,7 +1008,7 @@ impl crate::wet::Source for Raster {
     fn contains_ink(&self, key: Key) -> bool {
         match &self.dual {
             Some(layers) => layers.ink(key).is_some(),
-            None => self.pages.contains_key(&key),
+            None => self.pages.get(&key).is_some(),
         }
     }
 

@@ -6,7 +6,7 @@ use super::{Deposit, Epoch, Key, Page, Raster, SIDE};
 use crate::Color;
 use crate::color::{mul, over_span, unit};
 use crate::head::{CircleRow, Paper};
-use std::collections::HashMap;
+use super::Pages;
 
 mod image;
 
@@ -185,7 +185,7 @@ struct Block<'a> {
     key: Key,
     offset: usize,
     memory: &'a crate::StrokeMemory,
-    pages: &'a mut HashMap<Key, Page>,
+    pages: &'a mut Pages,
     epoch: Option<&'a mut Epoch>,
 }
 
