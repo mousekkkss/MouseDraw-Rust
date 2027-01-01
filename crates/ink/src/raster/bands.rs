@@ -71,6 +71,7 @@ impl Pages {
 
     pub(super) fn is_empty(&self) -> bool { self.maps().iter().all(Map::is_empty) }
 
+    #[cfg(any(test, feature = "heap-trace"))]
     pub(super) fn values(&self) -> impl Iterator<Item=&Page> {
         self.maps().iter().flat_map(Map::values)
     }

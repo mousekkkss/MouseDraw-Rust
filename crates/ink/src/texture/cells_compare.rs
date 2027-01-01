@@ -150,7 +150,11 @@ fn adjacent_words_match_scalar_even_at_transparent_and_half_word_boundaries() {
             for step in [0., 0.00001, 0.025, 0.0625] {
                 for y in [0.125, 0.25, 0.375, 0.5, 0.624] {
                     let xy: [_; 4] = std::array::from_fn(|i| [origin + step * i as f32, y]);
-                    for pts in [xy, [xy[3], xy[2], xy[1], xy[0]]] {
+                    // Also cross row boundaries and revisit earlier cells
+                    // with a different fractional phase in the same group.
+                    let diagonal = xy.map(|[x, _]| [x, x]);
+                    let braid = [[xy[0][0], y], [xy[3][0], 0.85], [xy[1][0], y], [xy[2][0], 0.125]];
+                    for pts in [xy, [xy[3], xy[2], xy[1], xy[0]], diagonal, braid] {
                         let result = cell.group(view, pts, INK);
                         for ((a, c), [u, v]) in result.into_iter().zip(pts) {
                             let truth = view.interior_stamp(u, v);

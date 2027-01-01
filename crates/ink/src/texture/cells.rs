@@ -66,9 +66,13 @@ impl Cell {
             yy[p] = y - row as f32;
         }
         if index.iter().any(|&i| i != index[0]) {
-            for ([u,v], dst) in input.into_iter().zip(&mut out) {
-                let one = self.sample::<true>(view, u, v);
-                *dst = (one.coverage, one.ink(ink));
+            // A boundary breaks shared interpolation, but the per-lane
+            // address and both subpixel phases are already exact. Keep
+            // the original lane order and update the cache at each seam.
+            for p in 0..N {
+                if index[p] != self.index { self.update(view, index[p]); }
+                let one = self.interpolate(xx[p], yy[p]);
+                out[p] = (one.coverage, one.ink(ink));
             }
             return out;
         }
@@ -135,8 +139,11 @@ impl Cell {
         let (col, row) = (x as u32, y as u32);
         let a = (row * view.w + col) as usize;
         if !CACHE || a != self.index { self.update(view, a); }
-        let tx = x - col as f32;
-        let ty = y - row as f32;
+        self.interpolate(x - col as f32, y - row as f32)
+    }
+
+    #[inline(always)]
+    fn interpolate(&self, tx: f32, ty: f32) -> Sample {
         let [a,dx,b,dy] = self.alpha;
         let top = a + dx * tx;
         let bottom = b + dy * tx;
