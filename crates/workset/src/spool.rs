@@ -505,25 +505,35 @@ impl<'a> Writer<'a> {
         self
     }
 
-    // No retry when the first allocation fails, the indexes are already
-    // gone, or the complete write would exceed the bounded scan fallback.
     // Count all references here, including the unfinished plane and masks.
     #[cold]
-    fn reclaim_index(&mut self, _stage: &'static str) -> bool {
-        let Some(index) = &self.index else { return false; };
-        if index.is_empty()
-            || self.directory.pages >= WriteIndex::SCAN_PAGES || self.context.cancelled()
-        {
+    fn permits_scan(&self) -> bool {
+        if self.directory.pages >= WriteIndex::SCAN_PAGES || self.context.cancelled() {
             return false;
         }
         let Some(left) = WriteIndex::SCAN_PAGES.checked_sub(self.selection_pages) else { return false; };
-        if self.inputs.iter().try_fold(left, |n, plane| n.checked_sub(plane.len())).is_none() {
-            return false;
-        }
+        self.inputs.iter().try_fold(left, |n, plane| n.checked_sub(plane.len())).is_some()
+    }
+
+    #[cold]
+    fn reclaim_index(&mut self, _stage: &'static str) -> bool {
+        let Some(index) = &self.index else { return false; };
+        if index.is_empty() || !self.permits_scan() { return false; }
         writer_note!(_stage, "pages={} local={} aliases={} counted={} scratch={}",
             self.directory.pages, index.entries(|g| g.local.len()), index.entries(|g| g.aliases.len()), index.entries(|g| g.counted.len()),
             self.codec.reserved());
         self.index = None;
+        true
+    }
+
+    // An alias or scratch allocation may already have retired the index.
+    // A fresh dense leaf can still be split once, within the same scan
+    // budget. Never retry an unchanged request without freeing memory.
+    #[cold]
+    fn record_retry(&mut self, can_split: bool) -> bool {
+        if self.index.is_some() { return self.reclaim_index("record_retry"); }
+        if !can_split || self.directory.pages == 0 || !self.permits_scan() { return false; }
+        writer_note!("record_split", "pages={}", self.directory.pages);
         true
     }
 
@@ -615,7 +625,7 @@ impl<'a> Writer<'a> {
                 proof: self.codec.proof(header),
                 resident: Mutex::new(original),
             },
-        }, || self.reclaim_index("record_retry")))?;
+        }, |can_split| self.record_retry(can_split)))?;
         self.next_slot += 1;
         let block = Stored { segment, slot };
         if let Some(index) = &mut self.index

@@ -2,6 +2,8 @@ use super::*;
 use crate::spool::{Codec, Identity, Resident};
 use std::{cell::Cell, sync::{Mutex, Weak}};
 
+mod retired;
+
 thread_local! {
     // Successful directory allocations before denial, then consecutive denials.
     static REFUSE: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
@@ -167,7 +169,7 @@ fn a_fragmented_leaf_never_moves_published_records_or_allocates_on_read() {
     let records = Records::default();
     records.insert(FIRST, record(7)).unwrap();
     let target = FIRST + 7 * WIDTH;
-    fragmented(0, || records.insert_with_retry(target, record(8), || true)).unwrap();
+    fragmented(0, || records.insert_with_retry(target, record(8), |_| true)).unwrap();
     let before = records.get(target).unwrap();
     let next = target + FIRST;
     // The missing piece is not allocated by a read. Failure to add it

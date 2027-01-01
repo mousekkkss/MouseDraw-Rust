@@ -82,11 +82,8 @@ impl Records {
     }
 
     #[inline]
-    fn slot(&self, n: usize, access: Access) -> Result<&OnceLock<Record>, &'static str> {
-        let writing = access != Access::Read;
-        if n < FIRST {
-            return Ok(&cells(&self.first, writing)?[n]);
-        }
+    fn leaf(&self, n: usize, writing: bool) -> Result<&OnceLock<Block>, &'static str> {
+        debug_assert!(n >= FIRST);
         if n >= MAX_PAGES { return Err(TOO_LARGE); }
         let mut i = n - FIRST;
         let row = if i < SMALL {
@@ -97,27 +94,45 @@ impl Records {
             let rows = cells(&groups[i / (WIDTH * SMALL)], writing)?;
             cells(&rows[i / SMALL % WIDTH], writing)?
         };
-        let cell = &row[i / WIDTH % WIDTH];
+        Ok(&row[i / WIDTH % WIDTH])
+    }
+
+    #[inline]
+    fn slot(&self, n: usize, access: Access) -> Result<&OnceLock<Record>, &'static str> {
+        let writing = access != Access::Read;
+        if n < FIRST {
+            return Ok(&cells(&self.first, writing)?[n]);
+        }
+        let cell = self.leaf(n, writing)?;
         let block = match cell.get() {
             Some(block) => block,
             None => self.new_block(cell, access)?,
         };
-        let at = i % WIDTH;
+        let at = (n - FIRST) % WIDTH;
         match block {
             Block::Full(slots) => Ok(&slots[at]),
             Block::Split(pieces) => Ok(&cells(&pieces[at / FIRST], writing)?[at % FIRST]),
         }
     }
 
+    // With no index left to give back, retry only if we can ask for a
+    // strictly smaller allocation. Look up the parent without allocating:
+    // absent parents, existing pieces and already attempted splits fail.
+    #[cold]
+    fn can_split(&self, n: usize) -> bool {
+        n >= FIRST && !self.reclaimed.load(Ordering::Relaxed)
+            && self.leaf(n, false).is_ok_and(|cell| cell.get().is_none())
+    }
+
     // A refused allocation can leave some parent directories initialized.
     // Only retry locating the exact unpublished cell. Its Record, file
     // offset, payload and quota reservation are all single-use.
     pub(super) fn insert_with_retry(
-        &self, n: usize, record: Record, reclaim: impl FnOnce() -> bool,
+        &self, n: usize, record: Record, retry: impl FnOnce(bool) -> bool,
     ) -> Result<(), &'static str> {
         let slot = match self.slot(n, Access::Write) {
             Err(NO_MEMORY) => {
-                if !reclaim() { return Err(NO_MEMORY); }
+                if !retry(self.can_split(n)) { return Err(NO_MEMORY); }
                 let slot = self.slot(n, Access::Retry)?;
                 self.reclaimed.store(true, Ordering::Relaxed);
                 slot
@@ -129,7 +144,7 @@ impl Records {
 
     #[cfg(test)]
     fn insert(&self, n: usize, record: Record) -> Result<(), &'static str> {
-        self.insert_with_retry(n, record, || false)
+        self.insert_with_retry(n, record, |_| false)
     }
 
     #[inline]
