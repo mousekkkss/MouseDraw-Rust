@@ -99,8 +99,8 @@ fn axis_and_original_directory_both_have_to_match_after_reordering() {
     // sequence, including inserting a new mask before the original pixels.
     doc.layers.reverse();
     doc.layers[0].mask = Some(plane(600, 1));
-    doc.active_mut().pixels.row_mut(0, 0, WIDTH)[0][0] ^= 1;
-    doc.active_mut().mask.as_mut().unwrap().row_mut(0, 0, WIDTH)[0][0] ^= 1;
+    doc.active_mut().pixels.row_mut(0, 0, WIDTH)[0][1] ^= 1;
+    doc.active_mut().mask.as_mut().unwrap().row_mut(0, 0, WIDTH)[0][1] ^= 1;
     doc.planes.remove("alpha");
     doc.planes.insert("bravo".into(), plane(700, 1));
     doc.planes.insert("custom".into(), plane(800, 1));
@@ -146,7 +146,7 @@ fn independent_document_needs_a_digest_even_at_the_same_revision_and_coordinates
     let ctx = Context::standalone();
     let mut base = checkpoint(&path, &layered(), None, 19, &ctx).unwrap().stamp;
     let mut foreign = layered();
-    foreign.active_mut().pixels.row_mut(0, 0, WIDTH)[0][0] ^= 1;
+    foreign.active_mut().pixels.row_mut(0, 0, WIDTH)[0][1] ^= 1;
     let receipt = thaw(dir.path(), foreign);
     assert_eq!(base.rebind(&receipt), 0);
     empty_ledger(&base);

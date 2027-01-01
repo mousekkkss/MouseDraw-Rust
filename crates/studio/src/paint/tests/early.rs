@@ -325,6 +325,7 @@ fn the_previous_wide_step_can_park_before_a_second_writer_even_during_an_alarm()
         d.step_history(true);
         drain(&mut d);
         assert_eq!(d.editor.doc().current_plane().pixel(0, 0), FINAL);
-        assert_eq!(d.editor.history_len(), 1);
+        // The timeline includes both the initial state and the edit.
+        assert_eq!((d.editor.history_cursor(), d.editor.history_len()), (1, 2));
     }
 }
