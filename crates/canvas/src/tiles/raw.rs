@@ -7,12 +7,17 @@ use memmap2::MmapMut;
 use std::ops::{Deref, DerefMut};
 
 pub(super) enum RawPage<T = Color> {
-    Heap(Box<[T]>),
-    Anonymous(MmapMut),
+    // The page length is a type invariant. A fixed array does not carry
+    // an additional word for its length on every cold or promoted tile.
+    Heap(Box<[T; PIXELS]>),
+    Anonymous(Box<[MmapMut; 1]>),
 }
 
 impl<T> From<Box<[T]>> for RawPage<T> {
-    fn from(data: Box<[T]>) -> Self { Self::Heap(data) }
+    fn from(data: Box<[T]>) -> Self {
+        let Ok(words) = data.try_into() else { panic!("expected exactly one tile"); };
+        Self::Heap(words)
+    }
 }
 
 impl<T: bytemuck::Pod> RawPage<T> {
@@ -22,7 +27,16 @@ impl<T: bytemuck::Pod> RawPage<T> {
         let map = MmapMut::map_anon(size).ok()?;
         // Catch alignment or layout differences before publishing the map.
         if bytemuck::try_cast_slice::<u8, T>(&map).ok()?.len() != PIXELS { return None; }
-        Some(Self::Anonymous(map))
+        // Keep the mapping handle out of ordinary heap-backed pages.
+        // Both allocations are fallible, including the handle itself.
+        let mut handles = Vec::new();
+        handles.try_reserve_exact(1).ok()?;
+        handles.push(map);
+        Some(Self::Anonymous(handles.into_boxed_slice().try_into().ok()?))
+    }
+
+    pub(super) fn metadata_bytes(&self) -> usize {
+        if matches!(self, Self::Anonymous(_)) { size_of::<MmapMut>() } else { 0 }
     }
 
     // These planes change ownership from the pen worker to history and
@@ -35,7 +49,7 @@ impl<T: bytemuck::Pod> RawPage<T> {
         let mut data = Vec::new();
         data.try_reserve_exact(PIXELS).ok()?;
         data.resize(PIXELS, T::zeroed());
-        Some(Self::Heap(data.into_boxed_slice()))
+        Some(data.into_boxed_slice().into())
     }
 }
 
@@ -73,8 +87,8 @@ impl<T: bytemuck::Pod> Deref for RawPage<T> {
     #[inline]
     fn deref(&self) -> &[T] {
         match self {
-            Self::Heap(data) => data,
-            Self::Anonymous(map) => bytemuck::cast_slice(map),
+            Self::Heap(data) => &data[..],
+            Self::Anonymous(map) => bytemuck::cast_slice(&map[0]),
         }
     }
 }
@@ -83,8 +97,8 @@ impl<T: bytemuck::Pod> DerefMut for RawPage<T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut [T] {
         match self {
-            Self::Heap(data) => data,
-            Self::Anonymous(map) => bytemuck::cast_slice_mut(map),
+            Self::Heap(data) => &mut data[..],
+            Self::Anonymous(map) => bytemuck::cast_slice_mut(&mut map[0]),
         }
     }
 }
@@ -111,6 +125,13 @@ impl Tile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_pages_fit_the_original_slice_descriptor() {
+        assert!(size_of::<RawPage>() <= size_of::<Box<[Color]>>());
+        assert!(size_of::<RawPage<u16>>() <= size_of::<Box<[u16]>>());
+        assert_eq!(RawPage::<u16>::zeroed(false).unwrap().metadata_bytes(), 0);
+    }
 
     #[test]
     fn private_pages_round_trip_and_never_modify_the_original_or_visible_copy() {

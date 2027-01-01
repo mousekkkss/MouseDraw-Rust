@@ -173,10 +173,10 @@ impl Samples {
             Self::Sparse(v) => v.bytes(),
             Self::Palette(v) => v.bytes(),
             Self::Rgba8(v) => std::mem::size_of_val(&**v),
-            Self::Alpha(_, v) => std::mem::size_of_val(&**v),
+            Self::Alpha(_, v) => std::mem::size_of_val(&**v) + v.metadata_bytes(),
             Self::Alpha8(_, v) => v.len(),
             Self::Rgb8(_, v) => std::mem::size_of_val(&**v),
-            Self::Pair(_, _, v) => std::mem::size_of_val(&**v),
+            Self::Pair(_, _, v) => std::mem::size_of_val(&**v) + v.metadata_bytes(),
             Self::SharedBytes(_, v) => v.bytes(),
             Self::Rgb16(_, v) => std::mem::size_of_val(&**v),
         }
@@ -250,7 +250,9 @@ impl Dense {
 
     pub(super) fn bytes(&self) -> usize {
         let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
-        size_of::<Self>() + guard.as_ref().map_or(BYTES, Samples::bytes)
+        size_of::<Self>() + guard.as_ref().map_or_else(|| {
+            BYTES + self.full.get().map_or(0, RawPage::metadata_bytes)
+        }, Samples::bytes)
     }
 
     pub(super) fn read(&self, range: std::ops::Range<usize>) -> Cow<'_, [Color]> {
