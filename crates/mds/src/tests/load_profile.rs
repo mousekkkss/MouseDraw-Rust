@@ -250,6 +250,20 @@ fn synthetic_open_stages() {
     });
     let root = tempdir().unwrap();
     let path = root.path().join("profile.mds");
+    let peer = std::env::var("MD_TEST_MDS_PEER").ok();
+    if let Some(mode) = peer.as_deref() {
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        match mode {
+            "read" => {
+                for round in 1..=rounds {
+                    let _ = measured(&pool, Path::new("synthetic-peer.mds"), tier, round);
+                }
+                return;
+            }
+            "write" => (),
+            _ => panic!("unknown synthetic peer task"),
+        }
+    }
     let ctx = Context::standalone();
     let mut seed = Document::new(8192, 8192, Depth::Sixteen).unwrap();
     let active = seed.layers.pop().unwrap();
@@ -265,11 +279,20 @@ fn synthetic_open_stages() {
     }
     seed.layers.push(active);
     install(&mut seed, false);
+    let begin = Instant::now();
     checkpoint(&path, &seed, None, 1, &ctx).unwrap();
+    let initial = begin.elapsed().as_micros();
     drop(seed);
     let (mut doc, base) = measured(&pool, &path, tier, 0);
     install(&mut doc, true);
+    let begin = Instant::now();
     let saved = save_with_limit(&path, &doc, Some(&base), 2, CAP, &ctx).unwrap();
+    println!("mds_save_us {initial} {}", begin.elapsed().as_micros());
+    if peer.as_deref() == Some("write") {
+        let mut dest = std::fs::File::create_new("synthetic-peer.mds").unwrap();
+        let mut input = std::fs::File::open(&path).unwrap();
+        assert_eq!(std::io::copy(&mut input, &mut dest).unwrap(), input.metadata().unwrap().len());
+    }
     drop(doc);
     for round in 1..=rounds {
         let (next, stamp) = measured(&pool, &path, tier, round);
