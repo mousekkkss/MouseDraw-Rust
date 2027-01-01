@@ -176,9 +176,9 @@ fn trace_heap(stage: &str) {
         // are returned by value on the synthetic Linux runner.
         let info = unsafe { libc::mallinfo2() };
         let [vm, data, workers] = counters(["VmSize:", "VmData:", "Threads:"]);
-        eprintln!("lean_step arena {stage} vm={vm} data={data} workers={workers} arena={} used={} free={} maps={} holes={} main_tail={}",
+        eprintln!("lean_step arena {stage} vm={vm} data={data} workers={workers} arena={} used={} free={} maps={} holes={} main_tail={} mappings={}",
             info.arena >> 10, info.uordblks >> 10, info.fordblks >> 10, info.hblkhd >> 10,
-            info.ordblks, info.keepcost >> 10);
+            info.ordblks, info.keepcost >> 10, info.hblks);
     }
     let _ = stage;
 }
