@@ -106,9 +106,9 @@ enum Samples {
     Sparse(Box<Sparse>),
     Palette(Box<Palette>),
     Pair(duo::Order, [u16; 2], RawPage<[u16; 2]>),
-    Rgba8(Box<[[u8; 4]]>),
+    Rgba8(RawPage<[u8; 4]>),
     Alpha(Tint, RawPage<u16>),
-    Alpha8(Tint, Box<[u8]>),
+    Alpha8(Tint, RawPage<u8>),
     // Never infer alpha from depth or opacity metadata. Even a transparent
     // hidden channel and a non-8-bit fixed alpha must round-trip exactly.
     Rgb8(u16, Box<[[u8; 3]]>),
@@ -118,7 +118,7 @@ enum Samples {
 
 // Compression is optional. If an allocation cannot be reserved the
 // caller keeps the original page, or transfers its checked decode buffer.
-fn packed_words<T>(src: &[Color], map: impl FnMut(&Color) -> T) -> Option<Box<[T]>> {
+fn packed_words<S, T>(src: &[S], map: impl FnMut(&S) -> T) -> Option<Box<[T]>> {
     let mut words = Vec::new();
     words.try_reserve_exact(src.len()).ok()?;
     words.extend(src.iter().map(map));
@@ -128,8 +128,8 @@ fn packed_words<T>(src: &[Color], map: impl FnMut(&Color) -> T) -> Option<Box<[T
 // A large cold read can hand these planes to another thread for release.
 // Fill the anonymous allocation directly. Ordinary packing keeps its
 // single pass into an uninitialized Vec, including for small histories.
-fn packed_plane<T: bytemuck::Pod>(
-    src: &[Color], transient: bool, mut map: impl FnMut(&Color) -> T,
+fn packed_plane<S, T: bytemuck::Pod>(
+    src: &[S], transient: bool, mut map: impl FnMut(&S) -> T,
 ) -> Option<RawPage<T>> {
     if !transient { return packed_words(src, map).map(Into::into); }
     let mut words = RawPage::<T>::zeroed(true)?;
@@ -141,7 +141,7 @@ impl Samples {
     fn encode(src: &[Color], transient: bool) -> Option<Self> {
         if let Some(tint) = Tint::detect(src) {
             if src.iter().all(|p| p[3] as u8 == (p[3] >> 8) as u8) {
-                return Some(Self::Alpha8(tint, packed_words(src, |p| p[3] as u8)?));
+                return Some(Self::Alpha8(tint, packed_plane(src, transient, |p| p[3] as u8)?));
             }
             if let Some(page) = Sparse::pack(src, PIXELS*2, false) { return Some(Self::Sparse(page)); }
             return Some(Self::Alpha(tint, packed_plane(src, transient, |p| p[3])?));
@@ -164,7 +164,7 @@ impl Samples {
         if src.iter().all(|&p| p.into_iter().all(|v| v as u8 == (v >> 8) as u8)) {
             if let Some(page) = Sparse::pack(src, PIXELS*4, true) { return Some(Self::Sparse(page)); }
             if let Some(page) = Palette::pack::<false>(src) { return Some(Self::Palette(page)); }
-            return Some(Self::Rgba8(packed_words(src, |p| p.map(|v| v as u8))?));
+            return Some(Self::Rgba8(packed_plane(src, transient, |p| p.map(|v| v as u8))?));
         }
         let glaze = duo::Order::identify(src);
         let bound = if glaze.is_some() { PIXELS * 4 } else { BYTES };
@@ -187,9 +187,9 @@ impl Samples {
             Self::Ramps(v) => v.bytes(),
             Self::Sparse(v) => v.bytes(),
             Self::Palette(v) => v.bytes(),
-            Self::Rgba8(v) => std::mem::size_of_val(&**v),
+            Self::Rgba8(v) => std::mem::size_of_val(&**v) + v.metadata_bytes(),
             Self::Alpha(_, v) => std::mem::size_of_val(&**v) + v.metadata_bytes(),
-            Self::Alpha8(_, v) => v.len(),
+            Self::Alpha8(_, v) => v.len() + v.metadata_bytes(),
             Self::Rgb8(_, v) => std::mem::size_of_val(&**v),
             Self::Pair(_, _, v) => std::mem::size_of_val(&**v) + v.metadata_bytes(),
             Self::SharedBytes(_, v) => v.bytes(),
@@ -268,6 +268,8 @@ impl Dense {
     fn allocation(&self, include_mapping: bool) -> usize {
         let guard = self.encoded.read().unwrap_or_else(|e| e.into_inner());
         size_of::<Self>() + match &*guard {
+            Some(Samples::Rgba8(v)) if !include_mapping => std::mem::size_of_val(&**v),
+            Some(Samples::Alpha8(_, v)) if !include_mapping => v.len(),
             Some(Samples::Alpha(_, v)) if !include_mapping => std::mem::size_of_val(&**v),
             Some(Samples::Pair(_, _, v)) if !include_mapping => std::mem::size_of_val(&**v),
             // This representation is optional even when a matching
@@ -377,7 +379,7 @@ impl Tile {
     }
 
     /// Use the usual lossless encodings, but let large history reads
-    /// release A16 and two-channel planes independently of the worker heap.
+    /// release byte, A16 and two-channel planes independently of the worker heap.
     pub fn compact_mapped_samples(src: &[Color]) -> Option<Self> {
         Self::pack_samples(src, true, true)
     }

@@ -192,19 +192,31 @@ impl Tile {
             }
         }
         if marked < 48 || varied < 8 { return None; }
-        let mut pixels = Vec::new();
-        pixels.try_reserve_exact(PIXELS).ok()?;
         // A fixed group of 16 RGBA pixels lets the compiler use packed
         // integer operations without changing the rounding rule. Each
         // full page has an integral number of groups, including padding.
         let (groups, tail) = src.as_flattened().as_chunks::<64>();
         if !tail.is_empty() { return None; }
-        for &channels in groups {
-            let row = channels.map(byte);
-            pixels.extend_from_slice(row.as_chunks::<4>().0);
-        }
+        // Follow the writer's backing choice. A heap prefix may be
+        // reusing pigment buffers released by the preceding band.
+        let pixels = if matches!(src, RawPage::Anonymous(_)) {
+            let mut pixels = RawPage::<[u8; 4]>::zeroed(true)?;
+            let (output, _) = pixels.as_flattened_mut().as_chunks_mut::<64>();
+            for (dst, &channels) in output.iter_mut().zip(groups) {
+                *dst = channels.map(byte);
+            }
+            pixels
+        } else {
+            let mut pixels = Vec::new();
+            pixels.try_reserve_exact(PIXELS).ok()?;
+            for &channels in groups {
+                let row = channels.map(byte);
+                pixels.extend_from_slice(row.as_chunks::<4>().0);
+            }
+            pixels.into_boxed_slice().into()
+        };
         let opaque = pixels.iter().all(|c| c[3] == 255);
-        let data = Samples::Rgba8(pixels.into_boxed_slice());
+        let data = Samples::Rgba8(pixels);
         Some(Self::new(Storage::Dense(Dense::pigment(data, Some(opaque)))))
     }
 
@@ -228,19 +240,17 @@ impl Tile {
         let clear = data.contains(&0);
         let hidden = (r | g | b) != 0 && data.iter().any(|&a| a != 0 && a <= 128);
         let opaque = !clear && data.iter().all(|&a| a >= 65407);
+        let transient = matches!(data, RawPage::Anonymous(_));
         let samples = if clear && hidden {
-            let mut pixels = Vec::new();
-            pixels.try_reserve_exact(PIXELS).ok()?;
-            pixels.extend(data.iter().map(|&a| if a == 0 { [0;4] } else { [r,g,b,byte(a)] }));
-            Samples::Rgba8(pixels.into_boxed_slice())
+            Samples::Rgba8(packed_plane(&data[..], transient, |&a| {
+                if a == 0 { [0;4] } else { [r,g,b,byte(a)] }
+            })?)
         } else {
-            let mut alpha = Vec::new();
-            alpha.try_reserve_exact(PIXELS).ok()?;
-            alpha.extend(data.iter().copied().map(byte));
+            let alpha = packed_plane(&data[..], transient, |&a| byte(a))?;
             // Let ordinary pruning withdraw a fully empty quantized page.
             if (r | g | b) == 0 && alpha.iter().all(|&a| a == 0) { return None; }
             let rgb = [r,g,b].map(|v| u16::from(v)*257);
-            Samples::Alpha8(Tint { rgb, clear_zero: clear }, alpha.into_boxed_slice())
+            Samples::Alpha8(Tint { rgb, clear_zero: clear }, alpha)
         };
         Some(Self::new(Storage::Dense(Dense::pigment(samples, Some(opaque)))))
     }

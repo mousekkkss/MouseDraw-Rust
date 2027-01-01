@@ -5,6 +5,84 @@ const INK: [u16; 3] = [173, 65535, 49013];
 fn pixel(a: u16) -> Color { [INK[0], INK[1], INK[2], a] }
 fn page(data: &Tiles) -> &Arc<Tile> { data.tile([0,0]).unwrap() }
 
+fn check_byte_page(tile: &Tile, channels: usize, handle: usize) {
+    let Storage::Dense(dense) = &tile.storage else { panic!("expected byte page") };
+    let metadata = match dense.encoded.read().unwrap().as_ref().unwrap() {
+        Samples::Alpha8(_, words) if channels == 1 => words.metadata_bytes(),
+        Samples::Rgba8(words) if channels == 4 => words.metadata_bytes(),
+        _ => panic!("unexpected byte encoding"),
+    };
+    assert_eq!(metadata, handle);
+    let payload = size_of::<Dense>() + channels * PIXELS;
+    assert_eq!(tile.restore_payload_bytes(), payload);
+    assert_eq!(tile.buffer_bytes(), payload + metadata);
+    assert!(metadata <= 512);
+}
+
+#[test]
+fn cold_byte_reads_keep_the_heap_restore_charge_and_hidden_channels() {
+    let handle = RawPage::<u8>::zeroed(true).unwrap().metadata_bytes();
+    for channels in [1, 4] {
+        let data: Vec<Color> = (0..PIXELS).map(|i| {
+            let x = (i % SIDE) as u16;
+            let y = (i / SIDE) as u16;
+            let a = (x + y) * 257;
+            if channels == 1 { [711, 14, 29911, a] } else { [x * 257, y * 257, 257, a] }
+        }).collect();
+        let heap = Tile::compact_samples(&data, true).unwrap();
+        check_byte_page(&heap, channels, 0);
+        for restored in [Tile::compact_mapped_samples(&data), Tile::compact_transient_samples(&data)] {
+            let tile = restored.unwrap();
+            check_byte_page(&tile, channels, handle);
+            assert!(tile.same_pixels(&heap) && tile.matches_pixels(&data));
+            let mut alpha = [0; SIDE];
+            tile.copy_alpha_span(0, &mut alpha);
+            assert!(alpha.iter().zip(&data).all(|(&a, p)| a == p[3]));
+            assert_eq!(tile.pixel(0), data[0]);
+            assert_ne!(tile.pixel(0), CLEAR);
+            assert!(tile.contiguous_pixels().is_none());
+            let original = Arc::new(tile);
+            let mut edited = Tiles::default();
+            edited.set([0, 0], Some(original.clone()));
+            edited.row_mut(0, 0, EDGE)[0] = CLEAR;
+            assert_eq!(edited.pixel(0, 0), CLEAR);
+            assert!(original.matches_pixels(&data));
+        }
+    }
+}
+
+#[test]
+fn final_byte_planes_follow_the_working_page_without_changing_rounding() {
+    let size = [3 * EDGE, EDGE];
+    let dirty = BTreeSet::from([[0, 0], [1, 0], [2, 0]]);
+    for transient in [false, true] {
+        let mut image = Tiles::default();
+        let handle = RawPage::<u8>::zeroed(transient).unwrap().metadata_bytes();
+        // Only the second pigment mixes clear pixels and hidden rounded RGB.
+        for (x, a) in [(0, 129), (EDGE, 128)] {
+            assert_eq!(image.deposit_levels(x, 0, INK, &[0, a, 65535], transient), Some(true));
+        }
+        for y in 0..EDGE {
+            let row = image.transient_row(2 * EDGE, y, size[0], CLEAR, transient).unwrap();
+            for (x, p) in row.iter_mut().enumerate() {
+                *p = std::array::from_fn(|k| ((y as usize * SIDE + x) * 4 + k) as u16);
+            }
+        }
+        let visible = image.clone();
+        assert!(!image.quantize_compact(size, &dirty));
+        for (key, before) in visible.iter() {
+            let final_page = image.tile(key).unwrap();
+            check_byte_page(final_page, if key[0] == 0 { 1 } else { 4 }, handle);
+            let expected: Vec<_> = before.read_pixels().iter().map(|&p| rgba16(rgba8(p))).collect();
+            assert!(final_page.matches_pixels(&expected));
+        }
+        assert_eq!(visible.pixel(EDGE + 1, 0), pixel(128));
+        assert_eq!(image.pixel(EDGE, 0), CLEAR);
+        assert_eq!(image.pixel(EDGE + 1, 0), rgba16(rgba8(pixel(128))));
+        assert_ne!(image.pixel(EDGE + 1, 0), CLEAR);
+    }
+}
+
 #[test]
 fn pigment_prefix_is_cow_and_full_coverage_is_invalidated() {
     let mut plane = Tiles::default();
