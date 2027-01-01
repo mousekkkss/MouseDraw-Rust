@@ -317,10 +317,11 @@ impl Raster {
             } else if weight && !material && sheet.is_some() && self.tight_mask(width, height) {
                 Opening::multiply(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
             } else { None };
-            // The previous display must not pin the entire opening during
-            // a large seal. Only an exact two-dab prefix can use this path.
+            // Under measured address pressure, a retained second display
+            // must not pin the opening during a seal. The first stamp
+            // already established a fine RGB tip of at least 2048 px.
             // Newly covered pages still use the cheaper single stamp above.
-            let pair = if extend && extension.is_some() && b.size >= 4096. {
+            let pair = if extend && extension.is_some() {
                 prior.as_ref().and_then(|old| capture(Some(old.clone())))
             } else { None };
             let mut current_scan = crate::EMPTY_SCAN;

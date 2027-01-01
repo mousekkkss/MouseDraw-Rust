@@ -92,9 +92,15 @@ fn no_recipe_for_a_lifted_return_or_an_unqualified_tip() {
 
 #[test]
 fn expired_two_dab_view_does_not_pin_the_previous_footprint_or_double_composite_it() {
+    for size in [2048., 3072., 4096.] {
+        check_expired_two_dab_view(size);
+    }
+}
+
+fn check_expired_two_dab_view(size: f32) {
     let down = stamp();
     let mut b = material();
-    b.size = 4096.;
+    b.size = size;
     for (x, flow, ceiling, terminal) in [
         (73.625, 0.73, 0.28, true), (-945.375, 0.51, 0.99, false),
         (1112.25, 0.64, 0.91, true), (65.875, 0.000001, 0.97, false),
