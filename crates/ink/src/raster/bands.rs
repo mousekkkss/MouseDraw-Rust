@@ -90,7 +90,6 @@ impl Pages {
         self.bucket_mut(key).insert(key, value);
     }
 
-    #[cfg(test)]
     pub(super) fn iter(&self) -> impl Iterator<Item=(&Key, &Page)> {
         self.maps().iter().flat_map(Map::iter)
     }

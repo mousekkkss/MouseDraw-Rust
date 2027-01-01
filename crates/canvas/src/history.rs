@@ -195,10 +195,18 @@ impl Suspended {
         self.0
     }
 }
+#[cfg(test)]
+thread_local! {
+    // First pressure probe followed by the separate pen-up probe.
+    pub(crate) static MASK_PRESSURE: std::cell::Cell<Option<[bool; 2]>> = const { std::cell::Cell::new(None) };
+}
+
 struct Target<'a> {
     // Only the terminal packet can defer completed bands until it is wide enough.
     seal_band: Option<(Depth, Option<u32>)>,
     retry_multiply: bool,
+    allow_mask: bool,
+    initial_mask: Option<mousedraw_ink::MultiplyMask>,
     share_coats: bool,
     tail: tiles::CoatTail,
     transient: bool,
@@ -226,7 +234,7 @@ impl Target<'_> {
     fn apply_multiply(&mut self, x: u32, y: u32, rgb: [u16; 3], weights: &[u16], touched: &[bool],
                       #[cfg(feature = "heap-trace")] probe: Option<&mousedraw_ink::MaskProbe<'_>>) -> bool {
         if !self.retry_multiply || self.memory.refused() { return false; }
-        match self.pixels.apply_multiply(self.baseline, x, y, rgb, weights, touched,
+        match self.pixels.apply_multiply(self.baseline, x, y, rgb, weights, touched, self.initial_mask.as_ref(),
                                          #[cfg(feature = "heap-trace")] probe) {
             None => false,
             Some(false) => true,
@@ -242,6 +250,21 @@ impl Target<'_> {
 
 impl Surface for Target<'_> {
     fn recover_multiply(&self) -> bool { self.retry_multiply }
+
+    #[cfg(test)]
+    fn tight_multiply(&self, bytes: usize) -> bool {
+        if let Some(pair) = MASK_PRESSURE.get() { return pair[usize::from(bytes == 2 << 20)]; }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        { memmap2::MmapMut::map_anon(bytes).is_err() }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        { false }
+    }
+
+    fn terminal_multiply_mask(&mut self, mask: mousedraw_ink::MultiplyMask) {
+        if self.allow_mask && self.retry_multiply && matches!(self.seal_band, Some((Depth::Sixteen, _))) {
+            self.initial_mask = Some(mask);
+        }
+    }
 
     fn share_coats(&self) -> bool { self.share_coats }
 
@@ -716,6 +739,9 @@ impl Editor {
     /// unchanged stroke and invalidates both halves of a parallel render.
     pub fn stroke_refused(&self) -> bool { self.memory.refused() }
 
+    #[cfg(test)]
+    pub(crate) fn test_stroke_memory(&self) -> mousedraw_ink::StrokeMemory { self.memory.clone() }
+
     #[cfg(feature = "heap-trace")]
     #[doc(hidden)]
     pub fn live_blocks(&self) -> [usize; 5] {
@@ -813,6 +839,7 @@ impl Editor {
             transient: live.pack_stroke && live.wide,
             seal_band: None,
             retry_multiply: live.compact_wide && self.doc.depth == Depth::Sixteen,
+            allow_mask: false, initial_mask: None,
             tail: tiles::CoatTail::default(),
             share_coats: live.compact_wide && live.stroke.needs_projection(live.before.pixels.is_empty()),
             memory: &self.memory, discarded: &mut live.discarded,
@@ -844,6 +871,7 @@ impl Editor {
             transient: live.pack_stroke && live.wide,
             seal_band: None,
             retry_multiply: false,
+            allow_mask: false, initial_mask: None,
             tail: tiles::CoatTail::default(),
             share_coats: false,
             memory: &self.memory, discarded: &mut live.discarded,
@@ -924,6 +952,7 @@ impl Editor {
             share_coats: pending.is_some() && live.compact_wide && live.stroke.needs_projection(live.before.pixels.is_empty()),
             retry_multiply: (live.retry || live.compact_wide) && !eight && pending.is_some() && !mask && !lock
                 && live.before.base.selection.is_none() && live.lower.is_none() && live.restore.is_none(),
+            allow_mask: live.compact_wide && !live.retry, initial_mask: None,
             memory: &self.memory, discarded: &mut live.discarded,
             pigment: live.pigment,
             pixels,
@@ -949,6 +978,7 @@ impl Editor {
         } else {
             live.stroke.finish(&mut target);
         }
+        drop(target);
         // The raster has been consumed. Resolve remaining display-only
         // prefixes one tile at a time before history or depth conversion.
         let withdrawn = if self.memory.refused()

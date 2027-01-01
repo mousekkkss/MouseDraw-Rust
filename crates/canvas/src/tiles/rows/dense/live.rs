@@ -39,6 +39,7 @@ impl Dense {
             Some(Samples::Coat(v)) => v.opaque(),
             Some(Samples::Strips(v)) => v.all(|p| p[3] == u16::MAX),
             Some(Samples::Multiply(v)) => (0..PIXELS).all(|i| v.pixel(i)[3] == u16::MAX),
+            Some(Samples::First(v, origin)) => v.opaque(*origin),
             Some(Samples::Alpha(_, src)) => src.iter().all(|&a| a == u16::MAX),
             Some(Samples::Pair(order, _, src)) if order.channel().is_some() =>
                 src.iter().all(|p| p[1] == u16::MAX),

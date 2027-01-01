@@ -13,6 +13,7 @@ impl Surface for Mask {
     fn immutable_pickup(&self) -> bool { true }
     fn unmasked_layer(&self) -> bool { true }
     fn recover_multiply(&self) -> bool { true }
+    fn tight_multiply(&self, bytes: usize) -> bool { bytes == 2 << 20 }
     fn coated_span(&self, x: u32, _: u32) -> Option<usize> { Some((EDGE - x) as usize) }
 }
 
@@ -40,6 +41,68 @@ fn apply(r: &mut Raster, sheet: &mut Mask, b: &Brush, d: &[Dab], last: bool) {
     let _reset = Reset;
     DEFER_MOTION.set(true);
     r.coated_packet(sheet, b, INK, 157, d, last);
+}
+
+#[test]
+fn terminal_mask_projects_capped_rows_holes_and_unaligned_subranges() {
+    use crate::{MultiplyMask, color::unit};
+    for (opacity, x, y) in [(0.001, -1081.7, -297.88), (0.79, 71.23, 55.25)] {
+        let mut b = brush();
+        b.opacity = opacity;
+        let first = Dab { x, y, ..mark(&b) };
+        let mut explicit = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
+        let mut tagged = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
+        let mut sheet = Mask(Sheet::new());
+        explicit.coated_packet(&mut sheet, &b, INK, 157, &[first], false);
+        apply(&mut tagged, &mut Mask(Sheet::new()), &b, &[first], false);
+        let cap = mul(unit(opacity), INK[3]);
+        let mask = MultiplyMask::terminal(&tagged, &sheet, INK, cap).unwrap();
+        assert!(MultiplyMask::terminal(&tagged, &sheet, INK, cap ^ 1).is_none());
+        assert!(MultiplyMask::terminal(&tagged, &sheet, [0; 4], cap).is_none());
+        assert!(mask.origin([16384, 1]).is_none());
+        assert!(mask.bytes() <= 32768);
+        drop(tagged);
+        for y in 0..W {
+            for (start, len) in [(0, 128), (3, 32), (31, 67), (127, 1)] {
+                let mut row = [65535; W];
+                mask.project([0, 0], y * W + start, &mut row[..len]);
+                for (i, &w) in row[..len].iter().enumerate() {
+                    let x = start + i;
+                    let key = ((x / SIDE) as u32, (y / SIDE) as u32);
+                    let a = explicit.pages.get(&key).map_or(0, |p| {
+                        p.read_mono().unwrap().alpha[(y % SIDE) * SIDE + x % SIDE]
+                    });
+                    assert_eq!(w, mul(a, cap));
+                }
+                assert!(row[len..].iter().all(|&w| w == 65535));
+            }
+        }
+    }
+}
+
+#[test]
+fn terminal_mask_refuses_mixed_blocks_and_oversized_sources() {
+    use crate::{MultiplyMask, color::unit};
+    let b = brush();
+    let cap = mul(unit(b.opacity), INK[3]);
+    let sheet = Mask(Sheet::new());
+    let make = |b: &Brush| {
+        let mut r = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
+        let first = Dab { x: 71.23, y: 55.25, ..mark(b) };
+        apply(&mut r, &mut Mask(Sheet::new()), b, &[first], false);
+        r
+    };
+    let mut a = make(&b);
+    let other = make(&b);
+    assert!(a.pages.len() > 1 && MultiplyMask::terminal(&a, &sheet, INK, cap).is_some());
+    let key = *a.pages.iter().next().unwrap().0;
+    a.pages.get_mut(&key).unwrap().frozen = other.pages[&key].frozen.clone();
+    assert!(MultiplyMask::terminal(&a, &sheet, INK, cap).is_none());
+    let mut large = b;
+    large.tip = Texture::new(171, 177, vec![43519; 171 * 177]);
+    let r = make(&large);
+    assert!(r.pages.values().any(|v| matches!(v.frozen, Some(Stored::Stamp { .. }))));
+    assert!(MultiplyMask::terminal(&r, &sheet, INK, cap).is_none());
 }
 
 #[cfg(feature = "heap-trace")]

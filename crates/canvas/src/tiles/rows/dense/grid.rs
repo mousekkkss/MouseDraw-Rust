@@ -58,6 +58,7 @@ impl Tile {
             Some(Samples::Strips(v)) => grid.copy(|i| v.pixel(i)),
             Some(Samples::Ranges(v)) => grid.copy(|i| v.pixel(i)),
             Some(Samples::Multiply(v)) => grid.copy(|i| v.pixel(i)),
+            Some(Samples::First(v, origin)) => grid.copy(|i| v.pixel(*origin, i)),
             Some(Samples::Ramps(v)) => v.copy_grid(x, y, stride, grid.dst),
             Some(Samples::Sparse(v)) => grid.copy(|i| v.pixel(i / SIDE, i % SIDE)),
             Some(Samples::Alpha(t, a)) => grid.copy(|i| t.pixel(a[i])),

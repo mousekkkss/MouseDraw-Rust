@@ -5,7 +5,7 @@ use crate::head::{OpeningHead, Rectangle};
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 
 // A hint only. A batch that missed the signal still reads the exact
-// immutable image. Count recipes, never individual tiles or reads.
+// immutable image. Count live RGB openings and explicit mask leases.
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 pub(in crate::raster) struct Opening {
@@ -21,6 +21,75 @@ pub(in crate::raster) struct Opening {
 impl Drop for Opening {
     fn drop(&mut self) {
         if !self.head.is_mask() { ACTIVE.fetch_sub(1, Ordering::Relaxed); }
+    }
+}
+
+/// An immutable, single-dab projection. It never owns a layer, a writer,
+/// another mask, or editable brush settings. Only stale display pages may
+/// keep it after the last packet.
+#[doc(hidden)]
+pub struct MultiplyMask(Arc<Opening>);
+
+impl Clone for MultiplyMask {
+    fn clone(&self) -> Self { Self::hold(&self.0) }
+}
+
+impl Drop for MultiplyMask {
+    fn drop(&mut self) { ACTIVE.fetch_sub(1, Ordering::Relaxed); }
+}
+
+impl MultiplyMask {
+    fn hold(source: &Arc<Opening>) -> Self {
+        ACTIVE.fetch_add(1, Ordering::Relaxed);
+        Self(source.clone())
+    }
+
+    pub(in crate::raster) fn terminal(raster: &Raster, surface: &impl Surface, ink: Color, cap: u16) -> Option<Self> {
+        use crate::raster::published::Stored;
+        let pages = &raster.pages;
+        let Some(Stored::Stamp { source, .. }) = &pages.iter().next()?.1.frozen else { return None; };
+        // Even the very last stale tile must not pin a larger recipe than
+        // the 128x128 A16 buffer it releases. The initial, larger probe
+        // alone is insufficient: a worker may already have recovered.
+        if source.mask_tint() != Some(ink) || source.cap != cap || source.previous.is_some()
+            || source.bytes() > 128 * 128 * size_of::<u16>()
+            || !surface.tight_multiply(2 << 20)
+        { return None; }
+        if !pages.iter().all(|(&(x, y), page)| {
+            matches!(&page.frozen, Some(Stored::Stamp { source: other, key: [i, j] })
+                if Arc::ptr_eq(source, other) && u32::from(*i) == x && u32::from(*j) == y)
+        }) { return None; }
+        Some(Self::hold(source))
+    }
+
+    pub fn bytes(&self) -> usize { self.0.bytes() }
+    pub fn rgb(&self) -> [u16; 3] {
+        let [r, g, b, _] = self.0.dab.color;
+        [r, g, b]
+    }
+
+    /// Top-left 32-pixel block. All sixteen keys must be representable.
+    pub fn origin(&self, [x, y]: [u32; 2]) -> Option<[u16; 2]> {
+        let block = |i: u32| u16::try_from(i.checked_mul(4)?).ok();
+        Some([block(x)?, block(y)?])
+    }
+
+    /// Exact capped weights for a single scanline or part of one.
+    /// Uncovered margins are zeros even when scratch was reused.
+    pub fn project(&self, [left, top]: [u16; 2], at: usize, mut dst: &mut [u16]) {
+        let mut x = at % 128;
+        let y = at / 128;
+        assert!(y < 128 && dst.len() <= 128 - x && left <= u16::MAX - 3 && top <= u16::MAX - 3);
+        dst.fill(0);
+        while !dst.is_empty() {
+            let (part, rest) = dst.split_at_mut(dst.len().min(SIDE - x % SIDE));
+            let key = [left + (x / SIDE) as u16, top + (y / SIDE) as u16];
+            self.0.visit(key, (y % SIDE) * SIDE + x % SIDE, part.len(), |offset, src, _| {
+                for (w, p) in part[offset..].iter_mut().zip(src) { *w = mul(p[3], self.0.cap); }
+            });
+            x += part.len();
+            dst = rest;
+        }
     }
 }
 
@@ -46,7 +115,8 @@ impl Opening {
     // A constant, unpressurized ceiling has no per-pixel peak plane.
     // The visible layer already owns the exact multiplied weights. Keep
     // the independent, *unscaled* A16 union in the original stamp rather
-    // than reverse an irreversible rounded product. No display leases it.
+    // than reverse an irreversible rounded product. A terminal display
+    // must independently prove all its projected words before reuse.
     pub(super) fn multiply(b: &Brush, head: &Head<'_>, dab: Dab, bounds: [u32; 4], cap: u16)
         -> Option<Arc<Self>>
     {

@@ -11,6 +11,7 @@ use bands::Pages;
 mod round;
 mod packet;
 mod coated;
+pub use coated::MultiplyMask;
 mod published;
 mod pigment;
 use pigment::Pigment;

@@ -152,8 +152,14 @@ impl Tile {
     /// just to compute an optional dirty rectangle.
     #[doc(hidden)]
     pub fn expired_opening(&self) -> bool {
-        self.inspect_coat(|coat| coat.blocks.iter().flatten().any(CoatBlock::expired_opening))
-            .unwrap_or(false)
+        let Some(Storage::Dense(page)) = self.storage() else { return false; };
+        if page.opaque.is_some() || page.full.get().is_some() { return false; }
+        let Ok(guard) = page.encoded.try_read() else { return false; };
+        match &*guard {
+            Some(Samples::First(..)) => true,
+            Some(Samples::Coat(coat)) => coat.blocks.iter().flatten().any(CoatBlock::expired_opening),
+            _ => false,
+        }
     }
 
     // Retiring an unchanged interior at lift does not have to detach

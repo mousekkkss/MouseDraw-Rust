@@ -113,14 +113,11 @@ impl Raster {
     // needs up to two independent A16 planes plus their directories.
     // Only choose the implicit plane when the ordinary footprint is
     // likely to collide with the pending undo writer.
-    pub(in crate::raster) fn tight_mask(&self, width: u32, height: u32) -> bool {
+    pub(in crate::raster) fn tight_mask(&self, surface: &impl Surface, width: u32, height: u32) -> bool {
         #[cfg(test)]
         if super::tests::DEFER_MOTION.get() { return true; }
         let bytes = (u64::from(width) * u64::from(height) * 4).clamp(4 << 20, 48 << 20);
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        { memmap2::MmapMut::map_anon(bytes as usize).is_err() }
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        { let _ = bytes; false }
+        surface.tight_multiply(bytes as usize)
     }
 
     /// Once recorded, all later lines of this same stamp are already

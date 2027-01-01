@@ -14,7 +14,11 @@ def main(experiment):
     # Production link profile on both sides, including the whole application.
     os.environ["CARGO_PROFILE_RELEASE_LTO"] = "thin"
     compare = None
-    if experiment == "segments":
+    if experiment == "retain":
+        base = "76fb85e6fa68743c3c34027a7394a93783efd7b3"
+        cases = [CASES["shallow-rgb4"][0], CASES["shallow-huge"][0],
+                 (4096, 1536, 8192, 128, 16, 4096, 0, 0)]
+    elif experiment == "segments":
         base = "ab5d2dcb31346e45b9e9ef42835603e13dc60116"
         cases = [CASES["shallow-huge"][0], CASES["shallow-rgb4"][0], CASES["shallow512"][1]]
     elif experiment == "late":

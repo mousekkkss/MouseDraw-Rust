@@ -45,7 +45,7 @@ pub use allocation::StrokeMemory;
 mod path;
 mod program;
 mod raster;
-pub use raster::CoatBlock;
+pub use raster::{CoatBlock, MultiplyMask};
 mod ribbon;
 pub use ribbon::Ribbon;
 mod pull;
@@ -106,6 +106,21 @@ pub trait Surface {
     /// pixel. False leaves the normal RGBA write intact.
     #[inline]
     fn recover_multiply(&self) -> bool { false }
+
+    /// Test address availability without retaining or touching any pages.
+    /// Checked only at a wide, stationary Multiply packet boundary.
+    #[doc(hidden)]
+    fn tight_multiply(&self, bytes: usize) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        { memmap2::MmapMut::map_anon(bytes).is_err() }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        { let _ = bytes; false }
+    }
+
+    /// For this last group only. The owner must verify its previous
+    /// full tile against the exact projection before releasing any words.
+    #[doc(hidden)]
+    fn terminal_multiply_mask(&mut self, _mask: MultiplyMask) {}
 
     /// Accept complete, immutable 128 by 128 display tiles backed by the
     /// current RGB stroke's original 32 by 32 pigment blocks. Only for a

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
 mod reuse;
-pub(super) use reuse::{ReadTag, denied, detached, old_read};
+pub(super) use reuse::{ReadTag, denied, detached, mask_read, mask_transferred, mask_verified, old_read};
 
 pub(super) struct Counts {
     name: &'static str,
@@ -44,7 +44,7 @@ macro_rules! counters {
 // UPDATE and TAIL count baseline lookups. CURRENT checks the destination.
 // INITIAL, DETACH and TERMINAL count 32 KiB weight allocations.
 counters!(STAGES, UPDATE, TAIL, CURRENT, INITIAL, DETACH, TERMINAL, HANDLE, DIRECTORY);
-counters!(BASES, RAW, SOLID, ROWS, RAMP, PINNED, BUSY, COAT, MULTIPLY, STRIPS, RANGES, RAMPS,
+counters!(BASES, RAW, SOLID, ROWS, RAMP, PINNED, BUSY, COAT, MULTIPLY, FIRST, STRIPS, RANGES, RAMPS,
     SPARSE, PALETTE, PAIR, RGBA8, ALPHA, ALPHA8, RGB8, RGB16, CHANNELS);
 
 fn kind(tile: &Tile) -> &'static Counts {
@@ -62,6 +62,7 @@ fn kind(tile: &Tile) -> &'static Counts {
         None => &PINNED,
         Some(Samples::Coat(_)) => &COAT,
         Some(Samples::Multiply(_)) => &MULTIPLY,
+        Some(Samples::First(..)) => &FIRST,
         Some(Samples::Strips(_)) => &STRIPS,
         Some(Samples::Ranges(_)) => &RANGES,
         Some(Samples::Ramps(_)) => &RAMPS,

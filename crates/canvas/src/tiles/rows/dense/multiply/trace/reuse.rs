@@ -1,5 +1,5 @@
-//! Cost and overlap of *potential* first-impression replays. No replacement,
-//! tile index, extra owner, pointer logging or persistent scratch space.
+//! Potential savings for ordinary detaches and actual terminal transfers.
+//! No tile index, extra owner, pointer logging or persistent scratch space.
 use super::*;
 use mousedraw_ink::MaskProbe;
 use std::sync::atomic::AtomicU8;
@@ -12,6 +12,10 @@ macro_rules! totals {
             let live = LIVE.load(Relaxed);
             let peak = PEAK.swap(live, Relaxed);
             let _ = write!(log, "lean_step multiply_reuse reason={reason} live={live} peak={peak}");
+            let exact = MASK_EXACT.load(Relaxed);
+            let _ = write!(log, " MASK_REJECT={} MASK_FALLBACK={}",
+                MASK_CHECKS.load(Relaxed).saturating_sub(exact),
+                exact.saturating_sub(MASK_MOVED.load(Relaxed)));
             $(let _ = write!(log, concat!(" ", stringify!($field), "={}"), $field.swap(0, Relaxed));)+
             let _ = writeln!(log);
         }
@@ -20,9 +24,25 @@ macro_rules! totals {
 
 totals!(TERMINAL_OK, NO_MASK, DIFFERENT, EXACT, STRONG, WEAK_ONLY, GONE, UNAVAILABLE,
         DENIED, DENIED_EXACT, RECIPE_MAX_BYTES, VERIFY_US, SAMPLES, DIRECT_US, REPLAY_US,
-        READ_PAGES, POINTS, COLOR_SPANS, COLOR_WORDS, ALPHA_SPANS, ALPHA_WORDS);
+        READ_PAGES, POINTS, COLOR_SPANS, COLOR_WORDS, ALPHA_SPANS, ALPHA_WORDS,
+        MASK_CHECKS, MASK_EXACT, MASK_US, MASK_MOVED, MASK_READ_WORDS);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+pub(in super::super) fn mask_verified(exact: bool, elapsed: std::time::Duration) {
+    if !ENABLED.load(Relaxed) { return; }
+    MASK_CHECKS.fetch_add(1, Relaxed);
+    MASK_EXACT.fetch_add(usize::from(exact), Relaxed);
+    MASK_US.fetch_add(elapsed.as_micros() as usize, Relaxed);
+}
+
+pub(in super::super) fn mask_transferred() {
+    if ENABLED.load(Relaxed) { MASK_MOVED.fetch_add(1, Relaxed); }
+}
+
+pub(in super::super) fn mask_read(words: usize) {
+    if ENABLED.load(Relaxed) { MASK_READ_WORDS.fetch_add(words, Relaxed); }
+}
 
 // Only the old table is marked, never the new terminal copy. Track the
 // simultaneous population as well as the sum across successive detaches.

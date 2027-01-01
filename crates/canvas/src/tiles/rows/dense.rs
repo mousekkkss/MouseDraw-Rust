@@ -109,6 +109,9 @@ enum Samples {
     // descriptor after the last available range payload was reserved.
     Ranges(ranges::Ranges),
     Multiply(multiply::WeightTable),
+    // Two pointers and a four-byte origin. Keep the origin separate so
+    // the enum tag fits beside it, as for the Pair representation.
+    First(multiply::First, [u16; 2]),
     Ramps(Box<runs::Ramps>),
     Sparse(Box<Sparse>),
     Palette(Box<Palette>),
@@ -193,6 +196,7 @@ impl Samples {
             Self::Strips(v) => v.bytes(),
             Self::Ranges(v) => v.payload(),
             Self::Multiply(v) => v.bytes(),
+            Self::First(v, _) => v.bytes(),
             Self::Ramps(v) => v.bytes(),
             Self::Sparse(v) => v.bytes(),
             Self::Palette(v) => v.bytes(),
@@ -214,6 +218,7 @@ impl Samples {
             Self::Strips(v) => v.fill(at, out),
             Self::Ranges(v) => v.fill(at, out),
             Self::Multiply(v) => v.fill(at, out),
+            Self::First(v, origin) => v.fill(*origin, at, out),
             Self::Ramps(v) => v.fill(at, out),
             Self::Sparse(v) => v.fill(at, out),
             Self::Palette(v) => v.fill(at, out),
@@ -329,6 +334,7 @@ impl Dense {
             }
             Some(Samples::Ranges(v)) => v.alpha(start, dst),
             Some(Samples::Multiply(v)) => v.alpha(start, dst),
+            Some(Samples::First(v, origin)) => v.alpha(*origin, start, dst),
             Some(Samples::Ramps(v)) => v.alpha(start,dst),
             Some(Samples::Sparse(v)) => v.alpha(start,dst),
             Some(Samples::Palette(v)) => v.alpha(start,dst),
@@ -532,6 +538,13 @@ impl Tile {
                     for &col in columns {
                         let x = usize::from(col);
                         scratch[x] = v.pixel(at + x);
+                    }
+                    &scratch[..]
+                }
+                Some(Samples::First(v, origin)) => {
+                    for &col in columns {
+                        let x = usize::from(col);
+                        scratch[x] = v.pixel(*origin, at + x);
                     }
                     &scratch[..]
                 }

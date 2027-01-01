@@ -14,6 +14,7 @@ thread_local! {
     pub(in crate::raster) static SEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub(super) use opening::Opening;
+pub use opening::MultiplyMask;
 
 const CHUNK: usize = 48;
 const WIDTH: usize = 128;
@@ -307,6 +308,15 @@ impl Raster {
             {
                 self.pages.partition();
             }
+            // The last group consumes and retires the first stamp in
+            // bands. Lend its exact recipe once, before retiring any row.
+            if last && index == 0 && recover && b.size == 4096. && fine && !peak
+                && self.partition.is_none() && surface.unmasked_layer() && surface.immutable_pickup()
+                && !self.memory.refused()
+                && let Some(mask) = MultiplyMask::terminal(self, surface, ink, cap)
+            {
+                surface.terminal_multiply_mask(mask);
+            }
             let tail = if last {
                 super::packet::TailRows::clip(self.pages.maps_mut(), [left, top, right, bottom])
             } else {
@@ -324,7 +334,7 @@ impl Raster {
             if opening.is_some() { self.opening_live = opening.clone(); }
             let extension = if extend && material {
                 capture(None)
-            } else if weight && !material && sheet.is_some() && self.tight_mask(width, height) {
+            } else if weight && !material && sheet.is_some() && self.tight_mask(surface, width, height) {
                 Opening::multiply(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
             } else { None };
             // Under measured address pressure, a retained second display

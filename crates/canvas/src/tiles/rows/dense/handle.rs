@@ -15,7 +15,9 @@ impl DerefMut for Handle {
 }
 
 #[cfg(test)]
-thread_local! { static DENY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! {
+    pub(in crate::tiles::rows::dense) static DENY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 impl Handle {
     pub(super) fn new(value: Dense) -> Option<Self> {

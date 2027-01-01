@@ -1,8 +1,12 @@
 //! Last-resort two-byte multiply weights over the exact pre-stroke page.
 //! Only self-contained immutable bases may be referenced, never a chain.
-//! No replayed brush state, saved settings or extra on-disk representation.
+//! A retired first display can keep an exact, bounded mask. The new writer
+//! and cold history continue using ordinary weights and complete pixels.
 use super::*;
 use mousedraw_ink::blend::{Blend, blend};
+
+mod mask;
+pub(super) use mask::First;
 
 #[cfg(feature = "heap-trace")]
 pub(super) mod trace;
@@ -208,7 +212,12 @@ impl Multiply {
     pub(super) fn alpha(&self, at: usize, out: &mut [u16]) {
         #[cfg(feature = "heap-trace")]
         trace::old_read(self, out.len(), true);
-        if let Some(Storage::Dense(page)) = self.base.storage() {
+        Self::base_alpha(&self.base, at, out);
+        Self::compose_alpha(&self.weights[at..at + out.len()], out);
+    }
+
+    fn base_alpha(base: &Tile, at: usize, out: &mut [u16]) {
+        if let Some(Storage::Dense(page)) = base.storage() {
             page.copy_alpha(at, out);
         } else {
             // Keep indexed rows cold even when a caller crosses a boundary.
@@ -217,14 +226,16 @@ impl Multiply {
             while !rest.is_empty() {
                 let n = rest.len().min(SIDE - pos % SIDE);
                 let (line, next) = rest.split_at_mut(n);
-                self.base.copy_alpha_span(pos, line);
+                base.copy_alpha_span(pos, line);
                 rest = next;
                 pos += n;
             }
         }
+    }
+
+    fn compose_alpha(weights: &[u16], out: &mut [u16]) {
         // Coverage is independent of RGB. Its denominator is odd, so
         // rounding the residual to a word cannot encounter a half tie.
-        let weights = &self.weights[at..at + out.len()];
         for (dst, strip) in out.chunks_mut(SIDE).zip(weights.chunks(SIDE)) {
             if strip == &[0u16; SIDE][..strip.len()] { continue; }
             for (a, &w) in dst.iter_mut().zip(strip) {
@@ -241,8 +252,11 @@ impl Tile {
         let Storage::Dense(page) = self.storage()? else { return None; };
         if page.opaque.is_some() || page.full.get().is_some() { return None; }
         let state = page.encoded.try_read().ok()?;
-        let Samples::Multiply(value) = state.as_ref()? else { return None; };
-        Some(value.rgb)
+        match state.as_ref()? {
+            Samples::Multiply(value) => Some(value.rgb),
+            Samples::First(first, _) => Some(first.rgb()),
+            _ => None,
+        }
     }
 
     /// Try storing a verified RGBA page over a neighbouring immutable
@@ -274,7 +288,7 @@ impl Tiles {
     #[cfg(test)]
     fn update_multiply(&mut self, baseline: &Tiles, x: u32, y: u32, rgb: [u16; 3],
                        weights: &[u16], touched: &[bool]) -> Option<bool> {
-        self.apply_multiply(baseline, x, y, rgb, weights, touched, #[cfg(feature = "heap-trace")] None)
+        self.apply_multiply(baseline, x, y, rgb, weights, touched, None, #[cfg(feature = "heap-trace")] None)
     }
 
     /// A complete coverage packet can replace weights at touched pixels
@@ -284,6 +298,7 @@ impl Tiles {
     /// None declines without side effects. Some(false) is a true no-op.
     pub(crate) fn apply_multiply(&mut self, baseline: &Tiles, x: u32, y: u32,
                                 rgb: [u16; 3], weights: &[u16], touched: &[bool],
+                                mask: Option<&mousedraw_ink::MultiplyMask>,
                                 #[cfg(feature = "heap-trace")] probe: Option<&mousedraw_ink::MaskProbe<'_>>) -> Option<bool> {
         let key @ [cx, cy] = coord(x, y);
         let base = observed!(UPDATE, baseline.tile(key))?;
@@ -344,6 +359,11 @@ impl Tiles {
             else { return None; };
             if !differs(values)? { return Some(false); }
             patch(&mut values.weights);
+            return Some(true);
+        }
+        if let Some(mask) = mask
+            && mask::transfer(self, key, base, rgb, mask, &differs, &patch).is_some()
+        {
             return Some(true);
         }
         let mut data = {
