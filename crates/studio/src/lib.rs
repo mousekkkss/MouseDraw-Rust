@@ -303,13 +303,21 @@ impl App {
     /// both notification layers *before* polling. The ordinary path still
     /// coalesces completions until the next display frame.
     pub fn worker_ready(&mut self, rearm_native: impl FnOnce()) {
+        let held = self.frame_pending();
         #[cfg(feature = "device-trial")]
-        if self.frame_pending() && let Some(trial) = &mut self.trial { trial.surface_counts[3] += 1; }
-        if self.desk.paint.queued_contact() || self.frame_pending() {
+        if held && let Some(trial) = &mut self.trial { trial.surface_counts[3] += 1; }
+        if self.desk.paint.queued_contact() || held {
             rearm_native();
             self.desk.wake.begin();
         }
         self.end_pointer_batch();
+        // The normal packet refill can leave a completed prefix queued
+        // when all motion is already dispatched. During a slow Android
+        // acquire, use the same prefix-only gate as layout. A ready surface
+        // goes straight to its continuation. The final seal stays for poll.
+        if held && self.desk.android && self.desk.paint.busy() && !self.frame_ready() {
+            self.desk.paint.before_canvas(&mut self.desk.editor, &mut self.desk.timing);
+        }
     }
     pub fn frame(&mut self) -> Result<Option<Duration>, String> {
         if !self.display.as_ref().is_some_and(|d| d.ready(self.desk.size)) {

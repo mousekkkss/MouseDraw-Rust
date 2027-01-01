@@ -3,6 +3,7 @@
 //! canvas resolves. The user holds the stylus still until the suffix lands.
 use super::*;
 use mousedraw_ink::{Paper, Program, Texture};
+mod blocked;
 
 fn contact(paper: bool) -> StrokeSpec {
     let mut brush = Brush {
