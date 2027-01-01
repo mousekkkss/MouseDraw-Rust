@@ -1,0 +1,132 @@
+use super::*;
+use std::cell::Cell;
+
+const PACKED: usize = 89_074;
+const DENY: (usize, bool) = (BYTES, true);
+const RETRY: &[(usize, bool)] = &[DENY, (PACKED, false), (BYTES, false)];
+
+// Only this thread's codec allocations are affected. Capacity overflow
+// reaches Vec's real refusal path without relying on OS address limits.
+thread_local! {
+    static REQUESTS: Cell<Option<&'static [(usize, bool)]>> = const { Cell::new(None) };
+}
+
+pub(super) fn request(n: usize) -> usize {
+    let Some(steps) = REQUESTS.get() else { return n; };
+    let (&(expected, deny), rest) = steps.split_first().expect("unexpected scratch allocation");
+    assert_eq!(n, expected);
+    REQUESTS.set(Some(rest));
+    if deny { usize::MAX } else { n }
+}
+
+fn planned<T>(steps: &'static [(usize, bool)], f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { REQUESTS.set(None); }
+    }
+    assert!(REQUESTS.replace(Some(steps)).is_none());
+    let _reset = Reset;
+    let result = f();
+    assert!(REQUESTS.get().is_some_and(|rest| rest.is_empty()));
+    result
+}
+
+fn record(codec: &Codec, header: Header) -> Vec<u8> {
+    let mut bytes = header.wire().to_vec();
+    bytes.extend_from_slice(codec.payload(header));
+    bytes
+}
+
+// A proof-only hit leaves the encoded slot as the sole allocation.
+// Its last logical payload may be much smaller than the high-water mark.
+fn verified() -> (Codec, Header, [u8; 32]) {
+    let mut seed = Codec::new();
+    let tile = Tile::from_pixels(vec![[119, 317, 65307, 0]; PIXELS]).unwrap();
+    let key = seed.pixels(&tile).unwrap();
+    let h = seed.compress(key, true).unwrap();
+    let proof = seed.proof(h).unwrap();
+    let mut codec = Codec::new();
+    codec.packed = Vec::with_capacity(PACKED);
+    codec.read(&mut &record(&seed, h)[..], h).unwrap();
+    codec.verify_live(h, &proof).unwrap();
+    assert_eq!(codec.packed.len(), 8);
+    assert_eq!(codec.reserved(), PACKED);
+    (codec, h, proof)
+}
+
+#[test]
+fn spare_and_growth_refusals_keep_the_verified_buffer_and_allow_a_normal_retry() {
+    const SPARE: &[(usize, bool)] = &[DENY, (PACKED, true)];
+    const GROWTH: &[(usize, bool)] = &[DENY, (PACKED, false), DENY];
+    for failures in [SPARE, GROWTH] {
+        let (mut codec, h, proof) = verified();
+        let before = codec.packed.as_ptr();
+        let result = planned(failures, || codec.capture_space(BYTES));
+        assert_eq!(result.unwrap_err(), SCRATCH_MEMORY);
+        assert!(std::ptr::eq(codec.packed.as_ptr(), before));
+        assert_eq!(codec.packed.capacity(), PACKED);
+        assert_eq!(codec.reserved(), PACKED);
+        codec.verify_live(h, &proof).unwrap();
+        planned(&[(BYTES, false)], || codec.capture_space(BYTES)).unwrap();
+        assert!(std::ptr::eq(codec.packed.as_ptr(), before));
+        codec.verify_live(h, &proof).unwrap();
+        assert_eq!(codec.reserved(), PACKED + BYTES);
+    }
+}
+
+#[test]
+fn only_a_refused_full_rgba_capture_with_one_usable_slot_can_reuse_it() {
+    for (s, p, r) in [(0, 0, 0), (0, 7, 0), (1, PACKED, 0), (0, PACKED, 1)] {
+        let mut codec = Codec::new();
+        codec.source = vec![1; s];
+        codec.packed = vec![2; p];
+        codec.restored = vec![3; r];
+        let result = planned(&[DENY], || codec.capture_space(BYTES));
+        assert_eq!(result.unwrap_err(), SCRATCH_MEMORY);
+        assert_eq!(codec.reserved(), s + p + r);
+        assert_eq!(codec.packed, vec![2; p]);
+    }
+    let mut codec = Codec::new();
+    codec.packed = vec![13; 8];
+    let mask = planned(&[(PIXELS * 2, true)], || codec.capture_space(PIXELS * 2));
+    assert_eq!(mask.unwrap_err(), SCRATCH_MEMORY);
+    planned(&[DENY, (8, false), (BYTES, false)], || codec.capture_space(BYTES)).unwrap();
+    assert_eq!(codec.packed, [13; 8]);
+    assert_eq!(codec.reserved(), BYTES + 8);
+}
+
+#[test]
+fn recycled_capture_preserves_proof_and_validates_raw_tint_and_solid_with_two_slots() {
+    let (mut codec, old, proof) = verified();
+    let mut written = Vec::new();
+    for (expected, data) in [
+        (Encoding::Raw, (0..PIXELS as u16).map(|i| [i, i ^ 97, 65310 - i, i ^ 157]).collect()),
+        (Encoding::Tint16, (0..PIXELS as u16).map(|i| [113, 32, 65531, i]).collect()),
+        (Encoding::Solid, vec![[1, 27, 65300, 0]; PIXELS]),
+    ] {
+        let tile = Tile::from_pixels(data).unwrap();
+        let key = planned(if written.is_empty() { RETRY } else { &[] }, || codec.pixels(&tile)).unwrap();
+        if written.is_empty() { codec.verify_live(old, &proof).unwrap(); }
+        // Deny the optional worst-case output. Raw must stay usable,
+        // and the reserved output must hold the exact tint representation.
+        let steps: &'static [(usize, bool)] = if expected == Encoding::Solid {
+            &[]
+        } else { &[(usize::MAX, true)] };
+        let header = planned(steps, || codec.compress_with(key, false, usize::MAX)).unwrap();
+        assert_eq!(header.encoding, expected);
+        assert_eq!(codec.reserved(), PACKED + BYTES);
+        written.push((header, record(&codec, header), codec.source.clone()));
+    }
+    codec.begin_validation();
+    planned(&[], || {
+        for (header, mut bytes, source) in written {
+            codec.read(&mut &bytes[..], header).unwrap();
+            codec.decode(header).unwrap();
+            assert_eq!(codec.restored, source);
+            assert_eq!(codec.reserved(), PACKED + BYTES);
+            bytes[HEADER] ^= 1;
+            codec.read(&mut &bytes[..], header).unwrap();
+            assert!(codec.decode(header).is_err());
+        }
+    });
+}

@@ -4,6 +4,8 @@ mod channels;
 mod pair;
 mod predict;
 #[cfg(test)]
+mod capture;
+#[cfg(test)]
 mod reuse;
 use crate::scheduler::ColdRead;
 use mousedraw_canvas::{PIXELS, SIDE, Tile, tiles::BYTES};
@@ -97,10 +99,18 @@ pub(super) struct Codec {
     restored: Vec<u8>,
 }
 
+#[inline]
+fn reserve_to(buffer: &mut Vec<u8>, n: usize) -> bool {
+    if n <= buffer.capacity() { return true; }
+    #[cfg(test)]
+    let n = capture::request(n);
+    buffer.try_reserve_exact(n - buffer.len()).is_ok()
+}
+
 /// An optional encoding may decline without losing a complete candidate.
 /// Mandatory reads and source captures still propagate allocation failure.
 fn try_resize(buffer: &mut Vec<u8>, n: usize) -> bool {
-    if n > buffer.capacity() && buffer.try_reserve_exact(n - buffer.len()).is_err() { return false; }
+    if !reserve_to(buffer, n) { return false; }
     buffer.resize(n, 0);
     true
 }
@@ -170,6 +180,42 @@ impl Codec {
         }
     }
 
+    // After checking unchanged compressed pages the only allocation can
+    // be a partially filled encoded buffer. If a separate RGBA page was
+    // refused, keep an equally large replacement for compression and
+    // read-back before asking the allocator to grow the old one in place.
+    // Neither refusal changes a buffer or retires the writer's index.
+    #[cold]
+    fn reuse_after_refusal(&mut self, n: usize) -> bool {
+        let m = self.packed.capacity();
+        if n != BYTES || self.source.capacity() != 0 || self.restored.capacity() != 0
+            || !(8..BYTES).contains(&m)
+        {
+            return false;
+        }
+        let report = |success: bool, _result: &'static str| {
+            #[cfg(feature = "diagnostics")]
+            if crate::spool::TRACE_WRITER.load(std::sync::atomic::Ordering::Relaxed) {
+                use std::io::Write;
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+                let count = ATTEMPTS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+                let _ = writeln!(std::io::stderr().lock(),
+                    "lean_step writer stage=capture_reuse result={_result} count={count} packed={m}");
+            }
+            success
+        };
+        let mut spare = Vec::new();
+        if !reserve_to(&mut spare, m) { return report(false, "spare_denied"); }
+        let len = self.packed.len();
+        if !try_resize(&mut self.packed, n) {
+            return report(false, "growth_denied");
+        }
+        spare.extend_from_slice(&self.packed[..len]);
+        self.source = std::mem::replace(&mut self.packed, spare);
+        report(true, "ok")
+    }
+
     /// Only a new capture retires the previous input. A raw or solid
     /// checkout can have its only full-sized allocation in the packed slot.
     fn capture_space(&mut self, n: usize) -> Result<(), String> {
@@ -186,7 +232,8 @@ impl Codec {
                 std::mem::swap(&mut self.source, &mut self.packed);
             }
         }
-        resize(&mut self.source, n)
+        (try_resize(&mut self.source, n) || self.reuse_after_refusal(n))
+            .then_some(()).ok_or_else(|| SCRATCH_MEMORY.into())
     }
 
     pub(super) fn pixels(&mut self, tile: &Tile) -> Result<Key, String> {

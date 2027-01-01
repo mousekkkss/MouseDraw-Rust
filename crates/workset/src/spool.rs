@@ -31,7 +31,7 @@ use recall::{Prior, Recent};
 // Armed by the synthetic shallow-memory harness before creating its workers.
 // No environment lookups, owned messages or source names on a refusal path.
 #[cfg(feature = "diagnostics")]
-static TRACE_WRITER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(super) static TRACE_WRITER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 macro_rules! writer_note {
     ($stage:expr, $($fields:tt)*) => {{
