@@ -135,7 +135,33 @@ struct Visible {
     epoch: u64,
     serial: u64,
 }
-type Inbox = Arc<Mutex<Option<Visible>>>;
+// A newer view can supersede an older view but never the local branch the
+// user explicitly kept. Both travel under one lock, independently of the
+// bounded status / service reply queue.
+#[derive(Default)]
+struct Delivery {
+    latest: Option<Visible>,
+    original: Option<Box<Document>>,
+}
+impl Delivery {
+    fn publish(&mut self, view: Visible, original: Option<Box<Document>>) -> Option<Visible> {
+        if let Some(doc) = original {
+            debug_assert!(self.original.is_none());
+            self.original = Some(doc);
+        }
+        self.latest.replace(view)
+    }
+
+    // A rejected tab reservation keeps both the local branch and the
+    // latest coalesced view pending.
+    fn collect(&mut self, reserve: impl FnOnce() -> bool) -> Option<Self> {
+        if self.original.is_some() && !reserve() {
+            return None;
+        }
+        Some(std::mem::take(self))
+    }
+}
+type Inbox = Arc<Mutex<Delivery>>;
 enum Reply {
     Files(files::Update),
     Policy(Policy),
@@ -311,7 +337,6 @@ pub struct Lan {
     stop_confirm: bool,
     confirm_fork: bool,
     minutes: bool,
-    recovered: VecDeque<(String, Box<Document>)>,
     product: Option<(String, Box<Document>)>,
     client: bool,
 }
@@ -341,7 +366,6 @@ impl Default for Lan {
             stop_confirm: false,
             confirm_fork: false,
             minutes: true,
-            recovered: Default::default(),
             product: None,
             client: false,
         }

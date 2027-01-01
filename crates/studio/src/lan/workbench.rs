@@ -4,8 +4,12 @@ use mousedraw_canvas::Editor;
 use mousedraw_workset::Priority;
 const CURSOR_LIFETIME: Duration = Duration::from_millis(500);
 const MAX_REPLIES: usize = 24;
+const ORIGINAL: &str = "协作冲突原稿";
 #[cfg(test)]
 mod pressure;
+#[cfg(test)]
+mod conflict;
+
 impl Desk {
     pub fn network_window(&mut self) {
         self.lan.open = true;
@@ -95,7 +99,17 @@ impl Desk {
         self.lan.personal = false;
         self.lan.closing = None;
         self.lan.files.clear_session();
-        self.lan.session = None;
+        // A confirmed fork can arrive just before the user disconnects.
+        // Keep it in the library as well. Never adopt an outstanding peer
+        // view on teardown, even if there is no room for another tab.
+        if let Some(session) = self.lan.session.take() {
+            let delivery = session.inbox.try_lock().ok().and_then(|mut slot| {
+                slot.collect(|| self.projects.tabs.try_reserve(1).is_ok())
+            });
+            if let Some(original) = delivery.and_then(|d| d.original) {
+                self.open_generated_background(*original, ORIGINAL.into());
+            }
+        }
         self.paint.sharing = false;
         self.paint.recorded.clear();
         self.lan.address.clear();
@@ -298,19 +312,9 @@ impl Desk {
                     self.lan.hint = text;
                 }
                 Reply::Product(title, doc) => {
-                    let conflict = title == "协作冲突原稿";
-                    self.lan.hint = if conflict {
-                        "冲突原稿将保存到独立工程"
-                    } else {
-                        "辅助计算已完成，可打开独立结果"
-                    }
-                    .into();
+                    self.lan.hint = "辅助计算已完成，可打开独立结果".into();
                     self.message = self.lan.hint.clone();
-                    if conflict {
-                        self.lan.recovered.push_back((title, doc));
-                    } else {
-                        self.lan.product = Some((title, doc));
-                    }
+                    self.lan.product = Some((title, doc));
                 }
                 Reply::Fault(e) => return Err(e),
             }
@@ -320,9 +324,18 @@ impl Desk {
                 self.context.request_repaint();
             }
         }
-        if let Ok(mut ready) = s.inbox.try_lock()
-            && let Some(v) = ready.take()
-        {
+        let delivery = {
+            let Ok(mut slot) = s.inbox.try_lock() else { return Ok(()); };
+            let Some(delivery) = slot.collect(|| self.projects.tabs.try_reserve(1).is_ok()) else {
+                if !s.retry_display {
+                    self.message = "工作内存不足，已保留本机画面，稍后重试打开冲突原稿".into();
+                }
+                s.retry_display = true;
+                return Ok(());
+            };
+            delivery
+        };
+        if let Some(v) = delivery.latest {
             s.received = Some(v);
         }
         let active = s.key.is_none_or(|key| key == self.projects.current.key);
@@ -331,23 +344,42 @@ impl Desk {
             && (draft || self.paint.busy()
                 || self.input.contact.is_some()
                 || self.editor.drawing()
+                || self.edits.busy()
+                || self.actions.busy()
+                || self.filters.busy()
+                || self.selections.busy()
                 || self.input.ui.is_some()
                 || self.projects.modal()
                 || self.close
                 || self.input.gesture.active()
                 || self.input.pan.is_some()
                 || self.input.turn.is_some());
+        if let Some(original) = delivery.original {
+            // Retain the local branch BEFORE the shared editor and its
+            // history can be replaced. An unrelated tab, draft, active
+            // input or queued tab switch must keep its focus and tools.
+            let front = s.key == Some(self.projects.current.key)
+                && !blocked && !self.gallery.open
+                && !self.projects.awaiting_open()
+                && self.projects.closing.is_none() && self.projects.picking.is_none()
+                && !s.uncaptured && s.waiting.is_none()
+                && s.received.as_ref().is_some_and(|v| v.epoch == s.epoch);
+            if front {
+                let key = self.projects.current.key;
+                self.open_generated(*original, ORIGINAL.into());
+                self.choose_tab(key);
+            } else {
+                self.open_generated_background(*original, ORIGINAL.into());
+            }
+            self.lan.hint = "冲突原稿已保留在独立工程".into();
+            self.message = self.lan.hint.clone();
+        }
         if !blocked
             && !s.uncaptured
             && s.waiting.is_none()
             && let Some(visible) = s.received.take()
         {
             self.accept_visible(s, visible, Document::try_history_copy)?;
-        }
-        if !blocked && !draft && let Some((title, doc)) = self.lan.recovered.pop_front() {
-            let original = self.projects.current.key;
-            self.open_generated(*doc, title);
-            self.choose_tab(original);
         }
         Ok(())
     }
@@ -381,6 +413,7 @@ impl Desk {
             Err(why) => {
                 self.lan.hint = why.clone();
                 self.message = why;
+                self.lan.session = Some(s);
                 self.end_sharing();
             }
         }

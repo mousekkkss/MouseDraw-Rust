@@ -1,6 +1,9 @@
 use super::*;
 impl Worker {
     pub(super) fn publish(&mut self) {
+        self.publish_with(None);
+    }
+    fn publish_with(&mut self, original: Option<Box<Document>>) {
         if self.fork {
             return;
         }
@@ -15,12 +18,8 @@ impl Worker {
         };
         // Only the newest fully verified view is useful. Don't hold the
         // exchange lock while releasing potentially large stale snapshots.
-        let previous = self
-            .io
-            .inbox
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replace(next);
+        let previous = self.io.inbox.lock().unwrap_or_else(|e| e.into_inner())
+            .publish(next, original);
         drop(previous);
         self.io.wake.notify();
         self.report = true;
@@ -70,6 +69,11 @@ impl Worker {
         Ok(())
     }
     pub(super) fn resolve(&mut self) -> Result<()> {
+        // The actor is the sole publisher. Refuse a second resolution
+        // before consuming its branch if the UI still owes the first tab.
+        if self.io.inbox.lock().unwrap_or_else(|e| e.into_inner()).original.is_some() {
+            return Err(FULL.into());
+        }
         let old = match &mut self.state {
             State::Host(h) => h
                 .try_take_conflict()?
@@ -84,8 +88,7 @@ impl Worker {
         };
         self.fork = false;
         self.history = Default::default();
-        self.product("协作冲突原稿", old);
-        self.publish();
+        self.publish_with(Some(Box::new(old)));
         self.sync()
     }
 }

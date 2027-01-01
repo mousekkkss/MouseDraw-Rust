@@ -6,7 +6,10 @@ use mousedraw_coop::DEFAULT_BUDGET;
 use std::path::PathBuf;
 
 fn session() -> (Desk, Session, Receiver<Cmd>) {
-    let mut d = Desk::new(PathBuf::new(), false, None);
+    session_with(Desk::new(PathBuf::new(), false, None))
+}
+
+pub(super) fn session_with(mut d: Desk) -> (Desk, Session, Receiver<Cmd>) {
     d.editor = Editor::new(Document::new(128, 96, Depth::Sixteen).unwrap());
     d.keep_current();
     d.paint.sharing = true;

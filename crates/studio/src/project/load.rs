@@ -372,6 +372,20 @@ impl Desk {
         }
     }
     pub(super) fn install_project(&mut self, opened: Opened) {
+        self.install_at(opened, false);
+    }
+    /// Keep a generated copy in a new tab without changing the input
+    /// target, even when the current editor is in the middle of a stroke.
+    pub(crate) fn open_generated_background(&mut self, doc: Document, title: String) {
+        self.install_at(Opened {
+            doc,
+            title,
+            origin: None,
+            base: None,
+            warnings: vec![],
+        }, true);
+    }
+    fn install_at(&mut self, opened: Opened, background: bool) {
         let Opened {
             doc,
             title,
@@ -397,12 +411,15 @@ impl Desk {
                 file.io.request(Destination::Library);
             }
         }
-        if let Some(message) = self.pending_canvas_draft() {
+        let draft = self.pending_canvas_draft();
+        if background || draft.is_some() {
             // Imported and generated documents can finish while a local form
             // owns the current editor. Install a real independent tab, leaving
             // the form, selection, undo bank and input target untouched.
             self.projects.tabs.push(Tab::background(file, editor, self.now));
-            self.message = format!("新工程已在后台打开。{message}");
+            if let Some(message) = draft {
+                self.message = format!("新工程已在后台打开。{message}");
+            }
             self.context.request_repaint();
             return;
         }
