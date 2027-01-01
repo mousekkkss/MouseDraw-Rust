@@ -515,7 +515,9 @@ fn coated_packets_preserve_each_sample_boundary_small_pressure_and_immutable_bas
             if !matches!(kind, 3..=5 | 10 | 12) {
                 b.paper = Some(Paper { depth: 0.65, stretch: 1.16 });
             }
-            let mut original = Grid::blank(21);
+            // Keep the original nine short-row cases. For the additional
+            // four, let both baseline and current offer at least 24 pixels.
+            let mut original = Grid::blank(if kind >= 9 { 47 } else { 21 });
             for (i, p) in original.pixels.iter_mut().enumerate() { *p = pigment(i * 5); }
             let mut gold = original.clone();
             let mut fast = Painting { original: &original, current: original.clone(), immutable: true };
