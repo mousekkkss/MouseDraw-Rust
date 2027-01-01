@@ -167,7 +167,9 @@ impl Worker {
         }
         let before = self.state.stats();
         let personal = if self.personal {
-            self.state.doc().cloned()
+            // Retain the exact previous state through receive. An ACK
+            // usually leaves it untouched and needs no directory copy.
+            self.state.shared_doc()
         } else {
             None
         };

@@ -7,6 +7,8 @@ mod authority;
 mod operation;
 mod protocol;
 mod replica;
+mod sizing;
+use sizing::measure as size;
 
 pub use authority::Authority;
 use mousedraw_canvas::Document;
@@ -122,11 +124,6 @@ fn check_budget(budget: usize) -> Result<usize> {
 }
 fn payload_budget(budget: usize) -> usize {
     budget.saturating_sub(256)
-}
-fn size<T: Serialize>(value: &T) -> Result<usize> {
-    postcard::to_allocvec(value)
-        .map(|b| b.len())
-        .map_err(|_| INVALID.into())
 }
 
 #[cfg(test)]
