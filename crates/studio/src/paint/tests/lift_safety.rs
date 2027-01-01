@@ -60,6 +60,8 @@ fn a_declined_long_lift_shows_the_first_changed_prefix_before_canvas_but_never_c
         let mut down = inbox.try_recv().unwrap();
         let (doc, stroke, _) = down.init.as_deref().unwrap();
         let mut worker = Editor::new(doc.clone());
+        let mut scalar = Editor::new(doc.clone());
+        assert!(scalar.begin(stroke.clone()));
         worker.take_change();
         assert!(worker.begin(stroke.clone()));
         worker.publish_raster_only();
@@ -112,6 +114,12 @@ fn a_declined_long_lift_shows_the_first_changed_prefix_before_canvas_but_never_c
         let (_, _, replay) = paint.recorded.pop_front().unwrap();
         assert_eq!(replay.points, log);
         assert_eq!(replay.up, Some(up));
+        for p in log { scalar.push(p); }
+        assert!(scalar.end_at(up));
+        for y in 0..16 {
+            assert_eq!(ui.doc().current_plane().row(0, y, 128),
+                       scalar.doc().current_plane().row(0, y, 128));
+        }
         assert!(ui.undo() && ui.doc().current_plane().is_empty());
     }
 }
