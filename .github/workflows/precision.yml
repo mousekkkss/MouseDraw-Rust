@@ -20,6 +20,11 @@ on:
         type: boolean
         default: false
         description: In addition to serial proof, drive the bounded worker through simulated display frames
+      build_probe:
+        type: choice
+        description: Optional shallow diagnostic only, excluded from normal qualification
+        options: [normal, measure, watch, one, full, balanced, fold, readers, cold]
+        default: normal
       repeat_tight:
         type: boolean
         default: false
@@ -62,6 +67,7 @@ jobs:
         env:
           SCENARIO: ${{ inputs.scenario }}
           MEMORY_TIER: ${{ inputs.tier }}
+          MD_FOOTPRINT_VARIANT: ${{ inputs.build_probe || 'normal' }}
         run: |
           set -euo pipefail
           opts=()
@@ -76,12 +82,15 @@ jobs:
             [[ "$SUITE" == shallow* && "${{ inputs.repeat_tight }}" == true ]]
             opts+=(--paced)
           fi
-          if [[ "$SUITE" == shallow-trace ]]; then
+          if [[ "$MD_FOOTPRINT_VARIANT" != normal ]]; then
+            [[ "$SUITE" == shallow* && "${{ inputs.repeat_tight }}" == true ]]
+          fi
+          if [[ "$SUITE" == shallow-trace || "$MD_FOOTPRINT_VARIANT" == watch ]]; then
             if ! command -v gdb >/dev/null; then
               sudo apt-get update -qq
               sudo apt-get install --no-install-recommends -y gdb
             fi
-            opts+=(--trace-limit)
+            if [[ "$SUITE" == shallow-trace ]]; then opts+=(--trace-limit); fi
           fi
           if [[ "$SUITE" == expire-disk ]]; then opts+=(--expiry); fi
           if [[ "$SUITE" == recovery-wait ]]; then
@@ -891,7 +900,7 @@ jobs:
           python3 tools/public_tree.py
           rustc -Vv
           cargo test --release --locked -p mousedraw-ink --lib color::measure:: -- --include-ignored --nocapture --test-threads=1 2>&1 | tee channel.log
-          grep -q 'test result: ok. 2 passed' channel.log
+          grep -q 'test result: ok. 3 passed' channel.log
           test "$(grep -c 'source_over kind=' channel.log)" -eq 54
       - name: Compare independently shared A16 planes at full color resolution
         if: inputs.suite == 'peak-sharing'

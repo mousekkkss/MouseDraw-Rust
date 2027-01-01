@@ -181,28 +181,15 @@ def run(binary, label, case, seq, seed, single):
             for line in result.splitlines():
                 if "lean_step " in line:
                     print("shallow", label, line[line.index("lean_step "):], flush=True)
-            if process.returncode == -6 and shutil.which("gdb"):
-                with tempfile.TemporaryDirectory(dir=binary.parent) as trace:
-                    cmd = ["gdb", "-quiet", "-batch", "-nx", "-iex", "set auto-load off",
-                           "-iex", "set debuginfod enabled off", "-ex", "set disable-randomization off",
-                           "-ex", f"set exec-wrapper prlimit --as={limit << 20} --core=0 --",
-                           "-ex", "run", "-ex", "bt 26", "--args", binary, test, "--exact",
-                           "--ignored", "--nocapture", "--test-threads=1"]
-                    # Thread placement can move a small failing allocation
-                    # between arenas. Diagnostic descendants never replace a
-                    # failed timed run or supply acceptance measurements.
-                    for attempt in range(5):
-                        with tempfile.TemporaryDirectory(dir=trace) as child:
-                            replay = subprocess.run(cmd, cwd=seed, timeout=180, env=dict(env, TMPDIR=child),
-                                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                        lines = replay.stdout.splitlines()
-                        got = any(line.startswith("#0") for line in lines)
-                        print("diagnostic_replay", label, seq, attempt, got, flush=True)
-                        if got:
-                            for line in lines:
-                                if line.startswith("#") or "memory allocation of" in line or "lean_step " in line:
-                                    print("shallow_trace", label, line.strip()[:205], flush=True)
-                            break
+        watching = os.environ.get("MD_FOOTPRINT_VARIANT") == "watch"
+        if (tracing and process.returncode == -6 and shutil.which("gdb")) or (watching and seq == 0):
+            from release_probe import observe_abort
+            failed = observe_abort(binary, test, seed, env, limit, label, seq, 12 if watching else 5)
+            if failed and watching:
+                # This path gathers stacks only and reports a detected failure
+                # even when the separately timed sample succeeded.
+                print("diagnostic_abort", label, case, flush=True)
+                return None
         if env.get("MD_TEST_PACED_PAINT"):
             for line in result.splitlines():
                 for mark in ("paced_abort ", "paced_pressure "):
@@ -274,6 +261,12 @@ def main():
     cli.add_argument("--verify-live", action="store_true")
     cli.add_argument("--timed-verification", action="store_true")
     args = cli.parse_args()
+    variant = os.environ.get("MD_FOOTPRINT_VARIANT", "normal")
+    if variant != "normal":
+        assert args.case.startswith("shallow") and args.proof and not args.compare
+        print("release_experiment", variant, flush=True)
+        from release_probe import configure
+        configure(variant)
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch)
         order = ["current"]
@@ -381,10 +374,11 @@ def main():
         prepare(Path.cwd(), path / "current.bin",
                 features="mousedraw-workset/diagnostics,heap-trace" if args.trace_limit else None)
         failures = []
-        if args.trace_limit:
+        if args.trace_limit or variant != "normal":
             assert args.case.startswith("shallow") and not args.compare
             from code_footprint import measure
             measure(path / "current.bin")
+        if args.trace_limit:
             os.environ["MD_TEST_SHALLOW_TRACE"] = "1"
             order = ["current", "arena1", "mapped"]
         if args.arenas:
