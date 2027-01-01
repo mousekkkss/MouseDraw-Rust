@@ -11,9 +11,14 @@ from layered import prepare
 BASE = "1a553d351aeba95972a50b0b4f2546deb8fceea1"
 
 
+LIFT = "--lift" in sys.argv
 STRIP = "--strip" in sys.argv
 if STRIP:
     BASE = "e5834aa5c53108763612ca029376d1173127e82a"
+
+
+if LIFT:
+    BASE = "c48c8ff0573aae4a4ee22af3b72d9b25f3c02af3"
 
 
 def run(binary, rev, seq, params, reference):
@@ -51,10 +56,14 @@ def main():
         reference = {}
         types = (["strip", "strip_dual", "strip_wet", "strip_axes"] if STRIP else
                  ["round", "grain", "paper", "rgb"])
+        sizes = [256, 512, 1024, 2048, 4096]
+        if LIFT:
+            sizes = [256, 1024, 4096]
+            types = [f"{kind}_lift{n}" for kind in (*types, "blend") for n in range(4)]
         for seq, rev in enumerate(order):
-            for bits, size, kind in product([8, 16], [256, 512, 1024, 2048, 4096], types):
+            for bits, size, kind in product([8, 16], sizes, types):
                 run(folder / rev, rev, seq, f"{bits} {size} {kind}", reference)
-            assert len(reference) == 40
+            assert len(reference) == len(types) * len(sizes) * 2
 
 
 if __name__ == "__main__":

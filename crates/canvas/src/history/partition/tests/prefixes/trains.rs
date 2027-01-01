@@ -23,6 +23,9 @@ fn independent_footprint() {
         }
     }
     let before = hash(doc.current_plane());
+    if let Some((base, n)) = kind.split_once("_lift") {
+        return short_suffix(doc, size, base, n.parse().unwrap());
+    }
     let ribbon = kind.starts_with("strip");
     let mut spec = specimen(size, if ribbon { "rgb" } else { kind });
     let b = &mut spec.brush;
@@ -82,4 +85,54 @@ fn independent_footprint() {
     assert_eq!(hash(ed.doc().current_plane()), after);
     let [a, b, c, d] = times;
     println!("double_train {} {a} {b} {c} {d} {}", signature.finish(), bytes(&frames));
+}
+// One short release with an already visible prefix, in its own process.
+// Preserve the last few unprocessed motion samples and the real up packet.
+fn short_suffix(doc: Document, size: u32, kind: &str, count: usize) {
+    let mut spec = specimen(size, if kind == "blend" { "paper" } else { kind });
+    spec.brush.stabilization = 0.;
+    if kind == "blend" {
+        spec.brush.paint_mode = mousedraw_ink::PaintMode::Color(mousedraw_ink::blend::Blend::Multiply);
+    }
+    doc.validate().unwrap();
+    let before = hash(doc.current_plane());
+    let x = 805.7 - 0.22 * size as f32;
+    let point = |i: usize| InkPoint::new(x + (i as f32) * size as f32 * 0.076,
+        702.3 + (i as f32 - 2.).abs() * size as f32 * 0.009,
+        0.79 + (i % 3) as f32 * 0.081, i as u64 * 4167);
+    let points: Vec<_> = (0..4+count).map(point).collect();
+    let mut up = point(points.len());
+    up.pressure = 0.;
+    let mut ed = Editor::new(doc);
+    assert!(ed.begin(spec));
+    ed.pack_on_release();
+    let mut dabs = Vec::new();
+    let start = Instant::now();
+    assert!(ed.try_push_batch_into(&points[..4], &mut dabs), "{kind} {size}");
+    let prefix = start.elapsed().as_micros();
+    let frame = ed.doc().current_plane().clone();
+    let mut signature = DefaultHasher::new();
+    hash(&frame).hash(&mut signature);
+    dabs.clear();
+    let rest = &points[4..];
+    let start = Instant::now();
+    let done = if !rest.is_empty() {
+        ed.try_end_batch_at(rest, up, &mut dabs)
+    } else { None };
+    if let Some(changed) = done {
+        assert!(changed);
+    } else {
+        for &p in rest { ed.push_into(p, &mut dabs); }
+        assert!(ed.end_at(up));
+    }
+    let end = start.elapsed().as_micros();
+    let final_image = ed.doc().current_plane().clone();
+    let after = hash(&final_image);
+    assert_ne!(before, after);
+    after.hash(&mut signature);
+    assert!(ed.undo());
+    assert_eq!(hash(ed.doc().current_plane()), before);
+    assert!(ed.redo());
+    assert_eq!(hash(ed.doc().current_plane()), after);
+    println!("double_train {} {prefix} 0 0 {end} {}", signature.finish(), bytes(&[frame, final_image]));
 }
