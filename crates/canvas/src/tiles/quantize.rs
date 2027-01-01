@@ -27,6 +27,11 @@ impl Tiles {
     }
     pub(crate) fn quantize_visible<const COMPACT: bool>(&mut self, [width, height]: Coord, dirty: &BTreeSet<Coord>) -> Option<bool> {
         if dirty.is_empty() {return Some(false);}
+        // A large final pass can hand the old allocation back per page.
+        // On compact devices use the same lossless byte conversion even
+        // when no outstanding display reader forces a copy. Small changes
+        // can continue to round in place.
+        let wide = COMPACT && dirty.len() >= 48;
         let mut withdrawn=false;
         let bands=Arc::make_mut(&mut self.0);
         for &[cx,cy] in dirty {
@@ -40,7 +45,7 @@ impl Tiles {
             // page. A missing mask reads the layer default, not transparent.
             let Some(band)=bands.get_mut(&cy) else {withdrawn=true;continue;};
             let Some(tile)=Arc::make_mut(band).get_mut(&cx) else {withdrawn=true;continue;};
-            if COMPACT && w == SIDE && h == SIDE && Arc::strong_count(tile) > 1
+            if COMPACT && w == SIDE && h == SIDE && (wide || Arc::strong_count(tile) > 1)
                 && let Some(converted) = tile.quantized_prefix()
             {
                 *tile = Arc::new(converted);

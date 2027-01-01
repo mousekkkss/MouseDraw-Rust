@@ -124,6 +124,9 @@ fn sole_color_projection() {
                 }
                 let ns = start.elapsed().as_nanos();
                 retained[i] = image.iter().map(|(_, p)| p.buffer_bytes()).sum::<usize>();
+                if i == 1 && n >= 48 {
+                    assert_eq!(retained[i], n as usize * PIXELS * 4);
+                }
                 for (k, t) in image.iter() {
                     assert!(t.same_pixels(expected.tile(k).unwrap()));
                 }
