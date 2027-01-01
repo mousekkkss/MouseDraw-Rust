@@ -112,6 +112,8 @@ if ADJACENT:
         BASE = "1935f23f6c9b5a84956e870b7de9ba216fbd1107"
     if "--crossing-cells" in sys.argv:
         BASE = "03a7e42d13a4540a63fd696011419d06e8945f23"
+    if "--fine-gain" in sys.argv:
+        BASE = "78a6c136027e52c2789bd1e83c1857db6675a510"
     if "--quad-paint" in sys.argv:
         BASE = "04f15dee3332b32c46ce5130d7fd2de3c091bdd5"
 

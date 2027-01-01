@@ -20,14 +20,18 @@ impl<const N: usize> Line<N> {
         let next: [f64; 4] = std::array::from_fn(|i| old[i] + (65535. - old[i]) * density[i]);
         let mut result = samples.map(|(_, c)| c);
         if COLOR && old != [0.; 4] {
-            let gain: [f64; 4] = std::array::from_fn(|i| 65535. * density[i] / next[i].max(1.));
+            // At zero alpha the first deposit must replace even hidden
+            // RGB. A unit gain is exact here: both channels and their
+            // difference are small integers. Decide once per pixel so all
+            // three channels follow the same ordered arithmetic.
+            let gain: [f64; 4] = std::array::from_fn(|i| {
+                if old[i] == 0. { 1. } else { 65535. * density[i] / next[i].max(1.) }
+            });
             for c in 0..3 {
                 for i in 0..4 {
-                    if old[i] != 0. {
-                        let before = f64::from(pixels[i][c]);
-                        let target = f64::from(result[i][c]);
-                        result[i][c] = (before + (target - before) * gain[i] + 0.5) as u16;
-                    }
+                    let before = f64::from(pixels[i][c]);
+                    let target = f64::from(result[i][c]);
+                    result[i][c] = (before + (target - before) * gain[i] + 0.5) as u16;
                 }
             }
         }
@@ -77,6 +81,29 @@ mod tests {
                     assert_eq!(reference.peak, line.peak);
                     assert_eq!(reference.touched, line.touched);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_mixed_group_replaces_every_hidden_word_even_below_half_a_density_unit() {
+        let mut line = Line {
+            paint: [[0; 4]; 4], touched: [false; 4], peak: [0; 4], sheet: [1.; 4],
+        };
+        for v in 0..=u16::MAX {
+            let samples = [
+                (f32::MIN_POSITIVE, [v, !v, v.rotate_left(4), 65535]),
+                (0.25 / 65535., [!v, v, 0, 3]),
+                (0.5, [65535, !v, v, 1]),
+                (1., [v, 65535, 0, 0]),
+            ];
+            line.paint = [[!v, v, 65535, 0], [v, !v, 7, 0], [0, 1, 2, 1], [0, v, !v, 65535]];
+            let prior = line.paint;
+            assert!(line.fine_group::<true>(0, samples, 0.75, 0.73, true, false));
+            for (i, (amount, ink)) in samples.into_iter().enumerate() {
+                let mut d = Deposit { original: [0; 4], paint: prior[i] };
+                d.add_density([0; 4], ink, f64::from(amount) * 0.75);
+                assert_eq!(d.paint, line.paint[i]);
             }
         }
     }
