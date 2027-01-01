@@ -101,3 +101,18 @@ fn constrained_paint_lane() {
     println!("pressure_replay {mode} {replayed}");
     println!("pressure_stroke {mode} {}", !writer.refused_contact);
 }
+
+#[test]
+fn refused_serial_prefix_releases_editor_before_the_reply_reaches_the_ui() {
+    let mut doc = Document::new(2048, 2048, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels.row_mut(0, 0, 2048)[0] = [7, 8, 0, 65535];
+    let weak = std::sync::Arc::downgrade(doc.current_plane().tile([0,0]).unwrap());
+    let mut writer = Some((74, Editor::new(doc)));
+    assert_eq!(weak.strong_count(), 1);
+    let packet = Lane::refused(&mut writer, 12, None);
+    assert!(writer.is_none());
+    assert_eq!(weak.strong_count(), 0);
+    assert!(packet.refused && packet.sealed.is_none() && packet.pixels.is_empty());
+    assert!(matches!(packet.change, Change::None));
+    assert_eq!((packet.id, packet.ack), (74, 12));
+}

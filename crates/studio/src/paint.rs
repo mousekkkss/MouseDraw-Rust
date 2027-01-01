@@ -299,6 +299,16 @@ struct Lane {
     redirect: Option<SyncSender<Packet>>,
 }
 impl Lane {
+    // Do not let a failed prefix keep the private editor and the partly
+    // rasterized plane alive while the UI still has a second batch queued.
+    // The original samples, gaps and lift remain with the producer.
+    fn refused(active: &mut Option<(u64, Editor)>, ack: usize, work: Option<pacing::Work>) -> Packet {
+        let (id, editor) = active.take().unwrap();
+        drop(editor);
+        Packet { refused: true, work, id, ack, pixels: Tiles::default(),
+                 change: Change::None, sealed: None, completed: Instant::now() }
+    }
+
     /// An interrupted pen must not pin the active project, the second editor
     /// or an unconsumed tile packet while the window stays idle. Detach only
     /// the mailbox, keeping both workers for the next stroke.
@@ -410,6 +420,7 @@ impl Lane {
                             wake.notify();
                             continue 'receive;
                         }
+                        if editor.stroke_refused() { break; }
                         if run.lift {editor.start_segment();}
                         let points=run.points;
                         dabs.clear();
@@ -428,22 +439,28 @@ impl Lane {
                         for &point in points {
                             dabs.clear();
                             editor.push_into(point, &mut dabs);
+                            if editor.stroke_refused() { break; }
                         }
                     }
-                    let sealed = sealed.or_else(|| batch.end.then(|| commit(editor, batch.up)));
-                    let packet = Packet {
-                        refused: editor.stroke_refused(),
-                        work,
-                        id: *id,
-                        ack,
-                        change: editor.take_change(),
-                        pixels: editor.doc().current_plane().clone(),
-                        sealed,
-                        completed: Instant::now(),
+                    let sealed = sealed.or_else(|| {
+                        (batch.end && !editor.stroke_refused()).then(|| commit(editor, batch.up))
+                    });
+                    let packet = if editor.stroke_refused() {
+                        Self::refused(&mut active, ack, work)
+                    } else {
+                        let packet = Packet {
+                            refused: false,
+                            work,
+                            id: *id,
+                            ack,
+                            change: editor.take_change(),
+                            pixels: editor.doc().current_plane().clone(),
+                            sealed,
+                            completed: Instant::now(),
+                        };
+                        if batch.end { active = None; }
+                        packet
                     };
-                    if batch.end {
-                        active = None;
-                    }
                     if out.send(packet).is_err() && batch.ticket.strong_count() != 0 {
                         return;
                     }
