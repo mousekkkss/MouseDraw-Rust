@@ -90,9 +90,9 @@ fn thermal_suspension_quiets_idle_tabs_but_keeps_force_pressure_and_cooldown() {
         let tab = &mut desk.projects.tabs[0];
         assert!(!tab.resident() && !tab.busy());
         // A short read can finish between enqueueing and the first poll.
-        if !tab.hydrate(&pool, 128 << 20).unwrap() {
+        if !tab.hydrate(&pool, 128 << 20, &desk.projects.journal_cache).unwrap() {
             pool.submit(Priority::Interactive, 1, |_| Ok(())).unwrap().join().unwrap();
-            assert!(tab.hydrate(&pool, 128 << 20).unwrap());
+            assert!(tab.hydrate(&pool, 128 << 20, &desk.projects.journal_cache).unwrap());
         }
         let editor = tab.body.editor_mut().unwrap();
         assert_eq!(editor.doc().current_plane().pixel(3, 0)[0], 15227);

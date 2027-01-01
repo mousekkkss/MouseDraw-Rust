@@ -236,6 +236,9 @@ def run(binary, label, case, seq, seed, single):
                 # Keep the capture order. A separate key/revision can be active
                 # during a tab switch, outside the measured autosave window.
                 import re
+                for planes, journal, elapsed in re.findall(
+                        r"wake_rebind planes=(\d+) journal=(\d+) us=(\d+)", result):
+                    print("cycle_rebound", planes, journal, elapsed)
                 costs = []
                 pending = None
                 for kind, values in re.findall(r"cycle_(saving|stage|commit|cost) ([0-9 ]+)", result):

@@ -85,7 +85,7 @@ fn dormant_tab_wake_cost() {
                 tab.reading = Some(pool.submit(Priority::Interactive,
                     archive.restore_bytes() + (1 << 20), move |ctx| {
                         thread::sleep(Duration::from_millis(170));
-                        let doc = archive.thaw_with_limit(ctx, cap)?;
+                        let doc = archive.thaw_verified(ctx, cap)?;
                         tx.send(Instant::now()).unwrap();
                         Ok(doc)
                     }).unwrap());

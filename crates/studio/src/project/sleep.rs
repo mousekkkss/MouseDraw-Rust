@@ -2,7 +2,7 @@
 //! evict any active data until a verified archive is available.
 use super::*;
 use mousedraw_canvas::{HistoryId, Suspended, history::ColdSnapshot};
-use mousedraw_workset::{FrozenDocument, Spool};
+use mousedraw_workset::{FrozenDocument, Spool, VerifiedThaw};
 use std::mem;
 #[cfg(test)]
 mod thermal;
@@ -57,7 +57,7 @@ pub struct Tab {
     cold: ColdHistory,
     pub parked_at: f64,
     pending: Option<Freeze>,
-    reading: Option<Ticket<Document>>,
+    reading: Option<Ticket<VerifiedThaw>>,
     retry: f64,
     pub force: bool,
 }
@@ -120,7 +120,9 @@ impl Tab {
     pub(super) fn cancel_hydrate(&mut self) {
         self.reading = None;
     }
-    pub(super) fn hydrate(&mut self, pool: &Scheduler, budget: usize) -> Result<bool, String> {
+    pub(super) fn hydrate(
+        &mut self, pool: &Scheduler, budget: usize, cache: &mds::JournalCache,
+    ) -> Result<bool, String> {
         self.pending = None;
         match &self.body {
             Body::Live(_) => return Ok(true),
@@ -133,7 +135,7 @@ impl Tab {
                     }
                     let archive = archive.clone();
                     self.reading = Some(pool.submit(Priority::Interactive, bytes, move |ctx| {
-                        archive.thaw_with_limit(ctx, budget)
+                        archive.thaw_verified(ctx, budget)
                     })?);
                 }
             }
@@ -142,9 +144,19 @@ impl Tab {
             && let Some(result) = ticket.try_take()
         {
             self.reading = None;
-            let doc = result?;
+            let thaw = result?;
             if let Body::OnDisk(shell, _) = mem::replace(&mut self.body, Body::Moving) {
-                self.body = Body::Live(Box::new(shell.resume(doc)));
+                // This exact tab still owns its suspended editor. Only
+                // reconnect proven immutable planes, before handing any
+                // editable owner to the caller. A missing or shared index
+                // is a cache miss and cannot block resuming the editor.
+                #[cfg(feature = "save-trace")]
+                let start = std::time::Instant::now();
+                let _main = self.file.base.as_mut().map_or(0, |stamp| stamp.rebind(&thaw));
+                let _journal = self.file.io.rebind_after_wake(cache, &thaw);
+                #[cfg(feature = "save-trace")]
+                eprintln!("wake_rebind planes={_main} journal={_journal} us={}", start.elapsed().as_micros());
+                self.body = Body::Live(Box::new(shell.resume(thaw.into_document())));
                 return Ok(true);
             }
         }
@@ -381,7 +393,7 @@ impl Desk {
                 self.projects.activate = None;
                 return;
             };
-            match self.projects.tabs[i].hydrate(pool, self.resources.limits.bytes()) {
+            match self.projects.tabs[i].hydrate(pool, self.resources.limits.bytes(), &self.projects.journal_cache) {
                 Ok(true) => {
                     let tab = self.projects.tabs.remove(i);
                     if let Body::Live(editor) = tab.body {

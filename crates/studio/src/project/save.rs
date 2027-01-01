@@ -199,6 +199,22 @@ pub struct Writes {
     pub generation_count: u64,
 }
 impl Writes {
+    // The recovery file has its own block offsets, validation stamp
+    // and lease. Never lend it a main file's cache, even when both
+    // snapshots represent the very same editor revision.
+    pub(super) fn rebind_after_wake(
+        &mut self, cache: &mds::JournalCache, thaw: &mousedraw_workset::VerifiedThaw,
+    ) -> usize {
+        if self.log.is_some() { return 0; }
+        if let Some(stamp) = self.log_base.as_mut() {
+            stamp.rebind(thaw)
+        } else if self.parked.is_some() {
+            cache.try_rebind(&self.log_path, thaw)
+        } else {
+            0
+        }
+    }
+
     fn snapshots(&self) -> usize {
         usize::from(self.active.as_ref().is_some_and(|job| !job.task.is_finished()))
             + usize::from(matches!(&self.log, Some(LogJob::Write(task)) if !task.is_finished()))

@@ -98,9 +98,9 @@ fn sleeping_tabs_keep_ordered_neighbours_single_edits_and_the_active_sheet() {
         freeze(&mut tab);
         assert!(tab.accept(CAP).unwrap().is_some());
         assert!(!tab.resident());
-        if !tab.hydrate(&pool, CAP).unwrap() {
+        if !tab.hydrate(&pool, CAP, &desk.projects.journal_cache).unwrap() {
             drain(&pool, Priority::Interactive);
-            assert!(tab.hydrate(&pool, CAP).unwrap());
+            assert!(tab.hydrate(&pool, CAP, &desk.projects.journal_cache).unwrap());
         }
         let e = tab.body.editor_mut().unwrap();
         assert!(!e.unsaved());
@@ -136,4 +136,47 @@ fn sleeping_tabs_keep_ordered_neighbours_single_edits_and_the_active_sheet() {
         assert!(tab.accept(CAP).unwrap().is_some());
         assert_eq!(pixel(tab.body.editor_mut().unwrap()), changed);
     }
+}
+
+#[test]
+fn the_first_autosave_after_resuming_a_tab_reuses_only_unchanged_planes() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = Desk::new(dir.path().to_owned(), true, None);
+    let mut file = Project::blank(&desk.projects.root, &desk.projects.store);
+    let path = dir.path().join("tab.mds");
+    let ctx = Context::standalone();
+    let pool = Scheduler::new(1, 8, CAP).unwrap();
+    let mut doc = Document::new(8192, 8192, Depth::Sixteen).unwrap();
+    let hidden = [817, 36025, 11, 0];
+    doc.active_mut().pixels.row_mut(7, 4, 8192)[0] = hidden;
+    let mut mask = Tiles::default();
+    mask.row_mut(129, 7, 8192)[0] = [0, 0, 0, 16267];
+    doc.active_mut().mask = Some(mask);
+    let editor = Editor::new(doc);
+    file.base = Some(mds::save(&path, editor.doc(), None, editor.revision(), &ctx).unwrap().stamp);
+    file.path = Some(path.clone());
+    let mut tab = Tab::background(file, editor, 0.);
+    tab.freeze(&pool, dir.path().to_owned(), None, CAP as u64, true).unwrap();
+    drain(&pool, Priority::Background);
+    assert!(tab.accept(CAP).unwrap().is_some() && !tab.resident());
+    let cache = &desk.projects.journal_cache;
+    assert!(tab.hydrate(&pool, 1, cache).is_err() && !tab.resident());
+    if !tab.hydrate(&pool, CAP, cache).unwrap() {
+        drain(&pool, Priority::Interactive);
+        assert!(tab.hydrate(&pool, CAP, cache).unwrap());
+    }
+    let editor = tab.body.editor_mut().unwrap();
+    assert_eq!(editor.doc().current_plane().pixel(7, 4), hidden);
+    editor.edit("low bit", |d| {
+        d.active_mut().pixels.row_mut(7, 4, 8192)[0][0] ^= 1;
+        Ok(())
+    }).unwrap();
+    let saved = mds::save(&path, editor.doc(), tab.file.base.as_ref(), editor.revision(), &ctx).unwrap();
+    assert_eq!((saved.stats.shared_planes, saved.stats.shared_tiles, saved.stats.encoded_tiles), (1, 1, 1));
+    let (read, stamp) = mds::load(path, &ctx).unwrap();
+    assert_eq!(stamp, saved.stamp);
+    assert_eq!(read.current_plane().pixel(7, 4), [816, 36025, 11, 0]);
+    assert_eq!(read.active_layer().mask.as_ref().unwrap().pixel(129, 7)[3], 16267);
+    assert!(editor.undo());
+    assert_eq!(editor.doc().current_plane().pixel(7, 4), hidden);
 }

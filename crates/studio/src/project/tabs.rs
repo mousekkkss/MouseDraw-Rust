@@ -336,7 +336,7 @@ impl Desk {
         match self
             .resources
             .queue()
-            .and_then(|pool| tab.hydrate(&pool, budget))
+            .and_then(|pool| tab.hydrate(&pool, budget, &self.projects.journal_cache))
         {
             Ok(true) => state.wake = None,
             Ok(false) => state.wake = Some(id),
