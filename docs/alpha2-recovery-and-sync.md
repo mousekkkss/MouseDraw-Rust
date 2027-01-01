@@ -51,3 +51,16 @@
 - [旧版重现](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53202892079)发现待发送队列已满时，拒绝的撤销可能在重连后变成第 257 次操作。`63fdf1d` 使后台撤销和重做在队列接受后才生效，失败时保留原游标、工程和队列。[修复后回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53203248598)另查正常落笔在拥塞期间仍会保留。
 - [配对策略原失败](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53202572150)中，一端为手动，另一端的默认设置却会恢复自动同步。`d9e780e` 在初次连接与自动重连时尊重任一端的暂停选择。明确切换仍按[两端设置](collaboration.md)生效。见[状态机](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53203528755)、[独立进程](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53203529536)、[蒙版冲突](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53203528839)和[分帧回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53203247843)。
 - [双向接画回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53203850873)用旋转、平移、缩放和镜像后的屏幕坐标落笔，检查目标和容易画反的对照位置、手动同步、网络中断后重连及原标签保留。发生冲突时，工作台先接收本地分支，再接受替换或处理断开。回放运行在云端工作台，不代表平板实体笔、实际 Wi-Fi 或屏幕显示时延。
+
+## 暂停、重连与未发笔画
+
+这些是云端合成回归。保留原有的消息格式与协议版本。旧平板没有等待设置确认的逻辑，混合版本仍应单独验证。
+
+| 场景 | 改动与验证 |
+|---|---|
+| 工程回执先到，手动模式稍后才到 | [分开发送的原失败](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53206861593)中，电脑在点击同步之前已经提交了 1 笔。`97b2041` 先交换控制消息，等按序送达的接画能力消息，或者已发心跳的匹配应答。[修复后](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53207334683)先确认主机仍为 0 笔，再显式同步并核对完整工程。 |
+| 两端画稿相同，先前的全量快照过大 | 在 8 MiB 接收预算下先用增量同步 56 加 9 张不同的图块。[强制全量同步失败](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53207253141)后，真实冲突会被覆盖，另一组原本可提交的笔画也被挡住。`ed6c250` 分别保存传输错误与编辑冲突，核实同一修订与摘要后再确认一次。[97 项回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53207868913)覆盖不同步内容、手动提交和重叠冲突。 |
+| 离线时保留本机原稿，并选择主机版本 | [旧逻辑](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53208694498)先发送放弃序号，再丢失确认，主机一直显示接收失败。`5179de5` 只用本次连接的准确检查点解除传输提示。单一回执不能删除未送出的队列，失效票据和错误摘要不能确认最新内容。[101 项回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53209060477)还核对重复消息与原稿内容。 |
+| 界面忙，24 个回信位置用尽 | [原有两项失败](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53208872139)分别观察到后台已实时同步而面板仍显示手动，以及手动暂停后仍显示实时。`5effcf7` 将最新约定放入可重试的状态报告。用户刚选择的模式受本地命令次序保护，提交失败的命令不占序号。[50 项连接回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53209183578)核对两种方向、下一笔、显示单位以及同步后的完整摘要。 |
+
+另见[独立进程双向验证](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53209184565)与[两端蒙版冲突复测](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53208160057)。实时预览点、正式工程和用户主动请求同步的命令仍然单独处理。
