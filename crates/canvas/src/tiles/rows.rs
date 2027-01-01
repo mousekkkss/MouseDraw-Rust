@@ -190,6 +190,19 @@ impl Tile {
         }
     }
 
+    /// Raw RGBA storage only, as (heap bytes, anonymous mapping bytes).
+    /// Include the mapping handle on the heap. A compact page with a
+    /// borrowed full view is still a compact page, not a reusable raw box.
+    #[doc(hidden)]
+    #[inline]
+    pub fn raw_backing_bytes(&self) -> Option<(usize, usize)> {
+        match &self.storage {
+            Storage::Raw(RawPage::Heap(_)) => Some((BYTES, 0)),
+            Storage::Raw(raw @ RawPage::Anonymous(_)) => Some((raw.metadata_bytes(), BYTES)),
+            _ => None,
+        }
+    }
+
     /// Borrow an existing contiguous buffer if available, without allocating
     /// one. Encoders can stream rows directly into their output otherwise.
     #[inline]
