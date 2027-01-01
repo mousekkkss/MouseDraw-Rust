@@ -268,10 +268,14 @@ impl Resources {
             .filter(|(p, _)| *p == root)
             .map(|(_, s)| s.clone());
         let path = root.clone();
-        let priority = if keep < 4 {
-            Priority::Background
-        } else {
-            Priority::Idle
+        // A keep-zero spill has already crossed the immediate pressure
+        // threshold. Admit it as a save from the start. Otherwise a queue
+        // full of paused previews can refuse it before promotion, or a
+        // worker can pick it up with the slower background checkpoints.
+        let priority = match keep {
+            0 => Priority::Save,
+            1..=3 => Priority::Background,
+            _ => Priority::Idle,
         };
         let restore_limit = self.limits.bytes();
         self.cold.older.try_reserve(1).map_err(|_| "工作内存不足，已保留历史原件")?;
@@ -291,7 +295,7 @@ impl Resources {
             Ok((disk, frozen))
         })?;
         self.cold.pending = Some(pending);
-        self.cold.saving = Some(Spill { id, root, task, expedited: false });
+        self.cold.saving = Some(Spill { id, root, task, expedited: keep == 0 });
         Ok(())
     }
 }

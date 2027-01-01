@@ -118,6 +118,48 @@ fn newest_large_step_can_park_during_the_next_contact_and_cancel_restores_both()
 }
 
 #[test]
+fn urgent_spill_can_enter_a_queue_full_of_paused_previews() {
+    use mousedraw_canvas::{Brush, Depth, StrokeSpec, Tool};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut d = Desk::new(tmp.path().to_owned(), true, None);
+    let mut doc = Document::new(512, 256, Depth::Sixteen).unwrap();
+    let color = [1345, 2416, 4321, 0];
+    doc.active_mut().pixels.row_mut(2, 4, 1)[0] = color;
+    d.editor = Editor::new(doc);
+    d.editor.add_layer().unwrap();
+    let id = d.editor.cold_candidate(0).unwrap().0;
+    let pool = d.resources.queue().unwrap();
+    pool.set_drawing(true);
+    let mut held = Vec::new();
+    loop {
+        match pool.submit(Priority::Idle, 1, |_| Ok(())) {
+            Ok(ticket) => held.push(ticket),
+            Err(error) => { assert!(Scheduler::queue_full(&error)); break; }
+        }
+        assert!(held.len() <= 128);
+    }
+    assert!(!held.is_empty());
+    assert!(d.editor.begin(StrokeSpec {
+        brush: Brush::studio_default(Tool::Brush), tool: Tool::Brush,
+        seed: 23, color: [1, 2, 3, 65535],
+    }));
+    d.resources.begin_spill(&d.editor, &d.data, 0).unwrap();
+    assert!(d.resources.cold.saving.as_ref().unwrap().expedited);
+    // The other reserved admission remains available to real input.
+    let pen = pool.submit(Priority::Interactive, 1, |_| Ok(17)).unwrap();
+    drain(&mut d);
+    assert_eq!(pen.join().unwrap(), 17);
+    assert!(held.iter().all(|ticket| !ticket.is_finished()));
+    assert!(d.resources.cold.archive(id).is_some());
+    drop(held);
+    d.editor.cancel();
+    pool.set_drawing(false);
+    d.step_history(false);
+    drain(&mut d);
+    assert_eq!(d.editor.doc().current_plane().pixel(2, 4), color);
+}
+
+#[test]
 fn queued_spill_makes_progress_while_the_next_stroke_is_live() {
     use mousedraw_canvas::{Brush, Depth, StrokeSpec, Tile, Tiles, Tool, tiles::{EDGE, PIXELS}};
     use std::{collections::BTreeSet, sync::Arc};
