@@ -116,6 +116,24 @@ impl Coverage {
         }
     }
 
+    /// Retain unrounded coverage for the next packet.
+    #[inline]
+    fn retain_line(&mut self, left: u32, y: u32, line: &[u16]) {
+        let mut start = 0;
+        while start < line.len() {
+            let x = left as usize + start;
+            let stop = line.len().min(start + SIDE - x % SIDE);
+            let values = &line[start..stop];
+            if values.iter().any(|&v| v != 0) {
+                let key = ((x / SIDE) as u32, y / SIDE as u32);
+                let page = self.0.entry(key).or_insert_with(Self::blank_page);
+                let offset = y as usize % SIDE * SIDE + x % SIDE;
+                page[offset..offset + values.len()].copy_from_slice(values);
+            }
+            start = stop;
+        }
+    }
+
     /// A fixed ink on an empty, unselected span needs no colour mix.
     /// The projected line already includes all previous impressions.
     fn accumulated(
@@ -134,21 +152,7 @@ impl Coverage {
         {
             return self.apply(out, row, terminal, |i, _| line[i]);
         }
-        if !terminal {
-            let mut start = 0;
-            while start < line.len() {
-                let x = row.x as usize + start;
-                let stop = line.len().min(start + SIDE - x % SIDE);
-                let values = &line[start..stop];
-                if values.iter().any(|&v| v != 0) {
-                    let key = ((x / SIDE) as u32, row.y / SIDE as u32);
-                    let page = self.0.entry(key).or_insert_with(Self::blank_page);
-                    let offset = row.y as usize % SIDE * SIDE + x % SIDE;
-                    page[offset..offset + values.len()].copy_from_slice(values);
-                }
-                start = stop;
-            }
-        }
+        if !terminal { self.retain_line(row.x, row.y, line); }
         let [r, g, b, _] = row.ink;
         out.clear();
         out.extend(line.iter().map(|&a| {
@@ -293,6 +297,17 @@ impl Raster {
         let mut current_scan = crate::EMPTY_SCAN;
         let mut prior_scan = crate::EMPTY_SCAN;
         while !line.is_empty() {
+            if !self.capture && self.epochs.is_empty() {
+                let n = surface.write_blank_coverage(x, y, ink, cap, line);
+                if n != 0 {
+                    // Preserve even sub-word deposits. Only the display
+                    // weight is rounded, never the next packet's baseline.
+                    if !terminal { self.coverage.retain_line(x, y, &line[..n]); }
+                    line = &line[n..];
+                    x += n as u32;
+                    continue;
+                }
+            }
             let pixels = surface.scan(x, y, &mut current_scan);
             let mask = surface.mask(x, y);
             let base = surface

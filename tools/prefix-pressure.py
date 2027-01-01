@@ -10,19 +10,21 @@ BASE = "81d1d7b8766e36c881786adb2a7323ca69730ed9"
 
 def main(paired):
     with tempfile.TemporaryDirectory() as tmp:
+        base = "f76186b9997469a709cfceb5be6113f24213c593" if "--intermediate" in sys.argv else BASE
         folder = Path(tmp)
         order = ["current"]
         if paired:
             old = folder / "prior"
-            subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
-            subprocess.run(["git", "worktree", "add", "--detach", old, BASE], check=True)
+            subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
+            subprocess.run(["git", "worktree", "add", "--detach", old, base], check=True)
             path = Path("crates/canvas/src/history/partition/tests/prefixes.rs")
             (old / path).write_bytes(path.read_bytes())
             module = old / "crates/canvas/src/history/partition.rs"
             text = module.read_text(encoding="utf-8")
             assert text.count("    mod materials;") == 1
-            module.write_text(text.replace("    mod materials;", "    mod materials;\n    mod prefixes;"),
-                              encoding="utf-8")
+            if "    mod prefixes;" not in text:
+                module.write_text(text.replace("    mod materials;", "    mod materials;\n    mod prefixes;"),
+                                  encoding="utf-8")
             prepare(old, folder / "prior.bin", "canvas")
             order = ["prior", "current", "current", "prior", "current", "prior"]
         prepare(Path.cwd(), folder / "current.bin", "canvas")

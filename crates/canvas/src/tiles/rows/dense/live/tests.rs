@@ -105,3 +105,46 @@ fn padding_and_fully_quantized_black_do_not_leave_an_incorrect_tile() {
     black.prune(&dirty);
     assert!(black.is_empty());
 }
+
+#[test]
+fn new_levels_skip_identical_writes_and_do_not_share_after_first_change() {
+    let mut tiles = Tiles::default();
+    assert_eq!(tiles.write_levels(3,5,INK,&[0;6]), Some(false));
+    assert!(tiles.is_empty());
+    assert_eq!(tiles.write_levels(3,5,INK,&[5, 0, 1]), Some(true));
+    let snapshot = tiles.clone();
+    assert_eq!(tiles.write_levels(3,5,INK,&[5, 0, 1]), Some(false));
+    assert!(snapshot.same(&tiles));
+    assert_eq!(tiles.write_levels(3,5,[123;3],&[8]), None);
+    assert_eq!(tiles.write_levels(3,5,INK,&[0,0,0]), None);
+    assert!(snapshot.same(&tiles));
+    assert_eq!(tiles.write_levels(3,5,INK,&[9, 1, 2]), Some(true));
+    assert_eq!(snapshot.pixel(4,5), CLEAR);
+    assert_eq!(tiles.pixel(4,5), pixel(1));
+    let _ = page(&tiles).pixels();
+    assert_eq!(tiles.write_levels(3,5,INK,&[12]), None);
+}
+
+#[test]
+fn colored_prefix_keeps_every_channel_bin_and_preserves_historical_padding() {
+    let mut plane = Tiles::default();
+    let mut raw: Vec<Color> = (0..PIXELS).map(|i| std::array::from_fn(|k| (i*4+k) as u16)).collect();
+    raw[77] = [353, 64464, 65535, 0];
+    let s = raw.clone();
+    plane.set([0,0], Some(Arc::new(Tile::from_pixels(raw).unwrap())));
+    let snapshot = plane.clone();
+    let mut partial = plane.clone();
+    let dirty = BTreeSet::from([[0,0]]);
+    assert!(!plane.quantize_compact([EDGE; 2], &dirty));
+    assert!(!partial.quantize_compact([EDGE-2, EDGE-3], &dirty));
+    assert!(page(&plane).buffer_bytes() < BYTES * 2/3);
+    assert!(page(&snapshot).matches_pixels(&s));
+    assert!(!page(&plane).is_opaque());
+    let target = page(&plane).read_pixels();
+    let cropped = page(&partial).read_pixels();
+    for (i,&original) in s.iter().enumerate() {
+        let expected = rgba16(rgba8(original));
+        assert_eq!(target[i], expected);
+        assert_eq!(cropped[i], if i / SIDE < SIDE-3 && i % SIDE < SIDE-2 { expected } else { original });
+    }
+}

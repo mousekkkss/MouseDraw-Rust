@@ -17,7 +17,13 @@ impl Tiles {
     /// Return whether an invalidated page was withdrawn before final conversion.
     /// Unlike checking for empty pages after pruning, this distinguishes a
     /// rewind from a newly painted value equal to the mask's default.
-    pub(crate) fn quantize_eight(&mut self, [width, height]: Coord, dirty: &BTreeSet<Coord>) -> bool {
+    pub(crate) fn quantize_eight(&mut self, size: Coord, dirty: &BTreeSet<Coord>) -> bool {
+        self.quantize_visible::<false>(size, dirty)
+    }
+    pub(crate) fn quantize_compact(&mut self, size: Coord, dirty: &BTreeSet<Coord>) -> bool {
+        self.quantize_visible::<true>(size, dirty)
+    }
+    fn quantize_visible<const COMPACT: bool>(&mut self, [width, height]: Coord, dirty: &BTreeSet<Coord>) -> bool {
         if dirty.is_empty() {return false;}
         let mut withdrawn=false;
         let bands=Arc::make_mut(&mut self.0);
@@ -32,6 +38,12 @@ impl Tiles {
             // page. A missing mask reads the layer default, not transparent.
             let Some(band)=bands.get_mut(&cy) else {withdrawn=true;continue;};
             let Some(tile)=Arc::make_mut(band).get_mut(&cx) else {withdrawn=true;continue;};
+            if COMPACT && w == SIDE && h == SIDE && Arc::strong_count(tile) > 1
+                && let Some(converted) = tile.quantized_prefix()
+            {
+                *tile = Arc::new(converted);
+                continue;
+            }
             if let Some(converted) = tile.quantized_ink(w, h) {
                 *tile = Arc::new(converted);
                 continue;

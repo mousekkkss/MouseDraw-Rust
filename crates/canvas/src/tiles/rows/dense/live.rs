@@ -59,6 +59,49 @@ fn compatible(rgb: [u16; 3], src: &[Color]) -> bool {
 }
 
 impl Tiles {
+    /// A direct normal packet with no pre-stroke page can publish the
+    /// exact visible alpha. No RGB reconstruction or post-hoc comparison
+    /// is needed. Decline for a different color, raw or promoted page.
+    pub(crate) fn write_levels(&mut self, x: u32, y: u32, rgb: [u16;3], src: &[u16]) -> Option<bool> {
+        let key @ [cx,cy] = coord(x, y);
+        let start = offset(x,y);
+        assert!(src.len() <= SIDE - start % SIDE);
+        let range = start..start + src.len();
+        let visible = src.iter().any(|&a| a != 0);
+        let fresh = if let Some(tile) = self.tile(key) {
+            let Storage::Dense(page) = &tile.storage else { return None; };
+            if page.opaque.is_some() { return None; }
+            let guard = page.encoded.read().unwrap_or_else(|e| e.into_inner());
+            let Samples::Alpha(t, data) = guard.as_ref()? else { return None; };
+            if t.rgb != rgb { return None; }
+            if &data[range.clone()] == src { return Some(false); }
+            if !visible { return None; }
+            None
+        } else {
+            if !visible { return Some(false); }
+            Some(Arc::new(Dense::new_ink(rgb, None)?))
+        };
+        let band = Arc::make_mut(&mut self.0).entry(cy).or_default();
+        let pages = Arc::make_mut(band);
+        let tile = if let Some(fresh) = fresh {
+            pages.entry(cx).or_insert(fresh)
+        } else {
+            pages.get_mut(&cx)?
+        };
+        if Arc::strong_count(tile) > 1 {
+            let Storage::Dense(page) = &tile.storage else { return None; };
+            *tile = Arc::new(page.fork(rgb)?);
+        }
+        let current = Arc::make_mut(tile);
+        let Storage::Dense(page) = &mut current.storage else { return None; };
+        let Samples::Alpha(_, data) = page.encoded.get_mut().unwrap_or_else(|e| e.into_inner()).as_mut()?
+            else { return None; };
+        current.opaque.take();
+        page.source = None;
+        data[range].copy_from_slice(src);
+        Some(true)
+    }
+
     /// The history writer splits spans at tile boundaries before calling.
     pub(crate) fn write_pigment(&mut self, x: u32, y: u32, rgb: [u16; 3], src: &[Color]) {
         let [cx, cy] = coord(x, y);
@@ -97,10 +140,35 @@ impl Tiles {
 
 #[inline]
 fn byte(v: u16) -> u8 {
-    ((u32::from(v) + 128) / 257) as u8
+    let t = v.saturating_add(128);
+    ((t - (t >> 8)) >> 8) as u8
 }
 
 impl Tile {
+    /// The display still owns the full working page. Write final 8-bit
+    /// values into their own half-size page instead of copying all 16-bit
+    /// words only to overwrite them. Skip sparse and uniform candidates
+    /// so the ordinary blank or repeated-row encoder remains available.
+    pub(in crate::tiles) fn quantized_prefix(&self) -> Option<Self> {
+        let Storage::Raw(src) = &self.storage else { return None; };
+        let mut marked = 0;
+        let mut varied = 0;
+        for y in (2..SIDE).step_by(8) {
+            let row = &src[y*SIDE..][..SIDE];
+            for x in (3..SIDE).step_by(16) {
+                marked += usize::from(row[x][3] >= 129);
+                varied += usize::from(row[x][..3] != row[x+1][..3]);
+            }
+        }
+        if marked < 48 || varied < 8 { return None; }
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(PIXELS).ok()?;
+        pixels.extend(src.iter().map(|&p| p.map(byte)));
+        let opaque = pixels.iter().all(|c| c[3] == 255);
+        let data = Samples::Rgba8(pixels.into_boxed_slice());
+        Some(Self::new(Storage::Dense(Dense::pigment(data, Some(opaque)))))
+    }
+
     /// Convert directly from the A16 snapshot. An almost transparent
     /// pigment may quantize to zero but must keep its original rounded
     /// RGB, even when the same tile also contains transparent black.

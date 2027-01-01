@@ -224,6 +224,25 @@ impl Surface for Target<'_> {
             n
         }
     }
+    fn write_blank_coverage(&mut self, x: u32, y: u32, [r,g,b,_]: Color,
+                            cap: u16, coverage: &[u16]) -> usize {
+        if self.pigment != Some([r,g,b]) { return 0; }
+        let key = tiles::coord(x, y);
+        if self.baseline.tile(key).is_some() { return 0; }
+        let n = tiles::span(x, self.size[0]).min(coverage.len());
+        let mut line = [0; tiles::SIDE];
+        for (v, &a) in line.iter_mut().zip(&coverage[..n]) {
+            *v = crate::mul(a, cap);
+        }
+        let Some(changed) = self.pixels.write_levels(x, y, [r,g,b], &line[..n]) else {
+            return 0;
+        };
+        if changed {
+            self.change.mark(key);
+            self.dirty.insert(key);
+        }
+        n
+    }
     fn mask_paint(&self) -> bool {
         self.mask_row.is_some()
     }
@@ -654,7 +673,11 @@ impl Editor {
         } else {
             live.stroke.finish(&mut target);
         }
-        let withdrawn = eight && pixels.quantize_eight(size, &live.dirty);
+        let withdrawn = eight && if live.pack_stroke && !mask {
+            pixels.quantize_compact(size, &live.dirty)
+        } else {
+            pixels.quantize_eight(size, &live.dirty)
+        };
         let compatible = !withdrawn || live.mask_row.as_deref().is_none_or(|r|r[0][3]==0);
         if let Some(blank) = live.mask_row.as_deref() {
             for &key in &live.dirty {

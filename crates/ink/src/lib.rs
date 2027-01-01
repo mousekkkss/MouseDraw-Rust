@@ -92,6 +92,14 @@ pub trait Surface {
         len
     }
 
+    /// Optional direct path for an unmasked normal packet over completely
+    /// blank paper. Return the consumed prefix length (zero for fallback).
+    /// The visible alpha is mul(coverage, cap), with transparent black
+    /// where it is zero. The original density remains owned by the stroke.
+    #[inline]
+    fn write_blank_coverage(&mut self, _x: u32, _y: u32, _ink: Color,
+                            _cap: u16, _coverage: &[u16]) -> usize { 0 }
+
     /// Read a span without requiring a permanent expansion of compressed
     /// pixels. The default surface still lends its original row, of any length.
     fn scan<'a>(&'a self, x: u32, y: u32, _scratch: &'a mut Scanline) -> &'a [Color] {
