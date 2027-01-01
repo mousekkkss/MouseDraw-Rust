@@ -38,6 +38,26 @@ impl Drop for MultiplyMask {
     fn drop(&mut self) { ACTIVE.fetch_sub(1, Ordering::Relaxed); }
 }
 
+// The reader owns entire 128x128 A16 tables, including edge pixels.
+// Size the one-shot address probe for their clipped footprint plus a
+// small directory allowance. This never touches or retains the mapping.
+// A sparse mask can overestimate the cost. Still verify and transfer only
+// actual unchanged pages with a strong reader at the time of each write.
+fn retained_room([x, y, r, bottom]: [u32; 4]) -> usize {
+    let count = |a: u32, b: u32| u64::from(b.div_ceil(128).saturating_sub(a / 128));
+    let pages = count(x, r).saturating_mul(count(y, bottom));
+    let bytes = pages.saturating_mul(128 * 128 * size_of::<u16>() as u64);
+    bytes.saturating_add(512 << 10).clamp(2 << 20, 48 << 20) as usize
+}
+
+#[test]
+fn terminal_mask_probe_counts_whole_tables_with_clipped_and_shifted_bounds() {
+    assert_eq!(retained_room([0, 0, 243, 211]), 2 << 20);
+    assert_eq!(retained_room([0, 0, 2048, 2048]), (8 << 20) + (512 << 10));
+    assert_eq!(retained_room([1, 1, 2049, 2049]), 17 * 17 * 32768 + (512 << 10));
+    assert_eq!(retained_room([0, 0, u32::MAX, u32::MAX]), 48 << 20);
+}
+
 impl MultiplyMask {
     fn hold(source: &Arc<Opening>) -> Self {
         ACTIVE.fetch_add(1, Ordering::Relaxed);
@@ -49,11 +69,11 @@ impl MultiplyMask {
         let pages = &raster.pages;
         let Some(Stored::Stamp { source, .. }) = &pages.iter().next()?.1.frozen else { return None; };
         // Even the very last stale tile must not pin a larger recipe than
-        // the 128x128 A16 buffer it releases. The initial, larger probe
+        // the 128x128 A16 buffer it releases. The initial down probe
         // alone is insufficient: a worker may already have recovered.
         if source.mask_tint() != Some(ink) || source.cap != cap || source.previous.is_some()
             || source.bytes() > 128 * 128 * size_of::<u16>()
-            || !surface.tight_multiply(2 << 20)
+            || !surface.tight_multiply(retained_room(source.bounds))
         { return None; }
         if !pages.iter().all(|(&(x, y), page)| {
             matches!(&page.frozen, Some(Stored::Stamp { source: other, key: [i, j] })

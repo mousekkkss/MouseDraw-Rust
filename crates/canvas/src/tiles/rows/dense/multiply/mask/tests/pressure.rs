@@ -84,10 +84,13 @@ fn retained_multiply_process() {
     let gap: usize = std::env::var("MD_HOLD_KIB").unwrap().parse().unwrap();
     let doc = image();
     let mut ed = editor(&doc);
-    let initial = (gap > 0).then(|| withhold(14 * 1024));
+    let mut initial = (gap > 0).then(|| withhold(14 * 1024));
     let before = Instant::now();
     let held = down(&mut ed);
     let down_us = before.elapsed().as_micros();
+    // A separate control mimics reclaim between down and lift. Preserve
+    // both original mappings for the three original constrained windows.
+    if gap >= 6144 { drop(initial.take()); }
     let terminal = (gap > 0).then(|| withhold(gap));
     let (entered, rss, _) = usage();
     if control {

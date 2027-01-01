@@ -30,21 +30,19 @@ def trial(binary, gap, control):
 
 def main():
     binary = build()
-    # Normal headroom, constrained first impression with room for the probe,
-    # then two ceilings too tight for a second 8 MiB weight plane.
-    hits = 0
-    for gap in (0, 4096, 1920, 1536):
+    # Normal headroom, recovered after down, an exact 8 MiB window without
+    # room for headers, then three smaller ceilings including the old blind spot.
+    for gap in (0, 10240, 8192, 4096, 1920, 1536):
         for pair in range(3):
             data = {}
             for cow in ((1, 0) if pair % 2 == 0 else (0, 1)):
                 row = trial(binary, gap, cow)
                 data[cow] = row["committed"]
-                if not cow and row["committed"] and row["moved"]:
-                    hits += 1
-                if not gap:
-                    assert row["committed"]
+                if gap in (0, 10240):
+                    assert row["committed"] and not row["moved"]
+                elif not cow:
+                    assert row["committed"] and row["moved"] == 256, row
             assert data[0] >= data[1], (gap, data)
-    assert hits, "no pressure benefit observed"
 
 
 if __name__ == "__main__":

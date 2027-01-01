@@ -256,7 +256,7 @@ impl Surface for Target<'_> {
 
     #[cfg(test)]
     fn tight_multiply(&self, bytes: usize) -> bool {
-        if let Some(pair) = MASK_PRESSURE.get() { return pair[usize::from(bytes == 2 << 20)]; }
+        if let Some(pair) = MASK_PRESSURE.get() { return pair[usize::from(self.allow_mask)]; }
         #[cfg(any(target_os = "linux", target_os = "android"))]
         { memmap2::MmapMut::map_anon(bytes).is_err() }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
