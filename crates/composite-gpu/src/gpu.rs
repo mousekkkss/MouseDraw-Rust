@@ -13,6 +13,11 @@ use wgpu::{
     RenderPipeline, Texture, TextureFormat, TextureUsages, TextureView,
 };
 
+#[cfg(test)]
+thread_local! {
+    static FORCE_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const SHADER: &str = concat!(
     include_str!("blend.wgsl"),
     "\n",
@@ -543,7 +548,7 @@ impl Frame {
         queue: &Queue,
         encoder: &mut CommandEncoder,
         scene: &Scene,
-        jobs: &[Job<'_>],
+        jobs: &mut [Job<'_>],
     ) {
         let capacity = self.sources.pages * RAW_PER_PAGE;
         let mut uploads = 0;
@@ -571,7 +576,7 @@ impl Frame {
         let records = &mut self.parameters;
         instances.clear();
         records.clear();
-        for job in jobs {
+        for job in jobs.iter() {
             let start = records.len() as u32;
             for leaf in &job.stack.leaves {
                 if leaf.inline {
@@ -607,9 +612,15 @@ impl Frame {
             }
             let [cx, cy] = job.stack.coord;
             let [x, y, _] = address(job.slot, side);
+            let (region, samples) = job.damage.region([cx, cy], scene.size, block);
+            #[cfg(test)]
+            let (region, samples) = if FORCE_FULL.get() {
+                ((side << 16) | (side << 24), u64::from(EDGE * EDGE))
+            } else { (region, samples) };
+            self.stats.composited_pixels += samples;
             instances.push(Quad {
                 stack: [cx * EDGE, cy * EDGE, start, records.len() as u32],
-                place: [x, y, side, block],
+                place: [x, y, region, block],
                 size: scene.size,
             });
         }

@@ -25,10 +25,18 @@ struct Job {
     @location(2) @interpolate(flat) size:vec2u,
 }
 
+// The four 8-bit bounds are in overview cells. Keep the original
+// atlas origin in the fragment input for source addressing.
+fn extent(place:vec4u,i:u32)->vec2f {
+    let lo=vec2u(place.z & 255u,(place.z>>8u) & 255u);
+    let hi=vec2u((place.z>>16u) & 255u,place.z>>24u);
+    return vec2f(lo)+corner(i)*vec2f(hi-lo);
+}
+
 @vertex
 fn tile_vertex(@builtin(vertex_index) i:u32,@location(0) stack:vec4u,
                @location(1) place:vec4u,@location(2) size:vec2u)->Job {
-    let pos=vec2f(place.xy)+corner(i)*f32(place.z);
+    let pos=vec2f(place.xy)+extent(place,i);
     return Job(project(pos/f32(PAGE)),stack,place,size);
 }
 
@@ -148,9 +156,9 @@ fn tile_fragment(job:Job)->@location(0) vec4u {
 
 @vertex
 fn native_vertex(@builtin(vertex_index) i:u32,@builtin(instance_index) n:u32,
-                 @location(0) stack:vec4u,@location(2) size:vec2u)->Job {
+                 @location(0) stack:vec4u,@location(1) place:vec4u,@location(2) size:vec2u)->Job {
     let xy=address(n,EDGE).xy;
-    let pos=vec2f(xy)+corner(i)*f32(EDGE);
+    let pos=vec2f(xy)+extent(place,i)*f32(place.w);
     return Job(project(pos/f32(PAGE)),stack,vec4u(xy,EDGE,1u),size);
 }
 
@@ -169,7 +177,7 @@ struct OverviewQuad {
 @vertex
 fn reduce_vertex(@builtin(vertex_index) i:u32,@builtin(instance_index) n:u32,
                  @location(1) place:vec4u)->OverviewQuad {
-    let pos=vec2f(place.xy)+corner(i)*f32(place.z);
+    let pos=vec2f(place.xy)+extent(place,i);
     return OverviewQuad(project(pos/f32(PAGE)),address(n,EDGE).xy,place);
 }
 

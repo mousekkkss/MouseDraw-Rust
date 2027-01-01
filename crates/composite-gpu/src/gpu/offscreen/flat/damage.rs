@@ -31,22 +31,31 @@ fn small_edits_over_dense_masks_match_a_fresh_projection() {
                     }
                 }
                 if i == 8 { layer.opacity /= 2; }
-                let at = Instant::now();
-                let edited = gpu.draw(&doc, corners, Rect::EVERYTHING);
-                marks.push((at.elapsed().as_micros() as u64, edited.stats.upload_bytes,
-                    edited.stats.composited_tiles));
-                if i % 3 == 2 {
-                    let _ = gpu.draw(&prev, corners, Rect::EVERYTHING);
-                    let redo = gpu.draw(&doc, corners, Rect::EVERYTHING);
-                    same(&edited, &redo);
+                let mut sample = [(0, 0, 0); 2];
+                let mut first = None;
+                for (index, full) in [i % 2 == 0, i % 2 == 1].into_iter().enumerate() {
+                    if index == 1 {
+                        let _ = gpu.draw(&prev, corners, Rect::EVERYTHING);
+                    }
+                    crate::gpu::FORCE_FULL.set(full);
+                    let at = Instant::now();
+                    let edited = gpu.draw(&doc, corners, Rect::EVERYTHING);
+                    sample[usize::from(!full)] = (at.elapsed().as_micros() as u64,
+                        edited.stats.upload_bytes, edited.stats.composited_pixels);
+                    crate::gpu::FORCE_FULL.set(false);
+                    if let Some(previous) = &first { same(previous, &edited); }
+                    first = Some(edited);
                 }
-                if i % 4 == 3 {
-                    trim(&mut gpu.renderer);
-                    let cold = gpu.draw(&doc, corners, Rect::EVERYTHING);
-                    same(&edited, &cold);
-                }
+                assert_eq!(sample[0].1, sample[1].1);
+                assert!(sample[1].2 <= sample[0].2);
+                if i == 8 { assert_eq!(sample[0].2, sample[1].2); }
+                marks.push(sample);
+                trim(&mut gpu.renderer);
+                let cold = gpu.draw(&doc, corners, Rect::EVERYTHING);
+                same(first.as_ref().unwrap(), &cold);
             }
-            eprintln!("gpu_damage {n} {zoom} {marks:?}");
+            eprintln!("gpu_regions {n} {zoom} {marks:?}");
+            assert!(marks.iter().any(|sample| sample[0].2 > sample[1].2));
         }
     }
 }

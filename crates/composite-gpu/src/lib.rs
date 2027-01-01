@@ -43,6 +43,8 @@ pub trait ChannelSource {
 pub struct Stats {
     pub visible_tiles: u32,
     pub composited_tiles: u32,
+    /// Native samples covered by recomposition, including complete reduction cells.
+    pub composited_pixels: u64,
     pub reused_tiles: u32,
     pub uploaded_tiles: u32,
     pub uploaded_lut_bytes: u32,

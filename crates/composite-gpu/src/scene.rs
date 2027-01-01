@@ -60,14 +60,24 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
+    /// A smaller rectangle is safe only when the output has the same
+    /// pointwise operations. A feathered mask can change across page edges.
+    pub fn same_operations(&self, leaf: &Leaf) -> bool {
+        self.soft.is_none() && leaf.soft.is_none() && self.same_settings(leaf)
+    }
+
+    fn same_settings(&self, leaf: &Leaf) -> bool {
+        self.style == leaf.style
+            && self.channels.as_ref().map(Weak::as_ptr) == leaf.channels.as_ref().map(Arc::as_ptr)
+    }
+
     pub fn matches(&self, leaf: &Leaf) -> bool {
         let unchanged = |old: &Option<Weak<Tile>>, now: &Option<Arc<Tile>>| match (old, now) {
             (Some(old), Some(tile)) => tile.matches_storage(old),
             (None, None) => true,
             _ => false,
         };
-        self.style == leaf.style
-            && self.channels.as_ref().map(Weak::as_ptr) == leaf.channels.as_ref().map(Arc::as_ptr)
+        self.same_settings(leaf)
             && unchanged(&self.color, &leaf.color)
             && unchanged(&self.mask, &leaf.mask)
             && unchanged(&self.vector, &leaf.vector)

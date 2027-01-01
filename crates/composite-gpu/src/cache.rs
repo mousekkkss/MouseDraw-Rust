@@ -95,6 +95,7 @@ pub(crate) struct Job<'a> {
     pub stack: &'a Stack,
     // Move the old weak identities here. Do not keep undo pages alive.
     previous: Vec<Identity>,
+    pub damage: Upload,
     pub slot: u32,
 }
 
@@ -138,6 +139,7 @@ impl OutputCache {
             let slot = if let Some(entry) = self.pool.entries.get_mut(&coord) {
                 if !stack.matches(&entry.value) {
                     dirty.push(Job {
+                        damage: Upload::all(),
                         previous: std::mem::replace(&mut entry.value, capture()),
                         stack,
                         slot: entry.slot,
@@ -146,7 +148,7 @@ impl OutputCache {
                 entry.slot
             } else {
                 let slot = self.pool.insert(coord, capture());
-                dirty.push(Job { previous: Vec::new(), stack, slot });
+                dirty.push(Job { previous: Vec::new(), damage: Upload::all(), stack, slot });
                 slot
             };
             self.grid.set(coord, slot + 1);
@@ -213,6 +215,32 @@ pub(crate) struct Upload {
 impl Upload {
     fn all() -> Self { Self { rows: 0..EDGE, columns: 0..EDGE } }
 
+    fn include(&mut self, other: &Self) {
+        if self.rows.is_empty() {
+            *self = other.clone();
+            return;
+        }
+        self.rows.start = self.rows.start.min(other.rows.start);
+        self.rows.end = self.rows.end.max(other.rows.end);
+        self.columns.start = self.columns.start.min(other.columns.start);
+        self.columns.end = self.columns.end.max(other.columns.end);
+    }
+
+    // The last valid document pixel may repeat across the remainder of
+    // an edge tile. Cover that padding too, then round out to whole blocks.
+    pub fn region(&self, coord: Coord, size: Coord, block: u32) -> (u32, u64) {
+        let axis = |r: &Range<u32>, i: usize| {
+            let valid = size[i].saturating_sub(coord[i] * EDGE);
+            let end = if r.end >= valid { EDGE } else { r.end };
+            (r.start / block, end.div_ceil(block))
+        };
+        let (x, right) = axis(&self.columns, 0);
+        let (y, bottom) = axis(&self.rows, 1);
+        let packed = x | (y << 8) | (right << 16) | (bottom << 24);
+        let samples = (right - x) * (bottom - y) * block * block;
+        (packed, u64::from(samples))
+    }
+
     // Find exact horizontal bounds for short pen and mask edits. For a
     // broad stroke retain the original single contiguous row upload rather
     // than rescanning all the touched pixels or splitting the GPU command.
@@ -237,7 +265,7 @@ impl Upload {
 }
 
 impl SourceCache {
-    pub fn prepare(&mut self, jobs: &[Job<'_>], capacity: u32, mut upload: impl FnMut(u32, &Tile, Upload)) -> Vec<Option<Arc<Tile>>> {
+    pub fn prepare(&mut self, jobs: &mut [Job<'_>], capacity: u32, mut upload: impl FnMut(u32, &Tile, Upload)) -> Vec<Option<Arc<Tile>>> {
         // Resolve only this dirty batch, after output residency checks.
         // A scaled-down view can cover many times the CPU mask cache.
         let soft:Vec<_> = jobs.iter().flat_map(|job| job.stack.leaves.iter()
@@ -245,7 +273,7 @@ impl SourceCache {
         // Unique allocation keys allow a mask or duplicated layer to point
         // at a resident colour plane without another upload.
         let mut unique = HashMap::new();
-        for job in jobs {
+        for job in jobs.iter() {
             for leaf in &job.stack.leaves {
                 if leaf.inline { continue; }
                 if let Some(table) = &leaf.channels {
@@ -270,22 +298,43 @@ impl SourceCache {
         // resident page for the exact comparison even after layer reorder.
         if capacity >= self.pool.allocated {
             for job in jobs {
+                let mut changed = Upload { rows: 0..0, columns: 0..0 };
+                let mut exact = !job.previous.is_empty() && job.stack.leaves.len() == job.previous.len();
                 for (leaf, prior) in job.stack.leaves.iter().zip(&job.previous) {
-                    if leaf.inline { continue; }
+                    exact &= prior.same_operations(leaf);
+                    if leaf.inline {
+                        exact &= prior.matches(leaf);
+                        continue;
+                    }
                     for (next, old) in [(&leaf.color, &prior.color), (&leaf.mask, &prior.mask),
                                         (&leaf.vector, &prior.vector)] {
-                        let (Some(next), Some(old)) = (next, old) else { continue };
+                        let (Some(next), Some(old)) = (next, old) else {
+                            exact &= next.is_none() && old.is_none();
+                            continue;
+                        };
                         let id = key(next);
                         let prior_id = old.as_ptr() as usize;
-                        if id == prior_id || self.pool.entries.contains_key(&id)
-                            || unique.contains_key(&prior_id) { continue; }
-                        let Some(prior) = self.pool.entries.get(&prior_id) else { continue };
+                        if id == prior_id { continue; }
+                        if self.pool.entries.contains_key(&id) || unique.contains_key(&prior_id) {
+                            // A duplicate layer or a second output can still own
+                            // either page. Never reuse an unrelated upload area.
+                            exact &= next.matches_storage(old);
+                            continue;
+                        }
+                        let Some(prior) = self.pool.entries.get(&prior_id) else {
+                            exact &= next.matches_storage(old);
+                            continue;
+                        };
                         // Idle packing can release the old allocation before
                         // another layer dirties this output. Its weak identity
                         // still proves the resident texels are exact.
                         if !next.matches_storage(&prior.value) {
-                            let Some(before) = prior.value.upgrade() else { continue };
+                            let Some(before) = prior.value.upgrade() else {
+                                exact = false;
+                                continue;
+                            };
                             if let Some(rect) = Upload::changes(&before, next) {
+                                changed.include(&rect);
                                 upload(prior.slot, next, rect);
                             }
                         }
@@ -294,6 +343,7 @@ impl SourceCache {
                         self.pool.entries.insert(id, entry);
                     }
                 }
+                if exact && !changed.rows.is_empty() { job.damage = changed; }
             }
         }
         self.pool.reserve(capacity, unique.keys().copied());
@@ -414,26 +464,26 @@ mod tests {
         let mut uploads = 0;
         {
             let scene = view(&d);
-            let first = output.update(&scene, 2);
+            let mut first = output.update(&scene, 2);
             assert_eq!(first.dirty.len(), 2);
-            source.prepare(&first.dirty, 2, |_, _, _| uploads += 1);
+            source.prepare(&mut first.dirty, 2, |_, _, _| uploads += 1);
             assert!(output.update(&scene, 2).dirty.is_empty());
         }
         d.active_mut().pixels.row_mut(128, 0, 256)[0] = [2; 4];
         {
             let scene = view(&d);
-            let update = output.update(&scene, 2);
+            let mut update = output.update(&scene, 2);
             assert_eq!(update.dirty.len(), 1);
             assert_eq!(update.dirty[0].stack.coord, [1, 0]);
-            source.prepare(&update.dirty, 2, |_, _, _| uploads += 1);
+            source.prepare(&mut update.dirty, 2, |_, _, _| uploads += 1);
             assert_eq!(uploads, 3);
         }
         d.active_mut().opacity = 30000;
         let scene = view(&d);
-        let update = output.update(&scene, 2);
+        let mut update = output.update(&scene, 2);
         assert_eq!(update.dirty.len(), 2);
         // The two-slot source cache may have evicted either previous source.
-        source.prepare(&update.dirty, 2, |_, _, _| uploads += 1);
+        source.prepare(&mut update.dirty, 2, |_, _, _| uploads += 1);
         assert!(uploads <= 4);
     }
 
@@ -450,9 +500,9 @@ mod tests {
         let mut output = OutputCache::default();
         let mut refresh = |doc: &Document| {
             let scene = view(doc);
-            let changed = output.update(&scene, 16);
+            let mut changed = output.update(&scene, 16);
             let mut uploads = 0;
-            raw.prepare(&changed.dirty, 16, |_, _, _| uploads += 1);
+            raw.prepare(&mut changed.dirty, 16, |_, _, _| uploads += 1);
             (changed.dirty.len(), uploads)
         };
         assert_eq!(refresh(editor.doc()), (16, 16));
@@ -476,9 +526,9 @@ mod tests {
             let mut output = OutputCache::default();
             let mut sync = |d: &Document, expected: &[std::ops::Range<u32>]| {
                 let scene = view(d);
-                let changes = output.update(&scene, 2);
+                let mut changes = output.update(&scene, 2);
                 let mut sent = Vec::new();
-                source.prepare(&changes.dirty, 2, |_, _, area| sent.push(area.rows));
+                source.prepare(&mut changes.dirty, 2, |_, _, area| sent.push(area.rows));
                 assert_eq!(sent, expected);
                 for stack in &scene.tiles {
                     for leaf in &stack.leaves {
@@ -541,7 +591,7 @@ mod tests {
         let mut cache=OutputCache::default();
         {
             let s=view(&d);
-            let update=cache.update(&s,180);
+            let mut update=cache.update(&s,180);
             assert_eq!(update.dirty.len(),180);
             assert!(update.dirty.iter().all(|j| {
                 let leaf=&j.stack.leaves[0];
@@ -549,7 +599,7 @@ mod tests {
             }));
             let mut raw=SourceCache::default();
             let mut uploaded=0;
-            let resolved=raw.prepare(&update.dirty[..2],4,|_,_,_|uploaded+=1);
+            let resolved=raw.prepare(&mut update.dirty[..2],4,|_,_,_|uploaded+=1);
             assert_eq!(resolved.len(),2);
             assert!(resolved.iter().any(Option::is_some));
             assert!(uploaded<=3);
