@@ -6,6 +6,8 @@ import tempfile
 from layered import prepare
 
 BASE = "1b271879e33feb6cbbf807233cab0040c9f38b2f"
+if "--retained" in sys.argv:
+    BASE = "fe3e976344aed1f4929e95d45bdcd1a88efb9f70"
 
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp)
@@ -18,8 +20,10 @@ with tempfile.TemporaryDirectory() as tmp:
             test = Path("crates/preview/src/dabs/surface/backdrop/tests/compact.rs")
             (old / test).parent.mkdir(exist_ok=True)
             (old / test).write_bytes(test.read_bytes())
-            with (old / test.parent.with_suffix(".rs")).open("a", encoding="utf-8") as f:
-                f.write("\nmod compact;\n")
+            module = old / test.parent.with_suffix(".rs")
+            if "mod compact;" not in module.read_text(encoding="utf-8"):
+                with module.open("a", encoding="utf-8") as f:
+                    f.write("\nmod compact;\n")
             prepare(old, path / "prior", "preview")
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", old], check=True)

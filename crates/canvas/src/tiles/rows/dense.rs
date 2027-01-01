@@ -89,6 +89,7 @@ impl Tint {
 
 mod sparse;
 mod palette;
+mod grid;
 use sparse::Sparse;
 use palette::Palette;
 

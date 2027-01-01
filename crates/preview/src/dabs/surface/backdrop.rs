@@ -31,6 +31,14 @@ impl Axis {
         (self.first + self.step * index).min(self.last)
     }
 
+    fn local(self, run: Run, out: &mut [u8; tiles::SIDE]) -> &[u8] {
+        let local = &mut out[..(run.end-run.start) as usize];
+        for (i, v) in local.iter_mut().enumerate() {
+            *v = (self.at(run.start + i as u32) % EDGE) as u8;
+        }
+        local
+    }
+
     // Each half-open range belongs to a single tile. Include a truncated
     // final cell in its actual edge tile even if its centre is off sheet.
     fn runs(self) -> impl Iterator<Item=Run> {
@@ -84,27 +92,6 @@ impl Samples {
         }
     }
 
-    #[inline]
-    fn rows(
-        self, block: Block, pixels: &mut [Color],
-        mut visit: impl FnMut(&[u8], u32, &mut [Color], usize),
-    ) {
-        // Retain document positions, including the truncated final cell.
-        // Only the sampled columns are needed from a compressed tile.
-        let run = block.x;
-        let width = (run.end - run.start) as usize;
-        let mut columns = [0; tiles::SIDE];
-        let xs = &mut columns[..width];
-        for (i, col) in xs.iter_mut().enumerate() {
-            *col = (self.x.at(run.start + i as u32) % EDGE) as u8;
-        }
-        for row in block.y.start..block.y.end {
-            let y = self.y.at(row);
-            let offset = (row * self.x.count + run.start) as usize;
-            visit(xs, y, &mut pixels[offset..offset + width], offset);
-        }
-    }
-
     pub(super) fn plane(self,plane:&Tiles)->Vec<Color> {
         if self.x.step>=EDGE {
             // At this reduction a complete cell spans at least one page.
@@ -120,14 +107,13 @@ impl Samples {
             return pixels;
         }
         let mut pixels=vec![[0;4];self.len()];
-        let mut line = [[0; 4]; tiles::SIDE];
+        let mut columns = [0; tiles::SIDE];
+        let mut rows = [0; tiles::SIDE];
         self.blocks(plane, |block, page| {
-            self.rows(block, &mut pixels, |xs, y, out, _| {
-                let read = page.sample_row((y % EDGE) as usize, xs, &mut line);
-                for (i, dst) in out.iter_mut().enumerate() {
-                    *dst = read(i);
-                }
-            });
+            let xs = self.x.local(block.x, &mut columns);
+            let ys = self.y.local(block.y, &mut rows);
+            let start = (block.y.start * self.x.count + block.x.start) as usize;
+            page.copy_grid(xs, ys, self.x.count as usize, &mut pixels[start..]);
         });
         pixels
     }
@@ -143,9 +129,14 @@ impl Samples {
         if !layer.visible || gain==0 {return;}
         let mask=layer.mask.as_ref().filter(|_|layer.mask_enabled && layer.mask_density!=0);
         let vector=vector_mask::for_layer(doc,layer);
-        let mut line = [[0; 4]; tiles::SIDE];
-        let mut raster_line = [[0; 4]; tiles::SIDE];
-        let mut shape_line = [[0; 4]; tiles::SIDE];
+        // Reuse 12 KiB across all source, raster and vector pages. Even
+        // a clipped final cell is included at its real document position.
+        const BATCH: usize = 512;
+        let mut source = [[0; 4]; BATCH];
+        let mut matte = [[0; 4]; BATCH];
+        let mut cover = [[0; 4]; BATCH];
+        let mut columns = [0; tiles::SIDE];
+        let mut rows = [0; tiles::SIDE];
         self.blocks(&layer.pixels,|block,page|{
             let raster=mask.and_then(|m|m.tile(block.key));
             let shape=vector.and_then(|(v,_)|v.tile(block.key));
@@ -154,29 +145,38 @@ impl Samples {
             }else{gain};
             let fade=if shape.is_none(){vector.map_or(65535,|(_,a)|a)}else{65535};
             if gain==0 || fade==0 {return;}
-            self.rows(block, target, |xs, y, out, offset| {
-                let local = (y % EDGE) as usize;
-                let source = page.sample_row(local, xs, &mut line);
-                let matte = raster.map(|m| m.sample_row(local, xs, &mut raster_line));
-                let cover = shape.map(|m| m.sample_row(local, xs, &mut shape_line));
-                for (i,dst) in out.iter_mut().enumerate() {
-                    let src = source(i);
-                    if src[3]==0 {continue;}
-                    let gain = matte.as_ref().map_or(gain, |m| mul(gain,layer.mask_strength(m(i)[3])));
-                    let a = cover.as_ref().map_or(fade, |m| m(i)[3]);
-                    let mut gain=if a==65535 {gain}else{mul(gain,a)};
-                    if TRACK {
-                        if layer.clip {
-                            gain=mul(gain,base[offset+i]);
-                            if gain==0 {continue;}
-                        } else {
-                            base[offset+i]=mul(src[3],gain);
+            let xs = self.x.local(block.x, &mut columns);
+            let ys = self.y.local(block.y, &mut rows);
+            let width = xs.len();
+            let mut row = block.y.start;
+            for group in ys.chunks(BATCH / width) {
+                page.copy_grid(xs, group, width, &mut source);
+                if let Some(m) = raster { m.copy_grid(xs, group, width, &mut matte); }
+                if let Some(m) = shape { m.copy_grid(xs, group, width, &mut cover); }
+                for (j, &local) in group.iter().enumerate() {
+                    let y = block.key[1] * EDGE + u32::from(local);
+                    let offset = (row * self.x.count + block.x.start) as usize;
+                    row += 1;
+                    for (i,dst) in target[offset..offset+width].iter_mut().enumerate() {
+                        let at = j*width+i;
+                        let src = source[at];
+                        if src[3]==0 {continue;}
+                        let gain = if raster.is_some() { mul(gain,layer.mask_strength(matte[at][3])) } else { gain };
+                        let a = if shape.is_some() { cover[at][3] } else { fade };
+                        let mut gain=if a==65535 {gain}else{mul(gain,a)};
+                        if TRACK {
+                            if layer.clip {
+                                gain=mul(gain,base[offset+i]);
+                                if gain==0 {continue;}
+                            } else {
+                                base[offset+i]=mul(src[3],gain);
+                            }
                         }
+                        let x = block.key[0] * EDGE + u32::from(xs[i]);
+                        *dst=blend_at(*dst,src,gain,layer.blend,x,y);
                     }
-                    let x = block.key[0] * EDGE + u32::from(xs[i]);
-                    *dst=blend_at(*dst,src,gain,layer.blend,x,y);
                 }
-            });
+            }
         });
     }
 
