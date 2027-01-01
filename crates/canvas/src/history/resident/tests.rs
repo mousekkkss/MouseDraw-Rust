@@ -275,9 +275,17 @@ fn synthetic_descriptors_stroke_history() {
 #[test]
 #[ignore = "release-only full metadata queue and consumer costs"]
 fn synthetic_full_history_handoff() {
-    for n in [24, 48, 128, 256, 1024] {
+    // Oversize layer trees are rejected by the project format. Exercise
+    // the actual upper boundary without adding a layer beyond it.
+    let mut invalid = scene(1);
+    invalid.layers.extend((2..=1024).map(|id| Layer::empty(id, "extra")));
+    assert!(invalid.validate().is_err());
+    for n in [24, 48, 128, 256, crate::MAX_LAYERS] {
         let mut editor = Editor::new(scene(n));
-        editor.add_layer().unwrap();
+        editor.edit("rename", |doc| {
+            doc.active_mut().name = "renamed".into();
+            Ok(())
+        }).unwrap();
         let Some(Resident::Full(entry)) = &editor.undo.back().unwrap().doc else { panic!("missing full edit") };
         let key = editor.undo.back().unwrap().key;
         for shared in [false, true, true, false, true, false] {
