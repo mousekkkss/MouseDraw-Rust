@@ -11,7 +11,7 @@ use std::collections::hash_map::Entry;
 const TILE_ROW: usize = 128;
 
 #[derive(Default)]
-pub(super) struct Coverage(HashMap<Key, Box<[u16]>>, pub(super) crate::StrokeMemory);
+pub(super) struct Coverage(pub(super) HashMap<Key, Box<[u16]>>, pub(super) crate::StrokeMemory);
 
 pub(super) struct Span<'a> {
     pub x: u32,
@@ -198,10 +198,16 @@ impl Coverage {
             let key = ((x / SIDE) as u32, row.y / SIDE as u32);
             // Defer allocating a page until a nonzero selected sample.
             // Terminal packets can read a prefix but have no future reader.
-            if !self.1.room(&mut self.0) { return (0, 0); }
-            let (mut slot, mut page) = match self.0.entry(key) {
-                Entry::Vacant(slot) => (Some(slot), None),
-                Entry::Occupied(slot) => (None, Some(slot.into_mut())),
+            let (mut slot, mut page) = if terminal {
+                // No new coverage survives the lift. Even probing a vacant
+                // entry via entry() can otherwise grow a full table.
+                (None, self.0.get_mut(&key))
+            } else {
+                if !self.1.room(&mut self.0) { return (0, 0); }
+                match self.0.entry(key) {
+                    Entry::Vacant(slot) => (Some(slot), None),
+                    Entry::Occupied(slot) => (None, Some(slot.into_mut())),
+                }
             };
             for (j, pixel) in out[start..stop].iter_mut().enumerate() {
                 let i = start + j;
@@ -362,6 +368,24 @@ impl Raster {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_missing_page_never_grows_a_full_coverage_table() {
+        let mut c = Coverage::default();
+        c.0.reserve(3);
+        let capacity = c.0.capacity();
+        for i in 0..capacity {
+            c.0.insert((i as u32 + 1, 0), vec![0; SIDE * SIDE].into_boxed_slice());
+        }
+        let base = [[31, 43, 57, 11000]];
+        let ink = [112, 338, 84, 65535];
+        let row = Span { x: 0, y: 0, pixels: &base, base: &base, mask: None, ink, erase: false, cap: 65535 };
+        let mut dst = Vec::new();
+        assert_eq!(c.accumulated(&mut dst, row, true, &[24576]), (0, 1));
+        assert_eq!(dst[0], over_span(base[0], ink, 24576));
+        assert_eq!(c.0.capacity(), capacity);
+        assert_eq!(c.0.len(), capacity);
+    }
 
     #[test]
     fn accumulated_spans_check_hidden_rgb_beyond_the_first_tile() {

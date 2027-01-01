@@ -225,6 +225,11 @@ impl Raster {
                 continue;
             }
             let sheet = heads[0].0.texture();
+            let tail = if last {
+                super::packet::TailRows::clip(&mut self.pages, [left, top, right, bottom])
+            } else {
+                None
+            };
             let material = sheet.is_some_and(|p| p.material());
             let mut runs = Vec::with_capacity(heads.len());
             let mut current_scan = crate::EMPTY_SCAN;
@@ -327,6 +332,9 @@ impl Raster {
                     }
                     self.flush(surface, x, y, first, limit);
                     x += n as u32;
+                }
+                if let Some(rows) = &tail {
+                    rows.finish(&mut self.pages, y);
                 }
             }
         }

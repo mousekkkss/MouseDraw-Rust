@@ -18,6 +18,51 @@ const EXTENT: u32 = 2 * SPAN;
 
 mod uniform;
 
+/// Only the last *eligible* group of a consumed stroke visits each row
+/// exactly once. Earlier groups and the per-dab fallback can loop back.
+/// Keep the intersecting prefix until its final read in scanline order.
+pub(super) struct TailRows {
+    first: u32,
+    end: u32,
+    bottom: u32,
+}
+
+impl TailRows {
+    pub(super) fn clip<T>(
+        pages: &mut super::HashMap<super::Key, T>,
+        [left, top, right, bottom]: [u32; 4],
+    ) -> Option<Self> {
+        if pages.is_empty() { return None; }
+        #[cfg(test)]
+        if retirement::HOLD.get() { return None; }
+        let side = SIDE as u32;
+        let cols = left / side..right.div_ceil(side);
+        let rows = top / side..bottom.div_ceil(side);
+        let mut first = cols.end;
+        let mut end = cols.start;
+        // One pass over the prefix. Bound subsequent removals by the
+        // occupied columns even when the last stamp is much wider.
+        pages.retain(|&(x, y), _| {
+            if !cols.contains(&x) || !rows.contains(&y) { return false; }
+            first = first.min(x);
+            end = end.max(x + 1);
+            true
+        });
+        (first < end).then_some(Self { first, end, bottom })
+    }
+
+    #[inline]
+    pub(super) fn finish<T>(&self, pages: &mut super::HashMap<super::Key, T>, y: u32) {
+        let side = SIDE as u32;
+        if y + 1 != self.bottom && !(y + 1).is_multiple_of(side) { return; }
+        // Drop the boxed words without growing, shrinking or rebuilding
+        // the index. The next band can reuse the released allocations.
+        for x in self.first..self.end {
+            pages.remove(&(x, y / side));
+        }
+    }
+}
+
 struct Disc {
     circle: Circle,
     bounds: [u32; 4],
@@ -138,6 +183,13 @@ impl Raster {
             let paper = first.texture();
             let fine = b.contact == Contact::Fine;
             let prior = if compact { !self.coverage.is_empty() } else { !self.pages.is_empty() };
+            let tail = if !last || !prior {
+                None
+            } else if compact {
+                TailRows::clip(&mut self.coverage.0, bounds)
+            } else {
+                TailRows::clip(&mut self.pages, bounds)
+            };
             let read_only = last && prior;
             #[cfg(test)]
             let read_only = read_only && !crate::tests::measurement::fill_terminal_cache();
@@ -158,7 +210,6 @@ impl Raster {
                     stop = stop.max(hi);
                     runs.push(Run { row, x:lo, stop:hi });
                 }
-                if x >= stop { continue; }
                 // Single contacts and grouped packets must select exactly
                 // the same owner. Bound before projecting paper so that a
                 // second worker never duplicates the expensive sample.
@@ -208,6 +259,11 @@ impl Raster {
                     } else {
                         self.present(surface, ink, cap, x, y, line);
                     }
+                }
+                // Empty rows and checkerboard gaps still end a band.
+                if let Some(rows) = &tail {
+                    if compact { rows.finish(&mut self.coverage.0, y); }
+                    else { rows.finish(&mut self.pages, y); }
                 }
             }
         }
@@ -435,5 +491,134 @@ fn accumulate<const FINE: bool>(runs: &[Run<'_>], left: u32, line: &mut [u16], f
                 *a = add(&run.row, start as f32 + i as f32 + 0.5, factor, *a);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod retirement {
+    use super::*;
+    use crate::{InkPoint, PreviewSampler, Texture};
+    use std::{cell::Cell, sync::Arc, time::Instant};
+
+    thread_local! { pub(super) static HOLD: Cell<bool> = const { Cell::new(false) }; }
+
+    #[test]
+    fn clip_complete_and_partial_bands_without_losing_the_last_read() {
+        let mut pages = super::super::HashMap::new();
+        for y in 0..6 {
+            for x in 0..7 { pages.insert((x, y), true); }
+        }
+        let side = SIDE as u32;
+        let bounds = [2 * side + 3, side + 1, 5 * side, 3 * side + 1];
+        let tail = TailRows::clip(&mut pages, bounds).unwrap();
+        assert_eq!(pages.len(), 9);
+        for y in bounds[1]..bounds[3] {
+            for x in 2..5 { assert!(pages.contains_key(&(x, y / side))); }
+            tail.finish(&mut pages, y);
+            if (y + 1).is_multiple_of(side) { assert_eq!(pages.len(), 3 * (3 - y / side) as usize); }
+        }
+        assert!(pages.is_empty());
+    }
+
+    // Simulate a pinned display prefix. Each changed row of the final
+    // picture must detach while the previous version remains readable.
+    struct Rows {
+        base: Arc<[Color]>,
+        lines: Vec<Arc<[Color]>>,
+        immutable: bool,
+    }
+    impl Surface for Rows {
+        fn size(&self) -> [u32; 2] { [self.base.len() as u32, self.lines.len() as u32] }
+        fn row(&self, x: u32, y: u32) -> &[Color] {
+            &self.lines[y as usize][x as usize..]
+        }
+        fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
+            &mut Arc::make_mut(&mut self.lines[y as usize])[x as usize..]
+        }
+        fn immutable_pickup(&self) -> bool { self.immutable }
+        fn unmasked_layer(&self) -> bool { true }
+        fn baseline_row(&self, x: u32, _: u32) -> Option<&[Color]> {
+            self.immutable.then(|| &self.base[x as usize..])
+        }
+    }
+
+    const INK: Color = [2759, 52184, 32905, 51421];
+
+    fn paint(kind: &str, hold: bool, edge: usize, count: usize) -> Rows {
+        let base: Arc<[Color]> = vec![[341, 1179, 9326, 21863]; edge].into();
+        let mut dst = Rows { lines: vec![base.clone(); edge], base, immutable: kind != "full" };
+        let mut brush = Brush {
+            size: edge as f32, opacity: 0.76, flow: 0.52, hardness: 0.64,
+            spacing: 0.085, stabilization: 0., ..Brush::studio_default(Tool::Brush)
+        };
+        let color = kind == "color";
+        if color {
+            let texels = (0..15u16).map(|i| [i * 2953, 32118 - i * 2129, i, 47192]).collect();
+            brush.tip = Some(Texture::colored(3, 5, texels).unwrap());
+            brush.ratio = 0.82;
+            brush.angle = 0.43;
+        }
+        let brush = brush.normalized().for_precision(true);
+        let mut raster = Raster::default();
+        assert!(if color { raster.can_coat(&brush, INK) } else { raster.can_batch(&brush, INK) });
+        let mut pen = PreviewSampler::new(brush.clone(), Tool::Brush, INK, 923, dst.size());
+        let mut stamps = Vec::new();
+        let e = edge as f32;
+        pen.push_into(InkPoint::new(e * 0.5, e * 0.5, 1., 10), &mut stamps);
+        let at = |x: f32, y: f32| Dab {
+            x: e * x, y: e * y, radius: e * 0.48, flow: 0.073, ..stamps[0]
+        };
+        let run = |r: &mut Raster, s: &mut Rows, d: &[Dab], last| {
+            if color { r.coated_packet(s, &brush, INK, 923, d, last); }
+            else { r.packet(s, &brush, INK, 923, d, last); }
+        };
+        run(&mut raster, &mut dst, &[at(0.31, 0.38), at(0.43, 0.5)], false);
+        let prefix = dst.lines.clone();
+        let bytes = |r: &Raster| { let (a, b) = r.coverage_bytes(); a + b };
+        let initial = bytes(&raster);
+        assert!(initial > 0);
+        let tail: Vec<_> = (0..count).map(|i| if i % 2 == 0 {
+            at(0.50, 0.54)
+        } else {
+            at(0.56, 0.47)
+        }).collect();
+        HOLD.set(hold);
+        let start = Instant::now();
+        run(&mut raster, &mut dst, &tail, true);
+        let us = start.elapsed().as_micros();
+        HOLD.set(false);
+        assert!(dst.lines != prefix);
+        let final_bytes = bytes(&raster);
+        assert_eq!(final_bytes == 0, !hold);
+        if edge >= 1024 {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut digest = DefaultHasher::new();
+            dst.lines.hash(&mut digest);
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let peak: usize = status.lines().find_map(|s| s.strip_prefix("VmHWM:")?
+                .split_whitespace().next()?.parse().ok()).unwrap();
+            println!("terminal_pages {kind} {hold} {initial} {final_bytes} {peak} {us} {}", digest.finish());
+        }
+        dst
+    }
+
+    #[test]
+    fn only_the_consumed_group_can_release_prefix_pages() {
+        for kind in ["full", "a16", "color"] {
+            // Cross both group limits (48 and 64) with a repeated
+            // footprint. The final group still needs the previous one.
+            let before = paint(kind, true, 133, 67);
+            let after = paint(kind, false, 133, 67);
+            assert!(before.lines == after.lines, "{kind}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run each peak replay in a separate Linux process"]
+    fn terminal_page_peak() {
+        let kind = std::env::var("MD_TEST_TAIL_KIND").unwrap_or_else(|_| "color".into());
+        assert!(matches!(kind.as_str(), "full" | "a16" | "color"));
+        paint(&kind, std::env::var_os("MD_TEST_TAIL_HOLD").is_some(), 2048, 3);
     }
 }
