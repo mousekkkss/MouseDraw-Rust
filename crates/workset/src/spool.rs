@@ -91,6 +91,9 @@ impl Disk {
             index.retain(|_, entry| entry.segment.strong_count() > 0);
         }
         for block in blocks {
+            // This is only a weak lookup accelerator. All durable entries
+            // and their ownership remain in the verified directory.
+            if index.len() == index.capacity() && index.try_reserve(1).is_err() { break; }
             index.insert(block.header.key, Location {
                 block: Arc::downgrade(block),
                 segment: Arc::downgrade(&block.segment),
@@ -396,6 +399,7 @@ impl<'a> Writer<'a> {
                 self.compact_writes = true;
                 header = self.codec.compress(key, true)?;
             }
+            self.files.try_reserve(1).map_err(|_| NO_MEMORY)?;
             self.files.push(Segment::open(self.disk)?);
         }
         let segment = Arc::clone(self.files.last().ok_or(WRITE)?);
@@ -409,6 +413,8 @@ impl<'a> Writer<'a> {
                 resident: Mutex::new(original),
             }),
         });
+        self.local.try_reserve(1).map_err(|_| NO_MEMORY)?;
+        self.created.try_reserve(1).map_err(|_| NO_MEMORY)?;
         self.local.insert(key, Arc::clone(&block));
         self.created.push(Arc::clone(&block));
         Ok(block)
@@ -427,6 +433,7 @@ impl<'a> Writer<'a> {
             .raw_bytes
             .checked_add(block.header.key.kind.length())
             .ok_or(TOO_LARGE)?;
+        self.counted.try_reserve(1).map_err(|_| NO_MEMORY)?;
         if self.counted.insert(Arc::as_ptr(block) as usize) {
             directory.disk_bytes += block.header.bytes();
         } else {
@@ -449,6 +456,7 @@ impl<'a> Writer<'a> {
         for (coord, tile) in tiles.iter() {
             self.step()?;
             let id = Arc::as_ptr(tile) as usize;
+            self.aliases.try_reserve(1).map_err(|_| NO_MEMORY)?;
             let block = if let Some(block) = self.aliases.get(&id) {
                 Arc::clone(block)
             } else if let Some((_, old)) = {
@@ -462,7 +470,7 @@ impl<'a> Writer<'a> {
                 self.aliases.insert(id, Arc::clone(old));
                 Arc::clone(old)
             } else {
-                let key = self.codec.pixels(tile);
+                let key = self.codec.pixels(tile)?;
                 let block = self.stage(key, Resident::Rgba(Arc::downgrade(tile)))?;
                 self.aliases.insert(id, Arc::clone(&block));
                 block
@@ -470,6 +478,7 @@ impl<'a> Writer<'a> {
             self.page(coord, &block)?;
             plane.push((coord, block));
         }
+        self.directory.planes.try_reserve(1).map_err(|_| NO_MEMORY)?;
         self.directory.planes.push(Arc::new(plane));
         Ok(())
     }
@@ -493,6 +502,7 @@ impl<'a> Writer<'a> {
         for (coord, block) in stored.iter() {
             self.page(*coord, block)?;
         }
+        self.directory.planes.try_reserve(1).map_err(|_| NO_MEMORY)?;
         self.directory.planes.push(Arc::clone(stored));
         Ok(true)
     }
@@ -503,6 +513,7 @@ impl<'a> Writer<'a> {
             let key = self.codec.mask(page.values())?;
             let block = self.stage(key, Resident::Selection(Arc::downgrade(page)))?;
             self.page(coord, &block)?;
+            self.directory.selection.try_reserve(1).map_err(|_| NO_MEMORY)?;
             self.directory.selection.push((coord, block));
         }
         Ok(())
@@ -513,6 +524,7 @@ impl<'a> Writer<'a> {
             self.step()?;
             file.sync()?;
         }
+        self.codec.begin_validation();
         for block in &self.created {
             self.step()?;
             block.load(&mut self.codec)?;
@@ -788,7 +800,9 @@ impl Archive {
                     let id = Arc::as_ptr(block) as usize;
                     if !self.0.repeated || (!checked.contains(&id) && !decoded.contains_key(&id)) {
                         block.verify(&mut codec)?;
-                        if self.0.repeated && checked.len() < 8192 { checked.insert(id); }
+                        if self.0.repeated && checked.len() < 8192 && checked.try_reserve(1).is_ok() {
+                            checked.insert(id);
+                        }
                     }
                 }
                 out.push(live.clone());
@@ -804,6 +818,7 @@ impl Archive {
                 let tile = if let Some(tile) = decoded.get(&id) {
                     Arc::clone(tile)
                 } else {
+                    decoded.try_reserve(1).map_err(|_| NO_MEMORY)?;
                     let tile = block.tile(&mut codec, compact)?;
                     decoded.insert(id, Arc::clone(&tile));
                     tile

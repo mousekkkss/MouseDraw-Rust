@@ -149,7 +149,7 @@ fn packed_layouts_are_exact_and_reject_a_short_payload_or_changed_word() {
         }).collect();
         let mut codec=Codec::new();
         let tile=Tile::from_pixels(data).unwrap();
-        let key=codec.pixels(&tile);
+        let key=codec.pixels(&tile).unwrap();
         codec.packed.resize(BYTES,0);
         let (observed,len)=pack(&codec.source,&mut codec.packed,BYTES).unwrap();
         assert_eq!(observed,encoding);
@@ -173,7 +173,7 @@ fn mixing_two_forms_of_empty_rgb_is_never_silently_quantized() {
     words[0]=[0;4];
     words[1]=[173,19,37,0];
     let mut c=Codec::new();
-    c.pixels(&Tile::from_pixels(words).unwrap());
+    c.pixels(&Tile::from_pixels(words).unwrap()).unwrap();
     let mut dst=vec![0;BYTES];
     assert!(pack(&c.source,&mut dst,BYTES).is_none());
 }

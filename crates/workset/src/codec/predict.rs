@@ -71,6 +71,9 @@ pub(super) fn pack(src: &[u8], dst: &mut Vec<u8>, limit: usize) -> Option<usize>
         sample += deltas(prior, values, &mut words).iter().map(|&v| usize::from(v)).sum::<usize>();
     }
     if sample * BYTES >= 16 * 4 * 16 * limit.saturating_sub(BYTES/20) { return None; }
+    // Optional compression. A failed attempt leaves the original codec
+    // result untouched and usable under the same disk quota.
+    if dst.capacity() < BYTES { dst.try_reserve_exact(BYTES - dst.len()).ok()?; }
     dst.resize(BYTES, 0);
     let mut pos = 0;
     for row in pixels.chunks_exact(SIDE) {

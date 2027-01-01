@@ -91,7 +91,28 @@ pub(super) struct Codec {
     restored: Vec<u8>,
 }
 
+/// Scratch OOM must unwind the current write before any archive is published.
+/// Keep the original contents available on failed growth for the caller.
+fn resize(buffer: &mut Vec<u8>, n: usize) -> Result<(), String> {
+    if n > buffer.capacity() {
+        buffer.try_reserve_exact(n - buffer.len())
+            .map_err(|_| "工作内存不足，无法暂存或恢复图块")?;
+    }
+    buffer.resize(n, 0);
+    Ok(())
+}
+
 impl Codec {
+    /// Validation only reads the files just synced. Reuse the source
+    /// buffer for the decoded comparison instead of retaining three.
+    pub(super) fn begin_validation(&mut self) {
+        if self.source.capacity() > self.restored.capacity() {
+            self.restored = std::mem::take(&mut self.source);
+        } else {
+            self.source = Vec::new();
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             encoder: Encoder::new(),
@@ -102,14 +123,14 @@ impl Codec {
         }
     }
 
-    pub(super) fn pixels(&mut self, tile: &Tile) -> Key {
-        self.source.resize(BYTES, 0);
+    pub(super) fn pixels(&mut self, tile: &Tile) -> Result<Key, String> {
+        resize(&mut self.source, BYTES)?;
         // On little-endian targets the scratch layout is RGBA16 native.
         // Refuse unaligned casts and retain the portable fallback.
         #[cfg(target_endian = "little")]
         if let Ok(pixels) = bytemuck::try_cast_slice_mut(&mut self.source) {
             tile.copy_pixels(pixels);
-            return Key { kind: Kind::Rgba, checksum: crc32fast::hash(&self.source) };
+            return Ok(Key { kind: Kind::Rgba, checksum: crc32fast::hash(&self.source) });
         }
         let mut scratch = [[0; 4]; SIDE];
         for (y, row) in self.source.chunks_exact_mut(8 * SIDE).enumerate() {
@@ -119,17 +140,17 @@ impl Codec {
                 }
             }
         }
-        Key {
+        Ok(Key {
             kind: Kind::Rgba,
             checksum: crc32fast::hash(&self.source),
-        }
+        })
     }
 
     pub(super) fn mask(&mut self, values: &[u16]) -> Result<Key, String> {
         if values.len() != PIXELS {
             return Err("选区暂存页尺寸错误".into());
         }
-        self.source.resize(PIXELS * 2, 0);
+        resize(&mut self.source, PIXELS * 2)?;
         for (bytes, value) in self.source.chunks_exact_mut(2).zip(values) {
             bytes.copy_from_slice(&value.to_le_bytes());
         }
@@ -145,7 +166,7 @@ impl Codec {
         let (encoding, length) = if self.source.chunks_exact(unit).all(|b| b == first) {
             (Encoding::Solid, unit)
         } else {
-            self.packed.resize(max_compress_len(self.source.len()), 0);
+            resize(&mut self.packed, max_compress_len(self.source.len()))?;
             let n = self
                 .encoder
                 .compress(&self.source, &mut self.packed)
@@ -225,7 +246,7 @@ impl Codec {
         if bytes != expected.wire() {
             return Err(BAD.into());
         }
-        self.packed.resize(expected.length, 0);
+        resize(&mut self.packed, expected.length)?;
         file.read_exact(&mut self.packed)
             .map_err(|_| TRUNCATED.to_owned())
     }
@@ -245,7 +266,7 @@ impl Codec {
             std::mem::swap(&mut self.packed, &mut self.restored);
             return Ok(());
         }
-        self.restored.resize(n, 0);
+        resize(&mut self.restored, n)?;
         match expected.encoding {
             Encoding::Raw => unreachable!(),
             Encoding::Predict => predict::expand(&self.packed, &mut self.restored)?,
