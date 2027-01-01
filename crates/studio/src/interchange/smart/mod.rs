@@ -118,7 +118,7 @@ impl Hub{
     fn launch(&mut self,d:&mut Desk,label:&str,f:impl FnOnce(Document,usize,&Work)->Result<Done>+Send+'static)->Result<()>{
         if self.job.is_some()||self.sessions.modal(){return Err("请先等待当前操作完成".into());}
         let target=Target::new(d);
-        let (_,doc)=d.editor.snapshot();
+        let (_,doc)=d.editor.try_snapshot().ok_or("工作内存不足，原稿未更改，请稍后重试")?;
         let pool=d.resources.queue()?;
         let cap=pool.stats().memory_limit.min(if d.android{512*MIB}else{1536*MIB});
         let task=pool.submit(Priority::Interactive,cap,move|ctx|{ctx.checkpoint()?;f(doc,cap,ctx)})?;
@@ -284,7 +284,7 @@ impl Hub{
             if !job.target.matches(d){return Err(CHANGED.into());}
             match result?{
                 Done::Change(doc,message,grant)=>{
-                    d.editor.edit(&job.label,|current|{*current=doc;Ok(())})?;
+                    d.editor.edit_document(&job.label,doc)?;
                     if let Some((id,path))=grant{
                         let key=(d.projects.current.key,id);
                         if let Some(file)=path{self.grants.insert(key,file);}else{self.grants.remove(&key);}

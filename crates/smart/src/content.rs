@@ -76,7 +76,7 @@ pub fn replace_counted(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bo
     // A migration must not borrow its budget for a second decoder.
     let resident=s.resident(budget,ctx)?;
     let room=budget.checked_sub(resident).ok_or(LIMIT)?;
-    let mut next=d.clone();
+    let mut next=d.try_history_copy().ok_or(LIMIT)?;
     let migrated=if legacy{upgrade_record(&mut next,id,room,ctx)?.rows}else{0};
     let root=info(&next,id)?;
     // A legacy cache may have required a fresh MDS snapshot. Discard this
