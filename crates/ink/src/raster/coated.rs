@@ -8,6 +8,10 @@ use crate::{
 };
 
 mod opening;
+#[cfg(test)]
+thread_local! {
+    pub(in crate::raster) static SEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 pub(super) use opening::Opening;
 
 const CHUNK: usize = 48;
@@ -356,6 +360,11 @@ impl Raster {
                         before.len().min(current.len())
                     }).min((end - x) as usize);
                     assert!(n > 0, "empty coated span");
+                    // A deferred impression can consume these exact
+                    // factors too, before the newer marks are applied.
+                    if let Some(paper) = sheet {
+                        paper.factor_row(&mut self.paper.repeat, x, y, &mut line.sheet[..n]);
+                    }
                     line.touched[..n].fill(false);
                     line.paint[..n].fill([0; 4]);
                     if peak { line.peak[..n].fill(0); }
@@ -364,7 +373,9 @@ impl Raster {
                             if let Some(super::published::Stored::Stamp { source, key }) = &page.frozen {
                                 // Earlier rows in this same impression have
                                 // already reserved the entire 32x32 block.
-                                if !extension.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, source)) {
+                                if !extension.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, source))
+                                    && !source.seed_row(sheet, x, y, range.clone(), &mut line)
+                                {
                                     source.registers(*key, at, &mut line.paint[range.clone()], &mut line.peak[range]);
                                 }
                                 return;
@@ -383,9 +394,6 @@ impl Raster {
                             }
                         }
                     });
-                    if let Some(paper) = sheet {
-                        paper.factor_row(&mut self.paper.repeat, x, y, &mut line.sheet[..n]);
-                    }
                     #[cfg(test)]
                     crate::tests::measurement::COATED.with(|v| v.set(v.get() + n));
                     line.apply(&runs, x, n, material, sheet.is_some() && !material, fine, peak, color);

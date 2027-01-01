@@ -531,7 +531,7 @@ pub(crate) fn grain(x: u32, y: u32, seed: u32, amount: f32) -> f32 {
     1.0 - amount * ((bits >> 8) as f32 / 16_777_216.0)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Transfer {
     PerTip,
     Material { depth: f32, invert: bool },

@@ -94,3 +94,34 @@ fn no_implicit_weight_after_a_gap_material_or_multi_mark_start() {
         assert!(writer.pages.values().all(|p| p.frozen.is_none()));
     }
 }
+
+#[test]
+fn only_the_same_stationary_sheet_can_supply_the_deferred_coverage() {
+    use crate::raster::coated::SEEDED;
+    for i in 0..5 {
+        let b = brush();
+        let first = Dab { x: 64.25, y: 55.5, ..mark(&b) };
+        let next = Dab { x: 39.25, y: 69.75, angle: -0.35, radius: 930., ..first };
+        let mut ordinary = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
+        let mut deferred = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
+        let mut a = Mask(Sheet::new());
+        let mut c = Mask(Sheet::new());
+        ordinary.coated_packet(&mut a, &b, INK, 157, &[first], false);
+        apply(&mut deferred, &mut c, &b, &[first], false);
+        assert!(!deferred.pages.is_empty());
+        assert!(deferred.pages.values().all(|p| matches!(p.frozen.as_ref(), Some(Stored::Stamp { .. }))));
+        let mut b = b;
+        match i {
+            0 => (),
+            1 => b.texture_strength = 0.27,
+            2 => b.texture_angle = -0.45,
+            3 => b.texture_scale = 1.5,
+            _ => b.texture = Texture::new(67, 59, vec![1010; 67 * 59]),
+        }
+        ordinary.coated_packet(&mut a, &b, INK, 157, &[next], true);
+        SEEDED.set(false);
+        apply(&mut deferred, &mut c, &b, &[next], true);
+        assert_eq!(SEEDED.replace(false), i == 0, "test {i}");
+        assert!(a.0.pixels == c.0.pixels && !deferred.memory.refused());
+    }
+}

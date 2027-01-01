@@ -71,6 +71,38 @@ impl Opening {
         });
     }
 
+    /// Reconstruct a single, disjoint block directly in a clean
+    /// register row. Keep its coverage and peak, never its dirty bits.
+    /// Those describe only the new packet, including at transparent
+    /// holes. A late external reader still has its own sample path.
+    #[inline]
+    pub(super) fn seed_row<const N: usize>(
+        &self, sheet: Option<&crate::head::Paper<'_>>, x: u32, y: u32,
+        range: std::ops::Range<usize>, line: &mut Line<N>,
+    ) -> bool {
+        if self.previous.is_some() || !sheet.is_some_and(|p| self.head.same_sheet(p)) {
+            return false;
+        }
+        let [l, top, r, bottom] = self.bounds;
+        if y < top || y >= bottom { return true; }
+        let (a, b) = self.clip.as_ref().map_or((l, r), |v| v.clip(y, l, r));
+        let left = a.max(x + range.start as u32);
+        let right = b.min(x + range.end as u32);
+        if left >= right { return true; }
+        let head = self.head.bind();
+        let row = head.image_row(y).expect("captured rectangular head");
+        let run = Run { stamp: Stamp::Image(row), dab: &self.dab, left, right };
+        if self.head.is_mask() {
+            line.merge::<true, false, false>(&[run], x, range.end, false, true);
+        } else {
+            line.merge::<true, true, true>(&[run], x, range.end, true, false);
+        }
+        line.touched[range].fill(false);
+        #[cfg(test)]
+        super::SEEDED.set(true);
+        true
+    }
+
     pub(in crate::raster) fn bytes(&self) -> usize {
         size_of::<Self>() + 2 * size_of::<usize>() + self.head.bytes()
             + self.previous.as_ref().map_or(0, |p| p.bytes())

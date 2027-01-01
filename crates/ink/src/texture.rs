@@ -694,13 +694,23 @@ impl NativePlane {
             + self.rgb.as_ref().map_or(0, |v| header + v.capacity() * size_of::<[u16; 3]>())
     }
 
+    // A native coverage sheet may be reused only when its sampling
+    // dimensions and exact source slice still match. The Arc pins the
+    // allocation throughout this comparison.
+    #[inline]
+    pub(crate) fn same_coverage(&self, sampled: View<'_>) -> bool {
+        (self.w, self.h) == (sampled.w, sampled.h)
+            && self.rgb.is_none() && sampled.rgb.is_none()
+            && std::ptr::eq(self.data.as_slice(), sampled.data)
+    }
+
     #[inline]
     pub(crate) fn view(&self) -> View<'_> {
         View { w: self.w, h: self.h, data: &self.data, rgb: self.rgb.as_ref().map(|v| v.as_slice()) }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Address {
     Clamp,
     Repeat,

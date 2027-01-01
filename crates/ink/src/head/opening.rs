@@ -26,6 +26,16 @@ impl OpeningHead {
         Self::capture_bitmap(b, head, false)
     }
 
+    /// Only an identical, stationary coverage sheet can share samples
+    /// with the incoming run. Different tips can use the same sheet.
+    #[inline]
+    pub(crate) fn same_sheet(&self, next: &Paper<'_>) -> bool {
+        next.stationary() && next.gradient.is_none()
+            && next.u == self.paper_u && next.v == self.paper_v
+            && next.strength == self.strength && next.transfer == self.transfer
+            && next.address == self.address && self.sheet.same_coverage(next.view)
+    }
+
     #[inline]
     pub(crate) fn is_mask(&self) -> bool { !self.tip.view().colored() }
 
