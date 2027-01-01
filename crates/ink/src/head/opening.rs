@@ -1,4 +1,4 @@
-//! Exact already-projected geometry for one dry colored bitmap. The
+//! Exact already-projected geometry for one dry native bitmap. The
 //! delayed reader must not select a different mip or prepare new caches.
 use super::*;
 use crate::texture::NativePlane;
@@ -19,11 +19,22 @@ pub(crate) struct OpeningHead {
 
 impl OpeningHead {
     pub(crate) fn capture(b: &Brush, head: &Head<'_>) -> Option<Self> {
+        Self::capture_bitmap(b, head, true)
+    }
+
+    pub(crate) fn mask(b: &Brush, head: &Head<'_>) -> Option<Self> {
+        Self::capture_bitmap(b, head, false)
+    }
+
+    #[inline]
+    pub(crate) fn is_mask(&self) -> bool { !self.tip.view().colored() }
+
+    fn capture_bitmap(b: &Brush, head: &Head<'_>, material: bool) -> Option<Self> {
         let p = &head.primary;
         let paper = head.texture()?;
         if !head.fine || head.secondary.is_some() || head.contour.is_some()
             || head.depth != 0. || head.grain != 0. || p.shape != DabShape::Rectangle
-            || !p.tip?.colored() || !paper.material() || !paper.stationary()
+            || p.tip?.colored() != material || paper.material() != material || !paper.stationary()
             || paper.gradient.is_some() || paper.view.colored()
         {
             return None;

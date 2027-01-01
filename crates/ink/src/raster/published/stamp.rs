@@ -32,6 +32,11 @@ impl Stored {
 
     pub(super) fn expand(&self, mem: &StrokeMemory) -> Option<Page> {
         let Self::Stamp { source, key } = self else { unreachable!() };
+        if let Some(tint) = source.mask_tint() {
+            let mut page = Page::allocate(false, true, Some(tint), mem)?;
+            source.fill_mask(*key, &mut page.mono.as_mut()?.alpha);
+            return Some(page);
+        }
         let mut page = Page::allocate(true, true, None, mem)?;
         let Some(Peaks::Owned(words)) = &mut page.peaks else { unreachable!() };
         source.registers(*key, 0, &mut page.pigment, &mut words[..]);
@@ -74,6 +79,20 @@ impl Raster {
             return memmap2::MmapMut::map_anon(spare).is_err();
         }
         false
+    }
+
+    // Never touch or retain a reservation. A clipped 4096px bitmap
+    // needs up to two independent A16 planes plus their directories.
+    // Only choose the implicit plane when the ordinary footprint is
+    // likely to collide with the pending undo writer.
+    pub(in crate::raster) fn tight_mask(&self, width: u32, height: u32) -> bool {
+        #[cfg(test)]
+        if super::tests::DEFER_MOTION.get() { return true; }
+        let bytes = (u64::from(width) * u64::from(height) * 4).clamp(4 << 20, 48 << 20);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        { memmap2::MmapMut::map_anon(bytes as usize).is_err() }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        { let _ = bytes; false }
     }
 
     /// Once recorded, all later lines of this same stamp are already

@@ -19,7 +19,9 @@ pub(in crate::raster) struct Opening {
 }
 
 impl Drop for Opening {
-    fn drop(&mut self) { ACTIVE.fetch_sub(1, Ordering::Relaxed); }
+    fn drop(&mut self) {
+        if !self.head.is_mask() { ACTIVE.fetch_sub(1, Ordering::Relaxed); }
+    }
 }
 
 impl Opening {
@@ -39,6 +41,34 @@ impl Opening {
         };
         ACTIVE.fetch_add(1, Ordering::Relaxed);
         Some(Arc::new(opening))
+    }
+
+    // A constant, unpressurized ceiling has no per-pixel peak plane.
+    // The visible layer already owns the exact multiplied weights. Keep
+    // the independent, *unscaled* A16 union in the original stamp rather
+    // than reverse an irreversible rounded product. No display leases it.
+    pub(super) fn multiply(b: &Brush, head: &Head<'_>, dab: Dab, bounds: [u32; 4], cap: u16)
+        -> Option<Arc<Self>>
+    {
+        if dab.break_before || dab.radius < 512. || b.dual.is_some()
+            || b.sequence.is_some() || b.dynamic_ceiling()
+        {
+            return None;
+        }
+        Some(Arc::new(Self {
+            head: OpeningHead::mask(b, head)?, dab, bounds, clip: head.rectangle(), cap, previous: None,
+        }))
+    }
+
+    pub(in crate::raster) fn mask_tint(&self) -> Option<Color> {
+        self.head.is_mask().then_some(self.dab.color)
+    }
+
+    pub(in crate::raster) fn fill_mask(&self, key: [u16; 2], words: &mut [u16]) {
+        debug_assert_eq!(words.len(), SIDE * SIDE);
+        self.visit(key, 0, words.len(), |at, src, _| {
+            for (a, p) in words[at..].iter_mut().zip(src) { *a = p[3]; }
+        });
     }
 
     pub(in crate::raster) fn bytes(&self) -> usize {
@@ -148,7 +178,11 @@ impl Opening {
                     }
                     let row = head.image_row(y).expect("captured rectangular head");
                     let run = Run { stamp: Stamp::Image(row), dab: &self.dab, left, right };
-                    line.merge::<true, true, true>(&[run], left, n, true, false);
+                    if self.head.is_mask() {
+                        line.merge::<true, false, false>(&[run], left, n, false, true);
+                    } else {
+                        line.merge::<true, true, true>(&[run], left, n, true, false);
+                    }
                     apply(written + start, &line.paint[..n], &line.peak[..n]);
                 }
             }

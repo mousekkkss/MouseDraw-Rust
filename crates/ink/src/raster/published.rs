@@ -472,6 +472,9 @@ impl Raster {
                     // OpeningHead only captures a colored bitmap. Keep an
                     // exact strong A16 plane rather than inventing a recipe.
                     Stored::Mono(v) => Some(CoatBlock(DisplayBlock::Mono(v.clone()))),
+                    // Unscaled Multiply masks belong only to the
+                    // writer. They must never be projected as normal ink.
+                    Stored::Stamp { source, .. } if source.mask_tint().is_some() => return false,
                     Stored::Stamp { .. } => block.display(),
                 };
             }

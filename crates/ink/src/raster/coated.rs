@@ -241,6 +241,9 @@ impl Raster {
         let extend = self.opening_live.is_some() && publish && !terminal && !replay
             && dabs.len() == 1 && peak && fine && self.tight_motion(b.size >= 4096.);
         let prior = if !dabs.is_empty() { self.opening_live.take() } else { None };
+        let weight = recover && b.size >= 3072. && !terminal && !peak && fine
+            && dabs.len() == 1 && self.pages.is_empty() && self.partition.is_none()
+            && surface.immutable_pickup() && surface.unmasked_layer();
         let mut line = Line {
             paint: [[0;4]; WIDTH], peak: [0; WIDTH], touched: [false; WIDTH], sheet: [1.; WIDTH],
         };
@@ -305,11 +308,15 @@ impl Raster {
             };
             let opening = if replay && material { capture(None) } else { None };
             if opening.is_some() { self.opening_live = opening.clone(); }
-            let extension = if extend && material { capture(None) } else { None };
+            let extension = if extend && material {
+                capture(None)
+            } else if weight && !material && sheet.is_some() && self.tight_mask(width, height) {
+                Opening::multiply(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
+            } else { None };
             // The previous display must not pin the entire opening during
             // a large seal. Only an exact two-dab prefix can use this path.
             // Newly covered pages still use the cheaper single stamp above.
-            let pair = if extension.is_some() && b.size >= 4096. {
+            let pair = if extend && extension.is_some() && b.size >= 4096. {
                 prior.as_ref().and_then(|old| capture(Some(old.clone())))
             } else { None };
             let mut current_scan = crate::EMPTY_SCAN;
