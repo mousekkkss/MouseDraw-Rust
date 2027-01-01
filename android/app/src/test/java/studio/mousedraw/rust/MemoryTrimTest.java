@@ -28,6 +28,7 @@ public class MemoryTrimTest {
             trimUntil = now + 15_000;
             return;
         }
+        assertFalse("a budget must not double as a trim pulse", pressure);
         reports++;
         available = reading.available;
         boolean low = reading.low || pressure;
@@ -104,5 +105,64 @@ public class MemoryTrimTest {
             monitor.pressure();
             assertTrue(osLow);
         }
+    }
+
+    @Test public void explicitLowOutranksHealthyTrimAndAlreadyQueuedHealthyResult() {
+        monitor.resume();
+        now = 4_000;
+        monitor.afterContact(now);
+        worker.remove().run();
+        monitor.lowMemory();
+        assertTrue(osLow);
+        assertEquals(1, lowReports);
+        ui.remove().run();
+        assertTrue(osLow);
+        now += 20_000;
+        sample = new MemoryMonitor.Reading(384, 512, false);
+        monitor.pressure();
+        assertTrue(osLow);
+        now += 4_000;
+        monitor.afterContact(now);
+        worker.remove().run();
+        ui.remove().run();
+        assertFalse(osLow);
+        assertEquals(384, available);
+        assertTrue(now < trimUntil);
+    }
+
+    @Test public void unreadableExplicitLowOnlyUsesPreviouslyDeliveredCapacity() {
+        unreadable = true;
+        monitor.resume();
+        monitor.lowMemory();
+        assertEquals(0, reports);
+        assertEquals(1, trims);
+        unreadable = false;
+        monitor.resume();
+        unreadable = true;
+        monitor.lowMemory();
+        assertTrue(osLow);
+        assertEquals(352, available);
+        unreadable = false;
+        sample = new MemoryMonitor.Reading(600, 512, false);
+        now += 4_000;
+        monitor.afterContact(now);
+        worker.remove().run();
+        ui.remove().run();
+        assertTrue(osLow);
+        assertEquals(352, available);
+    }
+
+    @Test public void systemReadingsAreValidatedBeforeMiBRounding() {
+        long mb = 1L << 20;
+        long total = 512 * mb;
+        assertFalse(MemoryMonitor.Reading.system(64 * mb + 1, total, 64 * mb, false).low);
+        assertTrue(MemoryMonitor.Reading.system(64 * mb, total, 64 * mb, false).low);
+        assertTrue(MemoryMonitor.Reading.system(352 * mb, total, 64 * mb, true).low);
+        assertTrue(MemoryMonitor.Reading.system(mb - 1, total, 0, false).low);
+        assertNull(MemoryMonitor.Reading.system(total + 1, total, 0, false));
+        assertNull(MemoryMonitor.Reading.system(-1, total, 0, false));
+        assertNull(MemoryMonitor.Reading.system(0, mb - 1, 0, false));
+        assertNull(MemoryMonitor.Reading.system(0, total, -1, false));
+        assertNull(MemoryMonitor.Reading.system(0, total, total + 1, false));
     }
 }

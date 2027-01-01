@@ -219,7 +219,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
 
     @Override public void onLowMemory() {
         super.onLowMemory();
-        memory.pressure();
+        memory.lowMemory();
     }
 
     private MemoryMonitor.Reading readMemory() {
@@ -227,15 +227,13 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         if (manager == null) return null;
         ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
         manager.getMemoryInfo(info);
-        int total = DevicePolicy.mib(info.totalMem);
-        if (total == 0) return null;
-        return new MemoryMonitor.Reading(DevicePolicy.mib(info.availMem), total, info.lowMemory);
+        return MemoryMonitor.Reading.system(info.availMem, info.totalMem, info.threshold, info.lowMemory);
     }
 
     private void sendMemory(MemoryMonitor.Reading sample, boolean pressure) {
         if (render == null) return;
         if (sample != null) {
-            render.memoryBudget(sample.available, sample.total, sample.low || pressure);
+            render.memoryBudget(sample.available, sample.total, sample.low);
         } else if (pressure) {
             render.controls(RenderLoop.MEMORY);
         }
