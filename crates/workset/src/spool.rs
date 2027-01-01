@@ -1179,7 +1179,7 @@ impl FrozenDocument {
         // Allocate the layer tree before decoding the potentially much
         // larger payload. A refused tile can still return NO_MEMORY.
         context.checkpoint()?;
-        let mut doc = self.0.metadata.clone();
+        let mut doc = self.0.metadata.try_history_copy().ok_or(NO_MEMORY)?;
         let mut planes = self.0.pages.decode(context, compact, shared)?.into_iter();
         for layer in &mut doc.layers {
             layer.pixels = planes.next().ok_or(BAD)?;

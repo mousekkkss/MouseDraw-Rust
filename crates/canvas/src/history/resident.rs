@@ -5,6 +5,7 @@
 //! arbitrary jumps, branching and parking the neighbours on disk.
 use super::*;
 use std::sync::{Arc, Weak};
+mod copy;
 
 #[derive(Clone)]
 pub(super) struct Plane {

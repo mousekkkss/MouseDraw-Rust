@@ -301,7 +301,8 @@ impl Resources {
         let ready = park::Ready::default();
         let pending = park::Pending::new(id, ready.clone());
         let task = self.queue()?.submit(priority, 2 * MIB, move |ctx| {
-            let snapshot = snapshot.into_document();
+            let snapshot = snapshot.try_into_document()
+                .ok_or("暂存工作内存不足，已保留原有历史记录")?;
             ColdHistory::check_restore(&snapshot, restore_limit)?;
             let disk = match spool {
                 Some(s) => s,
