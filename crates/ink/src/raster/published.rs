@@ -246,6 +246,36 @@ impl CoatBlock {
         }
     }
 
+    /// Consume the longest consecutive part of a tile scanline with a
+    /// single expired recipe. Live registers, gaps and unrelated blocks
+    /// keep the original path. No row cache survives this call.
+    #[doc(hidden)]
+    #[inline]
+    pub fn compose_run(&self, at: usize, next: &[Option<Self>], line: &mut [Color]) -> usize {
+        let count = (SIDE - at % SIDE).min(line.len());
+        if count < line.len()
+            && let DisplayBlock::First { registers, opening, key: [x, y] } = &self.0
+            && registers.strong_count() == 0
+        {
+            let mut len = count;
+            for (i, slot) in next.iter().take(3).enumerate() {
+                let Some(Self(DisplayBlock::First { registers, opening: source, key })) = slot else { break; };
+                if key[1] != *y || usize::from(key[0]) != usize::from(*x) + i + 1
+                    || !Arc::ptr_eq(source, opening) || registers.strong_count() != 0
+                {
+                    break;
+                }
+                len = line.len().min(len + SIDE);
+                if len == line.len() { break; }
+            }
+            if len > count && opening.compose_run([*x, *y], at, &mut line[..len]) {
+                return len;
+            }
+        }
+        self.compose(at, &mut line[..count]);
+        count
+    }
+
     /// The reader either acquires an immutable first mark or evaluates
     /// that same mark. It never borrows the worker's mutable continuation.
     #[inline]

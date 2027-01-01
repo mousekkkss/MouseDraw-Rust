@@ -120,6 +120,10 @@ if ADJACENT:
         assert FIRST
         BASE = "55e29874d00255e88940ba8190f2d618a8ee5c76"
         os.environ["MD_TEST_WIDE_BUDGET"] = "1"
+    if "--row-read" in sys.argv:
+        assert "--wide-budget" in sys.argv
+        BASE = "b736e8837d43d6b4096520154eea625666d18726"
+        os.environ["MD_TEST_ROW_READ"] = "1"
     if "--fixed-peak" in sys.argv:
         BASE = "febddf0f525f7266b9263d6400a1fe582cd37c8e"
     if "--quad-paint" in sys.argv:
@@ -146,7 +150,8 @@ def run(binary, rev, seq, params, reference):
         assert len(reads) == (0 if params.endswith(" tap") else 4)
         if FIRST:
             timings = [line.split("opening_read ", 1)[1] for line in output.splitlines() if "opening_read " in line]
-            assert len(timings) == 2
+            motion = "--row-read" in sys.argv and not params.endswith(" tap")
+            assert len(timings) == (6 if motion else 2)
             for line in timings:
                 print("delayed_read", rev, seq, params, line)
         for line in reads:

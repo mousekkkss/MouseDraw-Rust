@@ -70,11 +70,14 @@ impl Coat {
         if out.len() == 1 { out[0] = self.pixel(at); return; }
         Tile::copy_region_or_clear(self.base.as_deref(), at, out);
         while !out.is_empty() {
-            let n = out.len().min(BLOCK - at % BLOCK);
             let (slot, local) = Self::address(at);
-            if let Some(block) = &self.blocks[slot] {
-                block.compose(local, &mut out[..n]);
-            }
+            let n = if let Some(block) = &self.blocks[slot] {
+                let width = out.len().min(SIDE - at % SIDE);
+                let end = slot - slot % ACROSS + ACROSS;
+                block.compose_run(local, &self.blocks[slot + 1..end], &mut out[..width])
+            } else {
+                out.len().min(BLOCK - at % BLOCK)
+            };
             at += n;
             out = &mut out[n..];
         }

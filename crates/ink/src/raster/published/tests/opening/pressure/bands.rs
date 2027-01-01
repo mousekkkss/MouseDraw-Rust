@@ -254,6 +254,7 @@ fn implicit_color_check(size: f32) {
         drop(t);
         for (frame, expected) in old {
             assert!(render(&seen.original, &frame) == expected);
+            super::super::runs::check(&frame, &seen.original, &expected);
             for (i, entry) in frame.iter().enumerate() {
                 let Some(block) = entry else { continue; };
                 let index = |p: usize| (i / 4 * SIDE + p / SIDE) * W + i % 4 * SIDE + p % SIDE;

@@ -152,6 +152,8 @@ fn live_footprint() {
         println!("double_train {} {prefix} 0 0 {end} {}", h.finish(), bytes(&[first, result]));
         return;
     }
+    let series = std::env::var_os("MD_TEST_ROW_READ").is_some();
+    let mut moving = [0; 2];
     let mut frames = Vec::with_capacity(4);
     let mut hashes = [0u64; 4];
     let mut times = [0u128; 4];
@@ -171,6 +173,9 @@ fn live_footprint() {
         reads[i] = read.elapsed().as_micros();
         assert_ne!(hashes[i], if i == 0 { before } else { hashes[i-1] });
         if opening && i == 0 { original = Some(gather(&frame, "live", &mut staging)); }
+        if series && (1..=2).contains(&i) {
+            moving[i - 1] = gather(&frame, ["live1", "live2"][i - 1], &mut staging);
+        }
         frames.push(frame);
     }
     let mut h = DefaultHasher::new();
@@ -179,6 +184,11 @@ fn live_footprint() {
         let current = scan(frame);
         let delayed = start.elapsed().as_micros();
         assert_eq!(hashes[i], current);
+        if series && (1..=2).contains(&i) {
+            let old = gather(frame, ["held1", "held2"][i - 1], &mut staging);
+            assert_eq!(moving[i - 1], old);
+            old.hash(&mut h);
+        }
         current.hash(&mut h);
         println!("projection {i} {} {delayed}", reads[i]);
     }

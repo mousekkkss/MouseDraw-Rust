@@ -264,6 +264,36 @@ impl Opening {
         });
     }
 
+    // The caller proved the row is contiguous in document coordinates.
+    // This path only accepts colored tips sharing one fixed paper. A
+    // two-mark capture can have different paper and must then use visit_pair.
+    pub(in crate::raster) fn compose_run(
+        &self, key: [u16; 2], at: usize, dst: &mut [Color],
+    ) -> bool {
+        const WIDTH: usize = 4 * SIDE;
+        let n = dst.len();
+        assert!(at < SIDE * SIDE && n <= WIDTH - at % SIDE);
+        if self.head.is_mask() { return false; }
+        let head = self.head.bind();
+        let sheet = head.texture().expect("captured paper");
+        let x = u32::from(key[0]) * SIDE as u32 + (at % SIDE) as u32;
+        let y = u32::from(key[1]) * SIDE as u32 + (at / SIDE) as u32;
+        let mut line = Line::<WIDTH> {
+            paint: [[0; 4]; WIDTH], peak: [0; WIDTH],
+            touched: [false; WIDTH], sheet: [1.; WIDTH],
+        };
+        for (i, v) in line.sheet[..n].iter_mut().enumerate() {
+            *v = sheet.factor((x + i as u32) as f32 + 0.5, y as f32 + 0.5);
+        }
+        // seed_row validates the paper of every member before depositing.
+        // Never touch the caller's pixels until validation has succeeded.
+        if !self.seed_row(Some(sheet), x, y, 0..n, &mut line) { return false; }
+        for ((base, &p), &peak) in dst.iter_mut().zip(&line.paint).zip(&line.peak) {
+            *base = over_span(*base, p, mul(p[3], mul(self.cap, peak)));
+        }
+        true
+    }
+
     /// Rebuild an expired two-dab preview from straight 16-bit pigment,
     /// including the earlier ceiling under holes and sub-word deposits.
     /// A live view still leases its original registers. Never composite
@@ -355,7 +385,10 @@ impl Opening {
     ) {
         assert!(at <= SIDE * SIDE && len <= SIDE * SIDE - at);
         if let Some(first) = &self.previous {
-            if first.previous.is_some() {
+            if first.previous.is_some()
+                || (len > 1 && !self.head.is_mask()
+                    && self.head.bind().texture().is_some_and(|p| first.head.same_sheet(p)))
+            {
                 return self.visit_series(key, at, len, apply);
             }
             return self.visit_pair(first, key, at, len, apply);
