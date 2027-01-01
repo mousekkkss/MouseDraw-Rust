@@ -29,8 +29,8 @@ impl Editor {
 
     /// Let the final reader release the plane built by either compact
     /// worker. A hot thread's freed heap may not be usable by its peer,
-    /// the history reader or a later single writer. Do not enable RGB
-    /// or multiply preview sharing on a partition.
+    /// the history reader or a later single writer. This hint alone
+    /// enables neither RGB previews nor Multiply weight tables.
     pub fn return_partition_pages(&mut self) {
         if self.doc.depth == crate::Depth::Sixteen
             && let Some(live) = &mut self.live

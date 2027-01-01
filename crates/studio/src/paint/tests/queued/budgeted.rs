@@ -247,6 +247,23 @@ fn only_the_fixed_single_color_multiply_can_share_a_large_plane() {
     assert!(!compact_coat(&doc, &spec));
     doc.active_mut().alpha_lock = false;
     repeated_multiply_hint(&doc, &spec);
+    assert!(!partition_weights(&doc, &spec));
+    let mut large = doc.clone();
+    let raw = doc.current_plane().tile([0, 0]).unwrap().clone();
+    for i in 512..768 {
+        large.active_mut().pixels.set([i % 32, i / 32], Some(raw.clone()));
+    }
+    assert!(partition_weights(&large, &spec));
+    let mut other = spec.clone();
+    other.brush.paint_mode = PaintMode::Color(Blend::Screen);
+    assert!(!partition_weights(&large, &other));
+    let ink: Vec<_> = (0..PIXELS).map(|i| [111, 3, 31, i as u16]).collect();
+    let alpha = Arc::new(Tile::compact_mapped_samples(&ink).unwrap());
+    for i in 0..257 {
+        large.active_mut().pixels.set([i % 32, i / 32], Some(alpha.clone()));
+        if i >= 255 { assert_eq!(partition_weights(&large, &spec), i == 255); }
+    }
+    assert!(alpha.contiguous_pixels().is_none());
     for (budget, single) in [(512, true), (1024, false), (8192, false)] {
         let mut ui = Editor::new(doc.clone());
         let (mut paint, inbox) = writer(false, true);

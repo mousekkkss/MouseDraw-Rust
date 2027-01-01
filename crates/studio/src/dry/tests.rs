@@ -448,3 +448,69 @@ fn measure_workers(poses:&[&str], regular:bool) {
         }
     }
 }
+
+// Keep earlier display owners alive through the seal. Inspect via rows
+// so the comparison cannot promote a shared weight table and hide a bug.
+#[test]
+fn split_multiply_keeps_both_partitions_and_each_held_prefix_exact() {
+    use mousedraw_ink::{PaintMode, blend::Blend};
+    let mut doc = Document::new(556, 319, Depth::Sixteen).unwrap();
+    for y in 0..319 {
+        for x in (0..556).step_by(128) {
+            let dst = doc.active_mut().pixels.row_mut(x, y, 556);
+            for (i, p) in dst.iter_mut().enumerate() {
+                let v = ((x + i as u32) * 47 + y * 73) as u16;
+                *p = [v, v.rotate_right(7), !v, if v % 3 == 0 { 0 } else { v }];
+            }
+        }
+    }
+    let mut spec = example();
+    spec.brush.size = 4096.;
+    spec.brush.stabilization = 0.;
+    spec.brush.spacing = 0.025;
+    spec.brush.tip = Texture::new(4, 1, vec![1, 31415, 65535, 27182]);
+    spec.brush.texture = Texture::new(2, 2, vec![379, 21731, 61412, 6031]);
+    spec.brush.texture_strength = 0.78;
+    spec.brush.paint_mode = PaintMode::Color(Blend::Multiply);
+    assert!(spec.brush.supports_coated_packets(spec.color));
+    let points = Arc::new(path(26));
+    let same = |image: &Tiles, gold: &Tiles| {
+        assert_eq!(image.len(), gold.len());
+        for (k, tile) in image.iter() {
+            assert!(tile.matches_pixels(gold.tile(k).unwrap().pixels()), "{k:?}");
+        }
+    };
+    for gap in [None, Some(12)] {
+        let mut held = Vec::new();
+        let mut pair = Pair::default();
+        pair.switch(true);
+        assert!(pair.begin(&doc, &spec));
+        pair.pack_on_release(true, true);
+        let mut serial = Editor::new(doc.clone());
+        assert!(serial.begin(spec.clone()));
+        for (start, count) in [(0, 1), (1, 6), (7, 11), (18, 8)] {
+            for i in start..start+count {
+                if gap == Some(i) { serial.start_segment(); }
+                serial.push(points[i]);
+            }
+            let end = (start + count == 26).then_some(Some(points[26]));
+            let result = pair.render(Input {
+                samples: points.clone(), start, count, offset: start,
+                gaps: gap.into_iter().filter(|i| (start..start+count).contains(i)).collect(),
+                end, ticket: None,
+            }).unwrap();
+            assert!(!result.refused);
+            assert_eq!(result.sealed, end.map(|_| serial.end_at(points[26])));
+            if start == 0 {
+                for odd in [false, true] {
+                    assert!(result.image.iter().any(|([x, y], tile)|
+                        ((x ^ y) & 1 == 1) == odd && tile.multiply_tint().is_some()));
+                }
+            }
+            same(&result.image, serial.doc().current_plane());
+            held.push((result.image, serial.doc().current_plane().clone()));
+        }
+        drop((pair, serial));
+        for (image, gold) in held { same(&image, &gold); }
+    }
+}

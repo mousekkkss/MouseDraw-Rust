@@ -180,10 +180,11 @@ impl Pair {
     pub fn active(&self) -> bool {
         self.active.is_some()
     }
-    pub fn pack_on_release(&mut self, return_pages: bool) {
+    pub fn pack_on_release(&mut self, return_pages: bool, weights: bool) {
         if let Some(active) = &mut self.active {
             for half in [&mut active.left, &mut active.right] {
-                half.editor.pack_on_release();
+                if weights { half.editor.pack_large_on_release(); }
+                else { half.editor.pack_on_release(); }
                 if return_pages { half.editor.return_partition_pages(); }
             }
         }

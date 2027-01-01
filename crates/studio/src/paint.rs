@@ -313,6 +313,19 @@ fn compact_coat(doc: &Document, spec: &StrokeSpec) -> bool {
         && layer.mask.is_none() && !layer.alpha_lock && b.supports_coated_packets(spec.color)
 }
 
+// A second constrained Multiply often sees only a mono alpha plane.
+// Keep that fast case unchanged. Once two full-colour partitions would
+// compete with an already large base, let each owner keep exact A16
+// weights. Inspect only existing views on the worker, never decode, wait
+// for a page or traverse an unbounded layer at the point of contact.
+fn partition_weights(doc: &Document, spec: &StrokeSpec) -> bool {
+    spec.brush.paint_mode != Default::default() && compact_coat(doc, spec)
+        && doc.current_plane().len() >= 768
+        && doc.current_plane().iter().take(1536)
+            .filter(|(_, p)| p.contiguous_pixels().is_some() || p.multiply_tint().is_some())
+            .nth(511).is_some()
+}
+
 struct Batch {
     offer: Option<lift::Offer>,
     retry: bool,
@@ -425,7 +438,10 @@ impl Lane {
                         active = None;
                         if batch.parallel && history.is_none() && split.begin(&doc, &spec) {
                             split_id = batch.id;
-                            if batch.compact { split.pack_on_release(batch.return_partitions); }
+                            if batch.compact {
+                                let weights = batch.return_partitions && partition_weights(&doc, &spec);
+                                split.pack_on_release(batch.return_partitions, weights);
+                            }
                         } else {
                             let mut editor = Editor::new(doc);
                             editor.take_change();
