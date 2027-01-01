@@ -114,11 +114,7 @@ impl Adaptive {
     }
 
     pub(super) fn single_worker(&self, load: Load) -> bool {
-        // Starting the image-stamp lane can reserve another stack and
-        // leave the two halves' pages in disjoint worker heaps. Under
-        // acute pressure start new contacts on one ordered writer. The
-        // active contact retains its lanes and every original sample.
-        self.hot || load.low_memory || self.limited && load.available_mib < 256
+        self.hot || load.low_memory || self.limited && load.available_mib < 192
     }
 
     pub(super) fn status(&self) -> &'static str {
@@ -305,10 +301,10 @@ mod tests {
         assert!(a.limited() && a.single_worker(l));
         let l = sample(&mut a, 0.1, 120, 0);
         assert!(a.limited() && a.single_worker(l));
-        for (i, mib) in [192, 224, 255, 256].into_iter().enumerate() {
+        for (i, mib) in [191, 192, 224, 256].into_iter().enumerate() {
             let l = sample(&mut a, 0.11 + i as f64 * 0.01, mib, 0);
             assert!(a.limited());
-            assert_eq!(a.single_worker(l), mib < 256);
+            assert_eq!(a.single_worker(l), mib < 192);
         }
         let l = sample(&mut a, 0.2, 550, 0);
         assert!(a.limited() && !a.single_worker(l));
