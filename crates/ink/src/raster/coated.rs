@@ -489,6 +489,15 @@ impl Raster {
                             return;
                         }
                     }
+                    // A single very large initial contact may itself
+                    // cover most of a layer. Reuse the heap for the
+                    // first 16 MiB of pigment, then allow subsequent
+                    // bands to return pages independently of the writer.
+                    if opening.is_some() && y + 1 < bottom
+                        && self.pages.len() >= (16 << 20) / (SIDE * SIDE * size_of::<Color>())
+                    {
+                        self.release_color_pages();
+                    }
                 }
                 if let Some(rows) = &tail {
                     rows.finish(&mut self.pages, y);

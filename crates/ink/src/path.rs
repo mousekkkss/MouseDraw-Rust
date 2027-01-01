@@ -309,9 +309,9 @@ impl Stroke {
     pub fn push_batch_into(
         &mut self, points: &[InkPoint], surface: &mut impl Surface, out: &mut Vec<Dab>,
     ) {
-        // Keep the first visible mark on the ordinary heap. Direct
-        // registration costs a system call per block, while the initial
-        // footprint remains small compared with the moving stroke.
+        // Prefer the ordinary heap for the first visible mark. Only
+        // a very large recoverable opening may arm direct allocations
+        // partway through. A normal down pays no system call per block.
         let first_frame = self.raster.opening_replay && !points.is_empty()
             && self.cursor.point.is_none() && !self.cursor.break_before;
         if self.raster.opening_replay && (points.len() != 1 || self.cursor.point.is_some()
