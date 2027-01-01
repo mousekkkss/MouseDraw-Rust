@@ -189,6 +189,8 @@ impl Sessions{
         if intent==Intent::Discard{
             return self.queue_exit(d,child,frame.parent,frame.applied.then_some(frame.expected));
         }
+        #[cfg(test)]
+        let _ = super::tests::admission::directory_refused();
         let (revision,source)=d.editor.snapshot();
         if revision==frame.last&&!d.editor.unsaved(){
             if intent==Intent::Return{return self.queue_exit(d,child,frame.parent,None);}
@@ -201,6 +203,8 @@ impl Sessions{
         let mut key=child;
         while let Some(row)=self.rows.get(&key){
             let editor=checked(d,row.parent,row.expected)?;
+            #[cfg(test)]
+            let _ = super::tests::admission::directory_refused();
             chain.push(Step{
                 child:key,parent:row.parent,layer:row.layer,name:row.name.clone(),expected:row.expected,
                 replace_last:row.applied&&editor.history().next_back()==Some(LABEL)

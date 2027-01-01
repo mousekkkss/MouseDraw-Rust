@@ -1,5 +1,6 @@
 use super::*;
 use mousedraw_canvas::Editor;
+pub(super) mod admission;
 
 const CAP:usize=64<<20;
 fn scene(red:u16)->Document{
