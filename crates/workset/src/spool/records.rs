@@ -29,13 +29,18 @@ pub(super) struct Records {
     first: OnceLock<Piece>,
     regular: OnceLock<Row>,
     large: OnceLock<Slots<Slots<Row>>>,
-    // Only consulted after a later full allocation fails. The writer
-    // already returned its indexes on the first successful split.
+    // Only consulted after a later full allocation fails. A split that
+    // retained the writer's indexes must not set this flag.
     reclaimed: AtomicBool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Access { Read, Write, Retry }
+
+pub(super) enum Retry {
+    KeepIndex,
+    Fallback { can_split: bool },
+}
 
 #[inline]
 fn cells<T, const N: usize>(
@@ -125,26 +130,43 @@ impl Records {
     }
 
     // A refused allocation can leave some parent directories initialized.
-    // Only retry locating the exact unpublished cell. Its Record, file
-    // offset, payload and quota reservation are all single-use.
-    pub(super) fn insert_with_retry(
-        &self, n: usize, record: Record, retry: impl FnOnce(bool) -> bool,
-    ) -> Result<(), &'static str> {
-        let slot = match self.slot(n, Access::Write) {
-            Err(NO_MEMORY) => {
-                if !retry(self.can_split(n)) { return Err(NO_MEMORY); }
-                let slot = self.slot(n, Access::Retry)?;
-                self.reclaimed.store(true, Ordering::Relaxed);
-                slot
+    // Retry only the unpublished cell. If the smaller directory exists
+    // but its first piece failed, the last attempt reuses that directory.
+    #[cold]
+    fn retry_slot(
+        &self, n: usize, mut retry: impl FnMut(Retry) -> bool,
+    ) -> Result<(&OnceLock<Record>, bool), &'static str> {
+        let can_split = self.can_split(n);
+        let keep = can_split && retry(Retry::KeepIndex);
+        if keep {
+            match self.slot(n, Access::Retry) {
+                Ok(slot) => return Ok((slot, true)),
+                Err(NO_MEMORY) => {}
+                Err(error) => return Err(error),
             }
-            other => other?,
+        }
+        if !retry(Retry::Fallback { can_split: can_split && !keep }) { return Err(NO_MEMORY); }
+        let slot = self.slot(n, Access::Retry)?;
+        self.reclaimed.store(true, Ordering::Relaxed);
+        Ok((slot, false))
+    }
+
+    // Return true only when a smaller allocation saved a live index.
+    // Record, file offset, payload and quota reservation remain single-use.
+    pub(super) fn insert_with_retry(
+        &self, n: usize, record: Record, retry: impl FnMut(Retry) -> bool,
+    ) -> Result<bool, &'static str> {
+        let (slot, retained) = match self.slot(n, Access::Write) {
+            Err(NO_MEMORY) => self.retry_slot(n, retry)?,
+            other => (other?, false),
         };
-        slot.set(record).map_err(|_| BAD)
+        slot.set(record).map_err(|_| BAD)?;
+        Ok(retained)
     }
 
     #[cfg(test)]
     fn insert(&self, n: usize, record: Record) -> Result<(), &'static str> {
-        self.insert_with_retry(n, record, |_| false)
+        self.insert_with_retry(n, record, |_| false).map(drop)
     }
 
     #[inline]

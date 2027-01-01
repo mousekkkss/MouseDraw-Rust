@@ -107,7 +107,9 @@ fn refused_piece_after_retirement_discards_the_append_but_keeps_the_prior_archiv
 #[test]
 fn indexless_writer_never_retries_parents_pieces_or_an_already_attempted_split() {
     let records = Records::default();
-    let insert = |n| records.insert_with_retry(n, record(n), |can_split| can_split);
+    let insert = |n| records.insert_with_retry(n, record(n), |request| {
+        matches!(request, Retry::Fallback { can_split: true })
+    }).map(drop);
     for n in [0, FIRST, FIRST + SMALL] {
         REFUSE.set(Some((0, 1)));
         assert_eq!(insert(n), Err(NO_MEMORY));
@@ -152,6 +154,7 @@ fn record_split_preserves_cancellation_first_allocation_and_total_scan_bounds() 
     plane.row_mut(0, 0, 1)[0] = [7, 97, 1025, 65535];
     let inputs = [plane.clone(), plane];
     let mut writer = Writer::new(&disk.disk, &ctx, Weak::new(), &inputs);
+    assert!(writer.reclaimable_index().is_none());
     assert!(!writer.record_retry(true));
     writer.index = None;
     assert!(!writer.record_retry(true));
@@ -167,4 +170,69 @@ fn record_split_preserves_cancellation_first_allocation_and_total_scan_bounds() 
     assert!(writer.finish().is_err());
     assert_eq!(disk.index_fallbacks(), 0);
     assert_eq!(disk.used_bytes(), 0);
+}
+
+#[test]
+fn first_piece_denial_reclaims_once_without_repeating_the_append() {
+    let target = FIRST + WIDTH;
+    let color = |i: usize| [i as u16 + 1, 129, 65001, 0];
+    let mut samples = vec![color(0); PIXELS];
+    let mut inputs = [Tiles::default(), Tiles::default()];
+    for i in 0..=target {
+        samples.fill(color(i));
+        let tile = Arc::new(Tile::compact_samples(&samples, true).unwrap());
+        inputs[i / target].set([(i % target) as u32, 0], Some(tile));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = (HEADER + 8) as u64;
+    let cap = (target + 1) as u64 * bytes;
+    let disk = crate::Spool::new(dir.path(), cap).unwrap();
+    // First exceed the scan ceiling by one logical page, next refuse
+    // both piece attempts, and finally allow only the post-reclaim one.
+    for denials in [0, 2, 1] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let ctx = crate::Context::from_stop(stop.clone());
+        let mut writer = Writer::new(&disk.disk, &ctx, Weak::new(), &inputs);
+        writer.plane(None).unwrap();
+        assert_eq!(writer.created.len(), target);
+        let key = writer.created[0].header.key;
+        writer.selection_pages = WriteIndex::SCAN_PAGES - (target + 1);
+        assert!(writer.reclaimable_index().is_some());
+        if denials == 0 {
+            writer.selection_pages += 1;
+            assert!(writer.reclaimable_index().is_none());
+        } else {
+            // Fragmentation refuses the dense block. Allow the smaller
+            // directory, then refuse its first four-record piece.
+            REFUSE.set(Some((1, denials)));
+        }
+        let result = fragmented(0, || writer.plane(None));
+        assert!(REFUSE.get().is_none());
+        assert_eq!(writer.index.is_some(), denials == 0);
+        let records = &writer.files[0].records;
+        assert_eq!(records.leaf(target, false).unwrap().get().is_some(), denials != 0);
+        if denials != 1 {
+            assert!(matches!(result, Err(e) if e == NO_MEMORY));
+            assert!(records.get(target).is_none());
+            assert_eq!((writer.next_slot, writer.created.len()), (target, target));
+            if denials == 0 {
+                writer.selection_pages -= 1;
+                assert!(writer.reclaimable_index().is_some());
+                stop.store(true, Ordering::Release);
+                assert!(writer.reclaimable_index().is_none());
+            }
+            drop(writer);
+            assert!(disk.disk.find(key).is_none());
+            assert_eq!(disk.index_fallbacks(), 0);
+        } else {
+            result.unwrap();
+            assert_eq!(records.get(target).unwrap().offset, target as u64 * bytes);
+            assert_eq!((writer.next_slot, writer.created.len()), (target + 1, target + 1));
+            let archive = writer.finish().unwrap();
+            assert_eq!(disk.index_fallbacks(), 1);
+            assert_eq!((archive.disk_bytes(), disk.used_bytes()), (cap, cap));
+            assert_eq!(archive.restore(&ctx).unwrap()[1].pixel(0, 0), color(target));
+        }
+        assert_eq!(disk.used_bytes(), 0);
+    }
 }

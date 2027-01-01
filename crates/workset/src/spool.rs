@@ -516,11 +516,15 @@ impl<'a> Writer<'a> {
     }
 
     #[cold]
+    fn reclaimable_index(&self) -> Option<&WriteIndex> {
+        self.index.as_ref().filter(|index| !index.is_empty() && self.permits_scan())
+    }
+
+    #[cold]
     fn reclaim_index(&mut self, _stage: &'static str) -> bool {
-        let Some(index) = &self.index else { return false; };
-        if index.is_empty() || !self.permits_scan() { return false; }
+        let Some(_index) = self.reclaimable_index() else { return false; };
         writer_note!(_stage, "pages={} local={} aliases={} counted={} scratch={}",
-            self.directory.pages, index.entries(|g| g.local.len()), index.entries(|g| g.aliases.len()), index.entries(|g| g.counted.len()),
+            self.directory.pages, _index.entries(|g| g.local.len()), _index.entries(|g| g.aliases.len()), _index.entries(|g| g.counted.len()),
             self.codec.reserved());
         self.index = None;
         true
@@ -618,14 +622,23 @@ impl<'a> Writer<'a> {
         let segment = Arc::clone(self.files.last().ok_or(WRITE)?);
         let offset = writer_result!(self, "append", segment.append(header, &self.codec))?;
         let slot = self.next_slot;
-        writer_result!(self, "record_slot", segment.records.insert_with_retry(slot, Record {
+        let _retained = writer_result!(self, "record_slot", segment.records.insert_with_retry(slot, Record {
             offset,
             header,
             identity: Identity {
                 proof: self.codec.proof(header),
                 resident: Mutex::new(original),
             },
-        }, |can_split| self.record_retry(can_split)))?;
+        }, |request| match request {
+            records::Retry::KeepIndex => self.reclaimable_index().is_some(),
+            records::Retry::Fallback { can_split } => self.record_retry(can_split),
+        }))?;
+        #[cfg(feature = "diagnostics")]
+        if _retained && let Some(index) = &self.index {
+            writer_note!("record_retained", "pages={} slot={} local={} aliases={} counted={} scratch={}",
+                self.directory.pages, slot, index.entries(|g| g.local.len()),
+                index.entries(|g| g.aliases.len()), index.entries(|g| g.counted.len()), self.codec.reserved());
+        }
         self.next_slot += 1;
         let block = Stored { segment, slot };
         if let Some(index) = &mut self.index

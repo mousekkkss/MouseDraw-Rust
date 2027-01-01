@@ -133,13 +133,15 @@ fn retry_only_the_unpublished_slot_once_and_never_recharge_the_file() {
     let bytes = (HEADER + 8) as u64;
     let cap = (count as u64 + 1) * bytes;
     // Fail either the pointer row or its first record block, after FIRST
-    // successfully staged records. A second denial must roll it all back.
+    // successfully staged records. Only the latter has a smaller request
+    // to deny before reclaim. Denial after reclaim must roll it all back.
     for after in [1, 2] {
+        let attempts = 1 + usize::from(after == 2);
         let dir = tempfile::tempdir().unwrap();
         let spool = crate::Spool::new(dir.path(), cap).unwrap();
         let old = spool.store(std::slice::from_ref(&previous), &ctx).unwrap();
         assert_eq!(spool.used_bytes(), bytes);
-        REFUSE.set(Some((after, 2)));
+        REFUSE.set(Some((after, attempts + 1)));
         assert!(matches!(spool.store(std::slice::from_ref(&input), &ctx), Err(e) if e == NO_MEMORY));
         assert!(REFUSE.get().is_none());
         assert_eq!(spool.used_bytes(), bytes);
@@ -147,7 +149,7 @@ fn retry_only_the_unpublished_slot_once_and_never_recharge_the_file() {
         assert_eq!(old.restore(&ctx).unwrap()[0].pixel(0, 0), [8191, 53, 65534, 0]);
 
         assert_eq!(spool.index_fallbacks(), 0);
-        REFUSE.set(Some((after, 1)));
+        REFUSE.set(Some((after, attempts)));
         let archive = spool.store(std::slice::from_ref(&input), &ctx).unwrap();
         assert!(REFUSE.get().is_none());
         assert_eq!(spool.used_bytes(), cap);
@@ -170,7 +172,9 @@ fn a_fragmented_leaf_never_moves_published_records_or_allocates_on_read() {
     let records = Records::default();
     records.insert(FIRST, record(7)).unwrap();
     let target = FIRST + 7 * WIDTH;
-    fragmented(0, || records.insert_with_retry(target, record(8), |_| true)).unwrap();
+    let retained = fragmented(0, || records.insert_with_retry(target, record(8),
+        |request| matches!(request, Retry::Fallback { can_split: true }))).unwrap();
+    assert!(!retained);
     let before = records.get(target).unwrap();
     let next = target + FIRST;
     // The missing piece is not allocated by a read. Failure to add it
@@ -220,15 +224,20 @@ fn slot_228_and_later_small_holes_preserve_quota_aliases_and_verified_words() {
     // Returning the indexes cannot make a full leaf allocation succeed.
     let first_allocations = 2 + 7;
     let write = || fragmented(first_allocations, || disk.freeze_history(&doc, None, limit, &ctx));
-    // Allow the piece directory and first piece, then deny the next one.
+    // Allow the piece directory and first piece, then deny the next one
+    // both before and after returning the indexes.
     // No receipt, published index entry or byte charge can survive this.
-    REFUSE.set(Some((first_allocations + 2, 1)));
+    REFUSE.set(Some((first_allocations + 2, 2)));
     assert!(matches!(write(), Err(reason) if reason == NO_MEMORY));
     assert!(REFUSE.get().is_none());
     assert_eq!(disk.used_bytes(), 0);
     assert_eq!(disk.index_fallbacks(), 0);
     assert!(crate::spool::lock(&disk.disk.blocks).is_empty());
+    // Refuse the smaller directory once as well as the full leaf, so a
+    // successful write still requires the original index-release path.
+    REFUSE.set(Some((first_allocations, 1)));
     let saved = write().unwrap();
+    assert!(REFUSE.get().is_none());
     drop(doc);
     assert_eq!(disk.index_fallbacks(), 1);
     assert_eq!(disk.used_bytes(), bytes);
