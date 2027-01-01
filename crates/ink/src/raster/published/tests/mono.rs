@@ -43,6 +43,39 @@ fn check(block: &CoatBlock, dynamic: bool, changed: bool) {
 }
 
 #[test]
+fn projected_rows_match_integer_over_for_half_ties_and_hidden_rgb() {
+    let tint = [0, 65535, 32768, 65535];
+    let weights = [0, 1, 26213, 26214, 26215, 65534, 65535];
+    let mem = StrokeMemory::tracked();
+    for dynamic in [false, true] {
+        let mut p = Page::for_layer(dynamic, true, Some(tint));
+        for (i, a) in p.mono.as_mut().unwrap().alpha.iter_mut().enumerate() {
+            let weight = weights[i % weights.len()];
+            *a = if dynamic { u16::MAX } else { weight };
+            if let Some(peaks) = &mut p.peaks { peaks.raise(&mem, i, weight).unwrap(); }
+        }
+        let Stored::Mono(v) = p.freeze(&mem, u16::MAX).unwrap() else { panic!("expanded A16") };
+        let block = CoatBlock(DisplayBlock::Mono(v.clone()));
+        for start in (0..N).step_by(SIDE) {
+            // At weight 26214, destination alpha 43690 gives equal
+            // contributions. All three channel differences are odd.
+            let a = [43690, 0, 1, 65534, 65535][start / SIDE % 5];
+            let base = [65535, 0, 32767, a];
+            let mut line = [base; SIDE];
+            block.compose(start, &mut line);
+            for (j, pixel) in line.into_iter().enumerate() {
+                let i = start + j;
+                let weight = weights[i % weights.len()];
+                let want = crate::color::over(base, tint, weight, false);
+                assert_eq!(pixel, want, "dynamic={dynamic} i={i}");
+                assert_eq!(block.pixel(i, base), want);
+                if a == 43690 && weight == 26214 { assert_eq!(pixel[..3], [32768; 3]); }
+            }
+        }
+    }
+}
+
+#[test]
 fn frozen_mono_keeps_a16_and_charges_only_its_own_registers() {
     // The existing Stamp and weak opening already have space for a tag.
     assert_eq!(size_of::<Option<Stored>>(), size_of::<(Arc<Opening>, [u16; 2], u8)>());

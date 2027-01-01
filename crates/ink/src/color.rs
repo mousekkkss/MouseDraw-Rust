@@ -80,6 +80,43 @@ pub(crate) fn over_span(dst: Color, ink: Color, amount: u16) -> Color {
     { integer_over(dst, ink, amount) }
 }
 
+// A fixed straight tint lets the row share its three rounding offsets.
+// For q = tint + (dst - tint) * old / total, a non-tie is at least
+// 1/(2*total) > 2^-33 from a half-integer (total <= 65535²). Binary64
+// division, multiplication and the small addition together incur < 2^-35
+// absolute error. Adding 2^-34 before the final rounding breaks ties
+// upward, including for negative differences, without moving a neighbour.
+#[cfg(any(test, target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline(always)]
+fn fixed_channel(bias: f64, delta: i32, ratio: f64) -> u16 {
+    let correction = f64::from(delta) * ratio + 1.0 / 17_179_869_184.0;
+    (bias + correction).to_bits() as u16
+}
+
+/// Source-over for one published Mono span. Coverage already includes
+/// the two independently rounded A16 pressure and opacity products.
+#[inline]
+pub(crate) fn fixed_over(tint: Color) -> impl Fn(Color, u16) -> Color {
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    { move |dst, amount| integer_over(dst, tint, amount) }
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        // Keep the final addition in [2^52, 2^53) at unit spacing. The
+        // extra 65536 vanishes when taking the low word of the result.
+        let bias = tint.map(|v| 4_503_599_627_370_496.0 + 65_536.0 + f64::from(v));
+        move |dst: Color, amount: u16| {
+            if amount == 0 { return dst; }
+            if amount == u16::MAX || dst[3] == 0 { return [tint[0], tint[1], tint[2], amount]; }
+            if dst[3] == u16::MAX { return mix_rgb(dst, tint, amount); }
+            let old = u32::from(dst[3]) * (MAX - u32::from(amount));
+            let total = old + MAX * u32::from(amount);
+            let ratio = f64::from(old) / f64::from(total);
+            let c = |i: usize| fixed_channel(bias[i], i32::from(dst[i]) - i32::from(tint[i]), ratio);
+            [c(0), c(1), c(2), ((total + MAX / 2) / MAX) as u16]
+        }
+    }
+}
+
 // For total t in 1..=65535² the exact rounded quotient is floor(s/t + 1/2).
 // s <= 65535*t, so s + 1/4 and t are exact in binary64. Adding 1/4 moves
 // ties up and leaves either side >= 1/(4*t) > 2^-34 from a half-integer.

@@ -4,51 +4,39 @@ use super::*;
 
 const WIDTH: usize = 32;
 const BIAS: f64 = 4_503_599_627_370_496.0 + 65_536.0;
-const EPSILON: f64 = 1.0 / 17_179_869_184.0;
 
+// Keep the signed integer numerator alternative as the third comparator.
+// The numerator plus 1/4 is exact in binary64, as in binary_over.
 #[inline(always)]
-fn offset(tint: Color) -> [f64; 4] {
-    tint.map(|v| BIAS + f64::from(v))
-}
-
-// Both candidates exploit q = tint + (dst - tint) * old / total. Round
-// just once by adding a constant whose low word already holds the tint.
-// Even the largest negative delta leaves the result in [2^52, 2^53).
-#[inline(always)]
-fn channel<const MODE: usize>(bias: f64, delta: i32, old: u32, scale: f64) -> u16 {
-    let correction = if MODE == 1 {
-        // The nearest non-tie is at least 1/(2*65535²) > 2^-33 from a
-        // half-integer. Division, multiplication and adding 2^-34 incur
-        // < 2^-35 absolute error at this magnitude, for either sign.
-        f64::from(delta) * scale + EPSILON
-    } else {
-        // As in binary_over, the numerator plus 1/4 is exact in binary64.
-        // This version keeps the signed product integral until the cast.
-        ((i64::from(delta) * i64::from(old)) as f64 + 0.25) * scale
-    };
+fn signed_channel(bias: f64, delta: i32, old: u32, inverse: f64) -> u16 {
+    let correction = ((i64::from(delta) * i64::from(old)) as f64 + 0.25) * inverse;
     (bias + correction).to_bits() as u16
 }
 
 #[inline(always)]
-fn project<const MODE: usize>(dst: Color, tint: Color, bias: [f64; 4], amount: u16) -> Color {
-    if MODE == 0 { return over_span(dst, tint, amount); }
-    if amount == 0 { return dst; }
-    if amount == u16::MAX || dst[3] == 0 { return [tint[0], tint[1], tint[2], amount]; }
-    if dst[3] == u16::MAX { return mix_rgb(dst, tint, amount); }
-    let old = u32::from(dst[3]) * (MAX - u32::from(amount));
-    let total = old + MAX * u32::from(amount);
-    let scale = if MODE == 1 { f64::from(old) / f64::from(total) } else { f64::from(total).recip() };
-    let c = |i: usize| channel::<MODE>(bias[i], i32::from(dst[i]) - i32::from(tint[i]), old, scale);
-    [c(0), c(1), c(2), ((total + MAX / 2) / MAX) as u16]
+fn projector<const MODE: usize>(tint: Color) -> impl Fn(Color, u16) -> Color {
+    let fixed = fixed_over(tint);
+    let bias = tint.map(|v| BIAS + f64::from(v));
+    move |dst: Color, amount: u16| {
+        if MODE == 0 { return over_span(dst, tint, amount); }
+        if MODE == 1 { return fixed(dst, amount); }
+        if amount == 0 { return dst; }
+        if amount == u16::MAX || dst[3] == 0 { return [tint[0], tint[1], tint[2], amount]; }
+        if dst[3] == u16::MAX { return mix_rgb(dst, tint, amount); }
+        let old = u32::from(dst[3]) * (MAX - u32::from(amount));
+        let total = old + MAX * u32::from(amount);
+        let inverse = f64::from(total).recip();
+        let c = |i: usize| signed_channel(bias[i], i32::from(dst[i]) - i32::from(tint[i]), old, inverse);
+        [c(0), c(1), c(2), ((total + MAX / 2) / MAX) as u16]
+    }
 }
 
 fn check(dst: Color, tint: Color, amount: u16) -> Color {
     let expected = over(dst, tint, amount, false);
-    let bias = offset(tint);
     for (mode, got) in [
-        project::<0>(dst, tint, bias, amount),
-        project::<1>(dst, tint, bias, amount),
-        project::<2>(dst, tint, bias, amount),
+        projector::<0>(tint)(dst, amount),
+        projector::<1>(tint)(dst, amount),
+        projector::<2>(tint)(dst, amount),
     ].into_iter().enumerate() {
         assert_eq!(got, expected, "mode={mode} dst={dst:?} tint={tint:?} amount={amount}");
     }
@@ -77,8 +65,8 @@ fn fixed_tint_matches_integer_at_and_around_ties() {
                     let bias = BIAS + f64::from(tint);
                     let delta = i32::from(dst) - i32::from(tint);
                     let ratio = f64::from(old) / f64::from(total);
-                    assert_eq!(channel::<1>(bias, delta, old, ratio), expected);
-                    assert_eq!(channel::<2>(bias, delta, old, f64::from(total).recip()), expected);
+                    assert_eq!(fixed_channel(bias, delta, ratio), expected);
+                    assert_eq!(signed_channel(bias, delta, old, f64::from(total).recip()), expected);
                 }
             }
         }
@@ -95,10 +83,10 @@ struct Row {
 // (and potentially its tint and cap) every 32 pixels.
 #[inline(never)]
 fn line<const MODE: usize>(src: &Row, tint: Color, cap: u16, dst: &mut [Color]) {
-    let bias = offset(tint);
+    let project = projector::<MODE>(tint);
     for (i, pixel) in dst.iter_mut().enumerate() {
         let amount = mul(src.alpha[i], mul(cap, src.peaks[i]));
-        *pixel = project::<MODE>(src.base[i], tint, bias, amount);
+        *pixel = project(src.base[i], amount);
     }
 }
 

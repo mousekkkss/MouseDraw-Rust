@@ -88,6 +88,23 @@ impl Coat {
         }
     }
 
+    // Called under the coat's read lock. Never acquire another dense
+    // lock to prove base coverage: use only a stored or cached result.
+    // The other base formats read immutable words or inline metadata.
+    fn opaque_base(&self) -> bool {
+        let Some(base) = &self.base else { return false; };
+        if let Body::Ordinary(cache, Storage::Dense(page)) = &base.body {
+            return page.opaque.unwrap_or_else(|| cache.load(std::sync::atomic::Ordering::Relaxed) == 2);
+        }
+        base.is_opaque()
+    }
+
+    pub(super) fn opaque(&self) -> bool {
+        // Every block uses normal source-over. Opaque stays opaque,
+        // but a non-opaque base may have had its last hole filled.
+        self.opaque_base() || self.all(|p| p[3] == u16::MAX)
+    }
+
     pub(super) fn all(&self, mut test: impl FnMut(&Color) -> bool) -> bool {
         let mut row = [CLEAR; SIDE];
         (0..SIDE).all(|y| {

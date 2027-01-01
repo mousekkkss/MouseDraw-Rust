@@ -292,15 +292,14 @@ impl Frozen<Mono> {
         let cap = self.0.cap;
         let end = at + line.len();
         let alpha = &mono.alpha[at..end];
-        // over_span takes the original straight RGB and a separate effective
-        // alpha. Zero leaves even hidden destination colors intact.
+        let project = crate::color::fixed_over(mono.tint);
         if let Some(peaks) = &self.0.peaks {
             for ((base, &a), &peak) in line.iter_mut().zip(alpha).zip(&peaks[at..end]) {
-                *base = over_span(*base, mono.tint, mul(a, mul(cap, peak)));
+                *base = project(*base, mul(a, mul(cap, peak)));
             }
         } else {
             for (base, &a) in line.iter_mut().zip(alpha) {
-                *base = over_span(*base, mono.tint, mul(a, cap));
+                *base = project(*base, mul(a, cap));
             }
         }
     }

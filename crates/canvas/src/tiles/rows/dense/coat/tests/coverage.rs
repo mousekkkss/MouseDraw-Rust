@@ -9,6 +9,63 @@ use std::{
     time::Instant,
 };
 
+#[test]
+fn coverage_of_last_hole_uses_rounded_alpha_and_preserves_hidden_color() {
+    let m = u16::MAX;
+    for (a, weight) in [(m, 0), (0, 0), (0, m - 1), (0, m), (32767, m - 1), (32768, m - 1)] {
+        let mut pixels = vec![[1603, 535, 63133, m]; PIXELS];
+        let last = PIXELS - 1;
+        pixels[last][3] = a;
+        let mut base = Tiles::default();
+        base.set(KEY, Some(Arc::new(Tile::from_pixels(pixels.clone()).unwrap())));
+        let mut colors = vec![CLEAR; BLOCK * BLOCK];
+        colors[BLOCK * BLOCK - 1] = [6011, 63761, 13237, weight];
+        let mut registers = [const { None }; COUNT];
+        registers[COUNT - 1] = CoatBlock::new(colors.into_boxed_slice(), None, m);
+        let mut live = Tiles::default();
+        assert!(live.publish_coat(&base, KEY, registers));
+        let tile = page(&live);
+        let total = u64::from(a) * u64::from(m - weight) + u64::from(m) * u64::from(weight);
+        let alpha = ((total + 32767) / 65535) as u16;
+        let coverage = tile.is_opaque();
+        assert_eq!(coverage, alpha == m);
+        assert_eq!(tile.pixel(last)[3], alpha);
+        if weight == 0 { assert_eq!(tile.pixel(last), pixels[last]); }
+        assert_eq!(page(&base).pixel(last), pixels[last]);
+        assert_eq!(tile.inspect_coat(Coat::opaque_base), Some(a == m));
+        assert_eq!(tile.is_opaque(), coverage);
+    }
+}
+
+#[test]
+fn dense_base_probe_uses_only_existing_proofs_and_tracks_detachment() {
+    let mut base = Tiles::default();
+    let tint = [17, 371, 2378];
+    for y in 0..EDGE {
+        assert_eq!(base.write_levels(0, y, tint, &[65535; SIDE]), Some(true));
+    }
+    let mut live = Tiles::default();
+    assert!(live.publish_coat(&base, KEY, table(&[0])));
+    let first = page(&live).clone();
+    // Unknown dense coverage falls back to the normal row scan without
+    // taking an extra read lock to populate the base proof.
+    assert_eq!(first.inspect_coat(Coat::opaque_base), Some(false));
+    assert!(first.is_opaque());
+    assert_eq!(first.inspect_coat(Coat::opaque_base), Some(false));
+    assert!(page(&base).is_opaque());
+    assert_eq!(first.inspect_coat(Coat::opaque_base), Some(true));
+    // The old reader keeps the original base. A partial overwrite of a
+    // previously proven opaque tile must invalidate the new proof.
+    assert_eq!(base.write_levels(EDGE - 1, EDGE - 1, tint, &[123]), Some(true));
+    assert!(!page(&base).is_opaque());
+    assert!(live.publish_coat(&base, KEY, table(&[0])));
+    assert_eq!(page(&live).inspect_coat(Coat::opaque_base), Some(false));
+    assert!(!page(&live).is_opaque());
+    assert!(first.is_opaque());
+    assert_eq!(first.pixel(PIXELS - 1)[3], 65535);
+    assert_eq!(page(&live).pixel(PIXELS - 1)[3], 123);
+}
+
 // Obtain the real 32x32 register tables once. Republish them against a
 // fresh, independent base for each run. No timing includes brush setup.
 fn tables(rgb: bool) -> Vec<Table> {
@@ -61,19 +118,17 @@ fn tables(rgb: bool) -> Vec<Table> {
     tables
 }
 
-// Test-only version of the cold Ordinary/Dense branch of Tile::is_opaque.
-// Normal source-over never decreases destination alpha. A negative base
-// proof says nothing about the final coverage, so still inspect the coat.
-fn candidate(tile: &Tile) -> (bool, bool) {
+// Preserve the pre-change cold Ordinary/Dense scan for mode zero. Do
+// not route it through production coverage, even for a warmed base.
+fn original(tile: &Tile) -> bool {
     let Body::Ordinary(cache, Storage::Dense(page)) = &tile.body else { unreachable!() };
-    if page.opaque.is_some() || cache.load(Relaxed) != 0 { return (tile.is_opaque(), false); }
+    if page.opaque.is_some() || cache.load(Relaxed) != 0 { unreachable!("expected a cold coat"); }
     let data = page.encoded.read().unwrap_or_else(|e| e.into_inner());
     let Some(Samples::Coat(v)) = &*data else { unreachable!() };
-    let reused = v.base.as_deref().is_some_and(Tile::is_opaque);
-    let opaque = reused || v.all(|p| p[3] == u16::MAX);
+    let opaque = v.all(|p| p[3] == u16::MAX);
     drop(data);
     cache.store(if opaque { 2 } else { 1 }, Relaxed);
-    (opaque, reused)
+    opaque
 }
 
 fn base_words(case: &str, k: usize) -> Vec<Color> {
@@ -106,7 +161,7 @@ fn run(blocks: &[Table], oracle: &[Vec<Color>], case: &str, mode: usize, pass: u
         let Body::Ordinary(cache, _) = &p.body else { unreachable!() };
         assert_eq!(cache.load(Relaxed), 0);
         let now = Instant::now();
-        let (opaque, hit) = if mode == 0 { (p.is_opaque(), false) } else { candidate(p) };
+        let opaque = if mode == 0 { original(p) } else { p.is_opaque() };
         black_box(opaque);
         let after = Instant::now();
         let words = p.rectangle(0..EDGE, 0..EDGE, &mut scratch);
@@ -114,7 +169,16 @@ fn run(blocks: &[Table], oracle: &[Vec<Color>], case: &str, mode: usize, pass: u
         let done = Instant::now();
         proof_ns += after.duration_since(now).as_nanos();
         read_ns += done.duration_since(after).as_nanos();
-        reused += usize::from(hit);
+        // Inspect the base cache only after timing. Raw pages start cold
+        // unless deliberately warmed. Mode zero must never consult them.
+        let ground = base.tile([i as u32, 0]).unwrap();
+        let Body::Ordinary(proof, Storage::Raw(_)) = &ground.body else { unreachable!() };
+        let state = proof.load(Relaxed);
+        if mode == 0 { assert_eq!(state, if case == "warm" { 2 } else { 0 }); }
+        else {
+            assert_eq!(state, if matches!(case, "warm" | "cold") { 2 } else { 1 });
+            reused += usize::from(state == 2);
+        }
         assert_eq!(opaque, want.iter().all(|p| p[3] == u16::MAX));
         assert_eq!(opaque, p.is_opaque());
         assert!(p.has_coat() && p.contiguous_pixels().is_none());
