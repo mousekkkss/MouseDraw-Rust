@@ -7,7 +7,7 @@ fn full(request: usize, tracked: bool) -> (Raster, Frozen) {
     let mut r = Raster::default();
     if tracked { r.track_memory(); }
     let mut page = populated();
-    let held = page.freeze(&r.memory, CAP).unwrap();
+    let held = freeze_rgb(&mut page, &r.memory);
     r.pages.reserve(request);
     let cap = r.pages.capacity();
     for x in 0..cap {

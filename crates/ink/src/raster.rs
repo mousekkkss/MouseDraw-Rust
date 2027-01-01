@@ -394,6 +394,9 @@ pub(crate) struct Raster {
     pub capture: bool,
     pub scalar: bool,
     pub(crate) opening_replay: bool,
+    // A fixed dry material can publish its A16 union and pressure
+    // registers as the live projection. No recovered display recipes.
+    pub(crate) shared_material: bool,
     // Valid only until another dab mutates the unprojected registers.
     opening_live: Option<std::sync::Arc<coated::Opening>>,
     settled: Option<Settled>,

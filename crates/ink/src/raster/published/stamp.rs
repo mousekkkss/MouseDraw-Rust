@@ -8,6 +8,7 @@ use super::*;
 #[derive(Clone)]
 pub(in crate::raster) enum Stored {
     Pixels(Frozen),
+    Mono(Frozen<Mono>),
     Stamp { source: Arc<Opening>, key: [u16; 2] },
 }
 
@@ -15,6 +16,7 @@ impl Stored {
     pub(in crate::raster) fn bytes(&self) -> usize {
         match self {
             Self::Pixels(block) => block.bytes(),
+            Self::Mono(block) => block.bytes(),
             // The bitmap and paper are shared with the ongoing pen.
             // Count the recipe itself conservatively for each handle.
             Self::Stamp { .. } => size_of::<Opening>() + 2 * size_of::<usize>(),

@@ -2,6 +2,7 @@ use super::*;
 use std::cell::Cell;
 
 mod opening;
+mod mono;
 
 thread_local! {
     pub(super) static DEFER_MOTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -12,22 +13,22 @@ const N: usize = SIDE * SIDE;
 const KEY: (u32, u32) = (0, 0);
 const NEW: Color = [47_529, 2, 41_013, 59_817];
 
-// Count only requests for independent pixel buffers. Deny exactly one
-// request to exercise the same sticky rollback as a failed reservation.
+// Count independent RGBA and A16 buffers (alpha or pressure). Deny exactly
+// one request to exercise the same sticky rollback as a failed reservation.
 thread_local! {
     static COPIES: Cell<Option<([usize; 2], usize)>> = const { Cell::new(None) };
 }
 
 pub(super) fn allow_copy(bytes: usize) -> bool {
     COPIES.with(|slot| {
-        let Some(([colors, peaks], deny)) = slot.get() else { return true; };
+        let Some(([colors, words], deny)) = slot.get() else { return true; };
         let count = match bytes {
-            8192 => [colors + 1, peaks],
-            2048 => [colors, peaks + 1],
+            8192 => [colors + 1, words],
+            2048 => [colors, words + 1],
             _ => panic!("unexpected copy of {bytes} bytes"),
         };
         slot.set(Some((count, deny)));
-        colors + peaks + 1 != deny
+        colors + words + 1 != deny
     })
 }
 
@@ -59,6 +60,13 @@ fn populated() -> Page {
     page
 }
 
+fn freeze_rgb(page: &mut Page, mem: &StrokeMemory) -> Frozen {
+    let Stored::Pixels(block) = page.freeze(mem, CAP).unwrap() else {
+        panic!("expected RGB registers");
+    };
+    block.clone()
+}
+
 fn verify(view: &Frozen, expected: impl Fn(usize) -> (Color, u16)) {
     for start in (0..N).step_by(SIDE) {
         let mut line = [[3917, 5284, 65_534, 23_693]; SIDE];
@@ -82,7 +90,7 @@ fn unchanged_ceiling_survives_frames_without_pinning_old_colors() {
     assert!(size_of::<Option<Peaks>>() <= size_of::<Option<Box<[u16]>>>());
     let mem = StrokeMemory::tracked();
     let mut page = populated();
-    let first = page.freeze(&mem, CAP).unwrap();
+    let first = freeze_rgb(&mut page, &mem);
     let old = Arc::downgrade(&first.0);
     let mut frame = first.clone();
     let bytes = frame.bytes();
@@ -98,7 +106,7 @@ fn unchanged_ceiling_survives_frames_without_pinning_old_colors() {
             let peaks = page.peaks.as_mut().unwrap();
             assert_eq!(peaks.raise(&mem, 3, 0), Some((sample(3).1, false)));
             page.pigment[step] = NEW;
-            frame = page.freeze(&mem, CAP).unwrap();
+            frame = freeze_rgb(&mut page, &mem);
         }), [1, 0]);
         assert!(Arc::ptr_eq(first.0.peaks.as_ref().unwrap(), frame.0.peaks.as_ref().unwrap()));
         assert_eq!(frame.bytes(), bytes);
@@ -118,7 +126,7 @@ fn first_bit_change_detaches_once_and_checkpoint_keeps_exact_original() {
     let mem = StrokeMemory::tracked();
     for point_first in [false, true] {
         let mut page = populated();
-        let first = page.freeze(&mem, CAP).unwrap();
+        let first = freeze_rgb(&mut page, &mem);
         page.thaw(&mem).unwrap();
         let mut checkpoint = page.snapshot().unwrap();
         assert_eq!(checkpoint.bytes(), page.bytes());
@@ -134,7 +142,7 @@ fn first_bit_change_detaches_once_and_checkpoint_keeps_exact_original() {
             peaks.update(&mem, N - 1, &[u16::MAX]).unwrap();
             page.pigment[7] = NEW;
         }), [0, 1]);
-        let second = page.freeze(&mem, CAP).unwrap();
+        let second = freeze_rgb(&mut page, &mem);
         assert!(!Arc::ptr_eq(first.0.peaks.as_ref().unwrap(), second.0.peaks.as_ref().unwrap()));
         verify(&first, sample);
         verify(&second, |i| {
@@ -142,7 +150,7 @@ fn first_bit_change_detaches_once_and_checkpoint_keeps_exact_original() {
             else if i == N - 1 { (sample(i).0, u16::MAX) }
             else { sample(i) }
         });
-        let restored = checkpoint.freeze(&mem, CAP).unwrap();
+        let restored = freeze_rgb(&mut checkpoint, &mem);
         verify(&restored, sample);
         assert!(Arc::ptr_eq(first.0.peaks.as_ref().unwrap(), restored.0.peaks.as_ref().unwrap()));
     }
@@ -153,7 +161,7 @@ fn retired_view_reuses_both_payloads_and_never_creates_a_constant_peak() {
     let mem = StrokeMemory::tracked();
     for dynamic in [false, true] {
         let mut page = Page::for_layer(dynamic, true, None);
-        let frame = page.freeze(&mem, CAP).unwrap();
+        let frame = freeze_rgb(&mut page, &mem);
         let pigment = frame.0.colors.as_ptr();
         let peaks = frame.0.peaks.as_ref().map(|v| v.as_ptr());
         drop(frame);
@@ -163,7 +171,7 @@ fn retired_view_reuses_both_payloads_and_never_creates_a_constant_peak() {
                 assert_eq!(p.raise(&mem, 2, 37), Some((37, true)));
             }
             page.pigment[2] = NEW;
-            let next = page.freeze(&mem, CAP).unwrap();
+            let next = freeze_rgb(&mut page, &mem);
             assert_eq!(next.0.colors.as_ptr(), pigment);
             assert_eq!(next.0.peaks.as_ref().map(|v| v.as_ptr()), peaks);
             assert_eq!(next.0.peaks.as_ref().map(|v| v[2]), dynamic.then_some(37));

@@ -3,7 +3,7 @@
 //! inverted, and a later dab never samples its own displayed projection.
 use super::{Color, Page, Raster, SIDE, Surface, coated::Opening, mul, over_span};
 use crate::StrokeMemory;
-use super::Pigment;
+use super::{Mono, Pigment};
 use std::mem::{size_of, size_of_val};
 use std::sync::{Arc, Weak};
 
@@ -106,8 +106,10 @@ impl Peaks {
     }
 }
 
-struct Channels {
-    colors: Pigment,
+// Separate Arc payloads keep the RGB descriptor (including platforms
+// without mapped pigment) and its weak opening exactly the same size.
+struct Channels<T = Pigment> {
+    colors: T,
     peaks: Option<Shared>,
     cap: u16,
 }
@@ -115,11 +117,12 @@ struct Channels {
 const CHANNEL_BYTES: usize = size_of::<Channels>() + 2 * size_of::<usize>();
 
 #[derive(Clone)]
-pub(super) struct Frozen(Arc<Channels>);
+pub(super) struct Frozen<T = Pigment>(Arc<Channels<T>>);
 
 #[derive(Clone)]
 enum DisplayBlock {
     Strong(Frozen),
+    Mono(Frozen<Mono>),
     First {
         key: [u16; 2],
         registers: Weak<Channels>,
@@ -194,6 +197,7 @@ impl CoatBlock {
     pub fn bytes(&self) -> usize {
         match &self.0 {
             DisplayBlock::Strong(v) => v.bytes(),
+            DisplayBlock::Mono(v) => v.bytes(),
             DisplayBlock::First { opening, .. } => {
                 // The weak control block survives a successful try_unwrap.
                 // The actual pigment belongs to the worker, never this view.
@@ -211,6 +215,7 @@ impl CoatBlock {
             let Some(block) = block else { continue; };
             match &block.0 {
                 DisplayBlock::Strong(v) => total += v.bytes(),
+                DisplayBlock::Mono(v) => total += v.bytes(),
                 DisplayBlock::First { opening, .. } => {
                     total += CHANNEL_BYTES;
                     let seen = table[..i].iter().flatten().any(|old|
@@ -226,6 +231,7 @@ impl CoatBlock {
     pub fn pixel(&self, index: usize, mut base: Color) -> Color {
         match &self.0 {
             DisplayBlock::Strong(v) => v.pixel(index, base),
+            DisplayBlock::Mono(v) => v.pixel(index, base),
             DisplayBlock::First { registers, opening, key } => {
                 if let Some(v) = registers.upgrade() { return Frozen(v).pixel(index, base); }
                 opening.compose(*key, index, std::slice::from_mut(&mut base));
@@ -240,6 +246,7 @@ impl CoatBlock {
     pub fn compose(&self, at: usize, line: &mut [Color]) {
         match &self.0 {
             DisplayBlock::Strong(v) => v.compose(at, line),
+            DisplayBlock::Mono(v) => v.compose(at, line),
             DisplayBlock::First { registers, opening, key } => {
                 if let Some(v) = registers.upgrade() { Frozen(v).compose(at, line); }
                 else { opening.compose(*key, at, line); }
@@ -248,10 +255,60 @@ impl CoatBlock {
     }
 }
 
-impl Frozen {
-    pub(super) fn bytes(&self) -> usize {
-        CHANNEL_BYTES + size_of_val(&self.0.colors[..])
+impl<T> Frozen<T> {
+    fn retained_bytes(&self, payload: usize) -> usize {
+        size_of::<Channels<T>>() + 2 * size_of::<usize>() + payload
             + self.0.peaks.as_ref().map_or(0, |v| size_of_val(&v[..]) + SHARED_BYTES)
+    }
+
+    // Move an exclusive plane back to the writer, even if a weak RGB
+    // opening remains. On refusal return the very same retained registers.
+    fn detach(self, copy: impl FnOnce(&T) -> Option<T>) -> Result<Channels<T>, Self> {
+        match Arc::try_unwrap(self.0) {
+            Ok(channels) => Ok(channels),
+            Err(old) => {
+                let Some(colors) = copy(&old.colors) else { return Err(Self(old)); };
+                Ok(Channels { colors, peaks: old.peaks.clone(), cap: old.cap })
+            }
+        }
+    }
+}
+
+impl Frozen<Mono> {
+    pub(super) fn bytes(&self) -> usize {
+        self.retained_bytes(size_of_val(&self.0.colors.alpha[..]))
+    }
+
+    #[inline]
+    fn pixel(&self, index: usize, base: Color) -> Color {
+        let mono = &self.0.colors;
+        let cap = self.0.cap;
+        let ceiling = self.0.peaks.as_ref().map_or(cap, |p| mul(cap, p[index]));
+        over_span(base, mono.tint, mul(mono.alpha[index], ceiling))
+    }
+
+    fn compose(&self, at: usize, line: &mut [Color]) {
+        let mono = &self.0.colors;
+        let cap = self.0.cap;
+        let end = at + line.len();
+        let alpha = &mono.alpha[at..end];
+        // over_span takes the original straight RGB and a separate effective
+        // alpha. Zero leaves even hidden destination colors intact.
+        if let Some(peaks) = &self.0.peaks {
+            for ((base, &a), &peak) in line.iter_mut().zip(alpha).zip(&peaks[at..end]) {
+                *base = over_span(*base, mono.tint, mul(a, mul(cap, peak)));
+            }
+        } else {
+            for (base, &a) in line.iter_mut().zip(alpha) {
+                *base = over_span(*base, mono.tint, mul(a, cap));
+            }
+        }
+    }
+}
+
+impl Frozen<Pigment> {
+    pub(super) fn bytes(&self) -> usize {
+        self.retained_bytes(size_of_val(&self.0.colors[..]))
     }
 
     #[inline]
@@ -282,11 +339,19 @@ impl Frozen {
 
 impl Page {
     #[inline]
+    pub(super) fn read_mono(&self) -> Option<&super::Mono> {
+        match &self.frozen {
+            Some(Stored::Mono(block)) => Some(&block.0.colors),
+            _ => self.mono.as_ref(),
+        }
+    }
+
+    #[inline]
     pub(super) fn channels(&self) -> (&[Color], Option<&[u16]>) {
-        if let Some(Stored::Pixels(block)) = &self.frozen {
-            (&block.0.colors, block.0.peaks.as_ref().map(|v| &v[..]))
-        } else {
-            (&self.pigment, self.peaks.as_deref())
+        match &self.frozen {
+            Some(Stored::Pixels(block)) => (&block.0.colors, block.0.peaks.as_ref().map(|v| &v[..])),
+            Some(Stored::Mono(block)) => (&[], block.0.peaks.as_ref().map(|v| &v[..])),
+            _ => (&self.pigment, self.peaks.as_deref()),
         }
     }
 
@@ -301,45 +366,62 @@ impl Page {
             *self = page;
             return Some(());
         }
-        let Some(Stored::Pixels(frozen)) = self.frozen.take() else { unreachable!() };
-        match Arc::try_unwrap(frozen.0) {
-            Ok(channels) => {
+        let peaks = match self.frozen.take()? {
+            Stored::Pixels(block) => {
+                let channels = block.detach(|old| {
+                    #[cfg(test)]
+                    if !tests::allow_copy(size_of_val(&old[..])) {
+                        mem.refuse();
+                        return None;
+                    }
+                    Pigment::duplicate(mem, old)
+                }).map_err(|old| self.frozen = Some(Stored::Pixels(old))).ok()?;
                 self.pigment = channels.colors;
-                self.peaks = channels.peaks.map(Peaks::Shared);
+                channels.peaks
             }
-            Err(old) => {
-                #[cfg(test)]
-                if !tests::allow_copy(size_of_val(&old.colors[..])) {
-                    mem.refuse();
-                    self.frozen = Some(Stored::Pixels(Frozen(old)));
-                    return None;
-                }
-                let Some(colors) = Pigment::duplicate(mem, &old.colors) else {
-                    self.frozen = Some(Stored::Pixels(Frozen(old)));
-                    return None;
-                };
-                self.pigment = colors;
-                self.peaks = old.peaks.clone().map(Peaks::Shared);
+            Stored::Mono(block) => {
+                let channels = block.detach(|old| Some(Mono {
+                    tint: old.tint,
+                    alpha: duplicate(mem, &old.alpha)?,
+                })).map_err(|old| self.frozen = Some(Stored::Mono(old))).ok()?;
+                self.mono = Some(channels.colors);
+                channels.peaks
             }
-        }
+            Stored::Stamp { .. } => unreachable!(),
+        };
+        self.peaks = peaks.map(Peaks::Shared);
         Some(())
     }
 
-    fn freeze(&mut self, mem: &StrokeMemory, cap: u16) -> Option<Frozen> {
+    fn freeze(&mut self, mem: &StrokeMemory, cap: u16) -> Option<&Stored> {
         if mem.refused() { return None; }
-        if let Some(Stored::Pixels(v)) = &self.frozen {
-            debug_assert_eq!(v.0.cap, cap);
-            return Some(v.clone());
+        if self.frozen.is_none() {
+            if !self.data.is_empty() { return None; }
+            self.frozen = Some(if let Some(mono) = &self.mono {
+                if mono.alpha.len() != SIDE * SIDE || !self.pigment.is_empty() {
+                    return None;
+                }
+                Stored::Mono(Frozen(Arc::new(Channels {
+                    colors: self.mono.take()?,
+                    peaks: self.peaks.take().map(Peaks::publish),
+                    cap,
+                })))
+            } else {
+                if self.pigment.len() != SIDE * SIDE { return None; }
+                Stored::Pixels(Frozen(Arc::new(Channels {
+                    colors: std::mem::take(&mut self.pigment),
+                    peaks: self.peaks.take().map(Peaks::publish),
+                    cap,
+                })))
+            });
         }
-        if !self.data.is_empty() || !self.expand_pigment(mem) { return None; }
-        if self.pigment.len() != SIDE * SIDE { return None; }
-        let block = Frozen(Arc::new(Channels {
-            colors: std::mem::take(&mut self.pigment),
-            peaks: self.peaks.take().map(Peaks::publish),
-            cap,
-        }));
-        self.frozen = Some(Stored::Pixels(block.clone()));
-        Some(block)
+        let stored = self.frozen.as_ref()?;
+        debug_assert!(match stored {
+            Stored::Pixels(v) => v.0.cap == cap,
+            Stored::Mono(v) => v.0.cap == cap,
+            Stored::Stamp { .. } => true,
+        });
+        Some(stored)
     }
 }
 
@@ -350,9 +432,11 @@ impl Raster {
         let mut total = [self.pages.len(), self.pages.capacity(), 0, 0, 0];
         for p in self.pages.values() {
             total[2] += p.bytes();
-            if let Some(Stored::Pixels(f)) = &p.frozen {
-                total[3] += usize::from(Arc::strong_count(&f.0) > 1);
-            }
+            total[3] += usize::from(match &p.frozen {
+                Some(Stored::Pixels(f)) => Arc::strong_count(&f.0) > 1,
+                Some(Stored::Mono(f)) => Arc::strong_count(&f.0) > 1,
+                _ => false,
+            });
             #[cfg(any(target_os = "linux", target_os = "android"))]
             {
                 let pigment = match &p.frozen {
@@ -382,12 +466,14 @@ impl Raster {
         for (i, slot) in blocks.iter_mut().enumerate() {
             let key = (tx * GRID + i as u32 % GRID, ty * GRID + i as u32 / GRID);
             if let Some(page) = self.pages.get_mut(&key) {
-                if let Some(display) = page.frozen.as_ref().and_then(Stored::display) {
-                    *slot = Some(display);
-                    continue;
-                }
                 let Some(block) = page.freeze(&self.memory, cap) else { return false; };
-                *slot = Some(CoatBlock::display(block, key, opening));
+                *slot = match block {
+                    Stored::Pixels(v) => Some(CoatBlock::display(v.clone(), key, opening)),
+                    // OpeningHead only captures a colored bitmap. Keep an
+                    // exact strong A16 plane rather than inventing a recipe.
+                    Stored::Mono(v) => Some(CoatBlock(DisplayBlock::Mono(v.clone()))),
+                    Stored::Stamp { .. } => block.display(),
+                };
             }
         }
         surface.publish_coat([tx, ty], blocks)

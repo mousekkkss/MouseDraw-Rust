@@ -230,7 +230,8 @@ impl Raster {
             && b.ink_mode() == PaintMode::Color(crate::blend::Blend::Multiply)
             && b.pigment_strength() == 1.;
         use super::published::EDGE;
-        let publish = color && !custom && b.size >= 1024. && self.partition.is_none()
+        let publish = (color || self.shared_material) && !custom && b.size >= 1024.
+            && self.partition.is_none()
             && surface.share_coats() && surface.immutable_pickup() && surface.unmasked_layer();
         let replay = std::mem::take(&mut self.opening_replay) && publish && !terminal
             && dabs.len() == 1 && self.pages.is_empty() && b.size >= 2048. && peak && fine;
@@ -363,7 +364,7 @@ impl Raster {
                             }
                             let span = at..at + range.len();
                             let (colors, ceilings) = page.channels();
-                            if let Some(mono) = &page.mono {
+                            if let Some(mono) = page.read_mono() {
                                 for (dst, i) in line.paint[range.clone()].iter_mut().zip(span.clone()) {
                                     *dst = mono.color(i);
                                 }
