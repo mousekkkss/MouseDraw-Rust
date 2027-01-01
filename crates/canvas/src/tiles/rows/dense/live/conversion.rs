@@ -89,3 +89,55 @@ fn shared_color_projection() {
         println!("prefix_bytes {n} {median:?} {p95:?}");
     }
 }
+
+#[test]
+#[ignore = "release-only private final page measurements"]
+fn sole_color_projection() {
+    // The final writer is the only owner. Compare conversion, retained
+    // bytes and the next edit with the actual release primitive.
+    for n in [4, 48, 192, 512] {
+        let size = [EDGE * n.min(256), EDGE * u32::div_ceil(n, 256)];
+        let mut times = [Vec::new(), Vec::new()];
+        let mut retained = [0; 2];
+        let mut edit = [Vec::new(), Vec::new()];
+        let dirty: BTreeSet<_> = (0..n).map(|i| [i % 256, i / 256]).collect();
+        let source = |x: usize, i: usize| {
+            let v = (x + i) as u16;
+            [!v, v.wrapping_mul(33149), v ^ 2341, v.rotate_left(5)]
+        };
+        let mut expected = Tiles::default();
+        let make = |k: Coord| {
+            let values = (0..PIXELS).map(|i| source((k[1]*256+k[0]) as usize,i)).collect();
+            Arc::new(Tile::from_pixels(values).unwrap())
+        };
+        for &k in &dirty { expected.set(k, Some(make(k))); }
+        assert!(!expected.quantize_eight(size, &dirty));
+        for round in 0..12 {
+            for i in [round % 2, 1 - round % 2] {
+                let mut image = Tiles::default();
+                for &k in &dirty { image.set(k, Some(make(k))); }
+                let start = Instant::now();
+                if i == 0 {
+                    assert!(!image.quantize_eight(size, &dirty));
+                } else {
+                    assert!(!image.quantize_compact(size, &dirty));
+                }
+                let ns = start.elapsed().as_nanos();
+                retained[i] = image.iter().map(|(_, p)| p.buffer_bytes()).sum::<usize>();
+                for (k, t) in image.iter() {
+                    assert!(t.same_pixels(expected.tile(k).unwrap()));
+                }
+                let pair = image.clone();
+                let start = Instant::now();
+                for [x,y] in dirty.iter().copied().step_by(8) {
+                    image.ink_row(x * EDGE, y * EDGE, size[0], [0; 4]).unwrap()[0] = [1355; 4];
+                }
+                let change = start.elapsed().as_nanos();
+                black_box((&image, pair));
+                if round >= 3 { times[i].push(ns); edit[i].push(change); }
+            }
+        }
+        let median = |mut list: Vec<u128>| { list.sort_unstable(); list[4] };
+        println!("sole_pages {n} {retained:?} {:?} {:?}", times.map(median), edit.map(median));
+    }
+}
