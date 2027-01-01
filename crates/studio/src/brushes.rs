@@ -14,12 +14,15 @@ use std::{
 };
 mod editor;
 mod feel;
+mod files;
 mod migration;
 mod picker;
 mod preparation;
 mod scratch;
 #[cfg(test)]
 mod file_wake;
+#[cfg(test)]
+use files::worker;
 pub(crate) use scratch::{FLASH_MEMORY, flash_sample};
 use egui::{Color32, RichText, Sense, TextureHandle, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
@@ -73,7 +76,7 @@ pub struct Catalogue {
     pub choices: Choices,
     query: String,
     category: usize,
-    tx: SyncSender<Job>,
+    tx: files::Queue,
     rx: Receiver<Reply>,
     pending: usize,
     pub import_next: bool,
@@ -376,19 +379,7 @@ fn encode_with_limit(preset: Preset, limit: usize) -> Result<Vec<u8>> {
     }
     Ok(out.data)
 }
-fn worker(data: PathBuf, input: Receiver<Job>, output: SyncSender<Reply>, wake: crate::wake::Wake) {
-    struct OnDisconnect(crate::wake::Wake);
-    impl Drop for OnDisconnect {
-        fn drop(&mut self) { self.0.notify(); }
-    }
-    // Locals drop in reverse order. Close both channels before waking the
-    // desk, even on unwind, so it can actually observe the disconnection.
-    let signal = OnDisconnect(wake);
-    let (job, reply) = (input, output);
-    // A directory can fill the three-slot queue before it reaches Done.
-    // Publish first, then let the native latch coalesce the notifications.
-    let publish = |packet| reply.send(packet).map(|()| signal.0.notify());
-    let dir = data.join("brushes");
+fn process_file(dir: &Path, request: Job, publish: impl Fn(Reply) -> bool) -> bool {
     let process = |request: Job| -> Result<Reply> {
         match request {
             Job::Migration(source) => {
@@ -399,7 +390,7 @@ fn worker(data: PathBuf, input: Receiver<Job>, output: SyncSender<Reply>, wake: 
                 }?;
                 Ok(Reply::Preview(Box::new(res)))
             }
-            Job::Merge(m) => Ok(Reply::Merged(Box::new(migration::merge(&dir, *m)?))),
+            Job::Merge(m) => Ok(Reply::Merged(Box::new(migration::merge(dir, *m)?))),
             Job::Load(folder) => {
                 if folder.is_dir() {
                     let entries = fs::read_dir(folder).map_err(|e| e.to_string())?;
@@ -412,12 +403,12 @@ fn worker(data: PathBuf, input: Receiver<Job>, output: SyncSender<Reply>, wake: 
                             continue;
                         };
                         let result =
-                            read_source(&path).and_then(|bytes| unpack(&dir, name, &bytes, false));
+                            read_source(&path).and_then(|bytes| unpack(dir, name, &bytes, false));
                         let packet = match result {
                             Ok(items) => Reply::Loaded(items, false),
                             Err(e) => Reply::Error(e),
                         };
-                        if publish(packet).is_err() {
+                        if !publish(packet) {
                             break;
                         }
                     }
@@ -430,11 +421,11 @@ fn worker(data: PathBuf, input: Receiver<Job>, output: SyncSender<Reply>, wake: 
                     .and_then(|n| n.to_str())
                     .ok_or("笔刷文件名无效")?;
                 let bytes = read_source(&source)?;
-                Ok(Reply::Loaded(unpack(&dir, name, &bytes, true)?, true))
+                Ok(Reply::Loaded(unpack(dir, name, &bytes, true)?, true))
             }
             Job::Save(session, preset) => Ok(Reply::Saved(
                 session,
-                encode(*preset).and_then(|bytes| unpack(&dir, "new.mdbrush", &bytes, true)),
+                encode(*preset).and_then(|bytes| unpack(dir, "new.mdbrush", &bytes, true)),
             )),
             Job::Export(path, preset) => {
                 atomic_write(&path, &encode(*preset)?)?;
@@ -449,17 +440,11 @@ fn worker(data: PathBuf, input: Receiver<Job>, output: SyncSender<Reply>, wake: 
             }
         }
     };
-    for request in job {
-        let result = process(request);
-        if !matches!(result, Ok(Reply::Done))
-            && publish(result.unwrap_or_else(Reply::Error)).is_err()
-        {
-            break;
-        }
-        if publish(Reply::Done).is_err() {
-            break;
-        }
+    let result = process(request);
+    if !matches!(result, Ok(Reply::Done)) && !publish(result.unwrap_or_else(Reply::Error)) {
+        return false;
     }
+    publish(Reply::Done)
 }
 impl Catalogue {
     #[cfg(test)]
@@ -474,14 +459,8 @@ impl Catalogue {
         Self::with_wake(path, Default::default())
     }
     pub(crate) fn with_wake(path: &Path, wake: crate::wake::Wake) -> Self {
-        let (tx, job) = mpsc::sync_channel(32);
-        let (reply, rx) = mpsc::sync_channel(3);
-        let dir = path.to_path_buf();
-        let ok = std::thread::Builder::new()
-            .name("brush-files".into())
-            .spawn(move || worker(dir, job, reply, wake))
-            .is_ok();
-        let load = ok && path.is_absolute() && tx.try_send(Job::Load(path.join("brushes"))).is_ok();
+        let (tx, rx) = files::Queue::new(path, wake);
+        let load = path.is_absolute().then(|| tx.try_send(Job::Load(path.join("brushes"))));
         let items = builtins();
         Self {
             items,
@@ -493,13 +472,13 @@ impl Catalogue {
             category: 2,
             tx,
             rx,
-            pending: load as usize,
+            pending: usize::from(matches!(load, Some(Ok(())))),
             preparation: Default::default(),
             import_next: false,
             save_next: None,
             migration_next: false,
             migration: None,
-            status: String::new(),
+            status: load.and_then(Result::err).unwrap_or_default(),
             name: "G 笔".into(),
             tab: 0,
             preview: Default::default(),
@@ -527,7 +506,7 @@ impl Catalogue {
                 self.pending += 1;
                 self.status = "正在处理笔刷…".into();
             }
-            Err(_) => self.status = "笔刷队列繁忙，请稍后再试".into(),
+            Err(error) => self.status = error,
         }
     }
     pub fn import(&mut self, path: PathBuf) {
@@ -787,6 +766,8 @@ impl Desk {
                         cat.status = "笔刷任务意外中断，请检查处理结果。".into();
                         self.message = cat.status.clone();
                     }
+                    // The old queue is drained. Never replay partially completed file writes.
+                    cat.rx = cat.tx.reset();
                     return;
                 }
                 Err(mpsc::TryRecvError::Empty) => return,

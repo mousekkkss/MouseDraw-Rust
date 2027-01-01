@@ -74,10 +74,10 @@ fn sampled_copy_reopens_with_both_previews_without_donors_or_source_edits() {
     // directory. A completed save creates an entry without stealing focus.
     let (send, jobs) = mpsc::sync_channel(1);
     let (reply, events) = mpsc::sync_channel(3);
-    c.tx = send;
+    c.tx.direct(send);
     c.queue_binding(copy.clone());
     let (unused,_) = mpsc::sync_channel(1);
-    c.tx = unused;
+    c.tx.direct(unused);
     worker(dir.path().to_owned(),jobs,reply,Default::default());
     let Reply::Saved(session, result) = events.try_recv().unwrap() else { panic!("save reply") };
     let stored = result.unwrap().remove(0);
