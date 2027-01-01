@@ -65,12 +65,12 @@ fn layered_frame_budget() {
         "paths": counts["generated_paths"], "planes": counts["generated"],
         "clock": hz, "ram": total_mib, "backlog": counts["peak_backlog"],
         "strokes": strokes, "intervals": frames, "run": run,
-        "timings": ["controls", "imports"].map(|phase| {
+        "timings": (["controls", "imports"].map(|phase| {
             [0usize, 1].map(|depth| {
                 let lane = &report[phase][depth]["aggregate"]["lanes"][0];
                 ["point_worker", "point_adoption", "lift_worker", "batch_compute", "batch_delivery"]
                     .map(|key| [lane[key]["p95_us"].clone(), lane[key]["p99_us"].clone()])
             })
-        }),
+        })),
     }));
 }

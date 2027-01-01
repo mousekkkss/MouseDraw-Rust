@@ -80,6 +80,8 @@ mod tests {
     mod source;
     mod materials;
     mod prefixes;
+    #[cfg(target_os = "linux")]
+    mod pressure;
 
     #[test]
     fn pigment_prefix_survives_cancel_recolor_and_complete_undo() {
