@@ -115,3 +115,79 @@ CPU 合成以前会为同一级的每个穿透组额外生成透明背景上的�
 ## 在收到最后一笔的失败回执时离开画布
 
 `5916dd0` 处理了一种危险时序。最后一笔的第二次分配拒绝在关闭前的同步收尾才返回，未完成的笔画已被撤回，先前已经保存的文档重新显示为干净。现在终止关闭或切换并提示本笔未能保留，让用户先检查原文档。确认提示不会保存、丢弃或重新触发关闭。[包含六个回归的输入套件](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53212773707)覆盖退出、关标签、切换、批量关闭、返回图库、成功重放。故障注入使用真实工作者回信和合成画面。[回收时限检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53214808623)逐项验证六个必需的保护，避免沿用旧脚本固定的四项总数。
+
+## 8K 持续大笔与历史写入
+
+`shallow-extra` 选择 `huge`，打开 `repeat_tight`、`paced_paint`。512 MiB 档，地址空间 384 MiB，128 层，16 位，每笔 4096 px。各 6 个独立进程。下面这组跨运行器记录用于观察重放和内存变化，不作为同机提速比。笔 4 是彩色位图。每次重开均验证内容和历史。
+
+| 版本 | 运行器 | 重放组 | 索引回退组 | 峰值中位 MiB | 笔 4 首移 / 抬笔中位 ms | 五笔合计中位 ms |
+|---|---|---:|---:|---:|---:|---:|
+| 410bc0a | [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53209507571) | 5 | 1 | 314 | 717 / 3246 | 7226 |
+| 55e2987 | [ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53210986395) | 6 | 1 | 320 | 613 / 3154 | 6028 |
+| b736e88 | [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53212008276) | 0 | 0 | 269 | 58 / 1796 | 5639 |
+| b736e88 | [ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53212008940) | 0 | 0 | 267 | 54 / 1795 | 4999 |
+| 5916dd0 | [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53213249910) | 0 | 0 | 268 | 46 / 1333 | 4213 |
+| 5916dd0 | [ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53213250410) | 0 | 0 | 279 | 47 / 1811 | 4995 |
+
+另开堆跟踪核对 [8K x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53212923746)、[8K ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53212923783)。把五笔改为交替彩色与正片叠底的 `cross8`，以及 1 GiB 档、460 MiB 上限、256 层的 `cross16`，见 [8K x86-64 交替](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53213128064)、[8K ARM64 交替](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53213128196)、[16K x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53213990865)和 [16K ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53213990909)。六个任务各六组，没有整笔重放、单页重试或索引回退。跟踪构建的地址占用和写盘时序与普通构建不同。
+
+### 历史压缩能否在绘画中及时让出
+
+`trim-pace` 和 `trim-trace` 将 `0f4eed6`、`c543c40` 固定在同一台运行器，每项交替做四对。画布刚收到回收提示、已知余量仍不少于 192 MiB 且没有真实设备告警时，改用当前实际绘制负载决定历史任务的让出间隔。发生真实告警仍保守处理。耗时和 RSS 来自[不带跟踪的正式配置](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53214329934)，最后一列来自[单独计数的历史工作器](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53214467312)。每组五次暂存的累计让出等待与画笔并行，不应从整笔耗时里扣除。
+
+| 运行器 | 负载 | RSS 中位 MiB | 五笔中位 ms | 暂存遇绘画主动等待中位 ms |
+|---|---|---:|---:|---:|
+| x86-64 | 8K 五类笔 | 268.2 → 275.4 | 5325.8 → 5230.4 | 895 → 517.1 |
+| x86-64 | 8K 交替 | 316.4 → 313.6 | 6574.7 → 6591.7 | 788.5 → 458.8 |
+| x86-64 | 4K 彩色 | 284.7 → 284.9 | 7797.8 → 7772.4 | 493.6 → 178.7 |
+| ARM64 | 8K 五类笔 | 268.1 → 267.6 | 4535.3 → 4540.7 | 895.3 → 543.5 |
+| ARM64 | 8K 交替 | 313.8 → 318.8 | 6083.2 → 6070.5 | 947.8 → 586.7 |
+| ARM64 | 4K 彩色 | 283.9 → 284.8 | 7845.9 → 7854.4 | 565.5 → 218.5 |
+
+两版各 24 组正式配置都直接通过，画笔本身的耗时变化小且并非各组同向。收益在于后台历史工作器减少了对绘画的重复等待。x86-64 的 8K 五类笔组峰值增加 7.2 MiB，不据此宣称普遍节省内存。
+
+## 低内存中间帧的固定纸纹
+
+`bad7e95` 将不会移动、没有渐变的纸纹采样和浓度计算分开。一次选择当前行的寻址方式，仍从绝对坐标生成每一个采样点，不合并压力、触点或者不同笔印。额外内存只用原来的行缓冲。小于四个采样点继续走原来的单点实现。[笔刷测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53217067212)将奇数尺寸、边缘、反相与负相位的浮点结果逐位比较。
+
+`precision.yml` 的 [paper-reader 同机回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53217198959) 比较 `5ff26ec` 与新路径，保留前述 4096 px 彩色笔的完整渐变压力、真实笔尾和历史。三对独立进程，按第一张画面、第一次移动、第二次移动列出遍历全图的耗时中位数。表中时间不包含屏幕等待。
+
+| 运行器 | 轨迹 | 首帧 ms | 移动一 ms | 移动二 ms | 峰值 MiB |
+|---|---|---:|---:|---:|---:|
+| ARM64 | 单击 | 241.3 → 199.6 | — | — | 65.5 → 65.4 |
+| ARM64 | 固定方向 | 241.4 → 199.5 | 581.7 → 528.6 | 907.5 → 850.4 | 83.6 → 83.5 |
+| ARM64 | 折返 | 296.3 → 244.7 | 678.3 → 617 | 994 → 931.5 | 86.1 → 86.1 |
+| x86-64 | 单击 | 247.2 → 212.6 | — | — | 67.1 → 67.2 |
+| x86-64 | 固定方向 | 246.5 → 213.2 | 585.9 → 541.6 | 907.8 → 859.6 | 84.8 → 85.3 |
+| x86-64 | 折返 | 302.5 → 260 | 682.8 → 630.6 | 993.8 → 939.9 | 87.7 → 87.7 |
+
+`cbc8a71` 还修复了另一处输入等待。16 位画笔刚提交的上一批已处理完，下一次原生回调中恰好已有 6 个或 7 个移动点，间隔不足 1 毫秒时可能没有后续唤醒。现按这一次回调中实际合并的点数判断，空闲工作器立即收到整批。没有凑够一批或前一批还在执行时仍保留原先的合并门槛。[修复前两项失败](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53216735340)、[修复后 508 项通过](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53217249624)和[诊断构建](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53217308878)分别验证单点累积、工具消费部分输入、真抬笔、颜色和撤销、局域网记录。此项不推算实体笔刷新率。
+
+## 5 档内存与 30 笔滚动回放
+
+3cce6f5 开始的分档复测。公开 Linux 运行器每次启动独立进程。使用 `precision.yml` 的 `shallow`，`paced_paint=true`、`repeat_tight=true`，用 `tier` 选择分档，`arm64` 选择目标。512、1024 等为应用分档，括号内为单进程 RLIMIT_AS。各行 6 组，每组依次画纹理、纸纹、单色位图、彩色位图和正片叠底各 1 笔，含一次主动内存告警。5 笔的 165 个事件由软件以 240 Hz 驱动，按 120 Hz 尝试轮询，不测硬件显示。
+
+每组都确认中间状态、完整撤销重做、工程保存和重开。直接指没有整笔重放、内部单页重试、索引回退或撤销暂缓。RSS 给出独立进程峰值的中位数与最大观测值。首次移动和抬笔等待时间为每行 30 笔合并后最近秩 P95。第一段移动在最终提交前没有单独发布时，按最终可见的时刻计。其余时间是 6 次的中位数。分档和测试用笔不同，不能横向作性能排名。
+
+| 分档（上限）MiB | 运行器 | 画布 / 层 / 位 / 笔径 | 直接 / 完成 | 峰值中位 / 最大 MiB | 首移 / 抬笔 P95 ms | 五笔合计 ms | 打开 / 保存 / 重开 ms |
+|---|---|---|---:|---:|---:|---:|---:|
+| 512 (192) | [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139974) | 4K / 48 / 16 / 1024 | 5 / 6 | 92.5 / 104 | 145.9 / 459.9 | 1573.2 | 111.7 / 58.8 / 132.2 |
+| 512 (192) | [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139974) | 8K / 128 / 16 / 1024 | 5 / 6 | 98.9 / 121 | 116.5 / 460 | 1599.2 | 299.8 / 70.6 / 319.2 |
+| 512 (224) | [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139974) | 4K / 48 / 16 / 2048 | 6 / 6 | 143.9 / 147 | 221 / 901.7 | 2705.1 | 111.7 / 176.8 / 153.3 |
+| 512 (192) | [ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139835) | 4K / 48 / 16 / 1024 | 4 / 6 | 83.2 / 90 | 654.2 / 525.1 | 1574.3 | 116.8 / 175.6 / 138.6 |
+| 512 (192) | [ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139835) | 8K / 128 / 16 / 1024 | 6 / 6 | 95.2 / 107 | 162 / 453 | 1530.6 | 314.7 / 332.1 / 331.8 |
+| 512 (224) | [ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139835) | 4K / 48 / 16 / 2048 | 6 / 6 | 146.3 / 147 | 213.7 / 786.6 | 2450.1 | 116.6 / 398.7 / 159 |
+| 1024 (320) | [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139406) | 8K / 128 / 16 / 2048 | 6 / 6 | 195.7 / 197 | 722.9 / 892.9 | 2963.2 | 321.2 / 643.8 / 367.3 |
+| 1024 (384) | [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139406) | 8K / 128 / 8 / 4096 | 6 / 6 | 315.3 / 316 | 1982.1 / 1852.9 | 6740 | 299.9 / 1533 / 579.7 |
+| 1024 (320) | [ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139258) | 8K / 128 / 16 / 2048 | 6 / 6 | 189.7 / 190 | 581.1 / 818.3 | 2584 | 316 / 494 / 351.3 |
+| 1024 (384) | [ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139258) | 8K / 128 / 8 / 4096 | 6 / 6 | 307.6 / 308 | 1957.3 / 1828.2 | 6126.5 | 297.1 / 1181.8 / 541 |
+| 2048 (512) | [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139452) | 16K / 128 / 16 / 2048 | 6 / 6 | 214.7 / 218 | 647.6 / 892.8 | 2930.2 | 315 / 679 / 348.8 |
+| 2048 (640) | [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139452) | 16K / 128 / 16 / 4096 | 6 / 6 | 446.9 / 447 | 1898.9 / 1769.7 | 5939.9 | 314 / 1485.3 / 442 |
+| 2048 (512) | [ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139979) | 16K / 128 / 16 / 2048 | 6 / 6 | 210 / 211 | 581 / 818.2 | 2542.3 | 314.6 / 497 / 351.1 |
+| 2048 (640) | [ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215139979) | 16K / 128 / 16 / 4096 | 6 / 6 | 443.2 / 444 | 1815.6 / 1686.4 | 5249.3 | 315.3 / 1178.2 / 440.7 |
+| 3072 (736) | [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215285654) | 16K / 256 / 16 / 4096 | 6 / 6 | 458.8 / 467 | 1772.5 / 1643.3 | 5546.1 | 594.9 / 560.9 / 738.4 |
+| 3072 (736) | [ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215284998) | 16K / 256 / 16 / 4096 | 6 / 6 | 460.6 / 462 | 1824 / 1694.8 | 5283.3 | 632.5 / 1357.1 / 756.4 |
+| 4096 (864) | [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215285729) | 16K / 256 / 16 / 4096 | 6 / 6 | 465.3 / 465 | 1498.1 / 1368.9 | 4810.1 | 550.4 / 1498.8 / 649.5 |
+| 4096 (864) | [ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53215285157) | 16K / 256 / 16 / 4096 | 6 / 6 | 465.9 / 472 | 1823.8 / 1694.7 | 5272.3 | 634.3 / 1094 / 764.2 |
+
+108 组全数完成，104 组直接完成。另 4 组在 192 MiB 地址空间下需要重放一笔。没有索引扫描或单页重试。另测低于 512 MiB 的 [x86-64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53216618674)、[ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53216618688)，384 MiB 分档、192 MiB 上限，2K、24 层、16 位、1024 px，各 6 组，峰值中位数分别为 89、73 MiB。4096 px 笔径下仍能看到超过 1 秒的 CPU 软件回放等待。

@@ -64,3 +64,18 @@
 | 界面忙，24 个回信位置用尽 | [原有两项失败](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53208872139)分别观察到后台已实时同步而面板仍显示手动，以及手动暂停后仍显示实时。`5effcf7` 将最新约定放入可重试的状态报告。用户刚选择的模式受本地命令次序保护，提交失败的命令不占序号。[50 项连接回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53209183578)核对两种方向、下一笔、显示单位以及同步后的完整摘要。 |
 
 另见[独立进程双向验证](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53209184565)与[两端蒙版冲突复测](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53208160057)。实时预览点、正式工程和用户主动请求同步的命令仍然单独处理。
+
+## 连续撤销、挂起与另存顺序
+
+`4eabceb` 处理在两次快速撤销之间插入一帧的情况。此时上一份历史可能已经发给暂存工作器，但回执仍未被界面采用。在 512 MiB 及以下的适用范围内，只有待释放的历史 ID 精确匹配、原有配额与策略都允许时，才接续这次写入，避免两个大平面同时驻留。写失败保留原数据，并按原规则尝试读取。夹具按 96 MiB 计费，合成页有共享，不能把它当作节省了 96 MiB 的 RSS。
+
+- [原有两项重叠失败](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53216735285) → [修复后 496 项历史、格式及资源测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53217249451)。覆盖撤销、重做、反向操作、取消、零余量、策略改变、旧 ID 和回收前后的弱引用。
+- [原有三项旧版本落盘](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53217308873) → [首轮修复 38 项保存测试通过](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53217591643)。此前撤销修订 2 后按保存或另存，重开得到 2，预期为 1。现在前台请求等待先前的历史读取真正落到编辑器。旧的写入回执无法代替这个请求。
+- [加入暂停与迟到路径后又复现五项失败](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53218051069) → [47 项保存测试通过](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53218936139)。在暂停时仍为屏幕上的画稿写恢复点。等待中的目标文件继续按原顺序保留，暂停期间的写泵无需等待下一次渲染。恢复后再按撤销结果写入副本或更改主路径。`c01158a` 将这些意图保留在原队列末尾，仅增加计数。仍未选定路径时若撤销读取被拒绝，之后到达的路径不再用来写旧图。主动反向取消时保留原画面。
+- [510 项文件及资源回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53218936900)和[11 项后台回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53218936074)还验证换标签、迟到回调、目录无权限与同名目标。未命名工程首次自动选名时，保守避开队列中已选的同名目标。不同目录下同名也可能多跳一个自动编号。用户主动放弃未保存修改的流程保持独立。
+
+复现用 `focus.yml` 的 `storage`、`save-retry` 和 `retirement`，以及独立的[文件替换八处中断](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53217591794)。同时参见[日志进程强退](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53217789664)与[受限队列下的日志回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53217881587)。这些测试只使用合成修订，不对物理介质掉电或整机被系统回收作保证。
+
+## 独立进程和模拟器
+
+[模拟器与主机双进程接画](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53211544120)走 Android 模拟器与同一运行器的 Linux 进程。初始传输 917,198 字节，发送累计 919,167 字节，收到 1,388 字节。断开后继续编辑到双方确认的这一轮为 233,588 µs。此值包含合成编辑，不能解释为物理 Wi-Fi 往返耗时。[独立 Windows 窗口测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53213423251)覆盖合成导入、输入、历史、重开与 PNG。[Android 强制终止复测](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53213992458)验证原有三笔和重新打开后追加的一笔。
