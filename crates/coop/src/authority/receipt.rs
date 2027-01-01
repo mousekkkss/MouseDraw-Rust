@@ -143,3 +143,133 @@ fn an_overlapping_rejection_survives_the_failed_full_copy_and_exact_receipt() {
     assert_eq!(h.doc().current_plane().pixel(11, 9), [8; 4]);
     assert_eq!(r.doc().unwrap().current_plane().pixel(11, 9), [7; 4]);
 }
+
+struct OfflineChoice {
+    h: Authority,
+    r: Replica,
+    previous: Checkpoint,
+    old_ticket: u64,
+    original: Document,
+    retire: Message,
+}
+
+// Keep a genuine conflicting edit while a separate repair delivery fails.
+// The user can save the old branch and accept the last confirmed PC picture
+// before the next connection has even been established.
+fn choose_while_offline() -> OfflineChoice {
+    let (mut h, mut r) = paired();
+    let previous = h.head;
+    let mut mine = r.doc().unwrap().clone();
+    mine.active_mut().pixels.row_mut(11, 9, WIDTH)[0] = [7; 4];
+    let expected = delta::digest(&mine).unwrap();
+    r.mark_local(mine, None).unwrap();
+    let offer = r.drain().pop().unwrap();
+    let old_ticket = offer.ticket;
+    let mut theirs = h.doc().clone();
+    theirs.active_mut().pixels.row_mut(11, 9, WIDTH)[0] = [8; 4];
+    h.mark_local(theirs, None).unwrap();
+    h.receive(TABLET, wire(offer)).unwrap();
+    for message in h.drain(TABLET) {
+        r.receive(wire(message)).unwrap();
+    }
+    let rejected = r.conflict().unwrap().to_owned();
+    assert_ne!(rejected, LARGE);
+    assert_eq!(r.revision(), h.revision());
+    h.repair(TABLET).unwrap();
+    let failed = reply(&mut h);
+    assert!(matches!(&failed.body, Body::Unavailable(why) if why == LARGE));
+    assert!(r.receive(failed).is_err());
+    h.disconnect(TABLET);
+    assert_eq!(r.conflict(), Some(rejected.as_str()));
+    let original = r.accept_authority().unwrap();
+    assert_eq!(delta::digest(&original).unwrap(), expected);
+    assert_eq!(delta::digest(r.doc().unwrap()).unwrap(), h.head.hash);
+    assert_eq!(r.pending(), 1);
+    assert!(r.drain_control().is_empty());
+
+    h.receive(TABLET, wire(r.connect())).unwrap();
+    let opening = reply(&mut h);
+    assert_ne!(opening.ticket, old_ticket);
+    assert!(matches!(&opening.body, Body::Receipt(at, 0) if *at == h.head));
+    r.receive(opening).unwrap();
+    assert_eq!(h.conflict(), Some(rejected.as_str()));
+    let mut outgoing = r.drain_control();
+    assert_eq!(outgoing.len(), 1);
+    let retire = wire(outgoing.pop().unwrap());
+    assert!(matches!(&retire.body, Body::Retire(at, 1) if *at == h.head));
+    OfflineChoice { h, r, previous, old_ticket, original, retire }
+}
+
+#[test]
+fn resolving_offline_confirms_the_exact_rejoin_head_even_when_retire_goes_first() {
+    let OfflineChoice { mut h, mut r, original, retire, .. } = choose_while_offline();
+    let head = h.head;
+    h.receive(TABLET, retire.clone()).unwrap();
+    let confirmed = reply(&mut h);
+    assert!(matches!(&confirmed.body, Body::Receipt(at, 1) if *at == head));
+    r.receive(confirmed.clone()).unwrap();
+    // A manual link must settle with only control traffic. A lost delivery
+    // warning cannot require a new stroke, a timed retry or a forced sync.
+    for ack in r.drain_control() {
+        assert!(matches!(&ack.body, Body::Seen(at, false) if *at == head));
+        h.receive(TABLET, wire(ack)).unwrap();
+    }
+    assert_eq!((h.pending(), r.pending()), (0, 0));
+    assert!(h.conflict().is_none(), "stale delivery warning after exact retirement");
+    assert!(r.conflict().is_none());
+    for _ in 0..2 {
+        r.receive(confirmed.clone()).unwrap();
+        assert!(r.drain_control().is_empty());
+        h.receive(TABLET, retire.clone()).unwrap();
+        for response in h.drain_control(TABLET) {
+            assert!(matches!(&response.body, Body::Receipt(at, 1) if *at == head));
+            r.receive(wire(response)).unwrap();
+        }
+        assert!(r.drain_control().is_empty() && h.drain(TABLET).is_empty());
+        assert!(r.drain().is_empty());
+        assert!(h.conflict().is_none() && r.conflict().is_none());
+    }
+    assert_eq!(original.current_plane().pixel(11, 9), [7; 4]);
+    assert_eq!(h.doc().current_plane().pixel(11, 9), [8; 4]);
+    assert_eq!(delta::digest(r.doc().unwrap()).unwrap(), head.hash);
+    assert_eq!(h.revision(), head.revision);
+}
+
+#[test]
+fn only_the_current_ticket_and_verified_head_can_clear_a_failed_delivery() {
+    let OfflineChoice { mut h, mut r, previous, old_ticket, retire, .. } = choose_while_offline();
+    let head = h.head;
+    let mut late = retire.clone();
+    late.ticket = old_ticket;
+    let rejected = h.conflict().unwrap().to_owned();
+    assert!(h.receive(TABLET, wire(late)).is_err());
+    assert_eq!(h.conflict(), Some(rejected.as_str()));
+    assert_eq!(h.peers[&TABLET].through, 0);
+    assert!(h.drain_control(TABLET).is_empty());
+
+    // A valid retirement resolves its own conflict. Neither an earlier
+    // revision nor a same-number, different image verifies this delivery.
+    let mut other = head;
+    other.hash[0] ^= 1;
+    for at in [previous, other] {
+        let mut stale = retire.clone();
+        stale.body = Body::Retire(at, 1);
+        h.receive(TABLET, wire(stale)).unwrap();
+        assert_eq!(h.conflict(), Some(LARGE));
+    }
+    let mut old_receipt = Message {
+        device: h.host,
+        project: h.project,
+        ticket: old_ticket,
+        body: Body::Receipt(head, 1),
+    };
+    r.receive(wire(old_receipt.clone())).unwrap();
+    assert_eq!(r.pending(), 1);
+    old_receipt.ticket = retire.ticket;
+    old_receipt.body = Body::Receipt(previous, 1);
+    r.receive(wire(old_receipt)).unwrap();
+    assert_eq!(r.pending(), 1);
+    assert!(r.drain_control().is_empty());
+    assert_eq!(h.conflict(), Some(LARGE));
+    assert_eq!(delta::digest(r.doc().unwrap()).unwrap(), head.hash);
+}
