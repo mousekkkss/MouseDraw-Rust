@@ -1,6 +1,8 @@
 use super::*;
 use std::cell::Cell;
 
+mod opening;
+
 const CAP: u16 = 51_773;
 const N: usize = SIDE * SIDE;
 const KEY: (u32, u32) = (0, 0);
@@ -53,7 +55,7 @@ fn populated() -> Page {
     page
 }
 
-fn verify(view: &CoatBlock, expected: impl Fn(usize) -> (Color, u16)) {
+fn verify(view: &Frozen, expected: impl Fn(usize) -> (Color, u16)) {
     for start in (0..N).step_by(SIDE) {
         let mut line = [[3917, 5284, 65_534, 23_693]; SIDE];
         line[0][3] = 0;
@@ -168,6 +170,13 @@ fn retired_view_reuses_both_payloads_and_never_creates_a_constant_peak() {
 #[derive(Default)]
 struct Display(Option<CoatBlock>);
 
+impl Display {
+    fn frozen(&self) -> &Frozen {
+        let DisplayBlock::Strong(v) = &self.0.as_ref().unwrap().0 else { panic!("expected held frame") };
+        v
+    }
+}
+
 impl Surface for Display {
     fn size(&self) -> [u32; 2] { [SIDE as u32; 2] }
     fn row(&self, _: u32, _: u32) -> &[Color] { unreachable!() }
@@ -188,8 +197,8 @@ fn refused_color_or_peak_never_publishes_partial_state_and_replay_is_exact() {
         let mut surface = Display::default();
         let mem = raster.track_memory();
         raster.pages.insert(KEY, populated());
-        assert!(raster.publish(&mut surface, 0, 0, CAP));
-        let first = surface.0.clone().unwrap();
+        assert!(raster.publish(&mut surface, 0, 0, CAP, None));
+        let first = surface.frozen().clone();
         let checkpoint = raster.pages[&KEY].snapshot().unwrap();
         let exercise = |raster: &mut Raster, mem: &StrokeMemory| -> Option<()> {
             let page = Page::prepare(&mut raster.pages, KEY, mem, true, true, None)?;
@@ -200,8 +209,8 @@ fn refused_color_or_peak_never_publishes_partial_state_and_replay_is_exact() {
         let count = copies(deny, || assert!(exercise(&mut raster, &mem).is_none()));
         assert_eq!(count, [1, deny - 1]);
         assert!(mem.refused());
-        assert!(!raster.publish(&mut surface, 0, 0, CAP));
-        assert!(Arc::ptr_eq(&first.0, &surface.0.as_ref().unwrap().0));
+        assert!(!raster.publish(&mut surface, 0, 0, CAP, None));
+        assert!(Arc::ptr_eq(&first.0, &surface.frozen().0));
         verify(&first, sample);
         let (_, heights) = raster.pages[&KEY].channels();
         assert_eq!(heights.unwrap(), &first.0.peaks.as_ref().unwrap()[..]);
@@ -211,9 +220,9 @@ fn refused_color_or_peak_never_publishes_partial_state_and_replay_is_exact() {
         let retry = raster.track_memory();
         assert_eq!(copies(0, || exercise(&mut raster, &retry).unwrap()), [1, 1]);
         assert!(mem.refused() && !retry.refused());
-        assert!(raster.publish(&mut surface, 0, 0, CAP));
+        assert!(raster.publish(&mut surface, 0, 0, CAP, None));
         verify(&first, sample);
-        verify(surface.0.as_ref().unwrap(), |i| match i {
+        verify(surface.frozen(), |i| match i {
             2 => (NEW, sample(i).1),
             3 => (sample(i).0, u16::MAX),
             _ => sample(i),

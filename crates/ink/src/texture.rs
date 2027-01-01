@@ -663,6 +663,43 @@ pub(crate) struct View<'a> {
     rgb: Option<&'a [[u16; 3]]>,
 }
 
+// A delayed display can keep a small native image, but never the
+// brush's reduction pyramid, response tables or generated resources.
+pub(crate) struct NativePlane {
+    w: u32,
+    h: u32,
+    data: Arc<Vec<u16>>,
+    rgb: Option<Arc<Vec<[u16; 3]>>>,
+}
+
+impl NativePlane {
+    pub(crate) fn capture(texture: &Texture, sampled: View<'_>) -> Option<Self> {
+        if texture.generated || texture.response.is_some()
+            || (sampled.w, sampled.h) != (texture.width, texture.height)
+            || !std::ptr::eq(sampled.data, texture.coverage.as_slice())
+        {
+            return None;
+        }
+        let rgb = match (sampled.rgb, &texture.rgb) {
+            (None, None) => None,
+            (Some(a), Some(b)) if std::ptr::eq(a, b.as_slice()) => Some(b.clone()),
+            _ => return None,
+        };
+        Some(Self { w: sampled.w, h: sampled.h, data: texture.coverage.clone(), rgb })
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        let header = 2 * size_of::<usize>() + size_of::<Vec<u16>>();
+        header + self.data.capacity() * size_of::<u16>()
+            + self.rgb.as_ref().map_or(0, |v| header + v.capacity() * size_of::<[u16; 3]>())
+    }
+
+    #[inline]
+    pub(crate) fn view(&self) -> View<'_> {
+        View { w: self.w, h: self.h, data: &self.data, rgb: self.rgb.as_ref().map(|v| v.as_slice()) }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Address {
     Clamp,

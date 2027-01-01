@@ -1,10 +1,10 @@
 //! A visible prefix and the next dab share the same immutable straight
 //! pigment and (when present) pressure ceiling. No projected color is
 //! inverted, and a later dab never samples its own displayed projection.
-use super::{Color, Page, Raster, SIDE, Surface, mul, over_span};
+use super::{Color, Page, Raster, SIDE, Surface, coated::Opening, mul, over_span};
 use crate::StrokeMemory;
 use std::mem::{size_of, size_of_val};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 #[cfg(test)]
 mod tests;
@@ -108,9 +108,24 @@ struct Channels {
     cap: u16,
 }
 
+const CHANNEL_BYTES: usize = size_of::<Channels>() + 2 * size_of::<usize>();
+
+#[derive(Clone)]
+pub(super) struct Frozen(Arc<Channels>);
+
+#[derive(Clone)]
+enum DisplayBlock {
+    Strong(Frozen),
+    First {
+        key: [u16; 2],
+        registers: Weak<Channels>,
+        opening: Arc<Opening>,
+    },
+}
+
 /// One immutable 32 by 32 tile of exact pigment for a live display.
 #[derive(Clone)]
-pub struct CoatBlock(Arc<Channels>);
+pub struct CoatBlock(DisplayBlock);
 
 impl std::fmt::Debug for CoatBlock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -128,17 +143,85 @@ impl CoatBlock {
             Some(v) => Some(Arc::new(v.try_into().ok()?)),
             None => None,
         };
-        Some(Self(Arc::new(Channels { colors, peaks, cap })))
+        Some(Self(DisplayBlock::Strong(Frozen(Arc::new(Channels { colors, peaks, cap })))))
+    }
+
+    fn display(block: Frozen, key: (u32, u32), first: Option<&Arc<Opening>>) -> Self {
+        if let Some(opening) = first
+            && let (Ok(x), Ok(y)) = (u16::try_from(key.0), u16::try_from(key.1))
+        {
+            return Self(DisplayBlock::First {
+                key: [x, y], registers: Arc::downgrade(&block.0), opening: opening.clone(),
+            });
+        }
+        Self(DisplayBlock::Strong(block))
     }
 
     pub fn bytes(&self) -> usize {
-        size_of::<Channels>() + 2 * size_of::<usize>()
-            + size_of_val(&self.0.colors[..])
+        match &self.0 {
+            DisplayBlock::Strong(v) => v.bytes(),
+            DisplayBlock::First { opening, .. } => {
+                // The weak control block survives a successful try_unwrap.
+                // The actual pigment belongs to the worker, never this view.
+                CHANNEL_BYTES + opening.bytes()
+            }
+        }
+    }
+
+    /// An independent display tile may outlive every neighbouring tile.
+    /// Charge an opening recipe once within this table, even on a partial
+    /// tile. Never divide by the transient number of active readers.
+    pub fn table_bytes(table: &[Option<Self>; 16]) -> usize {
+        let mut total = 0;
+        for (i, block) in table.iter().enumerate() {
+            let Some(block) = block else { continue; };
+            match &block.0 {
+                DisplayBlock::Strong(v) => total += v.bytes(),
+                DisplayBlock::First { opening, .. } => {
+                    total += CHANNEL_BYTES;
+                    let seen = table[..i].iter().flatten().any(|old|
+                        matches!(&old.0, DisplayBlock::First { opening: v, .. } if Arc::ptr_eq(v, opening)));
+                    if !seen { total += opening.bytes(); }
+                }
+            }
+        }
+        total
+    }
+
+    #[inline]
+    pub fn pixel(&self, index: usize, mut base: Color) -> Color {
+        match &self.0 {
+            DisplayBlock::Strong(v) => v.pixel(index, base),
+            DisplayBlock::First { registers, opening, key } => {
+                if let Some(v) = registers.upgrade() { return Frozen(v).pixel(index, base); }
+                opening.compose(*key, index, std::slice::from_mut(&mut base));
+                base
+            }
+        }
+    }
+
+    /// The reader either acquires an immutable first mark or evaluates
+    /// that same mark. It never borrows the worker's mutable continuation.
+    #[inline]
+    pub fn compose(&self, at: usize, line: &mut [Color]) {
+        match &self.0 {
+            DisplayBlock::Strong(v) => v.compose(at, line),
+            DisplayBlock::First { registers, opening, key } => {
+                if let Some(v) = registers.upgrade() { Frozen(v).compose(at, line); }
+                else { opening.compose(*key, at, line); }
+            }
+        }
+    }
+}
+
+impl Frozen {
+    pub(super) fn bytes(&self) -> usize {
+        CHANNEL_BYTES + size_of_val(&self.0.colors[..])
             + self.0.peaks.as_ref().map_or(0, |v| size_of_val(&v[..]) + SHARED_BYTES)
     }
 
     #[inline]
-    pub fn pixel(&self, index: usize, base: Color) -> Color {
+    fn pixel(&self, index: usize, base: Color) -> Color {
         let color = self.0.colors[index];
         let cap = self.0.cap;
         let ceiling = self.0.peaks.as_ref().map_or(cap, |p| mul(cap, p[index]));
@@ -147,7 +230,7 @@ impl CoatBlock {
 
     /// Project on the caller's original row. The order of the two A16
     /// multiplications is significant near rounding boundaries.
-    pub fn compose(&self, at: usize, line: &mut [Color]) {
+    fn compose(&self, at: usize, line: &mut [Color]) {
         let cap = self.0.cap;
         let end = at + line.len();
         let colors = &self.0.colors[at..end];
@@ -186,7 +269,7 @@ impl Page {
             }
             Err(old) => {
                 let Some(colors) = duplicate(mem, &old.colors) else {
-                    self.frozen = Some(CoatBlock(old));
+                    self.frozen = Some(Frozen(old));
                     return None;
                 };
                 self.pigment = colors;
@@ -196,7 +279,7 @@ impl Page {
         Some(())
     }
 
-    fn freeze(&mut self, mem: &StrokeMemory, cap: u16) -> Option<CoatBlock> {
+    fn freeze(&mut self, mem: &StrokeMemory, cap: u16) -> Option<Frozen> {
         if mem.refused() { return None; }
         if let Some(v) = &self.frozen {
             debug_assert_eq!(v.0.cap, cap);
@@ -204,7 +287,7 @@ impl Page {
         }
         if !self.data.is_empty() || !self.expand_pigment(mem) { return None; }
         if self.pigment.len() != SIDE * SIDE { return None; }
-        let block = CoatBlock(Arc::new(Channels {
+        let block = Frozen(Arc::new(Channels {
             colors: std::mem::take(&mut self.pigment),
             peaks: self.peaks.take().map(Peaks::publish),
             cap,
@@ -217,14 +300,15 @@ impl Page {
 impl Raster {
     // A tile must always be complete, even if a prior read promoted it
     // to ordinary pixels or its last edit was a one-dab fallback.
-    pub(super) fn publish(&mut self, surface: &mut impl Surface, tx: u32, ty: u32, cap: u16) -> bool {
+    pub(super) fn publish(&mut self, surface: &mut impl Surface, tx: u32, ty: u32, cap: u16,
+                          opening: Option<&Arc<Opening>>) -> bool {
         if self.memory.refused() { return false; }
         let mut blocks = [const { None }; 16];
         for (i, slot) in blocks.iter_mut().enumerate() {
             let key = (tx * GRID + i as u32 % GRID, ty * GRID + i as u32 / GRID);
             if let Some(page) = self.pages.get_mut(&key) {
                 let Some(block) = page.freeze(&self.memory, cap) else { return false; };
-                *slot = Some(block);
+                *slot = Some(CoatBlock::display(block, key, opening));
             }
         }
         surface.publish_coat([tx, ty], blocks)

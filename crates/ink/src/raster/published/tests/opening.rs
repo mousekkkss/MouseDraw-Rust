@@ -1,0 +1,226 @@
+use super::*;
+use crate::{Brush, Contact, InkPoint, Paper, Stroke, Texture, Tool};
+
+const W: usize = EDGE as usize;
+const INK: Color = [1611, 23971, 11039, 61787];
+type Table = [Option<CoatBlock>; 16];
+
+fn material() -> Brush {
+    Brush {
+        size: 2048., spacing: 0.085, opacity: 0.76, flow: 0.52, hardness: 0.63,
+        stabilization: 0., pressure_size: false, angle: 0.43, ratio: 0.82,
+        tip: Texture::colored(97, 89, (0..97*89).map(|i: u16| {
+            let word = i.wrapping_mul(2087);
+            [word, !word, word.rotate_left(3), word.max(1)]
+        }).collect()),
+        texture: Texture::new(67, 59, (0..67*59).map(|i: u16| i.wrapping_mul(23501)).collect()),
+        texture_angle: 0.39, texture_strength: 0.81, texture_scale: 1.31,
+        paper: Some(Paper { depth: 0.71, stretch: 1.25 }),
+        ..Brush::studio_default(Tool::Brush)
+    }
+}
+
+fn down() -> InkPoint { InkPoint::new(55.5, 66.25, 0.61, 0) }
+fn moved() -> InkPoint { InkPoint::new(465.25, 60.75, 0.87, 12501) }
+
+struct Sheet {
+    original: Vec<Color>,
+    pixels: Vec<Color>,
+    table: Table,
+}
+
+fn render(base: &[Color], table: &Table) -> Vec<Color> {
+    let mut pixels = base.to_vec();
+    for (i, block) in table.iter().enumerate() {
+        let Some(block) = block else { continue; };
+        for y in 0..SIDE {
+            let x = (i % 4) * SIDE;
+            let start = (i / 4 * SIDE + y) * W + x;
+            block.compose(y * SIDE, &mut pixels[start..start + SIDE]);
+        }
+    }
+    pixels
+}
+
+impl Sheet {
+    fn new() -> Self {
+        let original = (0..W*W).map(|i| {
+            let v = i as u16;
+            [!v, v.rotate_left(4), 313, [0, 1, 23711, 65535][i % 4]]
+        }).collect::<Vec<_>>();
+        Self { pixels: original.clone(), original, table: Default::default() }
+    }
+}
+
+impl Surface for Sheet {
+    fn size(&self) -> [u32; 2] { [EDGE; 2] }
+    fn row(&self, x: u32, y: u32) -> &[Color] {
+        &self.pixels[y as usize * W + x as usize..(y as usize + 1) * W]
+    }
+    fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
+        &mut self.pixels[y as usize * W + x as usize..(y as usize + 1) * W]
+    }
+    fn baseline_row(&self, x: u32, y: u32) -> Option<&[Color]> {
+        Some(&self.original[y as usize * W + x as usize..(y as usize + 1) * W])
+    }
+    fn has_baseline(&self) -> bool { true }
+    fn immutable_pickup(&self) -> bool { true }
+    fn unmasked_layer(&self) -> bool { true }
+    fn share_coats(&self) -> bool { true }
+    fn reset_to_baseline(&mut self) {
+        self.pixels.copy_from_slice(&self.original);
+        self.table = Default::default();
+    }
+    fn publish_coat(&mut self, key: [u32; 2], blocks: Table) -> bool {
+        assert_eq!(key, [0; 2]);
+        self.pixels = render(&self.original, &blocks);
+        self.table = blocks;
+        true
+    }
+}
+
+fn start(b: Brush, point: InkPoint) -> (Stroke, Sheet) {
+    let mut stroke = Stroke::new(b.clone(), Tool::Brush, INK, 157);
+    let mut sheet = Sheet::new();
+    stroke.enable_opening_replay();
+    let mut dabs = Vec::new();
+    stroke.push_batch_into(&[point], &mut sheet, &mut dabs);
+    assert_eq!(dabs.len(), 1);
+    let mut truth = Sheet::new();
+    Stroke::new(b, Tool::Brush, INK, 157).scalar_reference().push(point, &mut truth);
+    assert!(sheet.pixels == truth.pixels);
+    assert!(sheet.table.iter().flatten().next().is_some());
+    for block in sheet.table.iter().flatten() {
+        let DisplayBlock::First { registers, .. } = &block.0 else { panic!("strong opening") };
+        assert_eq!(registers.strong_count(), 1);
+    }
+    (stroke, sheet)
+}
+
+fn stale(frame: &Table, base: &[Color], expected: &[Color]) {
+    assert!(render(base, frame) == expected);
+    for (i, block) in frame.iter().enumerate() {
+        let Some(block) = block else { continue; };
+        let DisplayBlock::First { registers, .. } = &block.0 else { panic!("not an opening") };
+        assert!(registers.upgrade().is_none());
+        let index = |j: usize| ((i / 4) * SIDE + j / SIDE) * W + i % 4 * SIDE + j % SIDE;
+        let mut local = std::array::from_fn::<_, N, _>(|j| base[index(j)]);
+        for (j, chunk) in local.chunks_mut(37).enumerate() {
+            block.compose(j * 37, chunk);
+        }
+        for (j, &value) in local.iter().enumerate() {
+            let k = index(j);
+            assert_eq!(value, expected[k]);
+            assert_eq!(block.pixel(j, base[k]), expected[k]);
+        }
+    }
+}
+
+#[test]
+fn retained_first_view_needs_no_register_copies_on_motion() {
+    let (mut stroke, mut screen) = start(material(), down());
+    let old = screen.table.clone();
+    let expected = screen.pixels.clone();
+    let held = CoatBlock::table_bytes(&old);
+    let first = old[0].as_ref().unwrap();
+    assert!(old.iter().all(Option::is_some));
+    assert_eq!(held, first.bytes() + CHANNEL_BYTES * 15);
+    let DisplayBlock::First { opening, .. } = &first.0 else { unreachable!() };
+    let lease = Arc::downgrade(opening);
+    assert_eq!(copies(0, || {
+        stroke.push_batch_into(&[moved()], &mut screen, &mut Vec::new());
+    }), [0, 0]);
+    assert!(screen.table.iter().flatten().all(|b| matches!(&b.0, DisplayBlock::Strong(_))));
+    assert!(screen.pixels != expected);
+    let mut truth = Sheet::new();
+    let mut scalar = Stroke::new(material(), Tool::Brush, INK, 157).scalar_reference();
+    scalar.push(down(), &mut truth);
+    scalar.push(moved(), &mut truth);
+    assert!(screen.pixels == truth.pixels);
+    let up = InkPoint::new(850.25, 20.75, 0., 16668);
+    stroke.finish_batch_at_into(&[], up, &mut screen, &mut Vec::new()).unwrap();
+    scalar.finish_at(up, &mut truth);
+    assert!(screen.pixels == truth.pixels);
+    assert_eq!(CoatBlock::table_bytes(&old), held);
+    screen.table = Default::default();
+    stale(&old, &screen.original, &expected);
+    drop(old);
+    assert!(lease.upgrade().is_none());
+}
+
+#[test]
+fn stationary_up_cancel_and_clipped_fringe_keep_hidden_words() {
+    for cancel in [false, true] {
+        let mut brush = material();
+        brush.angle = 0.;
+        // Half the little test viewport is beyond the stamp's right edge.
+        let point = InkPoint::new(-959.75, 71.25, 1., 0);
+        let (stroke, mut screen) = start(brush, point);
+        let old = screen.table.clone();
+        let expected = screen.pixels.clone();
+        assert_eq!(expected[124], screen.original[124]);
+        assert!(expected[124][3] == 0 && expected[124][0] != 0);
+        if cancel {
+            drop(stroke);
+            screen.reset_to_baseline();
+        } else {
+            let up = InkPoint { time_us: 4167, pressure: 0., ..point };
+            let mut dabs = Vec::new();
+            stroke.finish_batch_at_into(&[], up, &mut screen, &mut dabs).unwrap();
+            assert!(dabs.is_empty());
+            assert!(screen.pixels == expected);
+        }
+        stale(&old, &screen.original, &expected);
+    }
+}
+
+#[test]
+fn a_reader_that_won_the_upgrade_keeps_just_its_original_block() {
+    let (mut stroke, mut screen) = start(material(), down());
+    let old = screen.table.clone();
+    let expected = screen.pixels.clone();
+    let base = screen.original.clone();
+    std::thread::scope(|scope| {
+        let (ready, wait) = std::sync::mpsc::sync_channel(0);
+        let (release, written) = std::sync::mpsc::sync_channel(0);
+        let frame = &old;
+        let truth = &expected;
+        scope.spawn(move || {
+            let DisplayBlock::First { registers, .. } = &frame[0].as_ref().unwrap().0
+                else { unreachable!() };
+            let reader = registers.upgrade().unwrap();
+            ready.send(()).unwrap();
+            written.recv().unwrap();
+            assert!(render(&base, frame) == *truth);
+            assert!(Arc::ptr_eq(&reader, &registers.upgrade().unwrap()));
+        });
+        wait.recv().unwrap();
+        let requests = copies(0, || {
+            stroke.push_batch_into(&[moved()], &mut screen, &mut Vec::new());
+        });
+        release.send(()).unwrap();
+        assert_eq!(requests[0], 1);
+    });
+    drop(stroke);
+    screen.table = Default::default();
+    stale(&old, &screen.original, &expected);
+}
+
+#[test]
+fn ordinary_or_ambiguous_openings_remain_strong() {
+    for case in 0..5 {
+        let mut b = material();
+        if case == 1 { b.contact = Contact::Standard; }
+        if case == 2 { b.size = 1024.; }
+        if case == 3 { b.paper = None; }
+        let mut stroke = Stroke::new(b, Tool::Brush, INK, 157);
+        let mut sheet = Sheet::new();
+        if case != 0 { stroke.enable_opening_replay(); }
+        let points = [down(), moved()];
+        stroke.push_batch_into(&points[..if case == 4 { 2 } else { 1 }], &mut sheet, &mut Vec::new());
+        drop(stroke);
+        assert!(sheet.table.iter().flatten().next().is_some());
+        assert!(sheet.table.iter().flatten().all(|b| matches!(&b.0, DisplayBlock::Strong(_))));
+        assert!(render(&sheet.original, &sheet.table) == sheet.pixels);
+    }
+}

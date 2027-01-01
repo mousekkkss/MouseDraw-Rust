@@ -266,6 +266,16 @@ impl Stroke {
             && self.raster.partition.is_none() && self.can_batch_layer()
     }
 
+    /// Opt this contact into a recoverable, non-owning first display.
+    /// Call before sending any samples. Only the first single-stamp batch
+    /// for a large, fine RGB bitmap on a fixed material can participate.
+    /// A late reader may need to sample the original stamp again.
+    pub fn enable_opening_replay(&mut self) {
+        if self.cursor.point.is_none() && !self.cursor.break_before && self.live_color() {
+            self.raster.opening_replay = true;
+        }
+    }
+
     /// A large, already started contact may finish without another
     /// full group. Do not change isolated taps or the start of a gap.
     pub fn large_tail(&self) -> bool {
@@ -295,6 +305,11 @@ impl Stroke {
     pub fn push_batch_into(
         &mut self, points: &[InkPoint], surface: &mut impl Surface, out: &mut Vec<Dab>,
     ) {
+        if self.raster.opening_replay && (points.len() != 1 || self.cursor.point.is_some()
+            || self.cursor.break_before)
+        {
+            self.raster.opening_replay = false;
+        }
         if (points.len() < 3 && !(surface.recover_multiply() && self.live_multiply())
             && !(surface.share_coats() && self.live_color()))
             || !self.accepts_packet(surface)
@@ -376,6 +391,7 @@ impl Stroke {
     /// They describe the primary trajectory only. Mirrored and rotated arms
     /// are independent contours on the authoritative surface.
     pub fn push_into(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
+        self.raster.opening_replay = false;
         let Some(point) = point.checked() else {
             return;
         };

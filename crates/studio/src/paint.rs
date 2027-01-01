@@ -274,6 +274,7 @@ struct Batch {
     retry: bool,
     parallel: bool,
     compact: bool,
+    shared_opening: bool,
     submitted: Instant,
     id: u64,
     ticket: std::sync::Weak<()>,
@@ -325,6 +326,7 @@ impl Lane {
             retry: false,
             parallel: false,
             compact: false,
+            shared_opening: false,
             submitted: Instant::now(),
             id: 0, ticket: std::sync::Weak::new(), redirect: None,
             init: None, offset: 0, points: vec![], gaps: vec![], end: false, up: None,
@@ -378,7 +380,10 @@ impl Lane {
                             }
                             editor.publish_raster_only();
                             if batch.retry { editor.recover_on_release(); }
-                            else if batch.compact && !batch.parallel { editor.pack_large_on_release(); }
+                            else if batch.compact && !batch.parallel {
+                                editor.pack_large_on_release();
+                                if batch.shared_opening { editor.enable_opening_replay(); }
+                            }
                             else if batch.compact { editor.pack_on_release(); }
                             active = Some((batch.id, editor));
                         }
@@ -559,6 +564,7 @@ pub struct Paint {
     urgent: bool,
     parallel: bool,
     compact: bool,
+    shared_opening: bool,
     // Only the visible frame can arm this one-shot deadline. A stationary
     // pen without predicted dabs needs no extra frame.
     retract: Cell<Option<Instant>>,
@@ -614,6 +620,7 @@ impl Paint {
             urgent: false,
             parallel: true,
             compact: false,
+            shared_opening: false,
             retract: Cell::new(None),
             serial: 0,
             committed: 0,
@@ -627,6 +634,14 @@ impl Paint {
 impl Paint {
     pub(crate) fn set_refresh(&mut self, hz: f32) {
         self.prefix_us = pacing::prefix_us(hz);
+    }
+
+    // Snapshot this hint at contact start only. Avoid extra projection
+    // work on a large device with ample memory or an unknown budget.
+    pub(crate) fn opening_budget(&mut self, memory: Option<(u32, u32, bool)>) {
+        self.shared_opening = memory.is_some_and(|(free, total, low)| {
+            (1..=512).contains(&total) || low && (1..=256).contains(&free)
+        });
     }
 
     pub(crate) fn set_workload(&mut self, urgent: bool, single_worker: bool, compact: bool) {
@@ -882,6 +897,7 @@ impl Paint {
             retry: t.retry,
             parallel: self.parallel && !t.retry,
             compact: self.compact || t.retry,
+            shared_opening: self.shared_opening && compact_serial && init.is_some() && !end,
             id: t.id,
             ticket: std::sync::Arc::downgrade(&t.ticket),
             redirect: lane.redirect.take(),
@@ -1383,6 +1399,20 @@ mod tests {
     mod overlap;
     mod suffix;
     mod pacing;
+
+    #[test]
+    fn extra_opening_work_requires_a_specific_constrained_budget() {
+        let mut worker = Paint::default();
+        for (input, expected) in [
+            (None, false), (Some((0, 0, true)), false),
+            (Some((225, 512, false)), true), (Some((333, 1024, false)), false),
+            (Some((256, 4096, true)), true), (Some((257, 4096, true)), false),
+            (Some((124, 4096, false)), false), (Some((3200, 8192, false)), false),
+        ] {
+            worker.opening_budget(input);
+            assert_eq!(worker.shared_opening, expected);
+        }
+    }
 
     #[test]
     fn active_pigment_uses_authoritative_frames_instead_of_a_normal_colour_prediction() {

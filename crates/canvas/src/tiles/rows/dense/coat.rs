@@ -19,8 +19,7 @@ impl Coat {
         // The base may also have an undo owner. Charge it here in full
         // so dropping that owner cannot hide retained pixel memory.
         let base = self.base.as_ref().map_or(0, |p| p.buffer_bytes());
-        base + std::mem::size_of_val(&*self.blocks)
-            + self.blocks.iter().flatten().map(CoatBlock::bytes).sum::<usize>()
+        base + std::mem::size_of_val(&*self.blocks) + CoatBlock::table_bytes(&self.blocks)
     }
 
     #[inline]

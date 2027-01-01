@@ -7,6 +7,9 @@ use crate::{
     dynamics::Mark, head::{CircleRow, ImageRow}, symmetry::Arm,
 };
 
+mod opening;
+pub(super) use opening::Opening;
+
 const CHUNK: usize = 48;
 const WIDTH: usize = 128;
 
@@ -51,14 +54,14 @@ struct Run<'a> {
     right: u32,
 }
 
-struct Line {
-    paint: [Color; WIDTH],
-    peak: [u16; WIDTH],
-    touched: [bool; WIDTH],
-    sheet: [f32; WIDTH],
+struct Line<const N: usize> {
+    paint: [Color; N],
+    peak: [u16; N],
+    touched: [bool; N],
+    sheet: [f32; N],
 }
 
-impl Line {
+impl<const N: usize> Line<N> {
     // No intermediate blend over a layer. A later stamp in this packet
     // depends only on accumulated pigment and the highest local ceiling.
     #[inline]
@@ -193,6 +196,8 @@ impl Raster {
         use super::published::EDGE;
         let publish = color && !custom && b.size >= 1024. && self.partition.is_none()
             && surface.share_coats() && surface.immutable_pickup() && surface.unmasked_layer();
+        let replay = std::mem::take(&mut self.opening_replay) && publish && !terminal
+            && dabs.len() == 1 && self.pages.is_empty() && b.size >= 2048. && peak && fine;
         let mut line = Line {
             paint: [[0;4]; WIDTH], peak: [0; WIDTH], touched: [false; WIDTH], sheet: [1.; WIDTH],
         };
@@ -247,6 +252,9 @@ impl Raster {
             let mut changed = [false; 8192 / EDGE as usize + 1];
             let share = publish && !last;
             let material = sheet.is_some_and(|p| p.material());
+            let opening = if replay && material {
+                Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
+            } else { None };
             let mut current_scan = crate::EMPTY_SCAN;
             let mut prior_scan = crate::EMPTY_SCAN;
             for y in top..bottom {
@@ -430,7 +438,9 @@ impl Raster {
                 }
                 if share && (y + 1 == bottom || (y + 1).is_multiple_of(EDGE)) {
                     for (i, slot) in changed.iter_mut().enumerate() {
-                        if std::mem::take(slot) && !self.publish(surface, left / EDGE + i as u32, y / EDGE, cap) {
+                        if std::mem::take(slot) && !self.publish(surface, left / EDGE + i as u32,
+                            y / EDGE, cap, opening.as_ref())
+                        {
                             self.memory.refuse();
                             return;
                         }

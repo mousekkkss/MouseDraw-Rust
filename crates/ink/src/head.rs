@@ -3,6 +3,9 @@ use crate::symmetry::Arm;
 use crate::texture::{Address, View, cells::Cell};
 use crate::{Brush, Dab, DabShape, Texture};
 
+mod opening;
+pub(crate) use opening::OpeningHead;
+
 pub(crate) struct Head<'a> {
     pub contour: Option<crate::contour::Contour>,
     primary: Footprint<'a>,

@@ -32,7 +32,7 @@ pub(crate) struct Deposit {
 #[derive(Clone)]
 struct Page {
     data: Box<[Deposit]>,
-    frozen: Option<CoatBlock>,
+    frozen: Option<published::Frozen>,
     pigment: Box<[Color]>,
     mono: Option<Mono>,
     peaks: Option<Peaks>,
@@ -164,7 +164,7 @@ impl Page {
 
     fn bytes(&self) -> usize {
         std::mem::size_of_val(&self.data[..])
-            + self.frozen.as_ref().map_or(0, CoatBlock::bytes)
+            + self.frozen.as_ref().map_or(0, published::Frozen::bytes)
             + std::mem::size_of_val(&self.pigment[..])
             + self.mono.as_ref().map_or(0, |m| std::mem::size_of_val(&m.alpha[..]))
             + self.peaks.as_ref().map_or(0, Peaks::bytes)
@@ -352,6 +352,7 @@ pub(crate) struct Raster {
     pub originals: Originals,
     pub capture: bool,
     pub scalar: bool,
+    pub(crate) opening_replay: bool,
     settled: Option<Settled>,
     other_settled: Vec<Option<Settled>>,
     pages: HashMap<Key, Page>,

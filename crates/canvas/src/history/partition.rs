@@ -27,6 +27,18 @@ impl Editor {
         if let Some(live) = &mut self.live { live.compact_wide = live.wide; }
     }
 
+    /// A constrained, single raster worker can share the first dry
+    /// bitmap footprint with a delayed reader. Never change a retry or a
+    /// contact already in flight. The raster verifies material and geometry.
+    pub fn enable_opening_replay(&mut self) {
+        if self.doc.depth == crate::Depth::Sixteen
+            && let Some(live) = &mut self.live
+            && live.compact_wide && !live.retry
+        {
+            live.stroke.enable_opening_replay();
+        }
+    }
+
     /// A complete replay after a failed allocation. This hint cannot turn
     /// an incomplete preview into a final stroke or suppress any samples.
     pub fn recover_on_release(&mut self) {
