@@ -1,4 +1,5 @@
 use super::*;
+mod wake_cost;
 use std::time::Instant;
 
 #[test]
