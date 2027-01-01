@@ -20,6 +20,11 @@ if "--runs" in sys.argv:
     os.environ["MD_RUNS"] = "1"
 
 
+if "--row-plan" in sys.argv:
+    assert "--runs" in sys.argv
+    BASE = "ee9df4f6569a5f2372a01e2c7645b22dfd386d98"
+
+
 if "--components" in sys.argv:
     BASE = "d49adab768864dcc50632cf1e10676894b9a2232"
     os.environ["MD_COMPONENTS"] = "1"

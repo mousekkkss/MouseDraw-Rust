@@ -6,6 +6,7 @@ use super::*;
 use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
 
 mod dense;
+mod plan;
 use dense::Dense;
 
 pub(super) enum Storage {
@@ -72,58 +73,7 @@ impl Rows {
     }
 
     fn pack(source: &[Color]) -> Option<Box<Self>> {
-        // The table and a possible source copy must pay for themselves.
-        // Keep ordinary photos on the existing fast path.
-        const LIMIT: usize = SIDE / 2;
-        // The number of distinct buckets is a lower bound on the number
-        // of distinct complete rows. Dense photos can bypass two full
-        // hashes per line. A collision can only send us to the exact path.
-        let mut occupied = [0_u64; 4];
-        for row in source.chunks_exact(SIDE) {
-            let fold = |[r, g, b, a]: Color| {
-                (u32::from(r) | u32::from(g) << 16) ^
-                    (u32::from(b) | u32::from(a) << 16).rotate_left(9)
-            };
-            let tag = fold(row[0]) ^ fold(row[SIDE/2]).rotate_left(13)
-                ^ fold(row[SIDE-1]).rotate_left(19);
-            let slot = (tag.wrapping_mul(0x9e37_79b9) >> 24) as usize;
-            occupied[slot >> 6] |= 1_u64 << (slot & 63);
-        }
-        if occupied.into_iter().map(u64::count_ones).sum::<u32>() > LIMIT as u32 {
-            return None;
-        }
-        let mut index = [0; SIDE];
-        let mut unique = Vec::new();
-        unique.try_reserve_exact(LIMIT).ok()?;
-        let mut seen = HashMap::new();
-        seen.try_reserve(LIMIT).ok()?;
-        let mut last = None;
-        for (y, row) in source.chunks_exact(SIDE).enumerate() {
-            // A contiguous u16 slice hashes in one bulk operation. Hashing
-            // each four-word color as an array costs a call per pixel.
-            // Full equality still covers every word under transparency.
-            let words = row.as_flattened();
-            let id = if last == Some(words) {
-                index[y-1]
-            } else if let Some(&found) = seen.get(words) {
-                found
-            } else {
-                if unique.len() == LIMIT {
-                    return None;
-                }
-                let id = unique.len() as u8;
-                unique.push(row);
-                seen.insert(words, id);
-                id
-            };
-            last = Some(words);
-            index[y] = id;
-        }
-        let mut data = Vec::new();
-        data.try_reserve_exact(unique.len() * SIDE).ok()?;
-        for row in unique { data.extend_from_slice(row); }
-        let solid = Self::constant(&data);
-        Some(Box::new(Self { index: index[1..].try_into().unwrap(), solid, data: data.into_boxed_slice(), full: OnceLock::new(), source: Default::default() }))
+        plan::Plan::inspect(source)?.materialize()
     }
 
     #[inline]

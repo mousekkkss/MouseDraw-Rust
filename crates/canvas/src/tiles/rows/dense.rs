@@ -402,17 +402,19 @@ impl Tile {
 
     fn pack_samples(src: &[Color], dense: bool, transient: bool) -> Option<Self> {
         if src.len() != PIXELS { return None; }
-        if let Some(rows) = Rows::pack(src) {
-            if dense && let Some(lines) = runs::Ramps::pack(&rows) {
+        if let Some(plan) = plan::Plan::inspect(src) {
+            if dense && let Some(lines) = runs::Ramps::encode(plan.index, plan.unique()) {
                 let page = Dense {
                     encoded: RwLock::new(Some(Samples::Ramps(lines))),
                     full: OnceLock::new(),
                     source: None,
-                    opaque: Some(rows.data.iter().all(|p| p[3] == u16::MAX)),
+                    opaque: Some(plan.unique().all(|row| row.iter().all(|p| p[3] == u16::MAX))),
                 };
                 return Some(Self::new(Storage::Dense(Box::new(page))));
             }
-            return Some(Self::new(Storage::Rows(rows)));
+            if let Some(rows) = plan.materialize() {
+                return Some(Self::new(Storage::Rows(rows)));
+            }
         }
         if !dense { return None; }
         let samples = Samples::encode(src, transient)?;

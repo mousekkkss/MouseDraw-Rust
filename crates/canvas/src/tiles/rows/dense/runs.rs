@@ -249,19 +249,24 @@ pub(super) struct Ramps {
 }
 
 impl Ramps {
+    #[cfg(test)]
     pub(super) fn pack(rows: &Rows) -> Option<Box<Self>> {
+        Self::encode(std::array::from_fn(|i| rows.row_id(i) as u8), rows.data.chunks_exact(SIDE))
+    }
+
+    pub(super) fn encode<'a>(mut index: [u8; SIDE],
+        rows: impl ExactSizeIterator<Item = &'a [Color]>) -> Option<Box<Self>> {
         // Smaller payloads keep borrowed rows for free. Samples are not
         // consulted during line detection, only distinct rows already
         // proven byte-for-byte equal by the row encoder.
-        if rows.data.len() < 8 * SIDE { return None; }
+        if rows.len() < 8 { return None; }
         // The row encoder admits at most 64 distinct rows. Stage up to
         // 4.5 KiB here, then allocate only the records actually retained.
         let mut scratch = [Line::default(); SIDE / 2];
-        let lines = scratch.get_mut(..rows.data.len() / SIDE)?;
-        for (line, row) in lines.iter_mut().zip(rows.data.chunks_exact(SIDE)) {
+        let lines = scratch.get_mut(..rows.len())?;
+        for (line, row) in lines.iter_mut().zip(rows) {
             *line = Line::encode(row, false).or_else(|| Line::encode(row, true))?;
         }
-        let mut index = std::array::from_fn(|i| rows.row_id(i) as u8);
         let rows = if let Some(steps) = Step::verified(lines) {
             Segments::Stepped(steps)
         } else {
