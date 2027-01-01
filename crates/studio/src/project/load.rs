@@ -393,6 +393,9 @@ impl Desk {
 }
 
 #[cfg(test)]
+mod admission;
+
+#[cfg(test)]
 mod import_safety {
     use super::*;
     use mousedraw_canvas::{Depth,Layer};
