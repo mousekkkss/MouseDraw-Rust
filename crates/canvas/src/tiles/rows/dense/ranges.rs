@@ -119,7 +119,12 @@ fn lane(src: &[u16], extra: usize) -> [u16; N] {
 
 impl Ranges {
     pub(super) fn pack(src: &[Color]) -> Option<Box<Self>> {
-        Self::pack_with(src, MmapMut::map_anon)
+        Self::pack_with(src, |n| {
+            if !crate::tiles::raw::mapping_space(n) {
+                return Err(std::io::ErrorKind::OutOfMemory.into());
+            }
+            MmapMut::map_anon(n)
+        })
     }
 
     fn pack_with(src: &[Color], map: impl FnOnce(usize) -> std::io::Result<MmapMut>) -> Option<Box<Self>> {

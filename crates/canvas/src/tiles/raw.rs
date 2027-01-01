@@ -6,6 +6,47 @@ use super::*;
 use memmap2::MmapMut;
 use std::ops::{Deref, DerefMut};
 
+#[cfg(unix)]
+#[derive(Default)]
+struct MapWindow {
+    bytes: usize,
+    available: bool,
+}
+
+#[cfg(unix)]
+impl MapWindow {
+    // A long series of independent mappings can exhaust the address space
+    // while the heap still has reusable pages. Check occasionally, without
+    // touching or holding a reservation across an allocation. Prefer the
+    // heap early enough to leave room for the next codec and directory.
+    fn accepts(&mut self, n: usize, probe: impl FnOnce() -> bool) -> bool {
+        if self.bytes < n {
+            self.available = probe();
+            self.bytes = 1 << 20;
+        }
+        self.bytes = self.bytes.saturating_sub(n);
+        self.available
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn mapping_space(n: usize) -> bool {
+    use std::cell::Cell;
+    thread_local! {
+        static WINDOW: Cell<MapWindow> = const { Cell::new(MapWindow { bytes: 0, available: false }) };
+    }
+    WINDOW.with(|slot| {
+        let mut window = slot.take();
+        let available = window.accepts(n, || MmapMut::map_anon(4 << 20).is_ok());
+        slot.set(window);
+        available
+    })
+}
+
+#[cfg(not(unix))]
+pub(super) fn mapping_space(_: usize) -> bool { true }
+
+
 pub(super) enum RawPage<T = Color> {
     // The page length is a type invariant. A fixed array does not carry
     // an additional word for its length on every cold or promoted tile.
@@ -23,7 +64,7 @@ impl<T> From<Box<[T]>> for RawPage<T> {
 impl<T: bytemuck::Pod> RawPage<T> {
     fn anonymous() -> Option<Self> {
         let size = PIXELS.checked_mul(size_of::<T>())?;
-        if size == 0 { return None; }
+        if size == 0 || !mapping_space(size) { return None; }
         let map = MmapMut::map_anon(size).ok()?;
         // Catch alignment or layout differences before publishing the map.
         if bytemuck::try_cast_slice::<u8, T>(&map).ok()?.len() != PIXELS { return None; }
@@ -125,6 +166,19 @@ impl Tile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn pressure_probe_is_bounded_and_reconsiders_the_allocator_after_a_burst() {
+        let mut window = MapWindow::default();
+        for ok in [true, false, true] {
+            assert_eq!(window.accepts(BYTES, || ok), ok);
+            for _ in 1..((1 << 20) / BYTES) {
+                assert_eq!(window.accepts(BYTES, || unreachable!()), ok);
+            }
+        }
+        assert_eq!(window.bytes, 0);
+    }
 
     #[test]
     fn cold_pages_fit_the_original_slice_descriptor() {
