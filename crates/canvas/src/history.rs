@@ -11,6 +11,8 @@ mod retention;
 pub mod standby;
 use resident::{Plane, Resident};
 mod partition;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod handoff;
 #[cfg(test)]
 mod measurement;
 #[cfg(test)]
@@ -870,6 +872,10 @@ impl Editor {
         let size = self.doc.dimensions();
         let depth = self.doc.depth;
         let eight = depth == Depth::Eight;
+        // Unmap before returning the terminal result, on success
+        // and on every path out of a failed recovery.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let _handoff = handoff::hold(&live, depth);
         let mask = self.doc.edit_mask;
         let layer = self.doc.active_mut();
         let lock = !mask && layer.alpha_lock;
