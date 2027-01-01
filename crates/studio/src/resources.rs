@@ -189,11 +189,13 @@ impl Resources {
     pub fn new(android: bool) -> Self {
         let limits = Budget::default_for(android);
         let n = std::thread::available_parallelism().map_or(2, usize::from);
-        let pool = Scheduler::new(
-            n.saturating_sub(1).clamp(1, if android { 3 } else { 6 }),
-            48,
-            limits.bytes(),
-        );
+        let pool = if android {
+            // A compact tablet often allows only one ordinary task. Do
+            // not reserve up to three thread stacks just to open a sheet.
+            Scheduler::on_demand(n.saturating_sub(1).clamp(1, 3), 48, limits.bytes())
+        } else {
+            Scheduler::new(n.saturating_sub(1).clamp(1, 6), 48, limits.bytes())
+        };
         Self {
             pool,
             limits,

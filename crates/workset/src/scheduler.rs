@@ -127,6 +127,7 @@ struct Lanes {
 
 struct Queue {
     workers: usize,
+    started: usize,
     capacity: usize,
     hard_limit: usize,
     device: Option<(usize, usize)>,
@@ -147,6 +148,7 @@ impl Queue {
     fn new(workers: usize, capacity: usize, hard_limit: usize) -> Self {
         Self {
             workers,
+            started: workers,
             capacity,
             hard_limit,
             device: None,
@@ -166,6 +168,22 @@ impl Queue {
 
     fn len(&self) -> usize {
         self.jobs.iter().map(VecDeque::len).sum()
+    }
+
+    // A mobile queue may start with one worker. A flight of ordinary
+    // jobs restricted to one lane must not initialize two extra stacks.
+    // Interactive requests count independently, including during drawing.
+    fn reserve_worker(&mut self) -> Option<usize> {
+        if self.started >= self.workers { return None; }
+        let urgent = self.active[0] + self.jobs[0].len();
+        let other = self.active[1..].iter().sum::<usize>()
+            + self.jobs[1..].iter().map(VecDeque::len).sum::<usize>();
+        let full = self.workers.saturating_sub(1).max(1);
+        let lanes = self.device.map_or(full, |(_, n)| n.min(full));
+        if urgent + other.min(lanes) <= self.started { return None; }
+        let id = self.started;
+        self.started += 1;
+        Some(id)
     }
 
     fn notify_cancelled(&mut self) {
@@ -339,6 +357,20 @@ struct Shared {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Queue> {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn start_worker(self: &Arc<Self>, id: usize) -> std::io::Result<()> {
+        let shared = Arc::clone(self);
+        thread::Builder::new().name(format!("MouseDraw-job-{id}"))
+            .spawn(move || shared.work()).map(|_| ())
+    }
+
+    // Never spawn under the scheduler lock. A failure to expand a pool
+    // cannot cancel accepted work. The first worker is always running.
+    fn expand(self: &Arc<Self>, extra: Option<usize>) {
+        if let Some(id) = extra && self.start_worker(id).is_err() {
+            self.lock().started -= 1;
+        }
     }
 
     fn poll(&self) -> Option<Job> {
@@ -615,6 +647,17 @@ impl Scheduler {
     /// for interaction and saving. The byte limit bounds active reservations
     /// independently of those slots, excluding caller-owned snapshots.
     pub fn new(workers: usize, capacity: usize, memory_bytes: usize) -> Result<Self, String> {
+        Self::build(workers, capacity, memory_bytes, workers)
+    }
+
+    /// Start the first lane only. As soon as actual work can overlap,
+    /// admit additional workers up to the same ceiling as new(). Job
+    /// priority, reservations, cooling and the public capacity stay fixed.
+    pub fn on_demand(workers: usize, capacity: usize, memory_bytes: usize) -> Result<Self, String> {
+        Self::build(workers, capacity, memory_bytes, 1)
+    }
+
+    fn build(workers: usize, capacity: usize, memory_bytes: usize, initial: usize) -> Result<Self, String> {
         if !(1..=32).contains(&workers) || !(1..=4096).contains(&capacity) || memory_bytes == 0 {
             return Err("后台线程数、队列容量或内存预算无效".into());
         }
@@ -624,12 +667,9 @@ impl Scheduler {
             wake: Condvar::new(),
         });
         let handle = Self(Arc::new(Owner(Arc::clone(&state))));
-        for i in 0..workers {
-            let shared = Arc::clone(&state);
-            thread::Builder::new()
-                .name(format!("MouseDraw-job-{i}"))
-                .spawn(move || shared.work())
-                .map_err(|e| format!("无法启动后台线程（{e}）"))?;
+        state.lock().started = initial;
+        for i in 0..initial {
+            state.start_worker(i).map_err(|e| format!("无法启动后台线程（{e}）"))?;
         }
         Ok(handle)
     }
@@ -680,14 +720,24 @@ impl Scheduler {
     pub fn set_parallel_limits(&self, limits: Option<(usize, usize)>) {
         let shared = self.shared();
         let next = limits.map(|(bytes, lanes)| (bytes.max(1), lanes.max(1)));
-        {
+        let mut extra = {
             let mut queue = shared.lock();
             if queue.device == next {
                 return;
             }
             queue.device = next;
-        }
+            queue.reserve_worker()
+        };
         shared.wake.notify_all();
+        // A raised device limit can make an already queued job runnable.
+        // No worker is created if the existing lanes cover that work.
+        while let Some(id) = extra {
+            if shared.start_worker(id).is_err() {
+                shared.lock().started -= 1;
+                break;
+            }
+            extra = shared.lock().reserve_worker();
+        }
     }
 
     /// Already-running tasks are never killed. Pending jobs made impossible
@@ -791,7 +841,7 @@ impl Scheduler {
                 })
             }),
         };
-        {
+        let extra = {
             let mut state = shared.lock();
             if bytes > state.hard_limit {
                 state.rejected += 1;
@@ -814,8 +864,10 @@ impl Scheduler {
                 job.priority = Priority::Interactive;
             }
             state.jobs[job.priority as usize].push_back(job);
-        }
+            state.reserve_worker()
+        };
         shared.wake.notify_all();
+        shared.expand(extra);
         Ok(ticket)
     }
 }

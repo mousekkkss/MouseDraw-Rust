@@ -350,3 +350,87 @@ fn a_failed_or_panicked_job_does_not_poison_the_worker() {
     assert!(Scheduler::new(3, 0, 10).is_err());
     assert!(Scheduler::new(1, 4, 0).is_err());
 }
+
+#[test]
+fn mobile_starts_one_worker_but_keeps_a_read_lane_during_a_save() {
+    let pool = Scheduler::on_demand(3, 8, 100).unwrap();
+    pool.set_parallel_limits(Some((50, 1)));
+    assert_eq!(pool.shared().lock().started, 1);
+    assert_eq!(pool.stats().workers, 3);
+    let (started, running) = channel();
+    let (release, gate) = channel();
+    let save = pool.submit(Priority::Save, 5, move |_| {
+        started.send(()).unwrap();
+        gate.recv_timeout(LIMIT).map_err(|_| "save timeout".to_string())
+    }).unwrap();
+    running.recv_timeout(LIMIT).unwrap();
+    let ordinary = pool.submit(Priority::Background, 5, |_| Ok(9)).unwrap();
+    assert_eq!(pool.shared().lock().started, 1);
+    pool.set_drawing(true);
+    let (notify, ready) = channel();
+    let urgent = pool.submit(Priority::Interactive, 5, move |_| {
+        notify.send(()).unwrap();
+        Ok(())
+    }).unwrap();
+    ready.recv_timeout(LIMIT).unwrap();
+    urgent.join().unwrap();
+    assert_eq!(pool.shared().lock().started, 2);
+    assert!(!ordinary.is_finished());
+    release.send(()).unwrap();
+    save.join().unwrap();
+    pool.set_drawing(false);
+    assert_eq!(ordinary.join().unwrap(), 9);
+}
+
+#[test]
+fn relaxing_a_mobile_limit_releases_already_waiting_work() {
+    let pool = Scheduler::on_demand(3, 8, 100).unwrap();
+    pool.set_parallel_limits(Some((50, 1)));
+    let (started, running) = channel();
+    let (release, gate) = channel();
+    let save = pool.submit(Priority::Save, 5, move |_| {
+        started.send(()).unwrap();
+        gate.recv_timeout(LIMIT).map_err(|_| "save timeout".to_string())
+    }).unwrap();
+    running.recv_timeout(LIMIT).unwrap();
+    let (notify, ready) = channel();
+    let next = pool.submit(Priority::Background, 5, move |_| {
+        notify.send(()).unwrap();
+        Ok(())
+    }).unwrap();
+    assert_eq!(pool.shared().lock().started, 1);
+    pool.set_parallel_limits(None);
+    ready.recv_timeout(LIMIT).unwrap();
+    next.join().unwrap();
+    assert_eq!(pool.shared().lock().started, 2);
+    release.send(()).unwrap();
+    save.join().unwrap();
+}
+
+#[test]
+fn mobile_worker_reservations_never_exceed_the_interactive_ceiling() {
+    assert!(Scheduler::on_demand(0, 4, 50).is_err());
+    assert!(Scheduler::on_demand(1, 0, 50).is_err());
+    assert!(Scheduler::on_demand(3, 4, 0).is_err());
+    let pool = Scheduler::on_demand(3, 8, 100).unwrap();
+    let (notify, ready) = channel();
+    let mut active = Vec::new();
+    for _ in 0..3 {
+        let (release, gate) = channel();
+        let started = notify.clone();
+        let job = pool.submit(Priority::Interactive, 5, move |_| {
+            started.send(()).unwrap();
+            gate.recv_timeout(LIMIT).map_err(|_| "read timeout".to_string())
+        }).unwrap();
+        active.push((release, job));
+    }
+    for _ in 0..3 { ready.recv_timeout(LIMIT).unwrap(); }
+    let fourth = pool.submit(Priority::Interactive, 5, |_| Ok(4)).unwrap();
+    assert_eq!(pool.shared().lock().started, 3);
+    assert_eq!(pool.stats().queued, 1);
+    for (release, job) in active {
+        release.send(()).unwrap();
+        job.join().unwrap();
+    }
+    assert_eq!(fourth.join().unwrap(), 4);
+}
