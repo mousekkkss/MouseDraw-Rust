@@ -1,4 +1,5 @@
 use super::*;
+mod compact;
 use mousedraw_canvas::{Blend,Depth,PIXELS,SIDE,Selection,vector_mask};
 use std::{sync::Arc,time::Instant};
 
