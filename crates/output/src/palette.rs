@@ -5,11 +5,18 @@ use std::{borrow::Cow,collections::BTreeMap};
 
 #[cfg(test)]
 mod checks;
+mod bounded;
+
+fn buffer<T>(n:usize)->Result<Vec<T>>{
+    let mut result=Vec::new();
+    result.try_reserve_exact(n).map_err(|_|LIMIT)?;
+    Ok(result)
+}
 
 #[derive(Clone,Copy)]
 struct Sample{pixel:[u8;4],count:u64}
 type Group=Vec<Sample>;
-fn bounds(group:&Group)->(u64,usize){
+fn bounds(group:&[Sample])->(u64,usize){
     let (mut lo,mut hi)=([255;4],[0;4]);
     let mut n=0;
     for s in group{
@@ -18,7 +25,7 @@ fn bounds(group:&Group)->(u64,usize){
     }
     (0..4).map(|i|(u64::from(hi[i]-lo[i]).pow(2)*n,i)).max().unwrap_or_default()
 }
-fn average(group:Group)->[u8;4]{
+fn average(group:&[Sample])->[u8;4]{
     let mut sum=[0u64;4];
     let mut n=0;
     for s in group{
@@ -31,23 +38,28 @@ fn key(p:[u8;4])->usize{
     let [r,g,b,a]=p.map(usize::from);
     (r>>3)|((g>>3)<<5)|((b>>3)<<10)|((a>>5)<<15)
 }
-fn reduce(samples:Group,size:usize,ctx:&Context)->Result<Vec<[u8;4]>>{
+fn reduce(mut samples:Group,size:usize,ctx:&Context)->Result<Vec<[u8;4]>>{
     if samples.is_empty(){return Ok(vec![]);}
-    let mut groups=vec![(bounds(&samples),samples)];
+    // Keep the same group order and sort each identical slice in place.
+    // Repeated split_off would retain large parent buffers in small groups.
+    let mut groups=buffer(size)?;
+    groups.push((bounds(&samples),0..samples.len()));
     while groups.len()<size{
         if groups.len()%8==0{ctx.checkpoint()?;}
         let Some((index,item))=groups.iter().enumerate().max_by_key(|(_,g)|g.0.0)else{break;};
         if item.0.0==0{break;}
-        let ((_,axis),mut group)=groups.swap_remove(index);
+        let ((_,axis),range)=groups.swap_remove(index);
+        let group=&mut samples[range.clone()];
         group.sort_unstable_by_key(|s|s.pixel[axis]);
         let half=group.iter().map(|s|s.count).sum::<u64>()/2;
         let mut running=0;
         let split=group.iter().position(|s|{running+=s.count;running>=half}).unwrap_or(0)+1;
-        let right=group.split_off(split.min(group.len()-1));
-        groups.push((bounds(&group),group));
-        groups.push((bounds(&right),right));
+        let (left,right)=group.split_at(split.min(group.len()-1));
+        let mid=range.start+left.len();
+        groups.push((bounds(left),range.start..mid));
+        groups.push((bounds(right),mid..range.end));
     }
-    Ok(groups.into_iter().map(|(_,g)|average(g)).collect())
+    Ok(groups.into_iter().map(|(_,g)|average(&samples[g])).collect())
 }
 fn quantize(pixels:&[[u8;4]],width:usize,dither:bool,ctx:&Context)->Result<(Vec<[u8;4]>,Vec<u8>)>{
     let mut clear=false;
@@ -62,18 +74,40 @@ fn quantize(pixels:&[[u8;4]],width:usize,dither:bool,ctx:&Context)->Result<(Vec<
         let code=if exact{p}else{[p[0]&248,p[1]&248,p[2]&248,(p[3]&224)+31]};
         *histogram.entry(code).or_default()+=1;
     }
-    let mut colors=Vec::with_capacity(256);
-    if clear{colors.push([0;4]);}
-    let samples=histogram.into_iter().map(|(pixel,count)|Sample{pixel,count}).collect();
-    colors.extend(reduce(samples,256-colors.len(),ctx)?);
-    if colors.len()<2{colors.push([0,0,0,255]);}
-    let count=usize::from(clear);
-    let mut lut=vec![u16::MAX;1<<18];
-    let mut output=Vec::with_capacity(pixels.len());
-    let mut row=vec![[0i32;3];width+2];
-    let mut below=row.clone();
+    let mut samples=buffer(histogram.len())?;
+    samples.extend(histogram.into_iter().map(|(pixel,count)|Sample{pixel,count}));
+    let mut map=Mapper::new(samples,clear,exact,width,dither,ctx)?;
+    let mut output=buffer(pixels.len())?;
     for scan in pixels.chunks(width){
+        map.line(scan,&mut output,ctx)?;
+    }
+    Ok((map.colors,output))
+}
+
+// Both PNG paths and GIF use the same nearest-colour search, lookup
+// history and two error rows. Retain the lookup across scanline boundaries.
+struct Mapper {
+    colors:Vec<[u8;4]>, count:usize, exact:bool, dither:bool,
+    lut:Vec<u16>, row:Vec<[i32;3]>, below:Vec<[i32;3]>,
+}
+impl Mapper {
+    fn new(samples:Group,clear:bool,exact:bool,width:usize,dither:bool,ctx:&Context)->Result<Self>{
+        let mut colors=buffer(256)?;
+        if clear{colors.push([0;4]);}
+        colors.extend(reduce(samples,256-colors.len(),ctx)?);
+        if colors.len()<2{colors.push([0,0,0,255]);}
+        let mut lut=buffer(1<<18)?;
+        lut.resize(1<<18,u16::MAX);
+        let mut row=buffer(width+2)?;
+        let mut below=buffer(width+2)?;
+        row.resize(width+2,[0;3]);
+        below.resize(width+2,[0;3]);
+        Ok(Self{colors,count:usize::from(clear),exact,dither,lut,row,below})
+    }
+    fn line(&mut self,scan:&[[u8;4]],output:&mut Vec<u8>,ctx:&Context)->Result<()>{
         ctx.checkpoint()?;
+        let (colors,lut,row,below)=(&self.colors,&mut self.lut,&mut self.row,&mut self.below);
+        let (count,exact,dither)=(self.count,self.exact,self.dither);
         for (x,&pixel) in scan.iter().enumerate(){
             if pixel[3]==0{output.push(0);continue;}
             let mut p=pixel;
@@ -97,18 +131,14 @@ fn quantize(pixels:&[[u8;4]],width:usize,dither:bool,ctx:&Context)->Result<(Vec<
                 }
             }
         }
-        std::mem::swap(&mut row,&mut below);below.fill([0;3]);
+        std::mem::swap(row,below);below.fill([0;3]);
+        Ok(())
     }
-    Ok((colors,output))
 }
-pub(super) fn write<W:Write>(sink:W,doc:&Document,s:&Settings,budget:usize,ctx:&Context)->Result<()>{
-    let [w,h]=dimensions(doc,s,ctx)?;
+
+fn frame(doc:&Document,s:&Settings,cap:usize,[w,h]:Coord,ctx:&Context)->Result<(Vec<[u8;4]>,Vec<u8>)>{
     let gif=s.format==Format::Gif;
-    if gif&&w.max(h)>65535{return Err("GIF 尺寸超出范围".into());}
-    let size=w as usize*h as usize;
-    let histogram=size.min(262400)*72;
-    let cap=budget.checked_sub(size.saturating_mul(6)+histogram+(2<<20)+w as usize*32).ok_or(LIMIT)?;
-    let mut pixels=Vec::with_capacity(size);
+    let mut pixels=buffer(w as usize*h as usize)?;
     render::rows(doc,s,cap,ctx,|_,line|{
         for &p in line{
             let mut q=rgba8(p);
@@ -117,20 +147,46 @@ pub(super) fn write<W:Write>(sink:W,doc:&Document,s:&Settings,budget:usize,ctx:&
         }
         Ok(())
     })?;
-    let (colors,indices)=quantize(&pixels,w as usize,s.dither,ctx)?;
+    quantize(&pixels,w as usize,s.dither,ctx)
+}
+
+fn png_encoder<W:Write>(sink:W,doc:&Document,s:&Settings,size:Coord,colors:&[[u8;4]])->Result<png::Encoder<'static,W>>{
+    let mut encoder=formats::encoder(sink,doc,s,size)?;
+    encoder.set_color(png::ColorType::Indexed);
+    encoder.set_depth(png::BitDepth::Eight);
     let rgb=colors.iter().flat_map(|v|v[..3].iter().copied()).collect::<Vec<u8>>();
+    encoder.set_palette(rgb);
+    encoder.set_trns(colors.iter().map(|v|v[3]).collect::<Vec<_>>());
+    Ok(encoder)
+}
+
+pub(super) fn write<W:Write>(sink:W,doc:&Document,s:&Settings,budget:usize,ctx:&Context)->Result<()>{
+    let [w,h]=dimensions(doc,s,ctx)?;
+    let gif=s.format==Format::Gif;
+    if gif&&w.max(h)>65535{return Err("GIF 尺寸超出范围".into());}
+    let size=(w as usize).checked_mul(h as usize).ok_or(LIMIT)?;
+    let histogram=size.min(262400)*72;
+    let cap=budget.checked_sub(histogram+(2<<20)+w as usize*32)
+        .and_then(|n|n.checked_sub(size.checked_mul(6)?));
+    // The original full-frame encoder stays first. Only a workspace
+    // refusal before the first sink write can select an alternative.
+    let full=cap.ok_or_else(||LIMIT.to_owned()).and_then(|n|frame(doc,s,n,[w,h],ctx));
+    let (colors,indices)=match full{
+        Ok(done)=>done,
+        Err(e) if !gif&&e==LIMIT=>{
+            return bounded::write(sink,doc,s,budget,[w,h],ctx,cap.is_none());
+        }
+        Err(e)=>return Err(e),
+    };
     if gif{
+        let rgb=colors.iter().flat_map(|v|v[..3].iter().copied()).collect::<Vec<u8>>();
         let mut encoder=gif::Encoder::new(sink,w as u16,h as u16,&rgb).map_err(err)?;
         let frame=gif::Frame{width:w as u16,height:h as u16,buffer:Cow::Owned(indices),
             transparent:(colors[0][3]==0).then_some(0),..Default::default()};
         encoder.write_frame(&frame).map_err(err)?;
         encoder.into_inner().map_err(err)?;
     }else{
-        let mut encoder=formats::encoder(sink,doc,s,[w,h])?;
-        encoder.set_color(png::ColorType::Indexed);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_palette(rgb);
-        encoder.set_trns(colors.iter().map(|v|v[3]).collect::<Vec<_>>());
+        let encoder=png_encoder(sink,doc,s,[w,h],&colors)?;
         let mut writer=encoder.write_header().map_err(err)?;
         writer.write_image_data(&indices).map_err(err)?;
         writer.finish().map_err(err)?;
