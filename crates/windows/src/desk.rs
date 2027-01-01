@@ -109,7 +109,7 @@ fn attach(app: &mut App, window: &Window) -> Result<(), String> {
 // Only the hosted debug window probe records these static checkpoints.
 // Do not log file names, documents, native input or user-visible messages.
 #[cfg(debug_assertions)]
-fn checkpoint(stage: &'static str) {
+fn checkpoint(stage: &str) {
     use std::io::Write;
     if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
         || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
@@ -129,6 +129,21 @@ fn checkpoint(stage: &'static str) {
 fn checkpoint(_: &'static str) {}
 
 pub fn run() -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    if env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+        && env::var("PREVIEW_BUILD").as_deref() == Ok("workspace")
+    {
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            // Keep only a Rust source basename and line. Never log payloads.
+            if let Some(at) = info.location() {
+                let file = at.file().rsplit(['/', '\\']).next().unwrap_or("?");
+                checkpoint(&format!("panic {file} at {}:{}", at.line(), at.column()));
+            }
+            default(info);
+        }));
+    }
     let event_loop = EventLoop::<WorkReady>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
