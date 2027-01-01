@@ -421,7 +421,10 @@ impl Codec {
                 return Ok(page);
             }
             let mut pixels = Vec::new();
-            pixels.try_reserve_exact(PIXELS).map_err(|_| "没有足够内存恢复图块")?;
+            if pixels.try_reserve_exact(PIXELS).is_err() {
+                return Tile::fragmented_samples(source)
+                    .ok_or_else(|| "没有足够内存恢复图块".to_owned());
+            }
             pixels.extend_from_slice(source);
             return Tile::from_pixels(pixels).ok_or_else(|| BAD.into());
         }

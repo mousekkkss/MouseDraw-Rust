@@ -124,7 +124,7 @@ fn urgent_spill_can_enter_a_queue_full_of_paused_previews() {
     let mut d = Desk::new(tmp.path().to_owned(), true, None);
     let mut doc = Document::new(512, 256, Depth::Sixteen).unwrap();
     let color = [1345, 2416, 4321, 0];
-    doc.active_mut().pixels.row_mut(2, 4, 1)[0] = color;
+    doc.active_mut().pixels.row_mut(2, 4, 512)[0] = color;
     d.editor = Editor::new(doc);
     d.editor.add_layer().unwrap();
     let id = d.editor.cold_candidate(0).unwrap().0;
