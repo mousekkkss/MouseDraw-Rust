@@ -25,7 +25,7 @@ fn run(depth: Depth, size: f32, fine: bool, way: u8) {
             }
         }
     }
-    let spec = &mut wide();
+    let mut spec = wide();
     spec.brush.size = size;
     spec.brush.stabilization = 0.;
     spec.brush.angle = 0.43;
@@ -49,13 +49,13 @@ fn run(depth: Depth, size: f32, fine: bool, way: u8) {
     let mut plain = Editor::new(doc.clone());
     assert!(ed.begin(spec.clone()) && plain.begin(spec.clone()));
     ed.pack_large_on_release();
-    assert!(ed.live.as_ref().unwrap().stroke.has_color_opening());
     let mut dabs = Vec::new();
     let mut snapshots = Vec::new();
     let first = point(0);
     plain.push(first);
-    assert!(ed.try_push_batch_into(&[first], &mut dabs));
-    assert!(ed.live.as_ref().unwrap().stroke.has_color_opening());
+    if !ed.try_push_batch_into(&[first], &mut dabs) {
+        ed.push_into(first, &mut dabs);
+    }
     assert!(!dabs.is_empty());
     same(ed.doc().current_plane(), plain.doc().current_plane());
     snapshots.push((ed.doc().current_plane().clone(), plain.doc().current_plane().clone()));
@@ -75,16 +75,17 @@ fn run(depth: Depth, size: f32, fine: bool, way: u8) {
         if way == 2 { p.pressure = 0.; }
         plain.push(p);
         dabs.clear();
-        assert!(ed.try_push_batch_into(&[p], &mut dabs));
+        if !ed.try_push_batch_into(&[p], &mut dabs) {
+            ed.push_into(p, &mut dabs);
+        }
         same(ed.doc().current_plane(), plain.doc().current_plane());
         snapshots.push((ed.doc().current_plane().clone(), plain.doc().current_plane().clone()));
         next += 1;
     }
     if way == 3 {
-        // Direct fallback must rebuild pigment even with a held prefix.
+        // A direct continuation must keep the prior pigment and visible snapshot.
         ed.push(point(next));
         plain.push(point(next));
-        assert!(!ed.live.as_ref().unwrap().stroke.has_color_opening());
         same(ed.doc().current_plane(), plain.doc().current_plane());
         next += 1;
     }
@@ -130,16 +131,25 @@ fn rgb8_wide() { run(Depth::Eight, 4096., true, 0); }
 fn rgb16_wide() { run(Depth::Sixteen, 4096., true, 0); }
 
 #[test]
-fn only_large_eligible_serial_image_brushes_can_remember_marks() {
+fn unsupported_and_standard_openings_also_keep_exact_tap_coverage() {
     for mode in 0..4 {
         let mut spec = wide();
         let mut doc = Document::new(128, 129, Depth::Sixteen).unwrap();
         if mode != 0 { spec.brush.size = 1024.; }
         if mode == 1 { spec.brush.scatter = 0.2; }
-        if mode == 2 { doc.active_mut().alpha_lock = true; }
-        let mut ed = Editor::new(doc);
-        assert!(ed.begin(spec));
+        if mode == 2 {
+            doc.active_mut().pixels.row_mut(7, 8, 128)[0] = [123, 456, 123, 65535];
+            doc.active_mut().alpha_lock = true;
+        }
+        let mut ed = Editor::new(doc.clone());
+        let mut ordinary = Editor::new(doc);
+        assert!(ed.begin(spec.clone()) && ordinary.begin(spec));
         if mode == 3 { ed.pack_on_release(); } else { ed.pack_large_on_release(); }
-        assert!(!ed.live.as_ref().unwrap().stroke.has_color_opening());
+        let p = InkPoint::new(55.25, 62.5, 0.77, 100);
+        ordinary.push(p);
+        if !ed.try_push_batch_into(&[p], &mut Vec::new()) { ed.push(p); }
+        same(ed.doc().current_plane(), ordinary.doc().current_plane());
+        assert_eq!(ed.end(), ordinary.end());
+        same(ed.doc().current_plane(), ordinary.doc().current_plane());
     }
 }

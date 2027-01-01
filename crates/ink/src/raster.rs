@@ -9,7 +9,6 @@ mod pull;
 mod round;
 mod packet;
 mod coated;
-mod brief;
 mod dual;
 mod solid;
 mod coverage;
@@ -341,7 +340,6 @@ pub(crate) struct Raster {
     pub originals: Originals,
     pub capture: bool,
     pub scalar: bool,
-    opening: Option<brief::Opening>,
     settled: Option<Settled>,
     other_settled: Vec<Option<Settled>>,
     pages: HashMap<Key, Page>,

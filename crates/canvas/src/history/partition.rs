@@ -25,15 +25,7 @@ impl Editor {
     /// spans. All live prefixes keep their ordinary allocation policy.
     pub fn pack_large_on_release(&mut self) {
         self.pack_on_release();
-        if let Some(live) = &mut self.live {
-            live.compact_multiply = live.wide;
-            if live.wide && live.mask_row.is_none() && live.before.base.selection.is_none()
-                && live.lower.is_none() && live.restore.is_none()
-                && !live.before.base.active_layer().alpha_lock
-            {
-                live.stroke.compact_color_opening();
-            }
-        }
+        if let Some(live) = &mut self.live { live.compact_multiply = live.wide; }
     }
 
     /// A complete replay after a failed allocation. This hint cannot turn
