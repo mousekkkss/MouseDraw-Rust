@@ -106,12 +106,7 @@ fn prepare(
     Ok((histogram.finish(width, s.dither, ctx)?, rgba))
 }
 
-pub(super) fn write<W: Write>(
-    sink: W, doc: &Document, s: &Settings, budget: usize, [w, h]: Coord,
-    ctx: &Context, allow_cache: bool,
-) -> Result<()> {
-    let width = w as usize;
-    let size = width.checked_mul(h as usize).ok_or(LIMIT)?;
+pub(super) fn reservation(doc: &Document, s: &Settings, size: usize, width: usize) -> usize {
     // Keep the original histogram allowance. Its largest live arrays
     // hold <=524288 four-byte votes and <=262401 weighted samples. The
     // row charge covers the two error lines, RGBA, indices and PNG filter
@@ -119,11 +114,23 @@ pub(super) fn write<W: Write>(
     let profile = if s.embed && !s.convert_srgb {
         doc.assets.get(interchange::ICC_KEY).map_or(0, |p| p.len().min(8 << 20) * 4)
     } else { 0 };
-    let cap = budget.checked_sub(size.min(262400) * 72 + (2 << 20) + width * 64 + profile)
-        .ok_or(LIMIT)?;
+    size.min(262400) * 72 + (2 << 20) + width * 64 + profile
+}
+
+pub(super) fn write<W: Write>(
+    sink: W, doc: &Document, s: &Settings, budget: usize, [w, h]: Coord,
+    ctx: &Context, cache_limit: Option<usize>,
+) -> Result<()> {
+    let width = w as usize;
+    let size = width.checked_mul(h as usize).ok_or(LIMIT)?;
+    let reserve = reservation(doc, s, size, width);
+    let cap = budget.checked_sub(reserve).ok_or(LIMIT)?;
     let line_only = || prepare(doc, s, size, width, cap, false, ctx);
-    let (mut map, mut rgba) = if allow_cache
-        && let Some(smaller) = size.checked_mul(4).and_then(|n| cap.checked_sub(n))
+    // The scheduler's device target can disable the optional frame, but
+    // the bounded renderer always keeps its original hard reservation.
+    let (mut map, mut rgba) = if let Some(smaller) = cache_limit
+        .and_then(|n| n.min(budget).checked_sub(reserve))
+        .and_then(|n| n.checked_sub(size.checked_mul(4)?))
         && smaller >= 256 << 10
     {
         // Nothing has reached the sink. A failed reservation, including

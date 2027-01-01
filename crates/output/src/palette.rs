@@ -166,15 +166,25 @@ pub(super) fn write<W:Write>(sink:W,doc:&Document,s:&Settings,budget:usize,ctx:&
     if gif&&w.max(h)>65535{return Err("GIF 尺寸超出范围".into());}
     let size=(w as usize).checked_mul(h as usize).ok_or(LIMIT)?;
     let histogram=size.min(262400)*72;
-    let cap=budget.checked_sub(histogram+(2<<20)+w as usize*32)
-        .and_then(|n|n.checked_sub(size.checked_mul(6)?));
+    let full_bytes=size.checked_mul(6).and_then(|n|n.checked_add(histogram+(2<<20)+w as usize*32));
+    let cap=full_bytes.and_then(|n|budget.checked_sub(n));
+    // Studio can admit a single background job up to the user's hard
+    // ceiling even when its device target is much lower. Choose a smaller
+    // scratch layout without rejecting work allowed by the original cap.
+    let target=if gif{budget}else{ctx.preferred_workspace().unwrap_or(budget).min(budget)};
+    if target<budget && let Some(full)=full_bytes
+        && full.saturating_add(256<<10)>target
+        && bounded::reservation(doc,s,size,w as usize)<=full
+    {
+        return bounded::write(sink,doc,s,budget,[w,h],ctx,Some(target));
+    }
     // The original full-frame encoder stays first. Only a workspace
     // refusal before the first sink write can select an alternative.
     let full=cap.ok_or_else(||LIMIT.to_owned()).and_then(|n|frame(doc,s,n,[w,h],ctx));
     let (colors,indices)=match full{
         Ok(done)=>done,
         Err(e) if !gif&&e==LIMIT=>{
-            return bounded::write(sink,doc,s,budget,[w,h],ctx,cap.is_none());
+            return bounded::write(sink,doc,s,budget,[w,h],ctx,cap.is_none().then_some(target));
         }
         Err(e)=>return Err(e),
     };

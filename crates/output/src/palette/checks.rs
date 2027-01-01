@@ -2,6 +2,7 @@
 //! File publication and flush are timed. PNG readback is outside the timer.
 use super::*;
 mod limits;
+mod workspace;
 use mousedraw_canvas::{EDGE, Layer, PIXELS, Tile, rgba16};
 use std::{
     fs::File,

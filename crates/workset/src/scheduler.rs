@@ -537,6 +537,20 @@ impl Context {
         })
     }
 
+    /// Advisory workspace target for a task that can trade storage for
+    /// additional passes. Sample at an operation boundary. Never increase
+    /// the caller's reservation or reject a job solely for missing a hint.
+    pub fn preferred_workspace(&self) -> Option<usize> {
+        let queue = self.shared.as_ref()?.lock();
+        if queue.load.critical_memory() {
+            // Use the smallest steady device target on an OS warning,
+            // including when total physical memory is large or unknown.
+            Some(queue.parallel_limit().min(48 << 20))
+        } else {
+            queue.device.map(|_| queue.parallel_limit())
+        }
+    }
+
     pub fn standalone() -> Self {
         Self {
             shared: None,
@@ -932,6 +946,9 @@ impl Scheduler {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod workspace;
 
 #[cfg(test)]
 mod cancellation_tests {

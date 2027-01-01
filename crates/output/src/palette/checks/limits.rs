@@ -16,7 +16,7 @@ fn envelope(data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn identical(a: &[u8], b: &[u8]) {
+pub(super) fn identical(a: &[u8], b: &[u8]) {
     assert_eq!(envelope(a), envelope(b));
     let mut x = png::Decoder::new(Cursor::new(a)).read_info().unwrap();
     let mut y = png::Decoder::new(Cursor::new(b)).read_info().unwrap();
@@ -31,7 +31,8 @@ fn identical(a: &[u8], b: &[u8]) {
 fn force(doc: &Document, s: &Settings, keep: bool) {
     let ctx = Context::standalone();
     let mut out = Vec::new();
-    bounded::write(&mut out, doc, s, CAP, dimensions(doc, s, &ctx).unwrap(), &ctx, keep).unwrap();
+    bounded::write(&mut out, doc, s, CAP, dimensions(doc, s, &ctx).unwrap(), &ctx,
+        keep.then_some(CAP)).unwrap();
     assert_eq!(bounded::PASSES.with(std::cell::Cell::get), if keep { 1 } else { 2 });
     identical(&output(doc, s, CAP).unwrap(), &out);
 }
