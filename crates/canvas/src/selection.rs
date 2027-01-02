@@ -68,6 +68,24 @@ impl Selection {
             && self.base() == other.base()
             && Arc::ptr_eq(&self.pages, &other.pages)
     }
+    /// Restore a saved directory identity after reconstructing and validating
+    /// all coverage. Never replace a decoded page with a different allocation,
+    /// even if the samples compare equal. Call on the history worker.
+    pub fn reuse_identical_directory(&mut self, token: &SelectionToken) -> bool {
+        if self.size != token.size || self.base() != token.base {
+            return false;
+        }
+        let Some(prior) = token.pages.upgrade() else { return false; };
+        if prior.len() != self.pages.len()
+            || prior.iter().zip(self.pages.iter()).any(|((a, left), (b, right))| {
+                a != b || !Arc::ptr_eq(left, right)
+            })
+        {
+            return false;
+        }
+        self.pages = prior;
+        true
+    }
     pub fn row(&self, x: u32, y: u32) -> &[u16] {
         if x >= self.size[0] || y >= self.size[1] {
             return &[];

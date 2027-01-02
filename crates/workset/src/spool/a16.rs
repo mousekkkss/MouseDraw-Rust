@@ -4,6 +4,20 @@ use super::*;
 
 const SLOTS: usize = 4;
 
+impl FrozenDocument {
+    pub(super) fn selection_candidate(&self, doc: &Document) -> Option<SelectionToken> {
+        let mask = doc.selection.as_ref()?;
+        let count = self.0.pages.0.selection.len();
+        // O(1) on the caller. Bound the later worker comparison while a
+        // weak root is upgraded to at most one 16K × 16K selection directory.
+        (matches!(count, 1..=16_384)
+            && mask.size() == self.0.metadata.dimensions()
+            && Some(mask.base()) == self.0.selection
+            && mask.shared_pages().size_hint().1 == Some(count))
+            .then(|| mask.token())
+    }
+}
+
 struct Alias<'a> {
     source: &'a Arc<SelectionPage>,
     key: Key,

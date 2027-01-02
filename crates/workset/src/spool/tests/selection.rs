@@ -5,6 +5,7 @@ use std::{cell::Cell, sync::atomic::AtomicBool};
 #[cfg(target_os = "linux")]
 mod cost;
 mod cache;
+mod identity;
 
 const BASE: u16 = 17;
 const SMALL: u32 = 1024;

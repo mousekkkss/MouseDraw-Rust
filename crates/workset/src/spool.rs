@@ -4,7 +4,7 @@ use crate::{
     scheduler::ColdRead,
 };
 use mousedraw_canvas::{
-    Coord, Document, EDGE, MAX_LAYERS, MAX_SIDE, Selection, SelectionPage, Tile, Tiles,
+    Coord, Document, EDGE, MAX_LAYERS, MAX_SIDE, Selection, SelectionPage, SelectionToken, Tile, Tiles,
 };
 use std::{
     borrow::Cow,
@@ -1472,6 +1472,7 @@ pub struct HistoryRead {
     archive: FrozenDocument,
     underlay: Option<Tiles>,
     shared: Vec<Option<Tiles>>,
+    selection: Option<SelectionToken>,
     bytes: usize,
 }
 
@@ -1480,7 +1481,14 @@ impl HistoryRead {
 
     pub fn thaw_with_limit(self, context: &Context, limit: usize) -> Result<Document, String> {
         if self.bytes > limit { return Err(NO_MEMORY.into()); }
-        self.archive.thaw_shared(context, &self.shared, self.underlay.as_ref())
+        let mut doc = self.archive.thaw_shared(context, &self.shared, self.underlay.as_ref())?;
+        if let (Some(token), Some(mask)) = (&self.selection, &mut doc.selection) {
+            // No strong root during queueing, file I/O or scheduler waits.
+            // The normal decoder already verified and normalized every page.
+            mask.reuse_identical_directory(token);
+            if context.cancelled() { context.checkpoint()?; }
+        }
+        Ok(doc)
     }
 }
 
@@ -1512,7 +1520,10 @@ impl FrozenDocument {
         let underlay = self.0.hints.as_ref()
             .filter(|h| !matches!(shared.get(h.plane), Some(Some(_))))
             .and_then(|h| h.borrow(doc));
-        HistoryRead { archive: self.clone(), shared, underlay, bytes: bytes.min(self.restore_bytes()) }
+        // Do not discount selection bytes. A live identity is only a hint
+        // to avoid hashing an unchanged selection on the next MDS save.
+        let selection = self.selection_candidate(doc);
+        HistoryRead { archive: self.clone(), shared, underlay, selection, bytes: bytes.min(self.restore_bytes()) }
     }
 
     /// Upper bound for freshly allocated pixel buffers during thaw.
