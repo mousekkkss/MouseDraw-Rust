@@ -32,6 +32,12 @@ fn planned<T>(steps: &'static [(usize, bool)], f: impl FnOnce() -> T) -> T {
 }
 
 impl Codec {
+    pub(crate) fn planned_reserves_for_test<T>(
+        steps: &'static [(usize, bool)], f: impl FnOnce() -> T,
+    ) -> T {
+        planned(steps, f)
+    }
+
     pub(crate) fn deny_initial_for_test<T>(f: impl FnOnce() -> T) -> T {
         planned(&[DENY], f)
     }

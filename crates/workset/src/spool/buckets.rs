@@ -132,6 +132,16 @@ impl WriteIndex {
         self.iter().all(|g| g.local.is_empty() && g.aliases.is_empty() && g.counted.is_empty())
     }
 
+    // A large writer can own the groups before it has captured a single
+    // page. Keep the inline group and the normal index semantics. Changing
+    // the hash partition is legal only when all three tables are empty.
+    pub(super) fn release_empty_groups(&mut self) -> bool {
+        if self.more.is_empty() || !self.is_empty() { return false; }
+        self.more = Vec::new();
+        self.local_backup.fill(0);
+        true
+    }
+
     #[cfg(feature = "diagnostics")]
     pub(super) fn entries(&self, len: impl Fn(&Group) -> usize) -> usize {
         self.iter().map(len).sum()

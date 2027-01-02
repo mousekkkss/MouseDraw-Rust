@@ -504,6 +504,7 @@ struct Writer<'a> {
     // True only for the immediately preceding sibling of a bounded,
     // synchronous freeze_run. Never set for an external snapshot.
     sibling: bool,
+    unreserved_initial: bool,
     compact_writes: bool,
     work: std::cell::Cell<std::time::Instant>,
     last_yield: Option<std::cell::Cell<std::time::Instant>>,
@@ -556,6 +557,7 @@ impl<'a> Writer<'a> {
             context,
             history: false,
             sibling: false,
+            unreserved_initial: false,
             compact_writes: disk.compact_writes(),
             work: std::cell::Cell::new(std::time::Instant::now()),
             last_yield: None,
@@ -602,6 +604,19 @@ impl<'a> Writer<'a> {
         true
     }
 
+    // The very first RGBA capture can be denied after a failed early
+    // reservation. Reclaim only unused bucket storage. No scan, restart
+    // or new key is necessary and no published record can be affected.
+    #[cold]
+    fn reclaim_initial_groups(&mut self) -> bool {
+        if !self.unreserved_initial || self.directory.pages != 0 || !self.permits_scan()
+            || !self.index.as_mut().is_some_and(WriteIndex::release_empty_groups)
+        { return false; }
+        self.scratch_refused("scratch_pixels");
+        writer_note!("empty_groups_retry", "pages=0");
+        true
+    }
+
     // An alias or scratch allocation may already have retired the index.
     // A fresh dense leaf can still be split once, within the same scan
     // budget. Never retry an unchanged request without freeing memory.
@@ -617,7 +632,8 @@ impl<'a> Writer<'a> {
         &mut self, retry: &'static str, mut read: impl FnMut(&mut Codec) -> Result<Key, String>,
     ) -> Result<Key, String> {
         match read(&mut self.codec) {
-            Err(error) if error == SCRATCH_MEMORY && self.reclaim_index(retry) => {
+            Err(error) if error == SCRATCH_MEMORY
+                && (self.reclaim_initial_groups() || self.reclaim_index(retry)) => {
                 drop(error);
                 self.context.checkpoint()?;
                 read(&mut self.codec)
@@ -1263,6 +1279,7 @@ impl Spool {
                 prior.map_or(0, |p| p.pages().page_count()))
             {
                 let _ready = writer.codec.anticipate_plane();
+                writer.unreserved_initial = initial && !restart && !previous.sibling && !_ready;
                 writer_note!("early_page", "ready={} reserved={} active={}",
                     _ready, writer.codec.reserved(), previous.active_pages);
                 // Only repeat work if the second writer can actually

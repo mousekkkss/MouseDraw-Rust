@@ -281,3 +281,4 @@ fn segmented_history_grows_in_small_groups_and_retains_the_same_bounded_scan() {
 
 mod pending;
 mod borrowed;
+mod initial;
