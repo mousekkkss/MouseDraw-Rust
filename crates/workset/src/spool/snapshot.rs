@@ -8,6 +8,14 @@ mod tests;
 
 const KEEP: &str = "暂存工作内存不足，已保留原有历史记录";
 
+// A moderate old plane can be visited after thousands of verified
+// blocks. After a trim the only codec slot may hold a shorter encoded
+// payload. Reserve one *uninitialized* capture page before the first
+// proof fragments the heap. This is independent of spill pacing.
+pub(super) fn anticipate_capture(active: usize, archived: usize) -> bool {
+    active >= 512 || active >= 128 && archived >= 1024
+}
+
 impl FrozenDocument {
     /// An expired identity keeps neither the directory's layer buffers
     /// nor the originals alive. Weak identities cannot match an allocation
@@ -31,7 +39,7 @@ impl Spool {
         // Only an actual stroke's old plane can unblock the next large
         // writer as soon as verification completes. Directory backups,
         // full document snapshots and smaller edits keep ordinary pacing.
-        let large_plane = snapshot.plane_parts().is_some_and(|(_, plane)| plane.len() >= 512);
+        let active_pages = snapshot.plane_parts().map_or(0, |(_, plane)| plane.len());
         let source = snapshot.plane_parts().map_or_else(Weak::new, |(base, _)| Arc::downgrade(base));
         if let Some((base, active)) = snapshot.plane_parts()
             && let Some(same) = prior.filter(|f| f.matches_directory(&snapshot))
@@ -53,7 +61,7 @@ impl Spool {
             handles.try_reserve_exact(charge.2.len()).map_err(|_| KEEP)?;
             handles.extend(roots.cloned());
             let previous = Previous {
-                frozen: prior, recent: self.recent.find_active(active), sibling: false, source, large_plane,
+                frozen: prior, recent: self.recent.find_active(active), sibling: false, source, active_pages,
             };
             let hints = underlay::Hints::for_plane(base, active);
             // Reuse only the stripped metadata. Validate and write every
@@ -69,7 +77,7 @@ impl Spool {
         }
         let recent = self.recent.find(&doc);
         self.freeze_one(Cow::Owned(doc), Previous {
-            frozen: prior, recent, sibling: false, source, large_plane,
+            frozen: prior, recent, sibling: false, source, active_pages,
         }, limit, context)
     }
 }

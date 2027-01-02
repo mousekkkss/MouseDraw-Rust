@@ -933,7 +933,7 @@ struct Previous<'a> {
     recent: Option<recall::Restored>,
     sibling: bool,
     source: Weak<Document>,
-    large_plane: bool,
+    active_pages: usize,
 }
 
 impl Spool {
@@ -1062,7 +1062,7 @@ impl Spool {
         limit: usize, context: &Context) -> Result<FrozenDocument, String>
     {
         self.freeze_one(Cow::Borrowed(doc), Previous {
-            frozen: prior, recent: self.recent.find(doc), sibling: false, source: Weak::new(), large_plane: false,
+            frozen: prior, recent: self.recent.find(doc), sibling: false, source: Weak::new(), active_pages: 0,
         }, limit, context)
     }
 
@@ -1075,7 +1075,7 @@ impl Spool {
     {
         let recent = self.recent.find(&doc);
         self.freeze_one(Cow::Owned(doc), Previous {
-            frozen: prior, recent, sibling: false, source: Weak::new(), large_plane: false,
+            frozen: prior, recent, sibling: false, source: Weak::new(), active_pages: 0,
         }, limit, context)
     }
 
@@ -1131,7 +1131,7 @@ impl Spool {
         -> Result<FrozenDocument, String>
     {
         self.freeze_one(doc, Previous {
-            frozen: sibling.or(prior), recent: None, sibling: sibling.is_some(), source: Weak::new(), large_plane: false,
+            frozen: sibling.or(prior), recent: None, sibling: sibling.is_some(), source: Weak::new(), active_pages: 0,
         }, limit, context)
     }
 
@@ -1215,10 +1215,15 @@ impl Spool {
             let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
             let mut writer = Writer::new(&self.disk, context, pool, planes).with_selection(selection);
             writer.history = charge.is_some();
-            if writer.history && previous.large_plane {
+            if writer.history && previous.active_pages >= 512 {
                 writer.last_yield = Some(std::cell::Cell::new(writer.work.get()));
+            }
+            if writer.history && snapshot::anticipate_capture(previous.active_pages,
+                prior.map_or(0, |p| p.pages().page_count()))
+            {
                 let _ready = writer.codec.anticipate_plane();
-                writer_note!("early_page", "ready={} reserved={}", _ready, writer.codec.reserved());
+                writer_note!("early_page", "ready={} reserved={} active={}",
+                    _ready, writer.codec.reserved(), previous.active_pages);
             }
             if writer.history { writer.index = Some(WriteIndex::for_history(planes)); }
             writer.sibling = previous.sibling;

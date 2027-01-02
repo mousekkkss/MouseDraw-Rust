@@ -219,6 +219,17 @@ fn mask_layer_name_and_order_changes_never_reuse_a_different_base() {
 }
 
 #[test]
+fn moderate_strokes_reserve_capture_only_behind_a_large_prior_directory() {
+    for (active, previous, claim) in [
+        (0, usize::MAX, false), (127, 3060, false), (128, 1023, false),
+        (128, 1024, true), (157, 3060, true), (176, 3234, true),
+        (511, 0, false), (512, 0, true), (usize::MAX, usize::MAX, true),
+    ] {
+        assert_eq!(super::anticipate_capture(active, previous), claim);
+    }
+}
+
+#[test]
 fn expired_base_is_not_revived_by_an_identical_new_directory() {
     let dir = tempdir().unwrap();
     let spool = Spool::new(dir.path(), 16 << 20).unwrap();
