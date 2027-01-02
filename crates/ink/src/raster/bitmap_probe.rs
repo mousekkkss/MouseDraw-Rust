@@ -1,11 +1,18 @@
-//! Components only, never selected by a real stroke. Measure direct stamp
-//! sampling separately from its later compositing, allocation and history.
+//! Keep component timings separate from the direct and packet integration
+//! regressions so sampling remains independent of projection and history.
 use super::{Brush, Color, Dab, Head, SIDE, Tool, unit};
 use crate::{Contact, InkPoint, PaintMode, Paper, PreviewSampler, Texture, blend::Blend};
 use crate::{dynamics::Mark, symmetry::Arm, texture::cells::Cell};
 use std::{hint::black_box, time::Instant};
 
 mod multiply;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod direct;
+
+thread_local! {
+    pub(super) static SINGLE_TAPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static QUAD_TAPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 const WIDTH: usize = 512;
 const PIXELS: usize = 65_536;

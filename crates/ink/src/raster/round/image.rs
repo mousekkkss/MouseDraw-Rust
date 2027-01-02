@@ -1,10 +1,10 @@
 //! A bitmap shares the round kernel's ordinary foreground-over and
 //! per-stroke coverage logic. Only image stamps can change ink per pixel.
 use super::{Alpha, Block, Color, Deposit, Raster, SIDE, over_span};
-use crate::Dab;
+use crate::{Brush, Dab, PaintMode, blend::Blend, texture::cells::Cell};
 use crate::raster::bitmap_multiply::Custom;
 use crate::color::unit;
-use crate::head::ImageRow;
+use crate::head::{Head, ImageRow};
 
 #[derive(Clone, Copy)]
 struct Stamp<A> {
@@ -26,10 +26,32 @@ impl<A: Alpha> Alpha for Stamp<A> {
 }
 
 impl Raster {
+    // Eligibility is stable within one dab, including the chosen mip and
+    // projected texel stride. Only the two profiled transfers skip the
+    // general head modifiers. Concentrate the checks outside the row loop.
+    pub(in crate::raster) fn bitmap_quads(
+        &self, b: &Brush, head: &Head<'_>, dab: &Dab, peak: bool, top: u32,
+    ) -> bool {
+        #[cfg(test)]
+        if crate::raster::bitmap_probe::SINGLE_TAPS.get() { return false; }
+        if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+            || dab.depth != 0. || !self.can_coat(b, dab.color)
+        {
+            return false;
+        }
+        let mode = if peak { PaintMode::default() } else { PaintMode::Color(Blend::Multiply) };
+        if b.paint_mode != mode || b.tip.as_ref().is_none_or(|t| t.rgb().is_some() != peak) {
+            return false;
+        }
+        let Some(row) = head.image_row(top) else { return false; };
+        row.adjacent_samples() && (!peak || row.repeats_color())
+            && row.paper().is_some_and(|p| p.stationary() && p.material() == peak)
+    }
+
     pub(in crate::raster) fn image_row<const PEAK: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, pixels: &[Color],
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
-        custom: Option<&Custom<'_>>,
+        custom: Option<&Custom<'_>>, quads: bool,
         #[cfg(feature = "heap-trace")] footprint: &crate::raster::bitmap_trace::Trace,
     ) -> (usize, usize) {
         // Use the same origin as the contact block even for an unaligned
@@ -37,15 +59,21 @@ impl Raster {
         if x < (1 << 22) && pixels.len() <= 4096 && row.interior(x, x + pixels.len() as u32) {
             #[cfg(test)]
             crate::tests::measurement::INTERIOR.with(|v| v.set(v.get() + pixels.len()));
-            self.image_span::<PEAK, true>(row, x, y, pixels, dab, cap, fine, cache, original, custom,
+            if quads {
+                return self.image_span::<PEAK, true, true>(
+                    row, x, y, pixels, dab, cap, fine, false, original, custom,
+                    #[cfg(feature = "heap-trace")] footprint,
+                );
+            }
+            self.image_span::<PEAK, true, false>(row, x, y, pixels, dab, cap, fine, cache, original, custom,
                 #[cfg(feature = "heap-trace")] footprint)
         } else {
-            self.image_span::<PEAK, false>(row, x, y, pixels, dab, cap, fine, cache, original, custom,
+            self.image_span::<PEAK, false, false>(row, x, y, pixels, dab, cap, fine, cache, original, custom,
                 #[cfg(feature = "heap-trace")] footprint)
         }
     }
 
-    fn image_span<const PEAK: bool, const INNER: bool>(
+    fn image_span<const PEAK: bool, const INNER: bool, const GROUP: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, pixels: &[Color],
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
         custom: Option<&Custom<'_>>,
@@ -54,7 +82,7 @@ impl Raster {
         self.changes.clear();
         self.changes.extend_from_slice(pixels);
         let px = |i: usize| x as f32 + i as f32 + 0.5;
-        if !PEAK && !fine && cap == u16::MAX && custom.is_none() {
+        if !GROUP && !PEAK && !fine && cap == u16::MAX && custom.is_none() {
             let mut changed = (pixels.len(), 0);
             let mut blend = |i: usize, pixel: &mut Color, raw: Option<f32>| {
                 let (amount, _, ink) = row.sample::<false, INNER>(px(i), dab.flow, dab.color, raw);
@@ -100,7 +128,7 @@ impl Raster {
         while start < pixels.len() {
             let at = x + start as u32;
             let n = (SIDE - at as usize % SIDE).min(pixels.len() - start);
-            if let Some((first, end)) = self.image_block::<PEAK, INNER>(
+            if let Some((first, end)) = self.image_block::<PEAK, INNER, GROUP>(
                 row, at, y, start, n, dab, cap, fine, cache, original, custom,
                 #[cfg(feature = "heap-trace")] footprint,
             ) {
@@ -113,7 +141,7 @@ impl Raster {
     }
 
     #[inline]
-    fn image_block<const PEAK: bool, const INNER: bool>(
+    fn image_block<const PEAK: bool, const INNER: bool, const GROUP: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, start: usize, n: usize,
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
         custom: Option<&Custom<'_>>,
@@ -125,15 +153,42 @@ impl Raster {
         let key = (x / SIDE as u32, y / SIDE as u32);
         let ix = x as usize % SIDE;
         let paper = row.paper();
-        let samples = if cache && x < 1 << 22 && let Some(sheet) = paper && sheet.stationary() {
+        let samples = if !GROUP && cache && x < 1 << 22 && let Some(sheet) = paper && sheet.stationary() {
             Some(&self.paper.row(sheet, key, y)[ix..ix + n])
         } else { None };
         // A per-tip texture attenuates contact density. A material instead
         // attenuates the running local opacity ceiling. Never apply both.
         let material = paper.filter(|s| s.material());
         let density = if material.is_some() { None } else { samples };
-        let sample = |i| {
-            row.sample::<PEAK, INNER>(px(i), dab.flow, dab.color, density.map(|s| s[i]))
+        // Each density block owns its interpolation cell. blend_via asks
+        // for samples once in ascending address order, including empty taps.
+        // Never read beyond a clipped, partitioned or short surface span.
+        let through = if GROUP && n >= 24 { n / 4 * 4 } else { 0 };
+        #[cfg(test)]
+        if GROUP && through > 0 {
+            crate::raster::bitmap_probe::QUAD_TAPS.with(|v| v.set(v.get() + through));
+        }
+        let mut cell = Cell::EMPTY;
+        let mut quad = [(0., dab.color); 4];
+        let mut sample = |i: usize| {
+            if !GROUP || i >= through {
+                return row.sample::<PEAK, INNER>(px(i), dab.flow, dab.color, density.map(|s| s[i]));
+            }
+            if i % 4 == 0 {
+                let left = x + i as u32;
+                quad = if PEAK { row.color_group(left, dab.color, &mut cell) }
+                    else { row.mask_group(left).map(|a| (a, dab.color)) };
+            }
+            let (mut coverage, ink) = quad[i % 4];
+            if !PEAK && coverage != 0. {
+                coverage *= paper.unwrap().factor(px(i), y as f32 + 0.5);
+            }
+            // Match ImageRow::sample before the existing Fine / word
+            // deposit split. A sub-word Fine tap can still lift the peak.
+            let word = unit(coverage * dab.flow);
+            if word == 0 && !(PEAK && fine && coverage > 0. && dab.flow > 0.) {
+                (0, 0., dab.color)
+            } else { (word, coverage, ink) }
         };
         let ceiling = |i| {
             let Some(sheet) = material else { return unit(dab.ceiling); };

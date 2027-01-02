@@ -698,6 +698,8 @@ impl Raster {
             && (brush.tip.is_some() || brush.sequence.is_some());
         #[cfg(test)]
         let image = image && !crate::tests::measurement::original_image();
+        let image_quads = image && brush.size >= 2048.
+            && self.bitmap_quads(brush, &head, &dab, dynamic, top);
         let image_blend = (image && custom).then(|| bitmap_multiply::Custom::new(brush, dab.color));
         #[cfg(feature = "heap-trace")]
         let footprint = bitmap_trace::Trace::new(brush, dab.color, self.partition, None);
@@ -835,10 +837,10 @@ impl Raster {
                     assert!(n > 0, "empty image scanline");
                     let (first, end) = if dynamic {
                         self.image_row::<true>(row, x, y, &pixels[..n], &dab, cap, fine, cache, original,
-                            image_blend.as_ref(), #[cfg(feature = "heap-trace")] &footprint)
+                            image_blend.as_ref(), image_quads, #[cfg(feature = "heap-trace")] &footprint)
                     } else {
                         self.image_row::<false>(row, x, y, &pixels[..n], &dab, cap, fine, cache, original,
-                            image_blend.as_ref(), #[cfg(feature = "heap-trace")] &footprint)
+                            image_blend.as_ref(), image_quads, #[cfg(feature = "heap-trace")] &footprint)
                     };
                     self.flush(surface, x, y, first, end);
                     x += n as u32;
