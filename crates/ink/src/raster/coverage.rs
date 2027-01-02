@@ -25,7 +25,15 @@ pub(super) struct Span<'a> {
 }
 
 impl Coverage {
+    // The table can be exactly full in the middle of a stroke. Entry
+    // may reserve storage even when the requested coverage already exists.
+    #[inline]
+    fn full_hit(&self, key: Key) -> bool {
+        self.0.len() == self.0.capacity() && !self.0.is_empty() && self.0.contains_key(&key)
+    }
+
     fn page(&mut self, key: Key) -> Option<&mut [u16]> {
+        if self.full_hit(key) { return self.0.get_mut(&key).map(AsMut::as_mut); }
         if !self.1.room(&mut self.0) { return None; }
         match self.0.entry(key) {
             Entry::Occupied(p) => Some(p.into_mut()),
@@ -198,7 +206,7 @@ impl Coverage {
             let key = ((x / SIDE) as u32, row.y / SIDE as u32);
             // Defer allocating a page until a nonzero selected sample.
             // Terminal packets can read a prefix but have no future reader.
-            let (mut slot, mut page) = if terminal {
+            let (mut slot, mut page) = if terminal || self.full_hit(key) {
                 // No new coverage survives the lift. Even probing a vacant
                 // entry via entry() can otherwise grow a full table.
                 (None, self.0.get_mut(&key))
@@ -368,6 +376,36 @@ impl Raster {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_live_coverage_updates_every_existing_word_without_growing() {
+        let mut c = Coverage(HashMap::with_capacity(448), crate::StrokeMemory::tracked());
+        let size = c.0.capacity();
+        for i in 0..size {
+            assert!(c.grow(i as u32 * SIDE as u32, 0, 1));
+        }
+        let base = [[31, 43, 57, 11000]; SIDE + 1];
+        let ink = [112, 338, 84, 65535];
+        let mut dst = Vec::new();
+        for start in [0, 2, size - 2] {
+            let x = (start * SIDE) as u32;
+            assert!(c.grow(x, 0, 913));
+            let row = Span { x, y: 0, pixels: &base, base: &base, mask: None,
+                ink, erase: false, cap: 65535 };
+            let prior = c.0[&(start as u32, 0)].as_ptr();
+            assert_eq!(c.apply(&mut dst, row, false, |_, v| v.max(31017)), (0, SIDE + 1));
+            assert!(dst.iter().all(|v| *v == over_span(base[0], ink, 31017)));
+            assert_eq!(c.0[&(start as u32, 0)].as_ptr(), prior);
+            c.retain_line(x, 1, &[61711; SIDE + 1]);
+            assert_eq!(c.0.capacity(), size);
+            let mut actual = [0; SIDE + 1];
+            c.load(x, 1, &mut actual);
+            assert_eq!(actual, [61711; SIDE + 1]);
+        }
+        assert!(c.grow((size * SIDE) as u32, 0, 1));
+        assert_eq!(c.0.len(), size + 1);
+        assert!(!c.1.refused());
+    }
 
     #[test]
     fn terminal_missing_page_never_grows_a_full_coverage_table() {
