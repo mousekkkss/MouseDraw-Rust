@@ -327,9 +327,26 @@ impl Desk {
             Event::Modifiers(m) => self.raw.modifiers = m,
             Event::Ui(mut ev) => {
                 self.timing.control();
-                if self.editor_event(&mut ev) { return; }
+                #[cfg(feature = "open-probe")]
+                let entering = self.gallery.open && matches!(ev, egui::Event::Key {
+                    key: egui::Key::Enter, pressed: true, ..
+                });
+                #[cfg(feature = "open-probe")]
+                if entering {
+                    crate::open_probe::event("key_received");
+                    if !self.raw.focused { crate::open_probe::event("key_blurred"); }
+                    if self.ime.active() { crate::open_probe::event("key_ime"); }
+                    if self.context.wants_keyboard_input() { crate::open_probe::event("key_widget"); }
+                }
+                if self.editor_event(&mut ev) {
+                    #[cfg(feature = "open-probe")]
+                    if entering { crate::open_probe::event("key_editor"); }
+                    return;
+                }
                 if !self.shortcut_event(&ev) && !self.shortcut(&ev) {
                     self.raw.events.push(ev);
+                    #[cfg(feature = "open-probe")]
+                    if entering { crate::open_probe::event("key_queued"); }
                 }
             }
             Event::Paste(s) => {

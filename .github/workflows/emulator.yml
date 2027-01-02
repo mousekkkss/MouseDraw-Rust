@@ -36,6 +36,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: never
+      MD_EMULATOR_CENTRAL: '1'
       MD_PAIRED_TRIAL: ${{ inputs.trial && inputs.open_probe == 'paired' && '1' || '0' }}
       MD_CLOCK_STREAM: ${{ inputs.trial && startsWith(inputs.open_probe, 'stream') && inputs.open_probe || '' }}
       MD_OPEN_EDGE: ${{ inputs.open_probe == 'small' && '2048' || (inputs.open_probe == 'medium' || inputs.open_probe == 'reopen') && '4096' || inputs.open_probe == 'large' && '8192' || '' }}

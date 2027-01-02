@@ -1,6 +1,11 @@
 pluginManagement {
     repositories {
         google()
+        // Public emulator CI only. Google hosts this mirror of Maven Central.
+        // Keep the same versions and the normal repositories for missing entries.
+        if (System.getenv("MD_EMULATOR_CENTRAL") == "1") {
+            maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+        }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -9,6 +14,11 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        // Public emulator CI only. Google hosts this mirror of Maven Central.
+        // Keep the same versions and the normal repositories for missing entries.
+        if (System.getenv("MD_EMULATOR_CENTRAL") == "1") {
+            maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+        }
         mavenCentral()
     }
 }
