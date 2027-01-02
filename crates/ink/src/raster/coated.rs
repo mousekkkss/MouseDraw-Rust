@@ -351,10 +351,20 @@ impl Raster {
                 Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap, previous)
             };
             let opening = if replay && material { capture(None) } else { None };
-            // A smaller opening may lend a weak view, but must never
-            // defer a block, extend a recipe or promote a partial band.
+            // For smaller deposits under sustained address pressure,
+            // keep the writer fully materialized. Extend just its display
+            // across a complete, short packet on the same fixed paper.
             let display = if first_rgb && !replay && material && color && !self.memory.refused() {
                 Opening::first_display(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
+            } else if share && !terminal && fine && peak && color && material
+                && (1024.0..2048.0).contains(&b.size) && heads.len() == dabs.len()
+                && let Some(old) = prior.as_ref()
+                && old.len() + heads.len() <= Opening::LIMIT
+                && !self.memory.refused() && Opening::keep_display(self.pages.len())
+            {
+                heads.iter().try_fold(old.clone(), |previous, head| {
+                    Opening::follow_display(b, &head.0, *head.3, head.4, cap, previous)
+                })
             } else { None };
             if opening.is_some() {
                 self.prepare_opening_directory(b.size, width, height);
@@ -701,7 +711,7 @@ impl Raster {
                         if !std::mem::take(slot) { continue; }
                         let tx = left / EDGE + i as u32;
                         let ok = if guard {
-                            self.guarded_publish(surface, tx, y / EDGE, cap, head)
+                            self.guarded_publish(surface, tx, y / EDGE, cap, head, display.as_ref())
                         } else {
                             self.publish(surface, tx, y / EDGE, cap, head.or(display.as_ref()))
                         };
@@ -731,7 +741,7 @@ impl Raster {
             }
             if let Some(first) = display && !self.memory.refused() {
                 // Sparse tips may hit far fewer blocks than their bounds.
-                // A tap still transfers the real registers at pen-up.
+                // Pen-up still transfers the real registers.
                 if Opening::keep_display(self.pages.len()) {
                     self.opening_live = Some(first);
                 } else {

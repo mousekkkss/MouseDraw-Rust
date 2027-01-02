@@ -81,13 +81,13 @@ fn never_publish_a_partial_tile_or_guess_at_missing_registers() {
         page.thaw(&r.memory).unwrap();
         if !wrong_cap { page.pigment[0][0] ^= 1; }
         let opacity = if wrong_cap { cap ^ 1 } else { cap };
-        deny(0, || assert!(!r.guarded_publish(&mut sheet, 0, 0, opacity, Some(&opening))));
+        deny(0, || assert!(!r.guarded_publish(&mut sheet, 0, 0, opacity, Some(&opening), None)));
         assert!(render(&sheet.original, &sheet.table) == old);
     }
     let mut r = raster();
     Page::prepare(&mut r.pages, KEY, &r.memory, true, true, Some(INK)).unwrap();
-    deny(1, || assert!(!r.guarded_publish(&mut sheet, 0, 0, cap, None)));
+    deny(1, || assert!(!r.guarded_publish(&mut sheet, 0, 0, cap, None, None)));
     assert!(sheet.table.iter().all(Option::is_none));
-    assert!(r.guarded_publish(&mut sheet, 0, 0, cap, None));
+    assert!(r.guarded_publish(&mut sheet, 0, 0, cap, None, None));
     assert!(sheet.table[0].is_some());
 }

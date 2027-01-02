@@ -58,7 +58,7 @@ impl Raster {
     #[inline(never)]
     pub(in crate::raster) fn guarded_publish(
         &mut self, surface: &mut impl Surface, tx: u32, ty: u32, cap: u16,
-        opening: Option<&Arc<Opening>>,
+        opening: Option<&Arc<Opening>>, view: Option<&Arc<Opening>>,
     ) -> bool {
         if self.memory.refused() { return false; }
         let key = |i: usize| (tx * GRID + i as u32 % GRID, ty * GRID + i as u32 / GRID);
@@ -68,7 +68,9 @@ impl Raster {
         });
         if ready {
             // Release only this page's blocks, immediately before freezing it.
-            return self.publish_with(surface, tx, ty, cap, opening, |i| {
+            // A view can avoid pinning a live register, but can never
+            // replace it if allocation of its own header was refused.
+            return self.publish_with(surface, tx, ty, cap, opening.or(view), |i| {
                 drop(std::mem::take(&mut guards[i]));
             });
         }

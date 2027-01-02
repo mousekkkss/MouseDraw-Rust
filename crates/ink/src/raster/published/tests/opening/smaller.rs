@@ -161,3 +161,72 @@ fn unproven_sources_and_small_clips_cannot_borrow_the_first_display() {
     });
     with_room(usize::MAX, || assert!(!eligible(&b, one, SIZE)));
 }
+
+#[test]
+fn constrained_display_survives_three_coalesced_marks_and_a_later_packet() {
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { DENY_HEADER.set(None); } }
+    let _reset = Reset;
+    let b = Brush { size: 1024., ..material() };
+    let one = first();
+    let marks = [
+        one,
+        Dab { x: 377., ceiling: 0.96, ..one },
+        Dab { x: 435., y: 321., angle: 0.48, ceiling: 0.32, flow: 0.02, ..one },
+        Dab { x: 481., y: 301., mirror: [true, false], ceiling: 0.69, ..one },
+        Dab { x: 400., y: 262., angle: -0.37, ceiling: 0.99, flow: 0.35, ..one },
+        Dab { x: 325., y: 303., radius: 311., ceiling: 0.48, ..one },
+        Dab { x: 197., y: 366., radius: 316., ceiling: 0.63, ..one },
+    ];
+    let (mut t, mut control) = (pressure::raster(), pressure::raster());
+    let (mut screen, mut gold) = (Grid::new(), Grid::new());
+    let mut retained = Vec::new();
+    for span in [0..1, 1..4, 4..5, 5..6, 6..7] {
+        let part = &marks[span.clone()];
+        DENY_HEADER.set(None);
+        with_room(usize::MAX, || control.coated_packet(&mut gold, &b, INK, 157, part, false));
+        // Exercise the guarded path that previously pinned the back
+        // part of the first frame, even when its headers all fitted.
+        DENY_HEADER.set(Some(usize::MAX));
+        let count = copies(1, || with_room(0, || {
+            t.coated_packet(&mut screen, &b, INK, 157, part, false);
+        }));
+        assert_eq!(count, [0, 0]);
+        assert!(!t.memory.refused() && !control.memory.refused());
+        screen.check(&gold);
+        assert_eq!(t.opening_live.is_some(), span.end <= 6);
+        for (key, page) in t.pages.iter() {
+            assert!(!pressure::implicit(page));
+            assert!(page.channels() == control.pages[key].channels());
+        }
+        if span.end <= 6 {
+            assert!(screen.blocks().all(|v| v.lease_opening().is_some()));
+            retained.push(screen.0.iter().map(|s| (s.table.clone(), s.pixels.clone())).collect::<Vec<_>>());
+        }
+    }
+    DENY_HEADER.set(None);
+    let last = Dab { x: 611., y: 301., angle: -0.22, ceiling: 0.51, ..one };
+    control.coated_packet(&mut gold, &b, INK, 157, &[last], true);
+    t.coated_packet(&mut screen, &b, INK, 157, &[last], true);
+    assert!(!t.memory.refused());
+    screen.check(&gold);
+    drop(t);
+    for frame in retained {
+        for ((table, pixels), sheet) in frame.iter().zip(&screen.0) {
+            assert!(render(&sheet.original, table) == *pixels);
+        }
+    }
+}
+
+#[test]
+fn smaller_display_cannot_substitute_for_a_missing_register_header() {
+    let b = Brush { size: 1024., ..material() };
+    let mut screen = Grid::new();
+    let mut t = pressure::raster();
+    DENY_HEADER.set(Some(0));
+    with_room(0, || t.coated_packet(&mut screen, &b, INK, 157, &[first()], false));
+    assert!(DENY_HEADER.take().is_none());
+    assert!(t.memory.refused());
+    assert!(screen.blocks().next().is_none());
+    assert!(!t.pages.values().any(pressure::implicit));
+}

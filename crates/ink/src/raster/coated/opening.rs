@@ -150,6 +150,23 @@ impl Opening {
         Self::display_pressure(blocks, 1)
     }
 
+    // A constrained reader may outlive a short packet of smaller stamps.
+    // Only the reader can reproduce them. No deposit may be deferred or
+    // replaced by an implicit page on this path.
+    pub(super) fn follow_display(b: &Brush, head: &Head<'_>, dab: Dab, bounds: [u32; 4],
+                                 cap: u16, prior: Arc<Self>) -> Option<Arc<Self>> {
+        if !(1024.0..2048.0).contains(&b.size) || dab.radius <= 0. || !dab.radius.is_finite()
+            || prior.len() >= Self::LIMIT || !prior.represents_rgb(cap)
+            || !prior.head.same_sheet(head.texture()?)
+        {
+            return None;
+        }
+        let mut next = Self::record(b, head, dab, bounds, cap, None)?;
+        if next.bytes().checked_add(prior.bytes())? > 1 << 20 { return None; }
+        Arc::get_mut(&mut next)?.previous = Some(prior);
+        Some(next)
+    }
+
     pub(super) fn capture(b: &Brush, head: &Head<'_>, dab: Dab, bounds: [u32; 4],
                           cap: u16, previous: Option<Arc<Self>>) -> Option<Arc<Self>>
     {
