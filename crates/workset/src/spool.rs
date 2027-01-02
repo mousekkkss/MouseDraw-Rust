@@ -430,7 +430,8 @@ impl Stored {
 }
 
 type Plane = Vec<(Coord, Stored)>;
-const _: () = assert!(MAX_LAYERS * 2 <= u32::MAX as usize && MAX_PAGES <= u32::MAX as usize);
+const _: () = assert!(MAX_LAYERS * 2 <= u32::MAX as usize);
+const _: () = assert!(MAX_PAGES <= u32::MAX as usize);
 
 #[derive(Default)]
 struct Directory {
