@@ -219,6 +219,19 @@ fn mask_layer_name_and_order_changes_never_reuse_a_different_base() {
 }
 
 #[test]
+fn first_write_counts_unchanged_layers_and_masks_without_a_previous_directory() {
+    let large = |v: &[usize]| super::large_initial_write(v.iter().copied());
+    assert!(!large(&[]));
+    assert!(!large(&[0, 2047]));
+    assert!(!large(&[20; 102]));
+    assert!(large(&[0, 1024, 1024]));
+    assert!(large(&[20; 153]));
+    assert!(large(&[1, usize::MAX]));
+    let stop = [2047usize, 1].into_iter().chain(std::iter::from_fn(|| panic!("past threshold")));
+    assert!(super::large_initial_write(stop));
+}
+
+#[test]
 fn moderate_strokes_reserve_capture_only_behind_a_large_prior_directory() {
     for (active, previous, claim) in [
         (0, usize::MAX, false), (127, 3060, false), (128, 1023, false),

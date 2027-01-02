@@ -1215,7 +1215,9 @@ impl Spool {
             let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
             let mut writer = Writer::new(&self.disk, context, pool, planes).with_selection(selection);
             writer.history = charge.is_some();
-            if writer.history && previous.active_pages >= 512 {
+            if writer.history && (previous.active_pages >= 512
+                || prior.is_none() && snapshot::large_initial_write(planes.iter().map(Tiles::len)))
+            {
                 writer.last_yield = Some(std::cell::Cell::new(writer.work.get()));
             }
             if writer.history && snapshot::anticipate_capture(previous.active_pages,

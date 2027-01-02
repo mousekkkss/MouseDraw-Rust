@@ -8,6 +8,18 @@ mod tests;
 
 const KEEP: &str = "暂存工作内存不足，已保留原有历史记录";
 
+// An empty active layer can still be the first snapshot of a very
+// large file. Before a previous directory exists, *all* these pages
+// must pass capture, compression and readback. Count roots only, without
+// reading pixels. The scheduler still guards input, heat and GPU traffic.
+pub(super) fn large_initial_write(mut counts: impl Iterator<Item = usize>) -> bool {
+    let mut remaining = 2048usize;
+    counts.any(|n| {
+        remaining = remaining.saturating_sub(n);
+        remaining == 0
+    })
+}
+
 // A moderate old plane can be visited after thousands of verified
 // blocks. After a trim the only codec slot may hold a shorter encoded
 // payload. Reserve one *uninitialized* capture page before the first
