@@ -142,6 +142,13 @@ class Emulator:
             raise Failed("Incorrect test ABI")
         if self.command("shell", "getprop", "ro.build.version.sdk") != "35":
             raise Failed("Incorrect test SDK")
+        # A requested heap size does not establish the resulting Android RAM.
+        mem = self.command("shell", "cat", "/proc/meminfo")
+        total = re.search(r"(?m)^MemTotal:\s+(\d+) kB", mem)
+        available = re.search(r"(?m)^MemAvailable:\s+(\d+) kB", mem)
+        if not total or not available:
+            raise Failed("Cannot measure AVD memory")
+        report(f"avd_ram total_kib={total.group(1)} available_kib={available.group(1)}")
         self.command("shell", "wm", "size", "800x1280")
         self.command("shell", "wm", "density", "160")
         self.command("shell", "input", "keyevent", "KEYCODE_WAKEUP")
@@ -326,7 +333,7 @@ def main() -> None:
             stdin="no\n", timeout=60)
         run("ADB server", sdk / "platform-tools/adb", "start-server")
         mb = env.get("MD_OPEN_MEMORY") or ("4096" if trial else "3072")
-        if mb not in ("1536", "2048", "2560", "3072", "4096"):
+        if mb not in ("512", "1024", "1536", "2048", "2560", "3072", "4096"):
             raise Failed("Unsupported AVD memory")
         report(f"Requested AVD RAM {mb} MiB")
         args = [
