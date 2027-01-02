@@ -73,15 +73,13 @@ fn only_sampled_profiles_are_retained_and_incomplete_planes_cannot_be_previewed(
         let token = raw.preview_owner();
         let mapped = other.preview_owner();
         let pixels = Arc::downgrade(&raw.coverage);
-        let colors: std::sync::Weak<dyn Send + Sync> = match raw.rgb.as_ref() {
-            Some(rgb) => Arc::downgrade::<Vec<[u16; 3]>>(rgb),
-            None => Arc::downgrade::<Vec<u16>>(&raw.coverage),
-        };
+        let colors = raw.rgb.as_ref().map(Arc::downgrade);
+        assert_eq!(colors.is_some(), !joined);
         drop((raw, other));
         assert!(token.upgrade().is_none());
         assert!(mapped.upgrade().is_none());
         assert_eq!(pixels.strong_count(), 0);
-        assert_eq!(colors.strong_count(), 0);
+        if let Some(rgb) = colors { assert_eq!(rgb.strong_count(), 0); }
     });
     check(source(513, 515, true), true);
     let words = (0..513 * 515u32).map(|i| {
