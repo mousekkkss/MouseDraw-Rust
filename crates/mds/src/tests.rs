@@ -23,6 +23,7 @@ pub(crate) mod repack_map;
 pub(crate) mod save_buffers;
 pub(crate) mod raw_blocks;
 pub(crate) mod selection_cache;
+mod selection_history;
 mod selection_pages;
 mod shared;
 mod stamp_cost;
