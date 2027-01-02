@@ -412,9 +412,16 @@ impl Codec {
             std::mem::swap(&mut self.packed, &mut self.restored);
             return Ok(());
         }
+        // Before the first capture, an anticipated page can also decode
+        // an unproven neighbour. capture_space takes the slot back later.
+        // Even a short nonempty source is live for collision comparisons.
+        if self.restored.capacity() < n && self.source.is_empty() && self.source.capacity() >= n {
+            std::mem::swap(&mut self.source, &mut self.restored);
+            self.source.clear();
+        }
         // If only one full page was available at read time, move the
         // checked payload into a smaller slot before decoding. Keep packed
-        // exact for proof checks and source untouched for byte equality.
+        // exact for proof checks and any captured source for byte equality.
         if self.restored.capacity() < n && self.packed.capacity() >= n && self.packed.len() < n
             && try_resize(&mut self.restored, self.packed.len())
         {

@@ -171,3 +171,141 @@ fn an_early_refusal_or_an_existing_full_slot_never_requires_a_second_page() {
         assert_eq!(codec.reserved(), BYTES);
     }
 }
+
+const RGB16_BYTES: usize = 6 * PIXELS + 2;
+
+fn rgb16(alpha: u16) -> (Tile, Header, Vec<u8>, Vec<u8>) {
+    let tile = Tile::from_pixels((0..PIXELS as u16)
+        .map(|i| [i, i ^ 577, 65011 - i, alpha]).collect()).unwrap();
+    let mut seed = Codec::new();
+    let key = seed.pixels(&tile).unwrap();
+    // Decline optional Snappy so this fixture always exercises the
+    // six-byte colour layout regardless of the encoder's heuristics.
+    let h = seed.compress_with(key, false, usize::MAX).unwrap();
+    assert_eq!(h.encoding, Encoding::Rgb16);
+    assert_eq!(h.length, RGB16_BYTES);
+    assert!(seed.proof(h).is_none());
+    let bytes = record(&seed, h);
+    (tile, h, bytes, seed.source)
+}
+
+#[test]
+fn unproven_rgb16_borrows_then_returns_the_empty_capture_before_validation() {
+    let (tile, h, bytes, raw) = rgb16(0);
+    let mut solid = Codec::new();
+    let key = solid.pixels(&Tile::from_pixels(vec![[81, 7, 9, 0]; PIXELS]).unwrap()).unwrap();
+    let prior = solid.compress(key, true).unwrap();
+    let proof = solid.proof(prior).unwrap();
+    let prior_bytes = record(&solid, prior);
+
+    let mut codec = Codec::new();
+    planned(&[(BYTES, false)], || assert!(codec.anticipate_plane()));
+    let reserved = codec.source.as_ptr();
+    planned(&[(RGB16_BYTES, false)], || {
+        codec.read(&mut &bytes[..], h).unwrap();
+        codec.decode(h).unwrap();
+    });
+    assert_eq!(codec.reserved(), BYTES + RGB16_BYTES);
+    planned(&[], || {
+        assert_eq!(codec.restored.as_ptr(), reserved);
+        assert_eq!(codec.restored, raw);
+        assert!(codec.source.is_empty());
+        codec.read(&mut &prior_bytes[..], prior).unwrap();
+        codec.verify_live(prior, &proof).unwrap();
+        codec.read(&mut &bytes[..], h).unwrap();
+        codec.decode(h).unwrap();
+        assert_eq!(codec.restored, raw);
+        assert!(codec.anticipate_plane());
+        assert_eq!(codec.pixels(&tile).unwrap(), h.key);
+        assert_eq!(codec.source.as_ptr(), reserved);
+        assert_eq!(codec.source, raw);
+        codec.begin_validation();
+        codec.read(&mut &bytes[..], h).unwrap();
+        codec.decode(h).unwrap();
+        assert_eq!(codec.restored, raw);
+        assert_eq!(codec.reserved(), BYTES + RGB16_BYTES);
+    });
+}
+
+#[test]
+fn a_captured_collision_candidate_or_mask_is_never_sacrificed_to_a_denied_decode() {
+    let (tile, h, bytes, raw) = rgb16(65535);
+    for mask in [false, true] {
+        let mut codec = Codec::new();
+        assert!(codec.anticipate_plane());
+        if mask {
+            // Shorter than RGBA, but held in a full-size allocation.
+            codec.mask(&vec![3893; PIXELS]).unwrap();
+        } else {
+            codec.pixels(&tile).unwrap();
+            codec.source[0] ^= 1;
+        }
+        let candidate = codec.source.clone();
+        let address = codec.source.as_ptr();
+        codec.read(&mut &bytes[..], h).unwrap();
+        let error = planned(&[DENY], || codec.decode(h)).unwrap_err();
+        assert_eq!(error, SCRATCH_MEMORY);
+        assert_eq!(codec.source.as_ptr(), address);
+        assert_eq!(codec.source, candidate);
+        assert_eq!(codec.packed, bytes[HEADER..]);
+        planned(&[(BYTES, false)], || codec.decode(h)).unwrap();
+        assert_eq!(codec.restored, raw);
+        assert_eq!(codec.source, candidate);
+        assert!(!codec.same());
+        if !mask {
+            codec.source[0] ^= 1;
+            assert!(codec.same());
+        }
+    }
+}
+
+#[test]
+fn corrupt_prior_payloads_never_pass_either_check_or_strand_the_only_capture() {
+    let (tile, h, bytes, raw) = rgb16(65535);
+    let mut codec = Codec::new();
+    codec.restored = vec![97; PIXELS * 2];
+    assert!(codec.anticipate_plane());
+    let reserved = codec.source.as_ptr();
+    let mut corrupt = bytes.clone();
+    corrupt[HEADER + 1] ^= 1;
+    codec.read(&mut &corrupt[..], h).unwrap();
+    planned(&[], || {
+        assert_eq!(codec.decode(h).unwrap_err(), BAD);
+        assert_eq!(codec.source.as_ptr(), reserved);
+        // Let the encoded check pass. Expansion must still fail on the
+        // original decoded checksum, despite reusing a valid-sized slot.
+        let changed = Header { encoded: crc32fast::hash(&corrupt[HEADER..]), ..h };
+        corrupt[..HEADER].copy_from_slice(&changed.wire());
+        codec.read(&mut &corrupt[..], changed).unwrap();
+        assert_eq!(codec.decode(changed).unwrap_err(), BAD);
+        assert_eq!(codec.restored.as_ptr(), reserved);
+        assert!(codec.source.is_empty());
+        codec.read(&mut &bytes[..], h).unwrap();
+        codec.decode(h).unwrap();
+        assert_eq!(codec.restored, raw);
+        assert_eq!(codec.pixels(&tile).unwrap(), h.key);
+        assert_eq!(codec.source.as_ptr(), reserved);
+        assert_eq!(codec.source, raw);
+    });
+}
+
+#[test]
+fn raw_decode_exchanges_the_read_slots_without_touching_the_empty_capture() {
+    let (_, compressed, _, raw) = rgb16(0);
+    let h = Header {
+        key: compressed.key, encoding: Encoding::Raw,
+        encoded: compressed.key.checksum, length: BYTES,
+    };
+    let mut bytes = h.wire().to_vec();
+    bytes.extend_from_slice(&raw);
+    let mut codec = Codec::new();
+    assert!(codec.anticipate_plane());
+    let reserved = codec.source.as_ptr();
+    codec.read(&mut &bytes[..], h).unwrap();
+    let packed = codec.packed.as_ptr();
+    planned(&[], || codec.decode(h)).unwrap();
+    assert_eq!(codec.restored.as_ptr(), packed);
+    assert_eq!(codec.restored, raw);
+    assert_eq!(codec.source.as_ptr(), reserved);
+    assert!(codec.source.is_empty());
+}
