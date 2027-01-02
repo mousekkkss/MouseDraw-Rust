@@ -359,28 +359,32 @@ fn replacement_plane_aliases_an_extension_under_the_exact_shared_budget() {
 }
 
 thread_local! {
-    static READBACK_DENIAL: std::cell::Cell<Option<(&'static str, usize)>> =
+    static READBACK_DENIAL: std::cell::Cell<Option<(&'static str, usize, bool)>> =
         const { std::cell::Cell::new(None) };
 }
 
 pub(in crate::spool) fn before_readback() -> Result<(), String> {
-    if let Some((reason, count)) = READBACK_DENIAL.get() {
-        assert!(count != 0, "unexpected extra writer");
-        READBACK_DENIAL.set(Some((reason, count - 1)));
+    if let Some((reason, count, allow_last)) = READBACK_DENIAL.get() {
+        if count == 0 {
+            assert!(allow_last, "unexpected extra writer after {reason}");
+            READBACK_DENIAL.set(Some((reason, 0, false)));
+            return Ok(());
+        }
+        READBACK_DENIAL.set(Some((reason, count - 1, allow_last)));
         return Err(reason.into());
     }
     Ok(())
 }
 
-fn deny_readback<T>(reason: &'static str, count: usize, f: impl FnOnce() -> T) -> T {
+fn deny_readback<T>(reason: &'static str, count: usize, allow_last: bool, f: impl FnOnce() -> T) -> T {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) { READBACK_DENIAL.set(None); }
     }
-    assert!(READBACK_DENIAL.replace(Some((reason, count))).is_none());
+    assert!(READBACK_DENIAL.replace(Some((reason, count, allow_last))).is_none());
     let _reset = Reset;
     let result = f();
-    assert_eq!(READBACK_DENIAL.get(), Some((reason, 0)));
+    assert_eq!(READBACK_DENIAL.get(), Some((reason, 0, false)));
     result
 }
 
@@ -401,7 +405,7 @@ fn only_scratch_refusal_can_restart_an_unpublished_history_writer_once() {
     for (reason, times) in [(SCRATCH_MEMORY, 2), (BAD, 1), (NO_MEMORY, 1), (FULL, 1), (WRITE, 1)] {
         let (key, next) = e.cold_snapshot(0).unwrap();
         assert_eq!(key, second);
-        let result = deny_readback(reason, times, || {
+        let result = deny_readback(reason, times, false, || {
             spool.freeze_snapshot(next, Some(&old), LIMIT, &ctx)
         });
         assert_eq!(result.err().as_deref(), Some(reason));
@@ -413,7 +417,7 @@ fn only_scratch_refusal_can_restart_an_unpublished_history_writer_once() {
     }
     let (key, next) = e.cold_snapshot(0).unwrap();
     assert_eq!(key, second);
-    let new = deny_readback(SCRATCH_MEMORY, 1, || {
+    let new = deny_readback(SCRATCH_MEMORY, 1, true, || {
         spool.freeze_snapshot(next, Some(&old), LIMIT, &ctx)
     }).unwrap();
     assert_eq!(spool.scratch_restarts(), 1);
