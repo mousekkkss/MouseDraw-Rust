@@ -126,10 +126,33 @@ impl Block {
     }
 
     pub fn read(self, input: &mut (impl Read + Seek)) -> Result<Vec<u8>> {
+        self.read_with_refusal(input, crate::BUDGET)
+    }
+
+    // The same decoder serves loads and pre-publication checks. Only a
+    // failed reservation can take the caller's special error path. Keep
+    // format, stream and integrity errors independent of that policy.
+    fn workspace(self, dst: &mut Vec<u8>, size: u32, refusal: &'static str) -> Result<()> {
+        let len = size as usize;
+        if len > dst.len() {
+            let additional = len - dst.len();
+            #[cfg(test)]
+            let additional = if len > dst.capacity() {
+                crate::tests::save_buffers::verification::request(self.kind, size != self.raw, additional)
+            } else { additional };
+            dst.try_reserve_exact(additional).map_err(|_| refusal)?;
+            dst.resize(len, 0);
+        }
+        Ok(())
+    }
+
+    pub fn read_with_refusal(
+        self, input: &mut (impl Read + Seek), refusal: &'static str,
+    ) -> Result<Vec<u8>> {
         self.check(self.kind, u64::MAX)?;
         let mut raw = Vec::new();
-        crate::prepare_buffer(&mut raw, self.raw as usize, 0)?;
-        self.read_into(input, 0, &mut raw, &mut Vec::new())?;
+        self.workspace(&mut raw, self.raw, refusal)?;
+        self.read_into_with_refusal(input, 0, &mut raw, &mut Vec::new(), refusal)?;
         Ok(raw)
     }
 
@@ -168,6 +191,13 @@ impl Block {
         self, input: &mut (impl Read + Seek), origin: u64, raw: &mut [u8],
         packed: &mut Vec<u8>,
     ) -> Result<()> {
+        self.read_into_with_refusal(input, origin, raw, packed, crate::BUDGET)
+    }
+
+    pub fn read_into_with_refusal(
+        self, input: &mut (impl Read + Seek), origin: u64, raw: &mut [u8],
+        packed: &mut Vec<u8>, refusal: &'static str,
+    ) -> Result<()> {
         #[cfg(test)]
         let mut timing = crate::tests::load_profile::Clock::start();
         self.check(self.kind, u64::MAX)?;
@@ -183,7 +213,7 @@ impl Block {
             0 => read(raw)?,
             1 => {
                 let stored = self.stored as usize;
-                if packed.len() < stored { crate::prepare_buffer(packed, stored, 0)?; }
+                self.workspace(packed, self.stored, refusal)?;
                 let encoded = &mut packed[..stored];
                 read(encoded)?;
                 #[cfg(test)]

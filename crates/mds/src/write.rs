@@ -78,12 +78,12 @@ impl Staged {
             block.check(block.kind, upper)?;
             if n <= mousedraw_canvas::tiles::BYTES {
                 if raw.len() < n { crate::prepare_buffer(&mut raw, n, 0).map_err(|_|LOW_MEMORY)?; }
-                block.read_into(input, shift, &mut raw[..n], &mut compressed)?;
+                block.read_into_with_refusal(input, shift, &mut raw[..n], &mut compressed, LOW_MEMORY)?;
             } else {
                 // A large asset or root must not grow the page scratch.
                 let mut large = buffer(n)?;
                 large.resize(n,0);
-                block.read_into(input, shift, &mut large, &mut Vec::new())?;
+                block.read_into_with_refusal(input, shift, &mut large, &mut Vec::new(), LOW_MEMORY)?;
             }
         }
         if ctx.cancelled() { ctx.checkpoint()?; }

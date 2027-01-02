@@ -3,6 +3,7 @@
 use super::*;
 use std::cell::RefCell;
 mod stream;
+pub(crate) mod verification;
 
 thread_local! {
     static WINDOW: RefCell<Option<(usize, Vec<usize>)>> = const { RefCell::new(None) };

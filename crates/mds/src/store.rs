@@ -85,7 +85,7 @@ fn current(path: &Path, file: &mut File, expected: &Stamp) -> Result<()> {
         return Err(CONFLICT.into());
     }
     // Check the manifest checksum as well as the two commit pointers.
-    expected.head.root.read(file)?;
+    expected.head.root.read_with_refusal(file, write::LOW_MEMORY)?;
     Ok(())
 }
 
