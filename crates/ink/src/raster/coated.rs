@@ -465,6 +465,9 @@ impl Raster {
             let together = prior.as_ref().zip(pair.as_ref().or(growth));
             let mut current_scan = crate::EMPTY_SCAN;
             let mut prior_scan = crate::EMPTY_SCAN;
+            // A direct preview may fall back only on the final band, after
+            // the writer has already filled most of its address window.
+            let mut changed_row = crate::EMPTY_SCAN;
             for y in top..bottom {
                 if tail_recipe.is_none() && (y == top || y.is_multiple_of(EDGE)) {
                     tail_recipe = self.opening_pressure(y, wide, color && y == top);
@@ -714,24 +717,24 @@ impl Raster {
                     }
                     let before = surface.scan_baseline(x, y, &mut prior_scan).expect("immutable deposit");
                     let current = surface.scan(x, y, &mut current_scan);
-                    self.changes.clear();
-                    self.changes.extend_from_slice(&current[..n]);
+                    let output = &mut changed_row[..n];
+                    output.copy_from_slice(&current[..n]);
                     let (first, limit) = if !custom {
-                        line.project(&mut self.changes, cap, peak, |i, pigment, weight|
+                        line.project(output, cap, peak, |i, pigment, weight|
                             over_span(before[i], pigment, weight))
                     } else if let Some(tint) = &fixed {
                         // Eligible dabs have the same source color. Every
                         // touched mono slot was assigned that RGB by ink().
                         #[cfg(test)]
                         super::bitmap_multiply::PACKETS.with(|v| v.set(v.get() + 1));
-                        line.project(&mut self.changes, cap, peak, |i, pigment, weight| {
+                        line.project(output, cap, peak, |i, pigment, weight| {
                             debug_assert_eq!(pigment[..3], ink[..3]);
                             #[cfg(feature = "heap-trace")]
                             footprint.blend(before[i], pigment, weight);
                             tint.apply(before[i], weight)
                         })
                     } else {
-                        line.project(&mut self.changes, cap, peak, |i, pigment, weight| {
+                        line.project(output, cap, peak, |i, pigment, weight| {
                             #[cfg(feature = "heap-trace")]
                             footprint.blend(before[i], pigment, weight);
                             b.lay_ink(before[i], pigment, weight, false, x + i as u32, y)
@@ -752,7 +755,7 @@ impl Raster {
                             continue;
                         }
                     }
-                    self.flush(surface, x, y, first, limit);
+                    self.flush_row(surface, x, y, first, limit, Some(output));
                     x += n as u32;
                 }
                 if share && (y + 1 == bottom || (y + 1).is_multiple_of(EDGE)) {

@@ -493,7 +493,15 @@ impl Raster {
         self.coverage.clear();
     }
 
-    fn flush(&mut self, surface: &mut impl Surface, x: u32, y: u32, mut first: usize, last: usize) {
+    #[inline]
+    fn flush(&mut self, surface: &mut impl Surface, x: u32, y: u32, first: usize, last: usize) {
+        self.flush_row(surface, x, y, first, last, None);
+    }
+
+    // Bounded packet paths have their own fixed row. Keep the identical
+    // capture, replay and partial-write contract for both storage choices.
+    fn flush_row(&mut self, surface: &mut impl Surface, x: u32, y: u32,
+                 mut first: usize, last: usize, output: Option<&[Color]>) {
         // A transparent eraser, a selection hole or paint identical
         // to its background must not allocate or dirty a tile.
         if self.capture && first < last {
@@ -511,8 +519,9 @@ impl Raster {
                 self.abandoned = true;
             }
         }
+        let row = output.unwrap_or(&self.changes);
         while first < last {
-            let len = surface.write_span(x + first as u32, y, &self.changes[first..last]);
+            let len = surface.write_span(x + first as u32, y, &row[first..last]);
             assert!(len > 0 && len <= last - first, "invalid writable surface span");
             first += len;
         }

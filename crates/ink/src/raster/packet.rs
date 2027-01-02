@@ -357,14 +357,14 @@ impl Raster {
         mut x: u32, y: u32, mut line: &[u16], prior: bool)
     {
         let mut current_scan = crate::EMPTY_SCAN;
+        let mut output = crate::EMPTY_SCAN;
         while !line.is_empty() {
             let pixels = surface.scan(x, y, &mut current_scan);
             let mask = surface.mask(x, y);
-            let mut n = pixels.len().min(line.len());
+            let mut n = pixels.len().min(line.len()).min(output.len());
             if let Some(m) = mask { n = n.min(m.len()); }
             assert!(n > 0, "empty terminal row");
-            self.changes.clear();
-            self.changes.extend_from_slice(&pixels[..n]);
+            output[..n].copy_from_slice(&pixels[..n]);
             let (mut first, mut end) = (n, 0);
             let mut start = 0;
             while start < n {
@@ -392,14 +392,14 @@ impl Raster {
                     if limit == 0 { continue; }
                     let target = over_span(original, ink, mul(limit, alpha));
                     if target != pixels[i] {
-                        self.changes[i] = target;
+                        output[i] = target;
                         first = first.min(i);
                         end = i + 1;
                     }
                 }
                 start = stop;
             }
-            self.flush(surface, x, y, first, end);
+            self.flush_row(surface, x, y, first, end, Some(&output[..n]));
             line = &line[n..];
             x += n as u32;
         }
@@ -407,14 +407,14 @@ impl Raster {
 
     fn present(&mut self, surface: &mut impl Surface, ink: Color, cap: u16, mut x: u32, y: u32, mut line: &[u16]) {
         let mut current_scan = crate::EMPTY_SCAN;
+        let mut output = crate::EMPTY_SCAN;
         while !line.is_empty() {
             let pixels = surface.scan(x, y, &mut current_scan);
             let mask = surface.mask(x, y);
-            let mut n = pixels.len().min(line.len());
+            let mut n = pixels.len().min(line.len()).min(output.len());
             if let Some(m) = mask { n = n.min(m.len()); }
             assert!(n > 0, "empty packet row");
-            self.changes.clear();
-            self.changes.extend_from_slice(&pixels[..n]);
+            output[..n].copy_from_slice(&pixels[..n]);
             let (mut first, mut end) = (n, 0);
             let mut start = 0;
             while start < n {
@@ -436,7 +436,7 @@ impl Raster {
                         d.paint = [ink[0], ink[1], ink[2], alpha];
                         let target = over_span(d.original, ink, mul(limit, alpha));
                         if target != pixels[i] {
-                            self.changes[i] = target;
+                            output[i] = target;
                             first = first.min(i);
                             end = i + 1;
                         }
@@ -444,7 +444,7 @@ impl Raster {
                 }
                 start = stop;
             }
-            self.flush(surface, x, y, first, end);
+            self.flush_row(surface, x, y, first, end, Some(&output[..n]));
             line = &line[n..];
             x += n as u32;
         }
@@ -559,6 +559,7 @@ mod retirement {
     struct Rows {
         base: Arc<[Color]>,
         lines: Vec<Arc<[Color]>>,
+        max_write: usize,
         immutable: bool,
         last_scan: Option<u32>,
         bottom: Option<u32>,
@@ -569,7 +570,9 @@ mod retirement {
             &self.lines[y as usize][x as usize..]
         }
         fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
-            &mut Arc::make_mut(&mut self.lines[y as usize])[x as usize..]
+            let dst = &mut Arc::make_mut(&mut self.lines[y as usize])[x as usize..];
+            let n = dst.len().min(self.max_write);
+            &mut dst[..n]
         }
         fn immutable_pickup(&self) -> bool { self.immutable }
         fn unmasked_layer(&self) -> bool { true }
@@ -593,9 +596,14 @@ mod retirement {
     }
 
     fn draw(kind: &str, hold: bool, edge: usize, count: usize, decline: usize) -> Rows {
+        draw_writes(kind, hold, edge, count, decline, usize::MAX)
+    }
+
+    fn draw_writes(kind: &str, hold: bool, edge: usize, count: usize,
+                   decline: usize, max_write: usize) -> Rows {
         let base: Arc<[Color]> = vec![[341, 1179, 9326, 21863]; edge].into();
         let mut dst = Rows {
-            lines: vec![base.clone(); edge], base, immutable: kind != "full",
+            lines: vec![base.clone(); edge], base, max_write, immutable: kind != "full",
             last_scan: None, bottom: None,
         };
         let mut brush = Brush {
@@ -648,6 +656,9 @@ mod retirement {
         assert_eq!(DECLINE.replace(0), 0);
         assert_eq!(dst.bottom.is_some(), decline == 0);
         assert!(dst.lines != prefix);
+        if max_write != usize::MAX {
+            assert_eq!(raster.changes.capacity(), 0, "{kind}");
+        }
         let final_bytes = bytes(&raster);
         assert_eq!(final_bytes == 0, !hold && decline == 0);
         if edge >= 1024 {
@@ -660,6 +671,16 @@ mod retirement {
             println!("terminal_pages {kind} {hold} {initial} {final_bytes} {peak} {us} {}", digest.finish());
         }
         dst
+    }
+
+    #[test]
+    fn bounded_packet_rows_keep_every_pixel_when_writes_split_inside_a_page() {
+        for kind in ["full", "a16", "texture", "color"] {
+            let reference = paint(kind, false, 271, 5);
+            let split = draw_writes(kind, false, 271, 5, 0, 7);
+            assert!(split.lines == reference.lines, "{kind}");
+            assert_eq!(split.bottom, reference.bottom);
+        }
     }
 
     #[test]
