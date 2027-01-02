@@ -29,15 +29,18 @@ impl Raster {
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, pixels: &[Color],
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
         custom: Option<&Brush>,
+        #[cfg(feature = "heap-trace")] footprint: &crate::raster::bitmap_trace::Trace,
     ) -> (usize, usize) {
         // Use the same origin as the contact block even for an unaligned
         // first pixel. Above this range, retain its local float arithmetic.
         if x < (1 << 22) && pixels.len() <= 4096 && row.interior(x, x + pixels.len() as u32) {
             #[cfg(test)]
             crate::tests::measurement::INTERIOR.with(|v| v.set(v.get() + pixels.len()));
-            self.image_span::<PEAK, true>(row, x, y, pixels, dab, cap, fine, cache, original, custom)
+            self.image_span::<PEAK, true>(row, x, y, pixels, dab, cap, fine, cache, original, custom,
+                #[cfg(feature = "heap-trace")] footprint)
         } else {
-            self.image_span::<PEAK, false>(row, x, y, pixels, dab, cap, fine, cache, original, custom)
+            self.image_span::<PEAK, false>(row, x, y, pixels, dab, cap, fine, cache, original, custom,
+                #[cfg(feature = "heap-trace")] footprint)
         }
     }
 
@@ -45,6 +48,7 @@ impl Raster {
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, pixels: &[Color],
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
         custom: Option<&Brush>,
+        #[cfg(feature = "heap-trace")] footprint: &crate::raster::bitmap_trace::Trace,
     ) -> (usize, usize) {
         self.changes.clear();
         self.changes.extend_from_slice(pixels);
@@ -97,6 +101,7 @@ impl Raster {
             let n = (SIDE - at as usize % SIDE).min(pixels.len() - start);
             if let Some((first, end)) = self.image_block::<PEAK, INNER>(
                 row, at, y, start, n, dab, cap, fine, cache, original, custom,
+                #[cfg(feature = "heap-trace")] footprint,
             ) {
                 changed.0 = changed.0.min(start + first);
                 changed.1 = start + end;
@@ -111,7 +116,10 @@ impl Raster {
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, start: usize, n: usize,
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
         custom: Option<&Brush>,
+        #[cfg(feature = "heap-trace")] footprint: &crate::raster::bitmap_trace::Trace,
     ) -> Option<(usize, usize)> {
+        #[cfg(feature = "heap-trace")]
+        footprint.direct(row, n, INNER, dab.depth);
         let px = |i: usize| x as f32 + i as f32 + 0.5;
         let key = (x / SIDE as u32, y / SIDE as u32);
         let ix = x as usize % SIDE;
@@ -148,6 +156,8 @@ impl Raster {
         // effective pigment mode *after* quantizing the stroke ceiling.
         let composite = |i, base, pigment, weight| {
             if let Some(brush) = custom {
+                #[cfg(feature = "heap-trace")]
+                footprint.blend(base, pigment, weight);
                 brush.lay_ink(base, pigment, weight, false, x + i as u32, y)
             } else {
                 over_span(base, pigment, weight)

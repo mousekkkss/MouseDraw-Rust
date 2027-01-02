@@ -246,6 +246,8 @@ impl Raster {
         let fine = b.contact == Contact::Fine;
         let color = b.tip.as_ref().is_some_and(|tip| tip.rgb().is_some());
         let custom = b.paint_mode != PaintMode::default();
+        #[cfg(feature = "heap-trace")]
+        let footprint = super::bitmap_trace::Trace::new(b, ink, self.partition, Some(terminal));
         let recover = !color && custom && surface.recover_multiply()
             && b.ink_mode() == PaintMode::Color(crate::blend::Blend::Multiply)
             && b.pigment_strength() == 1.;
@@ -521,6 +523,13 @@ impl Raster {
                     cost.mark(2);
                     line.apply(&runs, x, n, material, sheet.is_some() && !material, fine, peak, color);
                     #[cfg(feature = "heap-trace")]
+                    if footprint.active() {
+                        let taps = runs.iter().map(|v|
+                            v.right.min(x + n as u32).saturating_sub(v.left.max(x)) as usize
+                        ).sum();
+                        footprint.packet(n, taps);
+                    }
+                    #[cfg(feature = "heap-trace")]
                     cost.mark(3);
                     if share {
                         let slot = (x / EDGE - left / EDGE) as usize;
@@ -629,6 +638,7 @@ impl Raster {
                                 source.trace_projected(tile, row)
                             };
                             if surface.trace_terminal_multiply(x, y, rgb, &weights[..n], &line.touched[..n], &probe) {
+                                footprint.weight(&weights[..n]);
                                 x += n as u32;
                                 continue;
                             }
@@ -636,6 +646,8 @@ impl Raster {
                         #[cfg(feature = "heap-trace")]
                         let solid = solid && !last;
                         if solid && surface.update_multiply(x, y, rgb, &weights[..n], &line.touched[..n]) {
+                            #[cfg(feature = "heap-trace")]
+                            footprint.weight(&weights[..n]);
                             x += n as u32;
                             continue;
                         }
@@ -652,6 +664,8 @@ impl Raster {
                         let ceiling = if peak { mul(cap, line.peak[i]) } else { cap };
                         let weight = mul(pigment[3], ceiling);
                         let dst = if custom {
+                            #[cfg(feature = "heap-trace")]
+                            footprint.blend(before[i], pigment, weight);
                             b.lay_ink(before[i], pigment, weight, false, x + i as u32, y)
                         } else {
                             over_span(before[i], pigment, weight)

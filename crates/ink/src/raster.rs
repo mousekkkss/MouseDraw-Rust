@@ -11,6 +11,10 @@ use bands::Pages;
 mod round;
 mod packet;
 mod coated;
+#[cfg(feature = "heap-trace")]
+mod bitmap_trace;
+#[cfg(test)]
+mod bitmap_probe;
 pub use coated::MultiplyMask;
 mod published;
 mod pigment;
@@ -693,6 +697,8 @@ impl Raster {
             && (brush.tip.is_some() || brush.sequence.is_some());
         #[cfg(test)]
         let image = image && !crate::tests::measurement::original_image();
+        #[cfg(feature = "heap-trace")]
+        let footprint = bitmap_trace::Trace::new(brush, dab.color, self.partition, None);
         // The same inset disc that permits skipping a confirmed interior
         // on the next dab can fill an opaque, ordinary hard brush in spans
         // now. Leave the fringe and every masked or capped pixel untouched
@@ -827,10 +833,10 @@ impl Raster {
                     assert!(n > 0, "empty image scanline");
                     let (first, end) = if dynamic {
                         self.image_row::<true>(row, x, y, &pixels[..n], &dab, cap, fine, cache, original,
-                            custom.then_some(brush))
+                            custom.then_some(brush), #[cfg(feature = "heap-trace")] &footprint)
                     } else {
                         self.image_row::<false>(row, x, y, &pixels[..n], &dab, cap, fine, cache, original,
-                            custom.then_some(brush))
+                            custom.then_some(brush), #[cfg(feature = "heap-trace")] &footprint)
                     };
                     self.flush(surface, x, y, first, end);
                     x += n as u32;
