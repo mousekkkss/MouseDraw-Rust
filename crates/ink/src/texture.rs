@@ -13,6 +13,7 @@ mod plane_bench;
 #[cfg(test)]
 mod plane_tests;
 mod reduction;
+mod owned;
 
 const EDGE_LIMIT: u32 = 4096;
 const TEXEL_LIMIT: usize = EDGE_LIMIT as usize * EDGE_LIMIT as usize;
@@ -20,7 +21,7 @@ const PROFILE_CACHE_LIMIT: usize = 512 * 512;
 
 /// A single immutable 16-bit coverage plane. Clones share both the source and
 /// the lazily prepared reduction levels. Caches never enter serialized data.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(try_from = "WireTexture")]
 pub struct Texture {
     width: u32,
@@ -28,7 +29,8 @@ pub struct Texture {
     // Share the Vec header so an exact-sized input transfers its allocation
     // intact. Converting a Vec to an Arc slice copies every sample.
     coverage: Arc<Vec<u16>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // In a recycled owned source the RGB triples are the prefix of
+    // coverage, with A16 in the suffix. All readers use source().
     rgb: Option<Arc<Vec<[u16; 3]>>>,
     #[serde(skip)]
     prepared: Arc<Prepared>,
@@ -121,7 +123,7 @@ impl TryFrom<WireTexture> for Texture {
         let mut texture = Self::new(value.width, value.height, value.coverage)
             .ok_or("insufficient texture memory")?;
         if let Some(WireRgb(rgb)) = value.rgb {
-            if rgb.len() != texture.coverage.len() {
+            if rgb.len() != texture.coverage().len() {
                 return Err("invalid brush RGB length");
             }
             texture.rgb = Some(shared_plane(rgb).ok_or("insufficient texture memory")?);
@@ -143,9 +145,9 @@ impl PartialEq for Texture {
     fn eq(&self, other: &Self) -> bool {
         self.width == other.width
             && self.height == other.height
-            && (Arc::ptr_eq(&self.coverage, &other.coverage) || self.coverage == other.coverage)
-            && match (&self.rgb, &other.rgb) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            && (Arc::ptr_eq(&self.coverage, &other.coverage) || self.coverage() == other.coverage())
+            && match (self.rgb(), other.rgb()) {
+                (Some(a), Some(b)) => std::ptr::eq(a, b) || a == b,
                 (None, None) => true,
                 _ => false,
             }
@@ -358,8 +360,12 @@ impl Texture {
         self.height
     }
 
+    fn source(&self) -> View<'_> {
+        owned::planes(self.width, self.height, &self.coverage, self.rgb.as_ref().map(|v| v.as_slice()))
+    }
+
     pub fn coverage(&self) -> &[u16] {
-        &self.coverage
+        self.source().data
     }
 
     pub fn is_generated(&self) -> bool {
@@ -396,7 +402,7 @@ impl Texture {
             hash.update(b"MD-texture-v1");
             hash.update(self.width.to_le_bytes());
             hash.update(self.height.to_le_bytes());
-            hash.update([u8::from(self.rgb.is_some())]);
+            hash.update([u8::from(self.rgb().is_some())]);
             let mut bytes = [0_u8; 4096];
             let mut append = |words: &[u16]| {
                 for block in words.chunks(bytes.len() / 2) {
@@ -406,7 +412,7 @@ impl Texture {
                     hash.update(&bytes[..block.len() * 2]);
                 }
             };
-            append(&self.coverage);
+            append(self.coverage());
             if let Some(rgb) = self.rgb() { append(rgb.as_flattened()); }
             hash.finalize().into()
         })
@@ -435,7 +441,7 @@ impl Texture {
         } else {
             if lookup { return None; }
             let response = Response::new(curve);
-            if self.coverage.len() <= PROFILE_CACHE_LIMIT && let Some(slot) = cache.as_deref_mut() {
+            if self.coverage().len() <= PROFILE_CACHE_LIMIT && let Some(slot) = cache.as_deref_mut() {
                 *slot = Some(response.clone());
             }
             next.response = Some(response);
@@ -446,7 +452,7 @@ impl Texture {
     /// Warm only an existing small-source slot. Build privately so a pen
     /// racing this job can never wait behind its partially filled OnceLock.
     pub(super) fn warm_profile(&self, curve: &crate::Curve, proceed: &impl Fn() -> bool) {
-        if curve.0.is_empty() || self.coverage.len() > PROFILE_CACHE_LIMIT { return; }
+        if curve.0.is_empty() || self.coverage().len() > PROFILE_CACHE_LIMIT { return; }
         let previous = {
             let Ok(slot) = self.prepared.last.try_lock() else { return; };
             if slot.as_ref().is_some_and(|r| r.curve == *curve && (Arc::strong_count(r) > 1
@@ -471,8 +477,8 @@ impl Texture {
     fn active(&self) -> &[u16] {
         match &self.response {
             Some(r) => r.data.get_or_init(|| {
-                let data = r.map(&self.coverage);
-                if self.coverage.len() > PROFILE_CACHE_LIMIT && r.levels.get().is_none() {
+                let data = r.map(self.coverage());
+                if self.coverage().len() > PROFILE_CACHE_LIMIT && r.levels.get().is_none() {
                     profiles::retain(self, r);
                 }
                 data
@@ -491,8 +497,14 @@ impl Texture {
         if pixels.len() != count { return None; }
         let mut coverage = Vec::new();
         let mut rgb = Vec::new();
-        reserve(&mut coverage, count)?;
-        reserve(&mut rgb, count)?;
+        // Exact owned inputs can reuse the source even when the smaller
+        // allocation fails. Never retain a caller's excess capacity.
+        if reserve(&mut coverage, count).is_none()
+            || count >= 512 * 512 && pixels.capacity() == count
+            || reserve(&mut rgb, count).is_none()
+        {
+            return Self::packed_input(width, height, pixels, coverage);
+        }
         // The caller already owns a contiguous source. Project each plane
         // with an exact-length iterator while this 8 KiB block is hot.
         for block in pixels.chunks(1024) {
@@ -536,7 +548,7 @@ impl Texture {
     }
 
     pub fn rgb(&self) -> Option<&[[u16; 3]]> {
-        self.rgb.as_deref().map(Vec::as_slice)
+        self.source().rgb
     }
 
     /// Nonblocking preview lookup. Unprepared and out-of-range requests use
@@ -571,7 +583,7 @@ impl Texture {
             }
             reduce(source.width, source.height, data, source.rgb(), map)
         }
-        if self.coverage.len() > PROFILE_CACHE_LIMIT
+        if self.coverage().len() > PROFILE_CACHE_LIMIT
             && let Some(profile) = &self.response
             && profile.data.get().is_none()
         {
@@ -595,7 +607,7 @@ impl Texture {
         let chain = self.pyramid().get_or_init(|| {
             // RGB preview planes are bounded to 1024 per axis. The first
             // level of a source over 2048 is never requested by that upload.
-            let quarter = minified && self.rgb.is_some() && self.width.max(self.height) > 2048
+            let quarter = minified && self.rgb().is_some() && self.width.max(self.height) > 2048
                 && self.width % 4 == 0 && self.height % 4 == 0;
             let mut levels: Vec<Level> = Vec::new();
             if self.width > 1 || self.height > 1 {
@@ -611,7 +623,7 @@ impl Texture {
                     std::convert::identity);
                 levels.push(next);
             }
-            if self.coverage.len() > PROFILE_CACHE_LIMIT
+            if self.coverage().len() > PROFILE_CACHE_LIMIT
                 && let Some(r) = &self.response
                 && r.data.get().is_none()
             {
@@ -627,7 +639,7 @@ impl Texture {
 
     /// Use the least minified axis so thin brushes retain elongated detail.
     pub(crate) fn view(&self, scale: f32) -> View<'_> {
-        if self.response.is_some() && self.coverage.len() <= PROFILE_CACHE_LIMIT && scale > 0.5 {
+        if self.response.is_some() && self.coverage().len() <= PROFILE_CACHE_LIMIT && scale > 0.5 {
             // Prepare preview levels once, only for a head actually used
             // by a worker, never an entire sequence at pen down.
             self.levels();
@@ -677,16 +689,18 @@ impl NativePlane {
     pub(crate) fn capture(texture: &Texture, sampled: View<'_>) -> Option<Self> {
         if texture.generated || texture.response.is_some()
             || (sampled.w, sampled.h) != (texture.width, texture.height)
-            || !std::ptr::eq(sampled.data, texture.coverage.as_slice())
+            || !std::ptr::eq(sampled.data, texture.coverage())
         {
             return None;
         }
-        let rgb = match (sampled.rgb, &texture.rgb) {
-            (None, None) => None,
-            (Some(a), Some(b)) if std::ptr::eq(a, b.as_slice()) => Some(b.clone()),
+        match (sampled.rgb, texture.rgb()) {
+            (None, None) => {}
+            (Some(a), Some(b)) if std::ptr::eq(a, b) => {}
             _ => return None,
-        };
-        Some(Self { w: sampled.w, h: sampled.h, data: texture.coverage.clone(), rgb })
+        }
+        Some(Self {
+            w: sampled.w, h: sampled.h, data: texture.coverage.clone(), rgb: texture.rgb.clone(),
+        })
     }
 
     pub(crate) fn bytes(&self) -> usize {
@@ -707,7 +721,7 @@ impl NativePlane {
 
     #[inline]
     pub(crate) fn view(&self) -> View<'_> {
-        View { w: self.w, h: self.h, data: &self.data, rgb: self.rgb.as_ref().map(|v| v.as_slice()) }
+        owned::planes(self.w, self.h, &self.data, self.rgb.as_ref().map(|v| v.as_slice()))
     }
 }
 

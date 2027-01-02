@@ -164,3 +164,56 @@ fn denied_response_table_computes_identical_values_including_zero() {
         }
     });
 }
+
+#[test]
+fn owned_color_reuses_the_exact_buffer_under_either_reservation_failure() {
+    for (w, h) in [(32, 32), (97, 89), (3073, 1), (1, 4096)] {
+        let n = (w * h) as usize;
+        let pixels = || (0..n).map(|i| {
+            let c = (i as u16).wrapping_mul(43_207);
+            [c, !c, c ^ 31, if i % 7 == 0 { 0 } else { c.rotate_left(5) }]
+        }).collect::<Vec<_>>();
+        let reference = Texture::colored_from_iter(w, h, pixels()).unwrap();
+        let run = || {
+            let v = pixels();
+            assert_eq!(v.capacity(), n);
+            let base = v.as_ptr().cast::<u16>();
+            let t = Texture::colored(w, h, v).unwrap();
+            assert_eq!(t.coverage.capacity(), 4 * n);
+            assert_eq!(t.rgb().unwrap().as_flattened().as_ptr(), base);
+            assert_eq!(t, reference);
+            assert_eq!(t.source_id(), reference.source_id());
+            let raw = t.view(1.);
+            let kept = super::NativePlane::capture(&t, raw).unwrap();
+            assert!(!kept.same_coverage(raw));
+            assert_eq!(kept.view().data, reference.coverage());
+            assert_eq!(kept.view().rgb, reference.rgb());
+            assert!(super::NativePlane::capture(&t, reference.view(1.)).is_none());
+            assert_eq!(kept.bytes(), n * 8 + 2 * size_of::<usize>() + size_of::<Vec<u16>>());
+            let word = serde_json::to_string(&t).unwrap();
+            assert_eq!(word, serde_json::to_string(&reference).unwrap());
+            for level in 0..=12 { assert_eq!(reference.mip(level), t.mip(level)); }
+            drop(t);
+            assert_eq!(kept.view().rgb, reference.rgb());
+        };
+        deny::<u16>(run);
+        deny::<[u16; 3]>(run);
+        let packed = Texture::packed_input(w, h, pixels(), Vec::new()).unwrap();
+        let wire = serde_json::to_string(&packed).unwrap();
+        let decoded = serde_json::from_str::<Texture>(&wire).unwrap();
+        assert_eq!(decoded, reference);
+        let curve = crate::Curve(vec![[0., 0.1], [0.5, 0.77], [1., 0.9]]);
+        let a = packed.with_profile(&curve, false).unwrap();
+        let b = reference.with_profile(&curve, false).unwrap();
+        for level in 0..=12 { assert_eq!(a.mip(level), b.mip(level)); }
+        assert_eq!(a.view(1.).data, b.view(1.).data);
+        assert_eq!(serde_json::to_string(&a).unwrap(), wire);
+    }
+}
+
+#[test]
+fn refusing_a_very_oversized_rgba_owner_never_pins_its_slack() {
+    let mut pixels = Vec::with_capacity(65536);
+    pixels.resize(1024, [57, 314, 41, 0]);
+    deny::<[u16; 3]>(|| assert!(Texture::colored(32, 32, pixels).is_none()));
+}

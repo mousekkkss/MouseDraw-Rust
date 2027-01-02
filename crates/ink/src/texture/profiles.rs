@@ -22,8 +22,8 @@ struct Registry {
 /// never silently exceed the retained-image budget. Full RGB is borrowed
 /// from the source. A reduced level holds its own alpha-weighted colors.
 fn charge(source: &Texture, profile: &Response) -> usize {
-    let mut bytes = source.coverage.len() * size_of::<u16>();
-    let step = if source.rgb.is_some() { 8 } else { 2 };
+    let mut bytes = source.coverage().len() * size_of::<u16>();
+    let step = if source.rgb().is_some() { 8 } else { 2 };
     let (mut w, mut h) = (source.width, source.height);
     while w > 1 || h > 1 {
         w = w.div_ceil(2);

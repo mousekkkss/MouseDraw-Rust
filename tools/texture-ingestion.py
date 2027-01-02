@@ -29,22 +29,27 @@ def run(binary, rev, seq, mode, edge):
 
 
 def main():
+    packed = "--owned-pair" in sys.argv
+    base = "06c9784defaa0ac45c213dce7568b5a9d2842451" if packed else BASE
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
         order = ["current"]
-        if "--compare" in sys.argv:
+        if packed or "--compare" in sys.argv:
             old = folder / "old"
-            subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
-            subprocess.run(["git", "worktree", "add", "--detach", old, BASE], check=True)
+            subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
+            subprocess.run(["git", "worktree", "add", "--detach", old, base], check=True)
             try:
                 bench = Path("crates/ink/src/texture/plane_bench.rs")
                 shutil.copyfile(bench, old / bench)
-                with (old / "crates/ink/src/texture.rs").open("a") as module:
-                    module.write("\n#[cfg(test)]\nmod plane_bench;\n")
+                if not packed:
+                    with (old / "crates/ink/src/texture.rs").open("a") as module:
+                        module.write("\n#[cfg(test)]\nmod plane_bench;\n")
                 prepare(old, folder / "prior", "ink")
             finally:
                 subprocess.run(["git", "worktree", "remove", "--force", old], check=True)
             order = ["prior", "current", "current", "prior", "current", "prior"]
+        if packed:
+            order = ["prior", "current", "current", "prior", "current", "prior", "prior", "current"]
         prepare(Path.cwd(), folder / "current", "ink")
         for seq, rev in enumerate(order):
             for mode, edge in product(["mono", "owned", "color"], [256, 1024, 2048, 4096]):
