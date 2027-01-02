@@ -180,12 +180,24 @@ impl Codec {
         }
     }
 
+    pub(super) fn reserve_initial() -> Option<Vec<u8>> {
+        let mut page = Vec::new();
+        reserve_to(&mut page, BYTES).then_some(page)
+    }
+
+    pub(super) fn use_initial(&mut self, page: Vec<u8>) {
+        debug_assert_eq!(self.reserved(), 0);
+        debug_assert!(page.is_empty() && page.capacity() >= BYTES);
+        self.source = page;
+    }
+
     /// The next large mutable plane needs a real capture page. Claim an
     /// empty slot before verifying thousands of smaller unchanged blocks
     /// can fragment the last contiguous space. Never touch the bytes here.
     /// Existing full-size readback or output slots suffice, and refusal
     /// leaves all ordinary allocation and collision paths available.
     pub(super) fn anticipate_plane(&mut self) -> bool {
+        // An earlier reservation may already occupy any one of the slots.
         self.restored.capacity() >= BYTES || self.packed.capacity() >= BYTES
             || reserve_to(&mut self.source, BYTES)
     }

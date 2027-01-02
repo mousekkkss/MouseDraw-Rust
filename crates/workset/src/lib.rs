@@ -16,7 +16,7 @@ mod spool;
 
 pub use locks::{try_lock_exclusive, try_lock_shared};
 pub use scheduler::{Context, Load, Priority, Scheduler, Stats, Ticket};
-pub use spool::{Archive, FrozenDocument, HistoryRead, Spool, VerifiedThaw};
+pub use spool::{Archive, FirstCapture, FrozenDocument, HistoryRead, Spool, VerifiedThaw};
 
 /// A seekable source borrowed only for the duration of a decode.
 pub trait ReadSeek: std::io::Read + std::io::Seek {}

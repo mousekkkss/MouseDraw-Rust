@@ -48,6 +48,7 @@ macro_rules! writer_note {
 }
 
 mod snapshot;
+pub use snapshot::FirstCapture;
 mod verified;
 pub use verified::VerifiedThaw;
 

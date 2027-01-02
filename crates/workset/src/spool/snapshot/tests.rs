@@ -458,3 +458,56 @@ fn failed_page_reservation_stops_before_replaying_the_directory() {
     check_scene(&saved.thaw(&ctx).unwrap(), 1);
     assert_eq!(spool.scratch_restarts(), 0);
 }
+
+#[test]
+fn first_page_moves_from_admission_to_the_storage_worker_and_obeys_trim() {
+    let dir = tempdir().unwrap();
+    let mut few = scene(47);
+    stroke(&mut few, 9);
+    assert!(FirstCapture::reserve(&few.cold_snapshot(0).unwrap().1).is_none());
+    let mut e = scene(48);
+    stroke(&mut e, 2);
+    let (id, snapshot) = e.cold_snapshot(0).unwrap();
+    assert!(Codec::deny_initial_for_test(|| FirstCapture::reserve(&snapshot)).is_none());
+    let only = FirstCapture::reserve(&snapshot).unwrap();
+    assert!(only.0.is_empty());
+    assert_eq!(only.0.capacity(), mousedraw_canvas::tiles::BYTES);
+    let path = dir.path().join("spool");
+    assert!(!path.exists());
+    let spool = std::thread::spawn(move || only.open(path, 16 << 20).unwrap()).join().unwrap();
+    let lease = || buffers::Workspace::take(Arc::downgrade(&spool.buffers));
+    {
+        let mut scratch = lease();
+        assert_eq!(scratch.reserved(), mousedraw_canvas::tiles::BYTES);
+        let tile = e.doc().active_layer().pixels.tile([0, 0]).unwrap();
+        scratch.pixels(tile).unwrap();
+        assert_eq!(scratch.reserved(), mousedraw_canvas::tiles::BYTES);
+    }
+    let ctx = Context::standalone();
+    let saved = spool.freeze_snapshot(snapshot, None, LIMIT, &ctx).unwrap();
+    assert!(e.park(id));
+    assert!(spool.buffer_expiry().is_some());
+    spool.release_buffers();
+    assert_eq!(lease().reserved(), 0);
+    check_scene(&saved.thaw(&ctx).unwrap(), 1);
+    check_scene(e.doc(), 2);
+    assert_eq!(spool.last_scratch_failure(), None);
+    assert_eq!(spool.scratch_restarts(), 0);
+}
+
+#[test]
+fn empty_active_plane_with_a_large_backdrop_is_eligible_without_pixel_access() {
+    let mut d = Document::new(WIDTH, WIDTH, Depth::Sixteen).unwrap();
+    d.layers = (1..=128).map(|id| Layer::empty(id, "empty")).collect();
+    d.active = 128;
+    d.layers[0].pixels = plane(119, false);
+    let mut e = Editor::new(d);
+    stroke(&mut e, 2);
+    let (_, snapshot) = e.cold_snapshot(0).unwrap();
+    assert!(snapshot.plane_parts().unwrap().1.is_empty());
+    let page = FirstCapture::reserve(&snapshot).unwrap();
+    drop(page);
+    assert!(e.undo() && e.doc().current_plane().is_empty());
+    assert!(e.redo());
+    assert_eq!(e.doc().current_plane().pixel(7, 31)[0], 2);
+}

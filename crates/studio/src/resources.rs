@@ -342,6 +342,15 @@ impl Resources {
             .or_else(|| self.cold.older.values().next()).cloned();
         // An idle save can become urgent during the very next contact.
         let ready = park::Ready::default();
+        // During the second pen the first background writer can lose
+        // its entire address window before reaching the first pixel.
+        // Reserve one untouched page inside the existing 2 MiB job budget.
+        // A miss always falls through to ordinary worker allocation.
+        let first = if spool.is_none() && prior.is_none()
+            && self.device.is_some_and(|device| device.history_mib <= 20)
+        {
+            mousedraw_workset::FirstCapture::reserve(&snapshot)
+        } else { None };
         let pending = park::Pending::new(id, ready.clone());
         let task = self.queue()?.submit(priority, 2 * MIB, move |ctx| {
             if restore_limit < MIB {
@@ -349,7 +358,10 @@ impl Resources {
             }
             let disk = match spool {
                 Some(s) => s,
-                None => Spool::new(path, limit)?,
+                None => match first {
+                    Some(page) => page.open(path, limit)?,
+                    None => Spool::new(path, limit)?,
+                },
             };
             let frozen = disk.freeze_snapshot(snapshot, prior.as_ref(), restore_limit - MIB, ctx)?;
             let _ = ready.set(frozen.clone());

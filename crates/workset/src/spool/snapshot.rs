@@ -28,6 +28,35 @@ pub(super) fn anticipate_capture(active: usize, archived: usize) -> bool {
     active >= 512 || active >= 128 && archived >= 1024
 }
 
+/// Optional, uninitialized working space for a new spool's first task.
+/// The caller may prepare this before handing the job to the scheduler.
+/// No codec, file, path or reference to the document crosses this boundary.
+pub struct FirstCapture(Vec<u8>);
+
+impl FirstCapture {
+    pub fn reserve(snapshot: &ColdSnapshot) -> Option<Self> {
+        let (base, old) = snapshot.plane_parts()?;
+        // Constant time on the input thread, including empty active
+        // planes. Never walk a layer directory or touch pixel memory.
+        if old.len() < 512 &&
+            (base.layers.len() < 48 || base.width.min(base.height) < 4096)
+        {
+            return None;
+        }
+        Codec::reserve_initial().map(Self)
+    }
+
+    /// A failed submission drops the reservation without opening a file.
+    /// The normal lease, idle expiry and trim epochs apply from here on.
+    pub fn open(self, root: impl AsRef<Path>, limit: u64) -> Result<Spool, String> {
+        let spool = Spool::new(root, limit)?;
+        let mut slot = buffers::Workspace::take(Arc::downgrade(&spool.buffers));
+        slot.use_initial(self.0);
+        drop(slot);
+        Ok(spool)
+    }
+}
+
 impl FrozenDocument {
     /// An expired identity keeps neither the directory's layer buffers
     /// nor the originals alive. Weak identities cannot match an allocation
