@@ -624,4 +624,5 @@ fn expired_version_reclaims_only_verified_bytes_already_charged_to_a_sibling() {
 mod pair_frames;
 mod records;
 mod record_cost;
+pub(super) mod selection;
 pub(super) mod write_index;

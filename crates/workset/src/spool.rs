@@ -211,6 +211,8 @@ impl Segment {
         file.seek(SeekFrom::Start(pos)).map_err(|_| WRITE)?;
         file.write_all(&header.wire()).map_err(|_| WRITE)?;
         file.write_all(codec.payload(header)).map_err(|_| WRITE)?;
+        #[cfg(test)]
+        tests::selection::append(header);
         Ok(pos)
     }
 
@@ -302,6 +304,8 @@ impl Record {
     fn read_at(&self, segment: &Segment, codec: &mut Codec) -> Result<(), String> {
         let mut file = lock(&segment.file);
         file.seek(SeekFrom::Start(self.offset)).map_err(|_| BAD)?;
+        #[cfg(test)]
+        tests::selection::read(self.header);
         codec.read(&mut *file, self.header)
     }
 }
@@ -868,7 +872,11 @@ impl<'a> Writer<'a> {
         for (coord, page) in selection.shared_pages() {
             self.step()?;
             let key = writer_result!(self, "scratch_selection",
-                self.capture("selection_retry", |codec| codec.mask(page.values())))?;
+                self.capture("selection_retry", |codec| {
+                    #[cfg(test)]
+                    tests::selection::capture();
+                    codec.mask(page.values())
+                }))?;
             let block = self.stage(key, Resident::Selection(Arc::downgrade(page)))?;
             self.page(coord, &block, &[])?;
             writer_result!(self, "selection_slot", WriteIndex::slot(&mut self.index, &mut self.directory.selection))?;
