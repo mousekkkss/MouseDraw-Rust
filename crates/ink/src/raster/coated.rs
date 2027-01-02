@@ -378,6 +378,9 @@ impl Raster {
             let join_stamps = publish && last && fine && color && peak && b.size >= 2048.
                 && sheet.is_some_and(|p| p.material()) && Opening::active();
             let material = sheet.is_some_and(|p| p.material());
+            let compact = if share && !color && fine && peak && material && self.shared_material {
+                sheet.and_then(|p| super::published::Material::capture(surface, b, p, group))
+            } else { None };
             let capture = |previous| {
                 Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap, previous)
             };
@@ -556,6 +559,9 @@ impl Raster {
                                 }
                                 if let Some(v) = ceilings {
                                     line.peak[range].copy_from_slice(&v[span]);
+                                } else if let Some(super::published::Stored::Compact(old)) = &page.frozen {
+                                    let projected = sheet.map(|p| (p, &line.sheet[range.clone()]));
+                                    old.peaks(at, &mut line.peak[range], projected);
                                 }
                             }
                         });
@@ -605,6 +611,9 @@ impl Raster {
                                 super::published::trace::span(&self.pages, key, at, ink, cap,
                                     &line.paint[range.clone()], &line.peak[range.clone()]);
                             }
+                            if let Some(c) = &compact && c.write(&mut self.pages, key,
+                                &self.memory, ink, cap, at, &line.paint[range.clone()],
+                                &line.peak[range.clone()]) { return; }
                             let Some(page) = Page::prepare(&mut self.pages, key, &self.memory,
                                 peak, true, (!color).then_some(ink)) else { return; };
                             let dst = at..at + range.len();

@@ -10,6 +10,7 @@ use super::*;
 pub(in crate::raster) enum Stored {
     Pixels(Frozen),
     Mono(Frozen<Mono>),
+    Compact(Compact),
     Stamp { source: Arc<Opening>, key: [u16; 2] },
 }
 
@@ -18,6 +19,8 @@ impl Stored {
         match self {
             Self::Pixels(block) => block.bytes(),
             Self::Mono(block) => block.bytes(),
+            // The writer owns the original paper just as for a stamp.
+            Self::Compact(block) => block.bytes(),
             // The bitmap and paper are shared with the ongoing pen.
             // Count the recipe itself conservatively for each handle.
             Self::Stamp { .. } => size_of::<Opening>() + 2 * size_of::<usize>(),
@@ -32,6 +35,7 @@ impl Stored {
     }
 
     pub(super) fn expand(&self, mem: &StrokeMemory) -> Option<Page> {
+        if let Self::Compact(block) = self { return block.expand(mem); }
         let Self::Stamp { source, key } = self else { unreachable!() };
         if let Some(tint) = source.mask_tint() {
             let mut page = Page::allocate(false, true, Some(tint), mem)?;

@@ -3,6 +3,8 @@
 use super::*;
 use crate::{Dab, dynamics::Mark, head::Head, raster::coated::FIRST_ROOM, symmetry::Arm};
 
+mod static_paper;
+
 const SIZE: [u32; 2] = [704, 736];
 const COLS: usize = 6;
 struct Grid(Vec<Sheet>);

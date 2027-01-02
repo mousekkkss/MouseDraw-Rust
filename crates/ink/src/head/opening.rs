@@ -3,6 +3,51 @@
 use super::*;
 use crate::texture::NativePlane;
 
+/// Immutable native coverage only. A retained display must never prepare
+/// a mip, resolve a brush, or sample a later stroke's texture.
+#[derive(Clone)]
+pub(crate) struct FixedSheet {
+    plane: NativePlane,
+    address: Address,
+    u: [f32; 2],
+    v: [f32; 2],
+    strength: f32,
+    transfer: Transfer,
+}
+
+impl FixedSheet {
+    pub(crate) fn capture(b: &Brush, p: &Paper<'_>) -> Option<Self> {
+        if !p.stationary() || !p.material() || p.gradient.is_some() || p.view.colored() {
+            return None;
+        }
+        let plane = NativePlane::capture(b.texture.as_ref()?, p.view)?;
+        if plane.bytes() > 32 << 10 { return None; }
+        Some(Self { plane, address: p.address, u: p.u, v: p.v,
+            strength: p.strength, transfer: p.transfer })
+    }
+
+    #[inline]
+    pub(crate) fn matches(&self, p: &Paper<'_>) -> bool {
+        p.stationary() && p.gradient.is_none() && self.address == p.address
+            && self.u == p.u && self.v == p.v && self.strength == p.strength
+            && self.transfer == p.transfer && self.plane.same_coverage(p.view)
+    }
+
+    #[inline]
+    pub(crate) fn bind(&self) -> Paper<'_> {
+        Paper {
+            view: self.plane.view(), address: self.address, u: self.u, v: self.v,
+            anchor: None, strength: self.strength, transfer: self.transfer, gradient: None,
+        }
+    }
+
+    pub(crate) fn same_data(&self, other: &Self) -> bool {
+        self.plane.same_coverage(other.plane.view())
+    }
+
+    pub(crate) fn bytes(&self) -> usize { self.plane.bytes() }
+}
+
 pub(crate) struct OpeningHead {
     tip: NativePlane,
     sheet: NativePlane,

@@ -665,6 +665,7 @@ pub(crate) struct View<'a> {
 
 // A delayed display can keep a small native image, but never the
 // brush's reduction pyramid, response tables or generated resources.
+#[derive(Clone)]
 pub(crate) struct NativePlane {
     w: u32,
     h: u32,

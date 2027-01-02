@@ -108,7 +108,7 @@ pub trait Surface {
     fn recover_multiply(&self) -> bool { false }
 
     /// Test address availability without retaining or touching any pages.
-    /// Checked only at a wide, stationary Multiply packet boundary.
+    /// Checked only at a wide Multiply or fixed-paper packet boundary.
     #[doc(hidden)]
     fn tight_multiply(&self, bytes: usize) -> bool {
         #[cfg(any(target_os = "linux", target_os = "android"))]

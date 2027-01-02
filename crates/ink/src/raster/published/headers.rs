@@ -6,7 +6,7 @@ use super::*;
 
 type Guard = (Vec<usize>, Vec<usize>);
 
-fn slot(bytes: usize, words: &mut Vec<usize>) -> bool {
+pub(super) fn slot(bytes: usize, words: &mut Vec<usize>) -> bool {
     #[cfg(test)]
     if let Some(n) = tests::DENY_HEADER.get() {
         tests::DENY_HEADER.set(n.checked_sub(1));

@@ -9,6 +9,9 @@ use std::sync::{Arc, Weak};
 
 mod stamp;
 mod headers;
+mod material;
+use material::Compact;
+pub(super) use material::Material;
 pub(super) use stamp::Stored;
 
 #[cfg(any(test, feature = "heap-trace"))]
@@ -129,6 +132,7 @@ pub(super) struct Frozen<T = Pigment>(Arc<Channels<T>>);
 enum DisplayBlock {
     Strong(Frozen),
     Mono(Frozen<Mono>),
+    Compact(Compact),
     First {
         key: [u16; 2],
         registers: Weak<Channels>,
@@ -204,6 +208,7 @@ impl CoatBlock {
         match &self.0 {
             DisplayBlock::Strong(v) => v.bytes(),
             DisplayBlock::Mono(v) => v.bytes(),
+            DisplayBlock::Compact(v) => v.bytes() + v.source_bytes(),
             DisplayBlock::First { opening, .. } => {
                 // The weak control block survives a successful try_unwrap.
                 // The actual pigment belongs to the worker, never this view.
@@ -222,6 +227,12 @@ impl CoatBlock {
             match &block.0 {
                 DisplayBlock::Strong(v) => total += v.bytes(),
                 DisplayBlock::Mono(v) => total += v.bytes(),
+                DisplayBlock::Compact(v) => {
+                    total += v.bytes();
+                    let seen = table[..i].iter().flatten().any(|old|
+                        matches!(&old.0, DisplayBlock::Compact(p) if p.same_source(v)));
+                    if !seen { total += v.source_bytes(); }
+                }
                 DisplayBlock::First { opening, .. } => {
                     total += CHANNEL_BYTES;
                     let seen = table[..i].iter().flatten().any(|old|
@@ -238,6 +249,10 @@ impl CoatBlock {
         match &self.0 {
             DisplayBlock::Strong(v) => v.pixel(index, base),
             DisplayBlock::Mono(v) => v.pixel(index, base),
+            DisplayBlock::Compact(v) => {
+                v.compose(index, std::slice::from_mut(&mut base));
+                base
+            }
             DisplayBlock::First { registers, opening, key } => {
                 if let Some(v) = registers.upgrade() { return Frozen(v).pixel(index, base); }
                 opening.compose(*key, index, std::slice::from_mut(&mut base));
@@ -283,6 +298,7 @@ impl CoatBlock {
         match &self.0 {
             DisplayBlock::Strong(v) => v.compose(at, line),
             DisplayBlock::Mono(v) => v.compose(at, line),
+            DisplayBlock::Compact(v) => v.compose(at, line),
             DisplayBlock::First { registers, opening, key } => {
                 if let Some(v) = registers.upgrade() { Frozen(v).compose(at, line); }
                 else { opening.compose(*key, at, line); }
@@ -377,6 +393,7 @@ impl Page {
     pub(super) fn read_mono(&self) -> Option<&super::Mono> {
         match &self.frozen {
             Some(Stored::Mono(block)) => Some(&block.0.colors),
+            Some(Stored::Compact(block)) => Some(block.mono()),
             _ => self.mono.as_ref(),
         }
     }
@@ -396,7 +413,7 @@ impl Page {
     pub(super) fn thaw(&mut self, mem: &StrokeMemory) -> Option<()> {
         if mem.refused() { return None; }
         let saved = self.frozen.as_ref().expect("published block");
-        if matches!(saved, Stored::Stamp { .. }) {
+        if matches!(saved, Stored::Stamp { .. } | Stored::Compact(_)) {
             let page = saved.expand(mem)?;
             *self = page;
             return Some(());
@@ -426,7 +443,7 @@ impl Page {
                 self.mono = Some(channels.colors);
                 channels.peaks
             }
-            Stored::Stamp { .. } => unreachable!(),
+            Stored::Stamp { .. } | Stored::Compact(_) => unreachable!(),
         };
         self.peaks = peaks.map(Peaks::Shared);
         Some(())
@@ -462,6 +479,7 @@ impl Page {
         debug_assert!(match stored {
             Stored::Pixels(v) => v.0.cap == cap,
             Stored::Mono(v) => v.0.cap == cap,
+            Stored::Compact(v) => v.cap() == cap,
             Stored::Stamp { .. } => true,
         });
         Some(stored)
@@ -478,6 +496,7 @@ impl Raster {
             total[3] += usize::from(match &p.frozen {
                 Some(Stored::Pixels(f)) => Arc::strong_count(&f.0) > 1,
                 Some(Stored::Mono(f)) => Arc::strong_count(&f.0) > 1,
+                Some(Stored::Compact(f)) => f.held(),
                 _ => false,
             });
             #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -492,6 +511,11 @@ impl Raster {
         let derived = self.pages.values().filter(|p| matches!(&p.frozen, Some(Stored::Stamp { .. }))).count();
         if derived != 0 {
             eprintln!("lean_step exact_motion blocks={derived}");
+        }
+        let packed = self.pages.values().filter(|p| matches!(&p.frozen, Some(Stored::Compact(_)))).count();
+        if packed != 0 {
+            let [dense, stored] = Compact::comparison().map(|n| packed * n);
+            eprintln!("lean_step mono_static blocks={packed} dense_bytes={dense} stored_bytes={stored}");
         }
         total
     }
@@ -521,6 +545,7 @@ impl Raster {
                     // OpeningHead only captures a colored bitmap. Keep an
                     // exact strong A16 plane rather than inventing a recipe.
                     Stored::Mono(v) => Some(CoatBlock(DisplayBlock::Mono(v.clone()))),
+                    Stored::Compact(v) => Some(CoatBlock(DisplayBlock::Compact(v.clone()))),
                     // Unscaled Multiply masks belong only to the
                     // writer. They must never be projected as normal ink.
                     Stored::Stamp { source, .. } if source.mask_tint().is_some() => return false,
