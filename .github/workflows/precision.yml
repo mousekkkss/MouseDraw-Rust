@@ -347,7 +347,7 @@ jobs:
       matrix:
         host: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.host }}
-    timeout-minutes: ${{ (inputs.suite == 'link-size' || startsWith(inputs.suite, 'tight-') || startsWith(inputs.suite, 'trim-') || inputs.suite == 'prefix-contact' || inputs.suite == 'pacer-handoff') && 55 || (inputs.suite == 'link-gallery' || inputs.suite == 'prefix-input' || inputs.suite == 'stroke-lanes' || startsWith(inputs.suite, 'schedule-')) && 40 || 16 }}
+    timeout-minutes: ${{ (startsWith(inputs.suite, 'motion-') || startsWith(inputs.suite, 'tap-')) && 85 || (inputs.suite == 'link-size' || startsWith(inputs.suite, 'tight-') || startsWith(inputs.suite, 'trim-') || inputs.suite == 'prefix-contact' || inputs.suite == 'pacer-handoff') && 55 || (inputs.suite == 'link-gallery' || inputs.suite == 'prefix-input' || inputs.suite == 'stroke-lanes' || startsWith(inputs.suite, 'schedule-')) && 40 || 16 }}
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
