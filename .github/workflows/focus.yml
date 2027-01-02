@@ -160,7 +160,7 @@ jobs:
             ink-bench) cargo test --locked --release -p mousedraw-ink --lib --no-fail-fast
                        cargo test --locked --release -p mousedraw-ink --lib contours -- --ignored --nocapture --test-threads=1 ;;
             trial) python3 -B tools/test_offline_trial.py
-                   cargo test --locked --release -p mousedraw-studio --lib --features device-trial -- trial:: gpu::acquire::
+                   cargo test --locked --release -p mousedraw-studio --lib --features device-trial -- trial:: gpu::acquire:: paint::diagnostics::trial_frames::
                    cargo test --locked --release -p mousedraw-studio --lib --features device-trial generated_motion_is_independent -- --ignored --nocapture ;;
             images) cargo test --locked -p mousedraw-interchange -p mousedraw-gallery -p mousedraw-smart -p mousedraw-edits --lib --no-fail-fast ;;
             storage) cargo test --locked -p mousedraw-workset -p mousedraw-mds -p mousedraw-legacy --lib --no-fail-fast

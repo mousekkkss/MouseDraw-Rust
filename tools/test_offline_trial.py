@@ -86,6 +86,41 @@ def window_sample(reference=False):
 
 
 class Timing(unittest.TestCase):
+    def test_frame_work_conserves_seal_evidence_and_next_acquire(self):
+        item = measured_sample()["imports"][0]
+        item["aggregate"]["lanes"][0]["observed_frames"] = 1
+        item["aggregate"]["frames"]["interactive"][0] = dict(rate(3), frames=5)
+        work = item["frame_work"] = dict(missing=0, first_acquire_us=25)
+        for name, n in zip(trial.FRAME_GROUPS, (115, 0, 1, 2, 1, 1)):
+            row = work[name] = dict.fromkeys(trial.FRAME_COUNTERS, 0)
+            row.update(frames=n, following_frames=n - int(name == "idle"), gpu_frames=n)
+            for stage in trial.FRAME_TIMES + trial.DRAW_PARTS + ("following_acquire",):
+                count = row["following_frames"] if stage == "following_acquire" else n
+                us = 5 if stage in trial.DRAW_PARTS else 25
+                row[stage] = [count * us, us if count else 0]
+        work["advance"].update(raster_points=20, preview_points=20, preview_frames=1)
+        work["seal_advance"].update(after_lift=1, raster_points=40)
+        work["seal_only"]["after_lift"] = 1
+        work["waiting"].update(hot_frames=1, backlog_peak=7, unknown="not exported")
+
+        def read():
+            return trial.observations(item, 2, "imports", playback_version=1)["frame_work"]
+
+        observed = read()
+        self.assertEqual(observed["waiting"]["backlog_peak"], 7)
+        self.assertNotIn("unknown", observed["waiting"])
+        self.assertEqual(observed["seal_advance"]["following_acquire"], [25, 25])
+        self.assertEqual(observed["idle"]["following_frames"], 114)
+        for group, key, invalid in (
+                (work, "missing", 1), (work, "first_acquire_us", 0),
+                (work["waiting"], "raster_points", 1), (work["advance"], "preview_points", 19),
+                (work["advance"], "callbacks", [11, 6]), (work["idle"], "following_frames", 115),
+                (work["seal_only"], "after_lift", 0), (work["seal_advance"], "pending_peak", 2),
+                (work["seal_advance"], "backlog_peak", 1),
+                (work["waiting"], "gpu_frames", 0), (work["idle"], "acquire", [2875, 26])):
+            with self.subTest(key=key), patch.dict(group, {key: invalid}), self.assertRaises(ValueError):
+                read()
+
     def test_acquire_breakdown_includes_every_resume(self):
         sample = [2, 3, 5, 5, 2, 4, 4]
         values = trial.surface_breakdown(sample, 2, 13)

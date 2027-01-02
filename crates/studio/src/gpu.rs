@@ -192,9 +192,13 @@ impl Gpu {
         self.refine.paint(&self.device,&self.queue,&mut encoder,ctx);
         #[cfg(feature = "open-probe")]
         let refined = std::time::Instant::now();
+        #[cfg(feature = "device-trial")]
+        crate::paint::diagnostics::trial_frames::begin_callbacks();
         let before =
             self.renderer
                 .update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &desc);
+        #[cfg(feature = "device-trial")]
+        crate::paint::diagnostics::trial_frames::end_callbacks();
         #[cfg(feature = "open-probe")]
         let buffers = std::time::Instant::now();
         {
@@ -222,8 +226,12 @@ impl Gpu {
         }
         #[cfg(feature = "open-probe")]
         let encoded = std::time::Instant::now();
-        self.queue
-            .submit(before.into_iter().chain(std::iter::once(encoder.finish())));
+        let commands = before.into_iter().chain(std::iter::once(encoder.finish()));
+        #[cfg(feature = "device-trial")]
+        crate::paint::diagnostics::trial_frames::begin_submit();
+        self.queue.submit(commands);
+        #[cfg(feature = "device-trial")]
+        crate::paint::diagnostics::trial_frames::end_submit(&self.renderer);
         #[cfg(feature = "open-probe")]
         crate::open_probe::drawing(
             [view_ready, textures, tessellated, refined, buffers, encoded, std::time::Instant::now()],

@@ -214,7 +214,7 @@ impl Trial {
         if self.controls.len() < self.sheet {
             let report = d.paint.diagnostics.end_trial().ok_or("control")?;
             self.controls.push(self.playback.finish(report)?);
-            d.paint.diagnostics.begin_trial();
+            d.paint.diagnostics.begin_pen_trial(self.layered);
         }
         let ordinal = n % self.coverage.len();
         if let Some(warnings) = warnings {
@@ -338,7 +338,7 @@ impl Trial {
                     self.counts.initial_ready_ms[self.sheet - 1] = start.elapsed().as_millis() as u64;
                     self.counts.sheet_layers[self.sheet - 1] = doc.layers.len();
                     self.counts.mask_layers[self.sheet - 1] = doc.layers.iter().filter(|l| l.mask.is_some()).count();
-                    d.paint.diagnostics.begin_trial();
+                    d.paint.diagnostics.begin_pen_trial(self.layered);
                     self.step = Step::Await;
                 }
             }

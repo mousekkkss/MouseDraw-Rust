@@ -10,6 +10,8 @@ mod matrix;
 mod panel;
 mod progress;
 mod resources;
+#[cfg(feature = "device-trial")]
+pub(crate) mod trial_frames;
 pub(crate) mod network;
 #[cfg(test)]mod tests;
 use matrix::{Lane,Matrix};
@@ -147,6 +149,8 @@ struct Activation{
     matches:Option<bool>,
 }
 struct Session{
+    #[cfg(feature = "device-trial")]
+    frame_work: Option<Box<trial_frames::Capture>>,
     active:bool,
     started:Instant,
     stopped:Option<Instant>,
@@ -160,6 +164,8 @@ struct Session{
 impl Session{
     fn begin()->Self{
         Self{active:true,stopped:None,canvas:None,tracks:VecDeque::with_capacity(TRACKS),
+            #[cfg(feature = "device-trial")]
+            frame_work: None,
             stats:Matrix::default(),started:Instant::now(),resources:resources::Sampler::start(),activation:None,
             network:network::Inbox::default()}
     }
@@ -193,6 +199,10 @@ impl Session{
             t.present(&mut self.stats.lanes[t.lane],frame.returned,self.canvas);
         }
         frame.active|=!self.tracks.is_empty();
+        #[cfg(feature = "device-trial")]
+        if let Some(work) = &mut self.frame_work {
+            work.observe(&frame, &self.stats.lanes[0], &self.tracks);
+        }
         self.tracks.retain(|t|t.result.is_none());
         self.canvas=None;
         self.stats.frames.observe(frame);
@@ -217,6 +227,9 @@ impl Monitor{
         let run = self.session()?;
         run.stop();
         let mut report = run.report();
+        if let Some(work) = run.frame_work.take() {
+            report["frame_work"] = work.report();
+        }
         report["origin"] = "synthetic_pen_in_application".into();
         Some(report)
     }
@@ -239,6 +252,8 @@ impl Monitor{
     }
     pub(crate) fn before_frame(&mut self){
         if let Some(s)=self.session(){
+            #[cfg(feature = "device-trial")]
+            trial_frames::arm(s.frame_work.is_some());
             s.canvas=None;
             if let Some(a)=&mut s.activation{a.matches=None;}
             for t in &s.tracks{t.signal.take();}

@@ -12,6 +12,56 @@ import sys
 BASE = "987dde0351204d3a8ed8443ccc55defd63cb4b2f"
 
 
+def stage_frame_probe(prior):
+    """Only insert the same measurement calls in the temporary alpha.1 tree."""
+    studio = Path("crates/studio/src")
+    module = studio / "paint/diagnostics/trial_frames.rs"
+    shutil.copyfile(module, prior / module)
+    cfg = '#[cfg(feature = "device-trial")]\n'
+    mark = "crate::paint::diagnostics::trial_frames::"
+
+    def instrument(name, replacements):
+        path = studio / name
+        src = path.read_text(encoding="utf-8")
+        dst = (prior / path).read_text(encoding="utf-8")
+        for anchor, measured in replacements:
+            if dst.count(anchor) != 1 or src.count(measured) != 1:
+                raise SystemExit(f"Review the alpha.1 frame probe in {name}")
+            dst = dst.replace(anchor, measured)
+        (prior / path).write_text(dst, encoding="utf-8")
+
+    instrument("paint/diagnostics.rs", [
+        ("mod resources;\n", "mod resources;\n" + cfg + "pub(crate) mod trial_frames;\n"),
+        ("struct Session{\n", "struct Session{\n    " + cfg +
+         "    frame_work: Option<Box<trial_frames::Capture>>,\n"),
+        ("            stats:Matrix::default(),", "            " + cfg +
+         "            frame_work: None,\n            stats:Matrix::default(),"),
+        ("        frame.active|=!self.tracks.is_empty();\n",
+         "        frame.active|=!self.tracks.is_empty();\n        " + cfg +
+         "        if let Some(work) = &mut self.frame_work {\n"
+         "            work.observe(&frame, &self.stats.lanes[0], &self.tracks);\n        }\n"),
+        ("        let mut report = run.report();\n",
+         "        let mut report = run.report();\n        if let Some(work) = run.frame_work.take() {\n"
+         '            report["frame_work"] = work.report();\n        }\n'),
+        ("            s.canvas=None;", "            " + cfg +
+         "            trial_frames::arm(s.frame_work.is_some());\n            s.canvas=None;"),
+    ])
+    canvas = "            self.paint.diagnostics.canvas(self.projects.current.key,self.editor.revision(),self.editor.doc().active);\n"
+    instrument("display.rs", [(canvas, canvas + "            " + cfg + "            " + mark +
+                               "canvas(used_gpu, self.paint.backlog());\n")])
+    before = "        let before =\n"
+    buffers = "                .update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &desc);\n"
+    call = "        " + cfg + "        " + mark
+    instrument("gpu.rs", [
+        (before, call + "begin_callbacks();\n" + before),
+        (buffers, buffers + call + "end_callbacks();\n"),
+        ("        self.queue\n            .submit(before.into_iter().chain(std::iter::once(encoder.finish())));\n",
+         "        let commands = before.into_iter().chain(std::iter::once(encoder.finish()));\n" +
+         call + "begin_submit();\n        self.queue.submit(commands);\n" +
+         call + "end_submit(&self.renderer);\n"),
+    ])
+
+
 def main(target):
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("Manual public hosted trial only")
@@ -52,6 +102,7 @@ def stage():
     for module in ("interface", "layered", "navigation", "playback", "source"):
         path = source.with_suffix("") / f"{module}.rs"
         shutil.copyfile(path, prior / path)
+    stage_frame_probe(prior)
     return prior
 
 

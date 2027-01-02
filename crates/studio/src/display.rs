@@ -481,6 +481,8 @@ impl Desk {
         #[cfg(feature="diagnostics")]
         if self.paint.diagnostics.active()&&!self.geometry.active()&&!self.repeat.active()&&self.retouch.preview().is_none(){
             self.paint.diagnostics.canvas(self.projects.current.key,self.editor.revision(),self.editor.doc().active);
+            #[cfg(feature = "device-trial")]
+            crate::paint::diagnostics::trial_frames::canvas(used_gpu, self.paint.backlog());
         }
         self.paint.paint(
             &painter,

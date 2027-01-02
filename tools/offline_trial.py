@@ -266,6 +266,67 @@ def playback_observations(record, pen, series, strokes, reference):
     return row
 
 
+FRAME_GROUPS = ("idle", "other", "waiting", "advance", "seal_only", "seal_advance")
+FRAME_COUNTERS = ("frames", "raster_points", "preview_points", "preview_frames", "unprojected_points",
+                  "after_lift", "backlog_peak", "pending_peak", "gpu_frames", "hot_frames",
+                  "rebuilt_tiles", "upload_bytes", "batches", "following_frames")
+DRAW_PARTS = ("setup", "callbacks", "encode", "submit", "cleanup")
+FRAME_TIMES = ("early_ink", "acquire", "layout", "encode_and_submit", "present")
+
+
+def frame_work(raw, pen, frames, series):
+    """Validate one serial synthetic pen phase. Export only known numeric fields."""
+    require(type(raw) is dict and counter(raw["missing"], "missing frame") == 0,
+            "Incomplete frame breakdown")
+    first = counter(raw["first_acquire_us"], "first acquire")
+    groups = {}
+    for key in FRAME_GROUPS:
+        src = raw[key]
+        row = {name: counter(src[name], name) for name in FRAME_COUNTERS}
+        n = row["frames"]
+        require(row["hot_frames"] <= row["gpu_frames"] <= n and row["after_lift"] <= n
+                and row["preview_frames"] <= n and row["following_frames"] <= n,
+                "Inconsistent frame coverage")
+        advanced = row["raster_points"] + row["preview_points"]
+        require(advanced >= n if key in ("advance", "seal_advance") else advanced == 0,
+                "Inconsistent frame progress")
+        if key in ("seal_only", "seal_advance"):
+            require(row["after_lift"] == n and row["backlog_peak"] == 0
+                    and row["pending_peak"] <= row["unprojected_points"] <= n * row["pending_peak"],
+                    "Incomplete pen seal")
+        else:
+            require(not row["unprojected_points"], "Early point retirement")
+        for name in FRAME_TIMES + DRAW_PARTS + ("following_acquire",):
+            pair = src[name]
+            require(type(pair) is list and len(pair) == 2, "Missing frame timing")
+            total, peak = (counter(value, name) for value in pair)
+            count = row["following_frames"] if name == "following_acquire" else n
+            require(peak <= total <= peak * count, "Inconsistent frame timing")
+            row[name] = [total, peak]
+        require(sum(row[k][0] for k in DRAW_PARTS) == row["encode_and_submit"][0],
+                "Frame cuts do not cover encode and submit")
+        groups[key] = row
+
+    def total(field):
+        return sum(row[field] for row in groups.values())
+
+    require(total("frames") == frames["all_frames"]
+            and total("frames") - groups["idle"]["frames"] == frames["interactive_frames"]
+            and groups["seal_only"]["frames"] + groups["seal_advance"]["frames"] == pen["lifts"]
+            and total("raster_points") == pen["drawn_by_raster"]
+            and total("preview_points") == pen["drawn_by_preview"]
+            and total("preview_frames") == pen["observed_frames"]
+            and total("unprojected_points") == pen["raw_no_frame"], "Incomplete frame evidence")
+    require(total("following_frames") + 1 == frames["all_frames"]
+            and sum(row["acquire"][0] - row["following_acquire"][0] for row in groups.values()) == first,
+            "Unmatched subsequent acquisitions")
+    for name in FRAME_TIMES:
+        require(series[name]["n"] == frames["all_frames"]
+                and max(row[name][1] for row in groups.values()) == series[name]["max_us"],
+                "Frame breakdown differs from phase timings")
+    return dict(first_acquire_us=first, **groups)
+
+
 def observations(sheet, expected, phase, *, playback_version=0, reference=False):
     """Validate one engine, phase and depth. Do not pool diagnostics across trials."""
     agg = sheet["aggregate"]
@@ -319,6 +380,9 @@ def observations(sheet, expected, phase, *, playback_version=0, reference=False)
         if window is not None:
             require(duration is not None and window["span_us"] // 1000 <= duration,
                     "Scheduled stroke window outside phase")
+    if "frame_work" in sheet:
+        require(playback_version and expected, "Unexpected frame breakdown")
+        metrics["frame_work"] = frame_work(sheet["frame_work"], pen, frames, series)
     series["frame"] = overall
     return dict(frame_p50=overall["p50_us"], frame_us=overall["p95_us"], frame_p99=overall["p99_us"],
                 samples={k: v["n"] for k, v in series.items()},
@@ -383,6 +447,7 @@ def measurements(data, count, reference, layered, failed, *, stream=False):
         for depth, sheet in zip((8, 16), data[phase]):
             label = f"{engine} {phase} {depth}-bit"
             try:
+                require(layered or "frame_work" not in sheet, "Frame breakdown outside generated layers")
                 metrics = observations(sheet, expected, phase, playback_version=version, reference=reference)
             except (KeyError, IndexError, TypeError):
                 raise failed(f"{label} missing diagnostic fields") from None
@@ -434,6 +499,9 @@ def publish(results, report, failed, *, delivery=None):
                for result in results for row in result.rows if "playback" in row}
     if len(windows) > 1:
         raise failed("Scheduled stroke windows differ between engines")
+    measured = {"frame_work" in row for result in results for row in result.rows if "playback" in row}
+    if len(measured) > 1:
+        raise failed("Partial frame breakdown across pen phases")
     if paired:
         expected, actual = results
         if not expected.paths or expected.paths != actual.paths:
@@ -465,6 +533,12 @@ def publish(results, report, failed, *, delivery=None):
     if windows == {True}:
         report("Scheduled stroke span runs from the first planned Down to the last observed settle. "
                "Sum excludes time between strokes. First visible ink to final completion is unavailable.")
+    if measured == {True}:
+        report("frame_work timings are [sum,max] in us. Advance means new Down/Move projection evidence. "
+               "Seal is terminal and hot means no atlas rebuild or source upload. "
+               "Backlog is paint work at canvas capture. Pending is original inputs lacking frame evidence. "
+               "Callbacks include composition, preview and intermediate submits. Submit times the final "
+               "queue call. Following acquire belongs to the next return, not GPU completion.")
     for index, (result, engine) in enumerate(zip(results, engines)):
         if delivery:
             identity.update(delivery="owner" if delivery[index] else "frame", position=index + 1)
@@ -576,6 +650,8 @@ def playback(emulator, report, failed, reference, *, stream=False):
                 for c in coverage)):
         raise failed("Individual synthetic input coverage mismatch")
     rows = measurements(data, count, reference, layered, failed, stream=stream)
+    if layered and any("frame_work" not in row for row in rows if row["phase"] in ("controls", "imports")):
+        raise failed("Missing synthetic pen frame breakdown")
     report("Both touch layouts passed 24 layer taps, 38 diameter and 38 foreground sampling frames")
     report(f"Checked {count} generated presets per depth and {41 * expected_commits} input samples")
     summary = {}
