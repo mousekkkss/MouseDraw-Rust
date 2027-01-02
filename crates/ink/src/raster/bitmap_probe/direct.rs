@@ -3,6 +3,8 @@
 use super::*;
 use crate::{Stroke, Surface, raster::Raster, symmetry::Projection};
 
+mod boundary;
+
 const W: usize = 157;
 const H: usize = 17;
 
