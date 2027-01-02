@@ -46,6 +46,12 @@ def main(experiment):
         cases = [CASES["shallow512"][0], CASES["shallow512"][1], CASES["shallow-budget"][0],
                  (512, 224, 4096, 48, 16, 1280, 0, 0),
                  (4096, 1536, 8192, 128, 16, 1024, 0, 0)]
+    elif experiment in ("held-growth", "held-growth-trace"):
+        base = "04592e4f2efc3cc07f5256ed39e0026ecafcbd8f"
+        compare = "a1358f6a5fec9198d645c0c75481b57b3845968f"
+        cases = [CASES["shallow512"][0], CASES["shallow512"][1],
+                 (512, 224, 4096, 48, 16, 1280, 0, 0),
+                 (4096, 1536, 8192, 128, 16, 1024, 0, 0)]
     elif experiment in ("held-middle", "held-middle-trace"):
         base = "cf058e23b9f5ae58d1e9472dd7660182a2a6a5a9"
         compare = "477a57da35bcf14b8abfbb4e00e154ac32b78e77"
@@ -142,7 +148,7 @@ def main(experiment):
             current = root / "comparison"
             subprocess.run(["git", "merge-base", "--is-ancestor", compare, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", current, compare], check=True)
-        tracing = experiment in ("trim-trace", "held-middle-trace", "held-small-trace", "held-room-trace")
+        tracing = experiment in ("trim-trace", "held-middle-trace", "held-small-trace", "held-room-trace", "held-growth-trace")
         if tracing:
             os.environ["MD_TEST_SHALLOW_TRACE"] = "1"
         for name, source in (("prior", prior), ("current", current)):
@@ -160,7 +166,7 @@ def main(experiment):
             os.environ["MD_TEST_FREE"] = str(case[1])
             first = None
             order = ("prior", "current", "current", "prior", "current", "prior", "prior", "current")
-            if experiment.startswith(("held-middle", "held-small", "held-room")) and i == 0:
+            if experiment.startswith(("held-middle", "held-small", "held-room", "held-growth")) and i == 0:
                 order = order * 4 + order[:4]
             for seq, name in enumerate(order):
                 print("case_pair", experiment, i, name, seq, flush=True)
