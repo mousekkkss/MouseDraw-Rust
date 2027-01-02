@@ -4,6 +4,13 @@ mod channels_test;
 mod region_test;
 mod lab_test;
 mod sparse;
+#[cfg(target_os = "linux")]
+mod inverse;
+
+#[cfg(target_os = "linux")]
+fn invert_task(s: &Selection, work: Work<'_>) -> Result<Selection> {
+    remap(s, |v| !v, work)
+}
 fn sum(m:&Selection)->u64{
     let [w,h]=m.size();
     (0..h).map(|y|(0..w).map(|x|u64::from(m.value(x,y))).sum::<u64>()).sum()

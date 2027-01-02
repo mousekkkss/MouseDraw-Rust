@@ -1,7 +1,8 @@
 //! A16 selection geometry, mask processing and auxiliary channels.
 //! Every materialized mask uses the same sparse grid as the painting engine.
-use mousedraw_canvas::{Coord, EDGE, PIXELS, SIDE, Selection, mul, tiles};
+use mousedraw_canvas::{Coord, EDGE, PIXELS, SIDE, Selection, SelectionPage, mul, tiles};
 use mousedraw_workset::Context;
+use std::sync::Arc;
 mod shape;
 pub use shape::{Shape, Transform, rasterize, transform};
 mod morph;
@@ -19,6 +20,9 @@ pub use color::{Match,wand,similar,color_range};
 pub mod lab;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "tests/combine_shared.rs"]
+mod combine_shared;
 
 pub const PAGE_BYTES: usize = 2 * PIXELS;
 const FULL: u16 = u16::MAX;
@@ -38,11 +42,21 @@ impl<'a> Work<'a> {
         Ok(Self { ctx: self.ctx, budget: self.budget.checked_sub(bytes).ok_or(LIMITED)? })
     }
     pub fn check(self) -> Result<()> { self.ctx.checkpoint() }
-    fn write(self, mask: &mut Selection, key: Coord, page: Vec<u16>) -> Result<()> {
+    fn charge(self, mask: &Selection, key: Coord, page: &[u16]) -> Result<()> {
         if mask.page(key).is_none() && page.iter().any(|v|*v!=mask.base()){
             self.reserve(mask.bytes()+PAGE_BYTES)?;
         }
+        Ok(())
+    }
+    fn write(self, mask: &mut Selection, key: Coord, page: Vec<u16>) -> Result<()> {
+        self.charge(mask, key, &page)?;
         mask.set_page(key,page)
+    }
+    fn share(self, mask: &mut Selection, key: Coord, page: &Arc<SelectionPage>) -> Result<()> {
+        // The next edit may detach every alias. Charge its full logical
+        // size and normalize explicit background pages just as write does.
+        self.charge(mask, key, page.values())?;
+        mask.set_shared_page(key, Arc::clone(page))
     }
 }
 
@@ -83,28 +97,38 @@ pub fn combine(before: Option<&Selection>, next: &Selection, mode: Mode, work: W
     };
     let base=mode.apply(a.base(),next.base());
     let mut out=Selection::new(a.size(),base);
-    for key in a.iter().map(|(k,_)|k).chain(next.iter().map(|(k,_)|k).filter(|k|a.page(*k).is_none())) {
+    // Preserve the original visit order and checkpoint per coordinate.
+    // Only skip arithmetic when the absent operand's base is an exact
+    // identity or annihilator for every A16 word, including edge padding.
+    for (key, left) in a.shared_pages() {
         work.check()?;
-        let (x,y)=(a.page(key),next.page(key));
-        let page=match (x,y){
-            (Some(x),Some(y))=>{
-                let mut result=vec![0;PIXELS];
-                mousedraw_canvas::combine_coverage(x,y,&mut result,op);
-                result
+        if let Some(right) = next.page(key) {
+            let mut result = vec![0; PIXELS];
+            mousedraw_canvas::combine_coverage(left.values(), right, &mut result, op);
+            work.write(&mut out, key, result)?;
+            continue;
+        }
+        let fill = next.base();
+        match (mode, fill) {
+            (Mode::Add | Mode::Subtract, 0) | (Mode::Intersect, FULL) => work.share(&mut out, key, left)?,
+            (Mode::Add | Mode::Subtract, FULL) | (Mode::Intersect, 0) => continue,
+            _ => {
+                let page = left.values().iter().map(|&v| mode.apply(v, fill)).collect();
+                work.write(&mut out, key, page)?;
             }
-            (Some(x),None)=>{
-                let fill=next.base();
-                if matches!((mode,fill),(Mode::Add,FULL)|(Mode::Subtract,FULL)|(Mode::Intersect,0)){continue;}
-                x.iter().map(|&p|mode.apply(p,fill)).collect()
+        }
+    }
+    for (key, right) in next.shared_pages().filter(|(k, _)| a.page(*k).is_none()) {
+        work.check()?;
+        let fill = a.base();
+        match (mode, fill) {
+            (Mode::Add, 0) | (Mode::Intersect, FULL) => work.share(&mut out, key, right)?,
+            (Mode::Add, FULL) | (Mode::Subtract | Mode::Intersect, 0) => continue,
+            _ => {
+                let page = right.values().iter().map(|&v| mode.apply(fill, v)).collect();
+                work.write(&mut out, key, page)?;
             }
-            (None,Some(y))=>{
-                let fill=a.base();
-                if matches!((mode,fill),(Mode::Add,FULL)|(Mode::Subtract|Mode::Intersect,0)){continue;}
-                y.iter().map(|&p|mode.apply(fill,p)).collect()
-            }
-            (None,None)=>continue,
-        };
-        work.write(&mut out,key,page)?;
+        }
     }
     Ok(out)
 }
