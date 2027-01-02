@@ -66,8 +66,11 @@ macro_rules! spill_item {
 macro_rules! writer_result {
     ($writer:expr, $stage:literal, $operation:expr) => {{
         let result = $operation;
-        #[cfg(feature = "diagnostics")]
         if let Err(reason) = &result {
+            if *reason == SCRATCH_MEMORY {
+                $writer.scratch_refused($stage);
+            }
+            #[cfg(feature = "diagnostics")]
             $writer.problem($stage, reason);
         }
         result
@@ -106,6 +109,9 @@ struct Disk {
     // Per spool, not per segment or layer. Count verified archives only.
     index_fallbacks: AtomicUsize,
     scratch_restarts: AtomicUsize,
+    // The last denied stage and page ordinal only. No document values,
+    // filenames, new strings or locks in the failing allocator.
+    scratch_stage: AtomicUsize,
 }
 
 // During undo a restored version can leave the archive directory before
@@ -511,7 +517,17 @@ struct Writer<'a> {
     directory: Directory,
 }
 
+const DENIED: [&str; 5] = ["unknown", "scratch_pixels", "scratch_selection", "readback", "expand"];
+const STAGE_RANGE: usize = MAX_PAGES + 1;
+
 impl<'a> Writer<'a> {
+    #[cold]
+    fn scratch_refused(&self, stage: &'static str) {
+        let kind = DENIED.iter().position(|&s| s == stage).unwrap_or(0);
+        let key = 1 + kind * STAGE_RANGE + self.directory.pages.min(MAX_PAGES);
+        self.disk.scratch_stage.store(key, Ordering::Relaxed);
+    }
+
     #[cfg(feature = "diagnostics")]
     #[cold]
     fn problem(&self, stage: &'static str, reason: &str) {
@@ -908,8 +924,8 @@ impl<'a> Writer<'a> {
         for (segment, slot) in self.created.locations() {
             self.step()?;
             let record = segment.records.get(slot).ok_or(BAD)?;
-            writer_result!(self, "readback", spill_item!(Read, record.read_at(segment, &mut self.codec))
-                .and_then(|()| spill_item!(Expand, self.codec.decode(record.header))))?;
+            writer_result!(self, "readback", spill_item!(Read, record.read_at(segment, &mut self.codec)))?;
+            writer_result!(self, "expand", spill_item!(Expand, self.codec.decode(record.header)))?;
         }
         #[cfg(feature = "heap-trace")]
         spill_time::phase(spill_time::Phase::Publish);
@@ -975,6 +991,7 @@ impl Spool {
                 stale: AtomicUsize::new(0),
                 index_fallbacks: AtomicUsize::new(0),
                 scratch_restarts: AtomicUsize::new(0),
+                scratch_stage: AtomicUsize::new(0),
             }),
             recent,
         })
@@ -992,6 +1009,14 @@ impl Spool {
     #[doc(hidden)]
     pub fn scratch_restarts(&self) -> usize {
         self.disk.scratch_restarts.load(Ordering::Relaxed)
+    }
+
+    /// A diagnostic hint, independent of success accounting. Even a
+    /// recovered refusal may supply the most recent stage.
+    #[doc(hidden)]
+    pub fn last_scratch_failure(&self) -> Option<(&'static str, usize)> {
+        let key = self.disk.scratch_stage.load(Ordering::Relaxed).checked_sub(1)?;
+        Some((DENIED[key / STAGE_RANGE], key % STAGE_RANGE))
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -1226,12 +1251,14 @@ impl Spool {
             let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
             let mut writer = Writer::new(&self.disk, context, pool, planes).with_selection(selection);
             writer.history = charge.is_some();
-            if writer.history && (previous.active_pages >= 512
-                || prior.is_none() && snapshot::large_initial_write(planes.iter().map(Tiles::len)))
-            {
+            let initial = writer.history && prior.is_none()
+                && snapshot::large_initial_write(planes.iter().map(Tiles::len));
+            if initial || writer.history && previous.active_pages >= 512 {
                 writer.last_yield = Some(std::cell::Cell::new(writer.work.get()));
             }
-            if restart || writer.history && snapshot::anticipate_capture(previous.active_pages,
+            // Even an empty active layer can follow thousands of other
+            // pages. Claim its first workspace before allocating the index.
+            if initial || restart || writer.history && snapshot::anticipate_capture(previous.active_pages,
                 prior.map_or(0, |p| p.pages().page_count()))
             {
                 let _ready = writer.codec.anticipate_plane();

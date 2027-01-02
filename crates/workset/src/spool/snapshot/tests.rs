@@ -447,6 +447,7 @@ fn failed_page_reservation_stops_before_replaying_the_directory() {
         spool.freeze_snapshot(snapshot, None, LIMIT, &ctx)
     });
     assert_eq!(result.err().as_deref(), Some(SCRATCH_MEMORY));
+    assert_eq!(spool.last_scratch_failure(), Some(("scratch_pixels", 0)));
     assert_eq!(spool.used_bytes(), 0);
     assert_eq!(spool.scratch_restarts(), 0);
     let (key, next) = e.cold_snapshot(0).unwrap();

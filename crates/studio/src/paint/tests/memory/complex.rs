@@ -129,7 +129,8 @@ fn settle_history(desk: &mut crate::desk::Desk) -> u128 {
         std::thread::sleep(std::time::Duration::from_millis(1));
         desk.poll_resources();
     }
-    assert!(desk.resources.warning.is_empty(), "{}", desk.resources.warning);
+    assert!(desk.resources.warning.is_empty(), "{} scratch={:?}", desk.resources.warning,
+        desk.resources.spool.as_ref().and_then(|(_, disk)| disk.last_scratch_failure()));
     start.elapsed().as_micros()
 }
 
