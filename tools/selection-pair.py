@@ -19,14 +19,15 @@ TESTS = {
 }
 
 
-def main(package):
+def main(package, live):
     assert os.environ["GITHUB_ACTIONS"] == "true" and __debug__
     source, test, mark, extra = TESTS[package]
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         base = folder / "old"
-        subprocess.run(["git", "merge-base", "--is-ancestor", BASE, "HEAD"], check=True)
-        subprocess.run(["git", "worktree", "add", "--detach", base, BASE], check=True)
+        parent = "f4eafb19ea1dd5314d9014ae68b49aba7d7f22a3" if live else BASE
+        subprocess.run(["git", "merge-base", "--is-ancestor", parent, "HEAD"], check=True)
+        subprocess.run(["git", "worktree", "add", "--detach", base, parent], check=True)
         assert (base / source).read_bytes() == Path(source).read_bytes()
         for name, checkout in (("prior", base), ("current", Path.cwd())):
             prepare(checkout, folder / name, package=package)
@@ -61,4 +62,6 @@ def main(package):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("package", choices=TESTS)
-    main(parser.parse_args().package)
+    parser.add_argument("--live", action="store_true")
+    args = parser.parse_args()
+    main(args.package, args.live)

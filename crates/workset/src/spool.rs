@@ -398,6 +398,21 @@ impl Stored {
     }
 
     fn selection(&self, codec: &mut Codec) -> Result<Arc<SelectionPage>, String> {
+        // Exactly like a live tile, an immutable A16 page already decoded
+        // from a durable record needs verification, not a second decode.
+        // Hold a strong witness through the read but never the mutex.
+        if self.identity.proof.is_some() {
+            let live = match &*lock(&self.identity.resident) {
+                Resident::Selection(live) => live.upgrade(),
+                Resident::Rgba(_) => return Err(BAD.into()),
+            };
+            if let Some(page) = live {
+                self.verify(codec)?;
+                return Ok(page);
+            }
+        }
+        #[cfg(test)]
+        tests::selection::decoding();
         self.load(codec)?;
         let Resident::Selection(live) = &mut *lock(&self.identity.resident) else {
             return Err(BAD.into());

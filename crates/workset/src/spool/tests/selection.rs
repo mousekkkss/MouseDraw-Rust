@@ -6,6 +6,7 @@ use std::{cell::Cell, sync::atomic::AtomicBool};
 mod cost;
 mod cache;
 mod identity;
+mod live;
 
 const BASE: u16 = 17;
 const SMALL: u32 = 1024;
@@ -14,6 +15,7 @@ const MODES: [&str; 6] = ["repeat", "four", "unique", "split", "pixel", "invert"
 #[derive(Clone, Copy, Default, Debug)]
 struct Counts {
     captures: usize,
+    decodes: usize,
     reads: usize,
     writes: usize,
     read_bytes: u64,
@@ -34,6 +36,13 @@ fn count<R>(f: impl FnOnce() -> R) -> (Counts, R) {
 pub(in crate::spool) fn capture() {
     if let Some(mut c) = PROBE.get() {
         c.captures += 1;
+        PROBE.set(Some(c));
+    }
+}
+
+pub(in crate::spool) fn decoding() {
+    if let Some(mut c) = PROBE.get() {
+        c.decodes += 1;
         PROBE.set(Some(c));
     }
 }
