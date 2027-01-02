@@ -106,6 +106,41 @@ fn rejected_table_or_raw_reservation_keeps_original_identity_and_fallback_availa
 }
 
 #[test]
+fn refused_page_row_or_root_owner_cannot_publish_a_partial_colour_tail() {
+    let base = Tiles::default();
+    let mut old = base.clone();
+    let key = [0, 0];
+    publish(&mut old, &base, key);
+    publish(&mut old, &base, [1, 0]);
+    let expected = snapshot(&old, key);
+    let expected_next = snapshot(&old, [1, 0]);
+    // The original frame forces a page replacement, band COW and
+    // directory COW. Deny each last small allocation independently.
+    for after in 0..3 {
+        let mut image = old.clone();
+        let token = image.token();
+        let mut tail = CoatTail::default();
+        DENY_INK_OWNER.set(Some(after));
+        assert!(tail.project(&mut image, &base, 17, 31, 18).is_none());
+        assert_eq!(DENY_INK_OWNER.replace(None), None, "owner {after}");
+        tail.finish(&mut image);
+        assert!(token.matches(&image));
+        assert!(Arc::ptr_eq(image.tile(key).unwrap(), old.tile(key).unwrap()));
+        assert_eq!(snapshot(&image, key), expected);
+        let span = tail.project(&mut image, &base, 17, 31, 18).unwrap();
+        span.fill([711, 401, 19, 0]);
+        tail.finish(&mut image);
+        let mut next = expected.clone();
+        let start = offset(17, 31);
+        next[start..start + 18].fill([711, 401, 19, 0]);
+        assert_eq!(snapshot(&image, key), next);
+        assert_eq!(snapshot(&image, [1, 0]), expected_next);
+        assert_eq!(snapshot(&old, key), expected);
+        assert!(!token.matches(&image));
+    }
+}
+
+#[test]
 fn held_preview_can_promote_while_later_rows_and_finish_cannot_allocate() {
     let key = [0, 0];
     let base = Tiles::default();

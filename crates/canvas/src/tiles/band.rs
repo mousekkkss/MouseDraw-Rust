@@ -176,7 +176,7 @@ impl Band {
         next.extend_from_slice(&old[..i]);
         if let Some(page) = fresh { next.push((x, page)); }
         next.extend_from_slice(&old[i..]);
-        Some((Arc::new(next), i))
+        Some((super::checked_owner(next)?, i))
     }
 
     #[inline]
@@ -398,7 +398,7 @@ impl Directory {
                 let extra = usize::from(growing == Some(group[0].0));
                 let mut slots = reserved(group.len().checked_add(extra)?)?;
                 slots.extend(group.iter().map(|(_, b)| b.slots()[0].clone()));
-                Band::Shared(Arc::new(slots))
+                Band::Shared(super::checked_owner(slots)?)
             };
             next.push((group[0].0, band));
         }
@@ -525,7 +525,7 @@ impl Tiles {
             // be ready before a visible or weakly referenced root moves.
             let mut next = self.0.detached(x, y)?;
             next.add_page(x, y, make)?;
-            self.0 = Arc::new(next);
+            self.0 = super::checked_owner(next)?;
             return Arc::get_mut(&mut self.0)?.get_mut(&y)?.unique_page(x);
         }
         Arc::get_mut(&mut self.0)?.add_page(x, y, make)

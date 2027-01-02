@@ -24,6 +24,32 @@ pub use rows::ColdBatch;
 mod coat_tail;
 pub(crate) use coat_tail::CoatTail;
 
+// A raw working page can use the last heap slot needed by its owner or
+// a detached band. Test the owner's size class immediately before Arc::new
+// on the writer thread. Like the existing multiply preflight, this detects
+// exhaustion, not a reservation against a concurrent allocator.
+#[cfg(test)]
+thread_local! {
+    static DENY_INK_OWNER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[inline]
+fn checked_owner<T>(value: T) -> Option<Arc<T>> {
+    const { assert!(align_of::<T>() <= align_of::<usize>()); }
+    let words = 2 + size_of::<T>().div_ceil(size_of::<usize>());
+    #[cfg(test)]
+    let words = DENY_INK_OWNER.with(|cell| {
+        let Some(n) = cell.get() else { return words; };
+        cell.set(n.checked_sub(1));
+        if n == 0 { usize::MAX } else { words }
+    });
+    let mut header = Vec::<usize>::new();
+    header.try_reserve_exact(words).ok()?;
+    std::hint::black_box(header.as_ptr());
+    drop(header);
+    Some(Arc::new(value))
+}
+
 pub struct Tile {
     body: Body,
 }
@@ -74,7 +100,8 @@ impl Tile {
             tile.settle_previous_multiply();
         }
         let Some(data) = RawPage::copy(tile, transient) else { return false; };
-        *tile = Arc::new(Self::new(Storage::Raw(data)));
+        let Some(next) = checked_owner(Self::new(Storage::Raw(data))) else { return false; };
+        *tile = next;
         true
     }
 
@@ -214,11 +241,10 @@ impl Tiles {
         let [cx, cy] = coord(x, y);
         let i = offset(x, y);
         let tile = self.page_or_new(cx, cy, || {
-            let make = || Tile::blank_ink(blank, transient, i);
-            let new = make().or_else(|| {
+            let make = || checked_owner(Tile::blank_ink(blank, transient, i)?);
+            make().or_else(|| {
                 if reclaim.take().is_some_and(|ready| ready()) { make() } else { None }
-            })?;
-            Some(Arc::new(new))
+            })
         })?;
         Tile::working_with(tile, transient, i, span(x, width), reclaim)
     }

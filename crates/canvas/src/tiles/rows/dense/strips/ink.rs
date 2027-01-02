@@ -135,7 +135,7 @@ impl Tile {
             // original identity until a complete replacement is ready.
             let mut next = Strips::copy_for_write(tile)?;
             prepare(&mut next)?;
-            *tile = Arc::new(Self::from_ink_strips(next)?);
+            *tile = crate::tiles::checked_owner(Self::from_ink_strips(next)?)?;
         }
         Some(())
     }

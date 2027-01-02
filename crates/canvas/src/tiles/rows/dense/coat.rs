@@ -249,7 +249,8 @@ impl Tiles {
         let Ok(blocks) = table.into_boxed_slice().try_into() else { return false; };
         let data = Coat { base: base.cloned(), blocks };
         let Some(page) = Dense::pigment(Samples::Coat(data), None) else { return false; };
-        let mut replacement = Some(Arc::new(Tile::new(Storage::Dense(page))));
+        let Some(next) = crate::tiles::checked_owner(Tile::new(Storage::Dense(page))) else { return false; };
+        let mut replacement = Some(next);
         let Some(slot) = self.page_or_new(key[0], key[1], || replacement.take()) else {
             return false;
         };
@@ -295,7 +296,8 @@ impl Tiles {
             // copied. Keep its identity and release any redundant buffer.
             if page.contiguous_pixels().is_some() { continue; }
             if let Some(data) = raw {
-                *page = Arc::new(Tile::new(Storage::Raw(data)));
+                let Some(next) = crate::tiles::checked_owner(Tile::new(Storage::Raw(data))) else { return false; };
+                *page = next;
                 if remaining != 0 && complete && sparse::seal_private_edge(page)
                 {
                     remaining -= 1;

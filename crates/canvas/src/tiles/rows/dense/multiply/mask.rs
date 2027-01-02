@@ -89,10 +89,7 @@ fn prepare(base: &Arc<Tile>, mask: &MultiplyMask, origin: [u16; 2]) -> Option<Ar
 }
 
 fn checked_page(next: Handle) -> Option<Arc<Tile>> {
-    let mut header = Vec::<usize>::new();
-    header.try_reserve_exact(2 + size_of::<Tile>().div_ceil(size_of::<usize>())).ok()?;
-    drop(header);
-    Some(Arc::new(Tile::new(Storage::Dense(next))))
+    crate::tiles::checked_owner(Tile::new(Storage::Dense(next)))
 }
 
 // The archive still held the previous Multiply's input at down. Its

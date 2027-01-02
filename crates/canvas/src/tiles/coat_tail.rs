@@ -43,8 +43,9 @@ impl CoatTail {
         // immutable preceding multiply when the final writer needs room.
         if let Some(input) = baseline.tile(key) { input.settle_previous_multiply(); }
         let data = RawPage::blank(CLEAR, true)?;
+        let next = checked_owner(Tile::new(Storage::Raw(data)))?;
         let page = pixels.page_or_new(key[0], key[1], || None)?;
-        let old = std::mem::replace(page, Arc::new(Tile::new(Storage::Raw(data))));
+        let old = std::mem::replace(page, next);
         self.slots[index] = Some(Pending {
             key, old, base: baseline.tile(key).cloned(), cursor: 0,
         });
