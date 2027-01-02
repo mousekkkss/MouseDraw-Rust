@@ -83,7 +83,13 @@ def main():
     tier = int(sys.argv[1])
     assert tier in (512, 1024, 2048, 3072, 4096) and os.geteuid() != 0 and __debug__
     cases = scenarios(tier)
-    if len(sys.argv) == 5:
+    child = len(sys.argv) == 6
+    mode = sys.argv[-1] if child else os.environ.get("MD_KERNEL_CAPTURE", "normal")
+    assert mode in ("normal", "trace")
+    trace = mode == "trace"
+    if trace:
+        os.environ["MD_TEST_SHALLOW_TRACE"] = "1"
+    if child:
         # systemd has dropped privileges before launching this interpreter.
         index, trial = map(int, sys.argv[2:4])
         root = Path(sys.argv[4])
@@ -93,11 +99,19 @@ def main():
     os.environ["CARGO_PROFILE_RELEASE_LTO"] = "thin"
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        prepare(Path.cwd(), root / "bench")
+        features = "mousedraw-workset/diagnostics,heap-trace" if trace else None
+        prepare(Path.cwd(), root / "bench", features=features)
+        selected = os.environ.get("SCENARIO", "all") or "all"
+        if selected != "all":
+            assert 1 <= int(selected) <= len(cases)
+        order = 3 if selected == "all" else int(os.environ.get("MD_TIGHT_TRIALS", 6))
+        assert order in (3, 6, 18)
         for index, case in enumerate(cases):
+            if selected != "all" and int(selected) != index + 1:
+                continue
             high, maximum = limits(case)
             seed = root / f"seed-{index}"
-            for trial in range(3):
+            for trial in range(order):
                 # Alternate order after creating the common serial oracle.
                 arms = ["control", "kernel"] if trial % 2 == 0 else ["kernel", "control"]
                 for arm in arms:
@@ -114,7 +128,7 @@ def main():
                             "--property=MemoryAccounting=yes", "--property=MemorySwapMax=0",
                             f"--property=MemoryHigh={high}M", f"--property=MemoryMax={maximum}M",
                             "--working-directory=" + str(Path.cwd()), sys.executable, "-B",
-                            str(Path(__file__).resolve()), str(tier), str(index), str(trial), str(root)
+                            str(Path(__file__).resolve()), str(tier), str(index), str(trial), str(root), mode
                         ], check=True, timeout=410)
 
 

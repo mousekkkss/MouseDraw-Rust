@@ -95,6 +95,7 @@ jobs:
           if [[ "$SUITE" == repeat-proof ]]; then opts+=(--proof); fi
           if [[ "$MD_FOOTPRINT_VARIANT" == kernel ]]; then
             [[ "$SUITE" == shallow && "$CASE" == shallow* ]]
+            if [[ "${{ inputs.trace_extra }}" == true ]]; then export MD_KERNEL_CAPTURE=trace; fi
             exec python3 -B -u tools/kernel-memory.py "${CASE#shallow}"
           fi
           if [[ "$SUITE" == shallow-signal ]]; then
