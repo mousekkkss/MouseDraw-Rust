@@ -73,7 +73,8 @@ def main(experiment):
                  (4096, 1536, 8192, 128, 8, 4096, 0, 0)]
     elif experiment in ("held-mono-exact", "held-mono-exact-trace",):
         base = "7b51ac325d3078fe7ed819fc94d90323a0fb6d39"
-        compare = "06c9784defaa0ac45c213dce7568b5a9d2842451"
+        # Same budgets, motion and sample order as the pre-fix pressure run.
+        compare = "12f7f1d3057209e20f0dbdc7cc749907090e85ff"
         cases = [CASES["shallow512"][1],
                  CASES["shallow512"][0],
                  (512, 224, 4096, 48, 16, 1280, 0, 0),
