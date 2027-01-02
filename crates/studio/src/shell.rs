@@ -55,6 +55,8 @@ pub struct Options {
     pub tablet_cluster: Option<[f32; 2]>,
     pub overlay: bool,
     pub pinned: bool,
+    /// Ordered action shortcuts for the touch menu. Empty uses the defaults.
+    pub pad_favorites: Vec<u16>,
     /// Tablet and floating workspace layer-panel width. The sketch rail
     /// has separate visibility, so expanding this never hides that rail.
     pub pad_layer_strip: bool,
@@ -99,12 +101,14 @@ impl Default for Options {
             creative_rows:[0;6],
             creative_anchor:None,
             pinned: false,
+            pad_favorites: Vec::new(),
             pad_layer_strip: false,
         }
     }
 }
 impl Options {
     pub fn validated(mut self) -> Self {
+        self.pad_favorites.truncate(64);
         self.scale = self.scale.clamp(0.75, 1.75);
         self.symmetry=self.symmetry.normalized();
         self.creative_anchor=self.creative_anchor.filter(|a|a.iter().all(|v|v.is_finite()))

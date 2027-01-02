@@ -79,8 +79,11 @@ fn actions_follow_the_original_groups_and_new_layer_is_a_real_edit(){
     let card=|d:&Desk,code:u16|d.context.read_response(Id::new(("pad-action",code))).map(|r|r.rect);
     let import=card(&d,3).unwrap();
     let save=card(&d,6).unwrap();
-    assert!(import.right() < save.left() && import.top()==save.top());
+    assert!(save.bottom() <= import.top() && save.left()==import.left());
     assert!(import.height()>=41.);
+    let group=|d:&Desk,i:usize|d.context.read_response(Id::new(("pad-group",i))).unwrap().rect;
+    assert!(group(&d,0).right()<=save.left());
+    assert!(group(&d,1).top()>=group(&d,0).bottom());
     for (tab,id) in [(3,58),(5,348),(4,100)]{
         let r=d.context.read_response(Id::new(("pad-group",tab as usize))).unwrap().rect;
         tap(&mut d,r.center(),Source::Finger);
@@ -88,11 +91,57 @@ fn actions_follow_the_original_groups_and_new_layer_is_a_real_edit(){
         assert!(card(&d,373).is_none());
     }
     let layers=d.editor.doc().layers.len();
+    let common=group(&d,0);
+    tap(&mut d,common.center(),Source::Finger);
     let new=card(&d,110).unwrap();
     tap(&mut d,new.center(),Source::Pen);
     assert!(!d.shell.tray.open());
     assert_eq!(d.editor.doc().layers.len(),layers+1);
     assert_eq!(d.editor.revision(),1);
+}
+
+#[test]
+fn pinning_routes_only_the_exposed_canvas_to_ink_and_close_restores_normal_dismissal(){
+    for page in [Page::Actions,Page::Selection] {
+        let mut d=desk(Mode::Tablet);
+        d.toggle_tray(page);
+        for _ in 0..4{frame(&mut d);}
+        let button=|d:&Desk,pin:bool|d.context.read_response(Id::new(("pad-header",page,pin))).unwrap().interact_rect;
+        let pin=button(&d,true);
+        assert!(pin.is_positive());
+        let canvas=d.view.rect.center();
+        assert!(!d.in_canvas(canvas));
+        tap(&mut d,pin.center(),Source::Finger);
+        assert!(d.shell.tray.pinned && d.in_canvas(canvas));
+        assert!(!d.in_canvas(pin.center()));
+        let before=d.editor.revision();
+        let close=button(&d,false);
+        tap(&mut d,close.center(),Source::Pen);
+        assert!(!d.shell.tray.open() && !d.shell.tray.pinned);
+        assert_eq!(d.editor.revision(),before);
+    }
+}
+
+#[test]
+fn tablet_panel_controls_stay_inside_small_and_rotated_workspaces(){
+    for page in [Page::Selection,Page::Actions] {
+        let mut d=desk(Mode::Tablet);
+        d.toggle_tray(page);
+        for size in [[1280,800],[384,735],[735,310],[300,435],[800,1280]] {
+            d.size=size;
+            for _ in 0..4{frame(&mut d);}
+            let ctx=&d.context;
+            let close=ctx.read_response(Id::new(("pad-header",page,false))).unwrap().interact_rect;
+            let foot=if page==Page::Actions{Id::new("pad-edit-favorites")}else{Id::new(("pad-action",177u16))};
+            let footer=ctx.read_response(foot).unwrap().interact_rect;
+            let rail=if page==Page::Actions{"pad-group"}else{"pad-selection-group"};
+            let first=ctx.read_response(Id::new((rail,0usize))).unwrap().interact_rect;
+            for r in [close,footer,first]{
+                assert!(r.is_positive() && ctx.screen_rect().contains_rect(r),"{size:?} {page:?} {r:?}");
+            }
+            assert!(close.bottom()<=first.top() && first.right()<=footer.left());
+        }
+    }
 }
 
 #[test]
@@ -148,6 +197,7 @@ impl Desk{
         };
         self.toggle_tray(page);
         if k==8{
+            self.shell.tray.selection_category=1;
             self.shell.tray.submenu=Some((271,strip::SELECT));
         }
     }
@@ -169,6 +219,8 @@ fn selection_submenus_are_interactive_and_never_forward_a_pen_down_to_the_canvas
         tap(&mut d,off.center(),Source::Finger);
         assert!(d.shell.tray.is(Page::Selection));
         assert_eq!(d.editor.revision(),before);
+        let group=d.context.read_response(Id::new(("pad-selection-group",1usize))).unwrap().interact_rect;
+        tap(&mut d,group.center(),Source::Finger);
         let parent=rect(&d,"pad-action",271);
         tap(&mut d,parent.center(),Source::Pen);
         assert_eq!(d.selection_tool_id(),None);

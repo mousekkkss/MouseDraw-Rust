@@ -2,46 +2,108 @@
 //! dispatcher. A parent button opens the menu without executing its first child.
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 impl Entry {
     fn branch(name:&'static str,icon:Icon,codes:&'static [u16])->Self {
         Self { children:Some(codes), ..Self::cmd(name,icon,codes[0]) }
     }
 }
 
+// Keep tool hit IDs tied to the command ribbon, independent of visual order.
+const TOOLS: [(u16,&str);12]=[
+    (271,"矩形选框"),(328,"椭圆选框"),(272,"套索"),
+    (331,"多边套索"),(332,"磁性套索"),(273,"魔棒"),
+    (333,"快速选择"),(334,"对象选择"),(335,"选择笔"),
+    (336,"擦除选区"),(337,"收缩选择"),(338,"移动选区"),
+];
+const FOOTER: [(u16,&str);3]=[(176,"全选"),(179,"反向"),(177,"取消选择")];
+
 impl Desk {
-    pub(super) fn pad_selection_actions(&mut self, ui:&mut Ui) {
-        self.tray_list(ui,176..=179);
-        let tools = E::branch("选区工具",Icon::Square,strip::SELECT);
-        let command = |id| E::cmd(self.shortcuts.title(id),self.pad_icon(id),id);
-        let layers = [tools,command(180),command(181),command(182),command(183)];
-        self.action_cards(ui,&layers);
-        ui.separator();
-        self.tray_list(ui,184..=187);
-        ui.separator();
-        self.action_cards(ui,&[
-            E::cmd("选择并遮住…",Icon::ScanLine,189),
-            E::branch("修改",Icon::SlidersHorizontal,&[196,197,198,199,200]),
-            E::cmd("扩大选取",Icon::ChevronRight,201),
-            E::cmd("选取相似",Icon::ChevronRight,202),
-            E::cmd("遮住所有对象…",Icon::Scan,188),
-        ]);
-        ui.separator();
-        let command = |id| E::cmd(self.shortcuts.title(id),self.pad_icon(id),id);
-        let paths = [command(203),command(415),command(416),
-            E::branch("图层不透明区域",Icon::Layers,&[190,191,192,193,194,195]),
-            command(204),command(205)];
-        self.action_cards(ui,&paths);
-        ui.separator();
-        self.action_cards(ui,&[
-            E::cmd("载入选区…",Icon::ChevronRight,206),
-            E::cmd("存储选区…",Icon::Save,207),
-            E::branch("选区图层",Icon::Layers,&[171,172,173,174,175]),
-            E::cmd("通道与直方图",Icon::Layers,354),
-            E::cmd("从选区建立蒙版",Icon::CircleDashed,129),
-            E::cmd("选区复制到新图层",Icon::Copy,113),
-            E::cmd("描边选区…",Icon::Brush,43),
-            E::cmd("自定义选区启动器…",Icon::Settings2,208),
-        ]);
+    pub(super) fn selection_body(&mut self,ui:&mut Ui,category:usize){
+        let r=ui.available_rect_before_wrap();
+        let c=color(ui);
+        let inset=if r.width()<235.{4.}else{10.};
+        let bar=(r.height()*0.135).clamp(38.,62.).min(r.height()*0.29);
+        let top=cell(r.left()+inset,r.top(),r.width()-inset*2.,bar);
+        let foot=top.translate(vec2(0.,r.height()-bar));
+        let edge=Stroke::new(1.,c.edge);
+        ui.painter().hline(top.x_range(),top.bottom(),edge);
+        ui.painter().hline(foot.x_range(),foot.top(),edge);
+        let mut header=section(ui,"selection-header",top.shrink2(vec2(0.,3.)));
+        if self.tray_load_selection(&mut header) && !self.shell.tray.pinned {self.shell.tray.close();}
+        let body=cell(r.left()+3.,top.bottom()+1.,r.width()-6.,r.height()-2.*bar-2.);
+        let mut scrolling=section(ui,"selection-list",body);
+        egui::ScrollArea::vertical().id_salt(("pad-selection-page",category))
+            .max_height(body.height()).min_scrolled_height(1.).auto_shrink([false,false])
+            .show(&mut scrolling,|ui|{
+                if category==0{self.selection_grid(ui,body.height());}
+                else{self.selection_page(ui,category);}
+            });
+        let width=foot.width()/3.;
+        for (i,(id,title)) in FOOTER.into_iter().enumerate(){
+            let button=cell(foot.left()+width*i as f32,foot.top(),width,foot.height());
+            let hit=ui.interact(button,Id::new(("pad-action",id)),Sense::click());
+            let item=E::cmd(title,self.pad_icon(id),id);
+            let enabled=item.enabled(self);
+            if i>0{
+                ui.painter().vline(button.left(),button.shrink2(vec2(0.,bar*0.34)).y_range(),edge);
+            }
+            if enabled&&hit.hovered(){ui.painter().rect_filled(button.shrink(3.),5.,c.hover);}
+            let ink=if enabled{c.text}else{c.sub.gamma_multiply(0.6)};
+            center(ui,button,title,((width-4.)/4.).clamp(9.,14.),ink);
+            if enabled&&hit.clicked(){self.tray_run(item.action);}
+        }
+    }
+
+    fn selection_grid(&mut self,ui:&mut Ui,height:f32){
+        let c=color(ui);
+        let w=ui.available_width()/3.;
+        let h=(height/4.).clamp(64.,94.);
+        let (_,grid)=ui.allocate_space(vec2(w*3.,h*4.));
+        for (i,(code,title)) in TOOLS.into_iter().enumerate(){
+            let index=strip::SELECT.iter().position(|&id|id==code).expect("selection tool");
+            let item=E::tool(self,code);
+            let r=cell(grid.left()+w*(i%3) as f32,grid.top()+h*(i/3) as f32,w,h);
+            let hit=ui.interact(r,Id::new(("touch-grid","创建选区",index)),Sense::click());
+            let enabled=item.enabled(self);
+            let active=item.active(self);
+            let ink=if !enabled{c.grip}else if active{c.accent}else{c.text};
+            if enabled&&hit.hovered(){ui.painter().rect_filled(r.shrink(3.),6.,c.hover);}
+            let icon=cell(r.left(),r.center().y-26.,w,26.);
+            strip::draw_symbol(ui,icon,code,item.icon,22.,ink);
+            let name=cell(r.left(),r.center().y+6.,w,21.);
+            center(ui,name,title,((w-4.)/4.).clamp(9.,13.),ink);
+            if enabled&&hit.clicked(){self.tray_run(item.action);}
+        }
+    }
+
+    fn selection_page(&mut self,ui:&mut Ui,category:usize){
+        match category{
+            1=>{
+                self.action_cards(ui,&[E::branch("选区工具",Icon::Square,strip::SELECT)]);
+                self.tray_list(ui,[329,330,178,204,205,206,207,208]);
+            }
+            2=>{
+                self.action_cards(ui,&[
+                    E::branch("选区图层",Icon::Layers,&[171,172,173,174,175]),
+                    E::branch("图层不透明区域",Icon::Layers,&[190,191,192,193,194,195]),
+                    E::cmd("从选区建立蒙版",Icon::CircleDashed,129),
+                    E::cmd("选区复制到新图层",Icon::Copy,113),
+                    E::cmd("通道与直方图",Icon::Layers,354),
+                ]);
+                if self.tray_selection_sources(ui) && !self.shell.tray.pinned {self.shell.tray.close();}
+                self.tray_list(ui,180..=183);
+            }
+            3=>self.tray_list(ui,184..=189),
+            4=>{
+                self.action_cards(ui,&[E::branch("修改",Icon::SlidersHorizontal,&[196,197,198,199,200])]);
+                self.tray_list(ui,[201,202,203,43]);
+            }
+            5=>self.tray_list(ui,[415,416,191,413]),
+            _=>{}
+        }
     }
 
     pub(super) fn pad_icon(&self,code:u16)->Icon{

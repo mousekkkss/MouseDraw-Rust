@@ -113,7 +113,7 @@ impl Desk {
             && !self.catalogue.pen_open
     }
     pub fn in_canvas(&self, p: Pos2) -> bool {
-        !self.shell.tray.open()
+        !self.shell.tray.blocks_canvas()
             && self.workbench_available(p)
             && self.view.rect.contains(p)
             && self

@@ -658,7 +658,9 @@ fn offscreen_draw_and_readback() {
             continue;
         }
         if matches!(std::env::var("MOUSEDRAW_FRAME_SET").as_deref(), Ok("menus"))
-            && !(name.starts_with("dock-") && name.ends_with("-menu")) && name!="desktop" {
+            && !(name.starts_with("dock-") && name.ends_with("-menu"))
+            && !matches!(name,"desktop"|"dock-pad-actions"|"dock-pad-selection"|"dock-pad-small"
+                              |"dock-pad-cascade"|"dock-portrait-cascade") {
             continue;
         }
         let session = tempfile::tempdir().unwrap();

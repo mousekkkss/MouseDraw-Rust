@@ -19,12 +19,16 @@ impl Page{
         Self::View=>"画布视图",Self::Draw=>"绘制工具",Self::Edit=>"编辑工具",Self::More=>"更多",
     }}
     fn light(self)->bool{matches!(self,Self::Draw|Self::Edit|Self::More)}
+    fn split(self)->bool{matches!(self,Self::Actions|Self::Selection)}
 }
 
 #[derive(Default)]
 pub(crate) struct Trays{
     page:Option<Page>,
     category:usize,
+    selection_category:usize,
+    editing_favorites:bool,
+    pinned:bool,
     submenu:Option<(u16,&'static [u16])>,
     mode:Mode,
     key:u64,
@@ -32,8 +36,11 @@ pub(crate) struct Trays{
 impl Trays{
     pub(crate) fn is(&self,page:Page)->bool{self.page==Some(page)}
     pub(crate) fn open(&self)->bool{self.page.is_some()}
+    pub(crate) fn blocks_canvas(&self)->bool{self.open() && !self.pinned}
     pub(crate) fn close(&mut self)->bool{
         self.submenu=None;
+        self.pinned=false;
+        self.editing_favorites=false;
         self.page.take().is_some()
     }
 }
@@ -119,9 +126,9 @@ impl Entry{
 
 fn placement(s:Rect,mode:Mode,page:Page)->(Pos2,f32,f32){
     let light=page.light();
-    let margin=if light{8.}else{16.};
+    let margin=if light||page.split()&&s.width()<400.{8.}else{16.};
     let width=(if light{(0.49*s.width()).clamp(302.,376.)}
-        else if page==Page::Tools{434.}else{366.})
+        else if page.split(){380.}else if page==Page::Tools{434.}else{366.})
         .min((s.width()-2.*margin).max(80.));
     let x=if mode==Mode::Sketch{s.right()-margin-width}
         else if page==Page::View{s.center().x-width/2.}
@@ -131,14 +138,15 @@ fn placement(s:Rect,mode:Mode,page:Page)->(Pos2,f32,f32){
         Mode::Float=>if s.height()<590.{60.}else{68.},
         _=>if s.height()<=680.{59.}else if s.width()<1010.{62.}else{66.},
     };
-    (pos2(x,top),width,(s.bottom()-top-margin).max(60.))
+    let height=(s.bottom()-top-margin).max(60.);
+    (pos2(x,top),width,if page.split(){height.min(526.)}else{height})
 }
 
 impl Desk{
     pub(crate) fn toggle_tray(&mut self,page:Page){
         let t=&mut self.shell.tray;
         if t.is(page){t.close();}else{
-            t.submenu=None;
+            t.close();
             t.page=Some(page);
             t.mode=self.shell.active_layout;
             t.key=self.projects.current.key;
@@ -157,7 +165,11 @@ impl Desk{
     }
     fn tray_run(&mut self,action:Action){
         use Action::*;
-        self.shell.tray.close();
+        if self.shell.tray.pinned && matches!(action,Command(_)|Turn(_)|System(_)) {
+            self.shell.tray.submenu=None;
+        } else {
+            self.shell.tray.close();
+        }
         match action{
             Command(id)=>{self.run_command(id);}
             Page(page)=>self.toggle_tray(page),
@@ -188,17 +200,18 @@ impl Desk{
         let state=&self.shell.tray;
         let Some(page)=state.page else{return;};
         let mode=self.shell.active_layout;
-        if self.focus||self.gallery.open||self.creative_active()||self.close||self.shell.settings
+        if self.focus||self.gallery.open||self.creative_active()||self.close||self.shell.settings||self.lan.open
             ||self.shell.chooser||self.projects.current.key!=state.key||state.mode!=mode
             ||self.ai.full()||self.projects.modal()||self.materials.modal()||self.shortcuts.modal(){
             self.shell.tray.close();return;
         }
         let (pos,w,h)=placement(ctx.screen_rect(),mode,page);
         let light=page.light();
-        let inner=if light{13}else{14};
+        let inner=if page.split(){0}else if light{13}else{14};
         let c=Chrome::from_visuals(&ctx.style().visuals);
         let fill=if ctx.style().visuals.dark_mode&&c.mist.r()<50{
-            if light{C::from_rgb(39,40,43)}else{C::from_rgb(43,44,47)}
+            if page.split(){C::from_rgb(38,38,41)}
+            else if light{C::from_rgb(39,40,43)}else{C::from_rgb(43,44,47)}
         }else{c.sheet};
         let response=Area::new(Id::new(("touch-tray",page)))
             .fixed_pos(pos).order(Order::Foreground).movable(false).constrain(false)
@@ -210,6 +223,11 @@ impl Desk{
                     .shadow(egui::epaint::Shadow{offset:[0,7],blur:24,spread:0,color:C::from_black_alpha(54)})
                     .inner_margin(Margin::same(inner)).show(ui,|ui|{
                         ui.set_width((w-2.*(inner as f32+1.)).max(28.));
+                        if page.split() {
+                            ui.set_height((h-2.).max(1.));
+                            self.split_pad(ui,page);
+                            return;
+                        }
                         ui.spacing_mut().item_spacing=vec2(5.,5.);
                         let mut remaining=h-2.*(inner as f32+1.);
                         if !light{
@@ -227,7 +245,7 @@ impl Desk{
                     });
             });
         let pop=self.pad_submenu(ctx);
-        if ctx.input(|i|!i.focused||i.pointer.any_pressed()&&
+        if ctx.input(|i|!i.focused||!self.shell.tray.pinned&&i.pointer.any_pressed()&&
             i.pointer.interact_pos().is_some_and(|p|p.y>=pos.y&&!response.response.rect.contains(p)
                 &&!pop.is_some_and(|r|r.contains(p)))){
             self.shell.tray.close();

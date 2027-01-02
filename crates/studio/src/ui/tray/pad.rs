@@ -1,6 +1,8 @@
 use super::*;
 use Entry as E;
 mod selection;
+mod favorites;
+mod split;
 
 const GROUPS:[&str;8]=["常用","文件","编辑","图像","图层","滤镜","视图","窗口"];
 
@@ -21,13 +23,6 @@ impl Desk{
                 ui.separator();
                 self.touch_links(ui);
             }
-            Page::Selection=>{
-                if self.tray_load_selection(ui){self.shell.tray.close();}
-                let items=strip::SELECT.iter().map(|&id|E::tool(self,id)).collect::<Vec<_>>();
-                self.tray_grid(ui,"创建选区",&items,4,false);
-                ui.separator();
-                self.pad_selection_actions(ui);
-            }
             Page::View=>{
                 let doc=self.editor.doc();
                 ui.weak(format!("{} × {} px   {:.0} DPI   RGB {} 位   {:.0}°",doc.width,doc.height,doc.dpi,
@@ -43,23 +38,6 @@ impl Desk{
                 self.zoom_presets(ui);
                 self.tray_list(ui,209..=242);
                 self.tray_list(ui,13..=21);
-            }
-            Page::Actions=>{
-                let n=if ui.available_width()<280.{4}else{6};
-                let gap=5.;
-                let width=(ui.available_width()-gap*(n-1)as f32)/n as f32;
-                let c=color(ui);
-                let (_,tabs)=ui.allocate_space(vec2(ui.available_width(),73.));
-                for (i,name) in GROUPS.iter().enumerate(){
-                    let r=cell(tabs.left()+(i%n)as f32*(width+gap),tabs.top()+(i/n)as f32*39.,width,34.);
-                    let hot=i==self.shell.tray.category;
-                    let hit=ui.interact(r,Id::new(("pad-group",i)),Sense::click());
-                    if hot||hit.hovered(){ui.painter().rect_filled(r,5.,if hot{c.pink}else{c.hover});}
-                    center(ui,r,name,13.,if hot{c.accent}else{c.text});
-                    if hit.clicked(){self.shell.tray.category=i;}
-                }
-                ui.separator();
-                self.pad_actions(ui);
             }
             _=>{}
         }
@@ -136,38 +114,7 @@ impl Desk{
                 self.tray_list(ui,[313,314,315,316,317,354,401,322,323,324,325,22,23,24,25]);
                 self.tray_list(ui,373..=379);
             }
-            _=>{
-                self.action_cards(ui,&[
-                    E::new("参考图",I::ImagePlus,Action::Reference),E::cmd("新建工程",I::File,1),
-                    E::cmd("置入图像",I::ImagePlus,3),E::cmd("保存工程",I::Save,6),
-                    E::cmd("工程另存为",I::Copy,7),E::cmd("保存副本到设备",I::Copy,8),
-                ]);
-                ui.separator();
-                self.action_cards(ui,&[
-                    E::cmd("导出作品",I::Download,9),E::new("批量导出",I::Images,Action::Export("batchExport")),
-                    E::new("导出首选项",I::Settings2,Action::Export("exportSettings")),E::cmd("切片与导出",I::Grid,66),
-                ]);
-                self.source_action(ui);
-                ui.separator();
-                self.action_cards(ui,&[
-                    E::new("历史版本",I::History,Action::Versions),E::cmd("PSD 往返编辑",I::ArrowLeftRight,10),
-                    E::cmd("画布大小",I::Crop,61),E::cmd("裁剪与拉直",I::Crop,62),
-                    E::cmd("图层复合",I::Layers,406),E::cmd("新建矢量图层",I::PenTool,292),
-                    E::cmd("矢量线设置…",I::PenTool,295),E::cmd("钢笔",I::PenTool,288),
-                    E::cmd("混色…",I::Palette,379),E::cmd("仿制源…",I::Copy,296),
-                    E::cmd("历史与快照",I::History,317),E::cmd("动作面板",I::Images,401),
-                    E::cmd("色彩管理与校样…",I::Palette,397),E::cmd("批处理…",I::Layers,405),
-                    E::cmd("管理画板",I::Crop,169),E::cmd("通道与直方图",I::Layers,354),
-                    E::cmd("路径…",I::PenTool,413),E::cmd("尺规与透视…",I::Grid,230),
-                    E::cmd("标尺与参考线",I::Ruler,225),E::cmd("来自图层的图框",I::Layers,170),
-                    E::cmd("矢量钢笔",I::PenTool,285),E::new("素材库",I::LibraryBig,Action::Materials),
-                    E::cmd("局域网同步",I::FolderSync,22),E::cmd("新建图层",I::Layers,110),
-                    E::cmd("清除图层",I::BrushCleaning,116),E::cmd("工作台设置",I::Settings2,23),
-                    E::cmd("关闭工程",I::X,12),E::new("搜索命令",I::Search,Action::Shortcuts),
-                ]);
-                ui.separator();
-                self.touch_links(ui);
-            }
+            _=>self.favorites_body(ui),
         }
     }
     fn touch_links(&mut self,ui:&mut Ui){
@@ -205,7 +152,7 @@ impl Desk{
     // completely readable and takes the whole touch target in either column.
     fn action_cards(&mut self,ui:&mut Ui,commands:&[Entry]){
         let c=color(ui);
-        let cols=if ui.available_width()<225.{1}else{2};
+        let cols=if ui.available_width()<315.{1}else{2};
         let w=(ui.available_width()-5.*(cols-1) as f32)/cols as f32;
         for row in commands.chunks(cols){
             let labels=row.iter().map(|item|ui.painter().layout(item.title.to_owned(),
