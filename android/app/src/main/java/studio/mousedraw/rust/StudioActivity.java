@@ -31,6 +31,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
     private static final int CAMERA_REQUEST = 483;
     private static final String FULLSCREEN = "studio.window.fullscreen";
     private final WindowMode mode = new WindowMode();
+    private final EditorViewport editorViewport = new EditorViewport();
     private Integer originalBarBehavior;
     private StudioSurface surface;
     private RenderLoop render;
@@ -63,21 +64,26 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         FrameLayout wrapper = new FrameLayout(this);
         wrapper.addView(surface, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         if (Build.VERSION.SDK_INT >= 30) {
+            // Keep the renderer and its hit targets at their pre-IME size.
+            // A short viewport can otherwise clip the focused widget out of
+            // a ScrollArea and trigger a hide/resize/show feedback loop.
+            surface.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> positionEditor());
             getWindow().setDecorFitsSystemWindows(false);
             wrapper.setOnApplyWindowInsetsListener((view, insets) -> {
                 // In immersive mode a transient bar overlays the canvas.
-                // Avoid changing coordinates under a moving stylus when it
-                // appears. A window caption, cutout or IME always takes space.
+                // A window caption or cutout always takes space.
                 int chrome = mode.active() ? WindowInsets.Type.captionBar() : WindowInsets.Type.systemBars();
-                Insets padding = insets.getInsets(chrome
-                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                Insets padding = insets.getInsets(chrome | WindowInsets.Type.displayCutout());
                 Insets bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars());
                 Insets gestures = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemGestures());
                 int home = insets.getInsetsIgnoringVisibility(WindowInsets.Type.mandatorySystemGestures()).bottom;
                 int buttons = insets.getInsetsIgnoringVisibility(WindowInsets.Type.tappableElement()).bottom;
+                int bottom = WindowMode.bottom(padding.bottom, buttons, home);
                 view.setPadding(WindowMode.side(padding.left, bars.left, gestures.left), padding.top,
                         WindowMode.side(padding.right, bars.right, gestures.right),
-                        WindowMode.bottom(padding.bottom, buttons, home));
+                        bottom);
+                editorViewport.insets(insets.getInsets(WindowInsets.Type.ime()).bottom, bottom);
+                positionEditor();
                 return WindowInsets.CONSUMED;
             });
         }
@@ -243,6 +249,13 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         render.controls(RenderLoop.BACK);
     }
 
+    private void positionEditor() {
+        // Translate the View, not just its pixels. Android maps touch and
+        // stylus samples into the matching local coordinates automatically.
+        int up = editorViewport.offset(surface.getHeight());
+        if (surface.getTranslationY() != -up) surface.setTranslationY(-up);
+    }
+
     private void editSession(int editor, boolean sensitive) {
         if (Build.VERSION.SDK_INT >= 33 && activeEditor != editor) {
             if (releaseEditorBack != null) {
@@ -261,6 +274,8 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
             }
         }
         activeEditor = editor;
+        editorViewport.focus(editor);
+        positionEditor();
         surface.keyboard(editor, sensitive);
     }
 
@@ -396,6 +411,13 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
                 boolean multiWindow = isInMultiWindowMode();
                 if (mode.toggle(multiWindow)) applyWindowMode(false, false);
                 else render.message(RenderLoop.STATUS, "退出多窗口模式后可以切换全屏");
+            }
+            case 16 -> {
+                // Geometry is separate from editSession: selection and
+                // scrolling must never restart or reopen the input method.
+                String[] line = argument.split(":", 3);
+                if (resumed && editorViewport.line(Integer.parseInt(line[0]),
+                        Integer.parseInt(line[1]), Integer.parseInt(line[2]))) positionEditor();
             }
             default -> render.message(RenderLoop.STATUS, "系统请求未识别");
         }

@@ -118,6 +118,9 @@ pub enum Request {
     /// Positive identifiers belong to exactly one focused text editor.
     /// Zero closes the input session. The caret is physical [x,y,w,h].
     Keyboard { session: u32, caret: [i32; 4], sensitive: bool },
+    /// Android: move the visible line above the IME without restarting input.
+    /// Vertical surface pixels only, including for protected fields.
+    EditorLine { session: u32, top: i32, height: i32 },
     Copy(String),
     Paste,
     ScanPairing,

@@ -95,6 +95,7 @@ fn dispatch(env: &mut JNIEnv<'_>, host: &JObject<'_>, app: &mut App) -> Result<(
             Request::Keyboard { session: 0, .. } => (7, String::new()),
             Request::Keyboard { session, sensitive: true, .. } => (10, session.to_string()),
             Request::Keyboard { session, .. } => (6, session.to_string()),
+            Request::EditorLine { session, top, height } => (16, format!("{session}:{top}:{height}")),
             Request::ScanPairing => (8, String::new()),
             Request::OpenBatch => (9, String::new()),
             Request::RestoreAndroid => (11, String::new()),

@@ -96,6 +96,7 @@ impl Editor {
         output.state.clear_undoer();
         output.state.store(ui.ctx(),id);
         if output.response.has_focus() {
+            super::reveal_row(ui, &output.response);
             self.protected.seen = Some(id);
             self.protected.limit = limit.clamp(1,MAX_CHARS);
         }

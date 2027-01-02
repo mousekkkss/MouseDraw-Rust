@@ -198,12 +198,13 @@ impl Desk {
                 }
             });
             ui.label("电脑地址与端口");
-            ui.add(
+            let address = ui.add(
                 TextEdit::singleline(&mut self.lan.address)
                     .char_limit(96)
                     .desired_width(f32::INFINITY)
                     .hint_text("192.168.1.8:46321"),
             );
+            crate::ime::reveal_row(ui, &address);
             ui.label("配对码");
             self.ime.secret(ui, "lan-pairing", &mut self.lan.key, "电脑本次生成的配对码", 70);
             if self.lan.address.starts_with("[fe80:") {
@@ -576,6 +577,7 @@ impl Desk {
                     .clicked();
             });
         if close {
+            self.dismiss_editor();
             self.lan.hide();
         }
     }

@@ -5,6 +5,15 @@ use egui::{Context, Event as Ui, Id, ImeEvent, Key, Pos2, Rect, vec2};
 
 mod masked;
 
+/// Older Android windows and split-screen changes may still shorten a form.
+/// Reveal its focused row in the scroll area before publishing the last pass.
+pub(crate) fn reveal_row(ui: &egui::Ui, response: &egui::Response) {
+    if response.has_focus() && !ui.clip_rect().intersects(response.rect) {
+        ui.scroll_to_rect_animation(response.rect, None, egui::style::ScrollAnimation::none());
+        ui.ctx().request_discard("reveal focused text row");
+    }
+}
+
 pub(crate) struct EditorTarget {
     id: Id,
     area: Rect,
@@ -32,6 +41,7 @@ pub struct Editor {
     area: Option<Rect>,
     session: u32,
     sent: (u32, [i32; 4]),
+    line: Option<(u32, i32, i32)>,
     retap: bool,
     defer_blur: Option<Id>,
     draft: String,
@@ -107,6 +117,7 @@ impl Editor {
 
     fn publish(&mut self, requests: &mut Vec<Request>, caret: [i32;4]) {
         let session = if self.active() { self.session } else { 0 };
+        if session == 0 { self.line = None; }
         let reopen = std::mem::take(&mut self.retap);
         if self.sent != (session, caret) || (reopen && session != 0) {
             requests.push(Request::Keyboard {
@@ -215,6 +226,7 @@ impl Desk {
             return;
         }
         let mut caret = [0;4];
+        let mut line = None;
         if let Some(EditorTarget { id, area, cursor }) = target
             && self.context.memory(|m| m.focused() == Some(id))
         {
@@ -222,10 +234,19 @@ impl Desk {
                 self.clear_preedit();
             }
             self.ime.activate(id,area);
-            if !self.android {
+            if self.android {
+                let [_, top, _, height] = caret_rect(cursor, self.ppp);
+                line = Some((self.ime.session, top, height));
+            } else {
                 caret = caret_rect(cursor,self.ppp);
             }
         } else {
+            // A clipped editor can still own egui focus with no IME output.
+            // Retire that focus before hiding, otherwise a resize can expose
+            // the same widget and open the keyboard again without a tap.
+            if self.android && let Some(id) = self.ime.field {
+                self.context.memory_mut(|m| m.surrender_focus(id));
+            }
             self.clear_preedit();
             self.ime.protected.reset();
             self.ime.area = None;
@@ -233,6 +254,10 @@ impl Desk {
             self.ime.suspended = None;
         }
         self.ime.publish(&mut self.requests,caret);
+        if let Some((session, top, height)) = line && self.ime.line != line {
+            self.ime.line = line;
+            self.requests.push(Request::EditorLine { session, top, height });
+        }
     }
 
     fn commit_text(&mut self, text: &str) {

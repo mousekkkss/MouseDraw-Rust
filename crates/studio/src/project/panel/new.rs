@@ -227,16 +227,18 @@ impl New {
                 title.request_focus();
                 self.focus = false;
             }
+            crate::ime::reveal_row(ui, &title);
             ui.strong(".mds");
         });
         ui.add_space(4.);
         ui.label(RichText::new("保存位置").color(c.sub).size(12.));
-        ui.add_sized(
+        let folder = ui.add_sized(
             [ui.available_width(), 33.],
             TextEdit::singleline(&mut self.folder)
                 .id(egui::Id::new("new-project-folder"))
                 .hint_text("绘画工程 /    可填写子文件夹"),
         );
+        crate::ime::reveal_row(ui, &folder);
         ui.add_space(5.);
         let w = ((ui.available_width() - 82.) * 0.5).max(63.);
         ui.horizontal(|ui| {

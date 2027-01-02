@@ -750,6 +750,7 @@ impl Desk {
                 )),
                 Request::ReleaseAndroidCopy(_) => {}
                 Request::TouchPolicy { profile, palm } => native::touch_policy(profile,palm),
+                Request::EditorLine { .. } => {}
                 Request::Keyboard { session, caret, sensitive } => {
                     // Password fields accept direct characters and paste
                     // without sending the session through a candidate UI.

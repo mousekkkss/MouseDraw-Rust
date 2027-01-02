@@ -71,6 +71,74 @@ fn tap(d:&mut Desk, area:Rect, source:Source, release:Phase) {
 }
 
 #[test]
+fn clipped_android_editor_cannot_reopen_itself_when_the_keyboard_retracts() {
+    let (mut d, mut page) = setup(true);
+    page.show(&mut d, Some(0));
+    let token = d.ime.session;
+    assert!(d.ime.accepts(token));
+    d.requests.clear();
+    // A field outside the clip rect produces no IME output even when
+    // egui still owns focus. Simulate a window too short to reveal it.
+    for offset in [410., 0., 410., 0.] {
+        page.offset = offset;
+        page.show(&mut d, None);
+        assert!(!d.ime.active());
+        assert!(!d.ime.accepts(token));
+    }
+    assert!(matches!(d.requests.as_slice(), [Request::Keyboard { session: 0, .. }]));
+    tap(&mut d, page.areas[0], Source::Finger, Phase::Up);
+    page.show(&mut d, None);
+    assert!(d.ime.active());
+    assert_ne!(token, d.ime.session);
+}
+
+#[test]
+fn protected_row_stays_masked_and_focused_across_a_short_scroll_view() {
+    let mut d = Desk::new(PathBuf::new(), true, None);
+    d.ppp = 1.;
+    let ctx = d.context.clone();
+    let mut value = zeroize::Zeroizing::default();
+    let mut frame = |d: &mut Desk, height: f32, focus: bool| {
+        let mut raw = d.take_frame_input();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(560., height)));
+        let mut target = None;
+        let _ = ctx.run(raw, |ctx| {
+            d.ime.begin(ctx, false);
+            CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(210.);
+                    if focus {
+                        let id = ui.make_persistent_id(("protected-input", "test-pair"));
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                    d.ime.secret(ui, "test-pair", &mut value, "pair", 70);
+                    ui.add_space(40.);
+                });
+            });
+            target = editor_target(ctx);
+        });
+        d.sync_editor(target);
+    };
+    frame(&mut d, 360., true);
+    let token = d.ime.session;
+    assert!(d.ime.accepts(token));
+    assert!(d.requests.iter().any(|r| matches!(r, Request::Keyboard { sensitive: true, .. })));
+    d.requests.clear();
+    ime(&mut d, ImeEvent::Preedit("synthetic".into()));
+    for height in [145., 145., 360., 360.] {
+        frame(&mut d, height, false);
+        assert!(d.ime.accepts(token));
+        assert_eq!(d.ime.draft, "•");
+        assert_eq!(d.ime.protected.active, d.ime.field);
+        assert!(d.ime.area.unwrap().top() < height);
+    }
+    assert!(d.requests.iter().all(|r| matches!(r, Request::EditorLine { session, .. } if *session == token)));
+    ime(&mut d, ImeEvent::Commit("1234".into()));
+    frame(&mut d, 360., false);
+    assert!(value.as_str() == "1234");
+}
+
+#[test]
 fn keyboard_resize_keeps_the_moving_editor_and_its_composition() {
     let (mut d, mut page) = setup(true);
     page.show(&mut d, Some(0));
@@ -85,7 +153,10 @@ fn keyboard_resize_keeps_the_moving_editor_and_its_composition() {
         assert!(!old.intersects(page.areas[0]));
         assert!(d.ime.accepts(initial));
         assert_eq!(d.ime.draft, "pin");
+        assert!(d.requests.iter().any(|r| matches!(r, Request::EditorLine { session, height, .. }
+            if *session == initial && *height > 0)));
         assert!(!d.requests.iter().any(|r| matches!(r, Request::Keyboard { .. })));
+        d.requests.clear();
     }
     ime(&mut d, ImeEvent::Commit("拼".into()));
     page.show(&mut d, None);
