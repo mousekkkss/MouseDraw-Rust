@@ -37,6 +37,47 @@ fn writer() -> Raster {
     Raster { shared_material: true, memory: StrokeMemory::tracked(), ..Default::default() }
 }
 
+#[test]
+fn real_pressure_samples_and_release_keep_the_order_and_only_pack_fine_mono() {
+    let events = (0..24).map(|i| InkPoint::new(
+        -91. + 26. * i as f32, 59. + ((i % 8) as f32 - 4.).abs() * 7.,
+        0.6 + (i % 7) as f32 * 0.063, i * 4167,
+    )).collect::<Vec<_>>();
+    for sixteen in [false, true] {
+        let b = Brush {
+            pressure_size: true, minimum_size: 0.41, contact: Contact::Legacy, ..mono()
+        }.at_contact(Tool::Brush, sixteen);
+        let new_stroke = || {
+            let mut stroke = Stroke::new(b.clone(), Tool::Brush, INK, 157);
+            let mem = stroke.track_memory();
+            stroke.enable_opening_replay();
+            assert!(stroke.live_display());
+            (stroke, mem)
+        };
+        let (mut reference, old_mem) = new_stroke();
+        let (mut active, mem) = new_stroke();
+        let mut gold = Target(Sheet::new(), ROOM);
+        let mut display = Target(Sheet::new(), ROOM - 1);
+        let (mut expected, mut actual) = (Vec::new(), Vec::new());
+        for range in [0..1, 1..10, 10..14, 14..20] {
+            reference.push_batch_into(&events[range.clone()], &mut gold, &mut expected);
+            active.push_batch_into(&events[range], &mut display, &mut actual);
+            assert_eq!(actual, expected);
+            assert!(display.0.pixels == gold.0.pixels);
+            let packed = display.0.table.iter().flatten()
+                .any(|v| matches!(v.0, DisplayBlock::Compact(_)));
+            assert_eq!(packed, sixteen);
+        }
+        let up = InkPoint::new(21., 73., 0.29, 100_008);
+        let a = reference.finish_batch_at_into(&events[20..], up, &mut gold, &mut expected);
+        let b = active.finish_batch_at_into(&events[20..], up, &mut display, &mut actual);
+        assert!(b.is_some() && a == b);
+        assert!(!old_mem.refused() && !mem.refused());
+        assert_eq!(actual, expected);
+        assert!(display.0.pixels == gold.0.pixels);
+    }
+}
+
 // Inspect raw words as well as the projected image. A half-away change
 // below a capped, near-transparent overlay can be invisible on this frame.
 fn check_pages(actual: &Raster, reference: &Raster) -> usize {
@@ -108,7 +149,7 @@ fn sparse_holes_and_dense_predecessors_survive_sheet_and_ceiling_changes() {
     let edge = Dab { x: 82., y: 31., radius: 12., ..dab };
     let changed = Dab { ceiling: 0.84, ..edge };
     let shifted = Dab { x: 29., y: 75., texture: 0.127, ..edge };
-    let packets = [&[dab][..], &[middle][..], &[edge, changed][..], &[shifted][..], &[middle][..]];
+    let packets: [&[Dab]; 5] = [&[dab], &[middle], &[edge, changed], &[shifted], &[middle]];
     for (i, group) in packets.into_iter().enumerate() {
         if i == 1 { display.1 = ROOM - 1; }
         let terminal = i == 4;

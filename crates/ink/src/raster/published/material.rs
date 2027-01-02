@@ -84,6 +84,7 @@ impl Material {
     ) -> bool {
         debug_assert_eq!(paint.len(), peaks.len());
         debug_assert!(at < COUNT && !paint.is_empty() && at % SIDE + paint.len() <= SIDE);
+        if mem.refused() { return true; }
         if paint.iter().any(|c| c[3] != 0 && c[..3] != tint[..3]) { return false; }
         let Some(bits) = self.bits(key, at, peaks) else { return false; };
         let Some(page) = Page::slot(pages, key, mem, || {
