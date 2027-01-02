@@ -440,7 +440,7 @@ impl Desk {
                 crate::dock::chrome::glyph(ui, x, Icon::X, 15., c.sub);
                 ui.painter()
                     .hline(hdr.x_range(), hdr.bottom(), Stroke::new(1., c.edge));
-                egui::ScrollArea::vertical()
+                crate::ime::scroll_form()
                     .id_salt("new-form")
                     .max_height((rect.height() - 154.).max(84.))
                     .show(ui, |ui| {

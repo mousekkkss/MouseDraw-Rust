@@ -105,7 +105,7 @@ fn protected_row_stays_masked_and_focused_across_a_short_scroll_view() {
         let _ = ctx.run(raw, |ctx| {
             d.ime.begin(ctx, false);
             CentralPanel::default().show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                scroll_form().show(ui, |ui| {
                     ui.add_space(210.);
                     if focus {
                         let id = ui.make_persistent_id(("protected-input", "test-pair"));
@@ -127,7 +127,7 @@ fn protected_row_stays_masked_and_focused_across_a_short_scroll_view() {
     ime(&mut d, ImeEvent::Preedit("synthetic".into()));
     for height in [145., 145., 360., 360.] {
         frame(&mut d, height, false);
-        assert!(d.ime.accepts(token));
+        assert!(d.ime.accepts(token), "protected editor lost at height {height}");
         assert_eq!(d.ime.draft, "•");
         assert_eq!(d.ime.protected.active, d.ime.field);
         assert!(d.ime.area.unwrap().top() < height);

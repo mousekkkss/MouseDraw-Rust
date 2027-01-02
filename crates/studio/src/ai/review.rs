@@ -9,7 +9,7 @@ fn modal(ctx:&Context,id:&'static str,w:f32,body:impl FnOnce(&mut Ui)){
         let area=ctx.screen_rect();
         ui.set_width((area.width()-54.).clamp(208.,w));
         theme(ui);
-        egui::ScrollArea::vertical().id_salt(id).max_height((area.height()-78.).max(108.)).show(ui,body);
+        crate::ime::scroll_form().id_salt(id).max_height((area.height()-78.).max(108.)).show(ui,body);
     });
 }
 impl Room{

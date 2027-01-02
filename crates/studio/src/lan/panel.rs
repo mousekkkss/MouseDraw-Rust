@@ -542,7 +542,7 @@ impl Desk {
                 glyph(ui, x, Icon::X, 15., c.sub);
                 ui.painter()
                     .hline(r.x_range(), r.bottom(), Stroke::new(1., c.edge));
-                egui::ScrollArea::vertical()
+                crate::ime::scroll_form()
                     .id_salt("lan-scroll")
                     .max_height((ctx.screen_rect().height() - 150.).max(84.))
                     .show(ui, |ui| {

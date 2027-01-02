@@ -5,11 +5,18 @@ use egui::{Context, Event as Ui, Id, ImeEvent, Key, Pos2, Rect, vec2};
 
 mod masked;
 
+/// egui updates animated targets *after* laying out the next pass, even with
+/// a zero duration. Apply programmatic scrolling directly so the discarded
+/// pass already positions the next one. Gesture scrolling stays unchanged.
+pub(crate) fn scroll_form() -> egui::ScrollArea {
+    egui::ScrollArea::vertical().animated(false)
+}
+
 /// Older Android windows and split-screen changes may still shorten a form.
 /// Reveal its focused row in the scroll area before publishing the last pass.
 pub(crate) fn reveal_row(ui: &egui::Ui, response: &egui::Response) {
     if response.has_focus() && !ui.clip_rect().intersects(response.rect) {
-        ui.scroll_to_rect_animation(response.rect, None, egui::style::ScrollAnimation::none());
+        ui.scroll_to_rect(response.rect, None);
         ui.ctx().request_discard("reveal focused text row");
     }
 }
