@@ -46,6 +46,12 @@ def main(experiment):
         cases = [CASES["shallow512"][0], CASES["shallow512"][1], CASES["shallow-budget"][0],
                  (512, 224, 4096, 48, 16, 1280, 0, 0),
                  (4096, 1536, 8192, 128, 16, 1024, 0, 0)]
+    elif experiment in ("held-standard",):
+        base = "9c8c13ea6f65131e7118d7235bdf88d30cc27327"
+        compare = "fa405120bc922f1610855c78421f7c4a8d919a97"
+        cases = [CASES["shallow1024"][1],
+                 (512, 352, 4096, 48, 8, 4096, 0, 0),
+                 (4096, 1536, 8192, 128, 8, 4096, 0, 0)]
     elif experiment in ("held-growth", "held-growth-trace"):
         base = "04592e4f2efc3cc07f5256ed39e0026ecafcbd8f"
         compare = "a1358f6a5fec9198d645c0c75481b57b3845968f"
@@ -168,6 +174,8 @@ def main(experiment):
             order = ("prior", "current", "current", "prior", "current", "prior", "prior", "current")
             if experiment.startswith(("held-middle", "held-small", "held-room", "held-growth")) and i == 0:
                 order = order * 4 + order[:4]
+            elif experiment.startswith("held-standard") and i == 0:
+                order = order * 2
             for seq, name in enumerate(order):
                 print("case_pair", experiment, i, name, seq, flush=True)
                 digest = run(root / name, name, case, seq, seed, False)
