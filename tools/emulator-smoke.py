@@ -229,7 +229,10 @@ class Emulator:
 
     def open_traces(self):
         pids = set()
-        for phase in ("open_tap", "open_key"):
+        # Each activation must pass by itself, even on a cold process.
+        # The sequence aborts at its first failure. Never retry an open.
+        repeats = 12 if os.environ.get("MD_OPEN_STRESS") == "1" else 1
+        for phase in ("open_tap",) + ("open_key",) * repeats:
             self.command("shell", "am", "force-stop", APP)
             output = self.command("shell", "am", "instrument", "-w", "-r", "--no-window-animation",
                                   "-e", "mdPhase", phase, RUNNER, timeout=330, required=False)

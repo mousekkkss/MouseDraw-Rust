@@ -527,6 +527,13 @@ impl Desk {
         #[cfg(feature = "open-probe")]
         if key == Key::Enter && self.gallery.open {
             crate::open_probe::event(if self.gallery.probe_ready() { "enter" } else { "early_enter" });
+            if self.projects.modal() || self.shell.settings || self.lan.open || self.gallery.dialog.is_some() {
+                crate::open_probe::event("enter_modal");
+            }
+            if self.gallery.work.busy() { crate::open_probe::event("enter_busy"); }
+            if self.context.wants_keyboard_input() { crate::open_probe::event("enter_focused"); }
+            if self.gallery.choose.multi { crate::open_probe::event("enter_multi"); }
+            if self.gallery.current().is_none() { crate::open_probe::event("enter_empty"); }
         }
         if !self.gallery.open || self.projects.modal() || self.shell.settings || self.lan.open {
             return false;

@@ -6,7 +6,7 @@ on:
       open_probe:
         description: Measure opening a generated MDS or pair an Android process with a Linux desktop
         type: choice
-        options: [none, small, medium, large, sync, layers, paired, stream, stream-first]
+        options: [none, small, medium, large, reopen, sync, layers, paired, stream, stream-first]
         default: none
       side_by_side:
         description: Run the independent preview with a unique Android app ID
@@ -38,8 +38,9 @@ jobs:
       CARGO_TERM_COLOR: never
       MD_PAIRED_TRIAL: ${{ inputs.trial && inputs.open_probe == 'paired' && '1' || '0' }}
       MD_CLOCK_STREAM: ${{ inputs.trial && startsWith(inputs.open_probe, 'stream') && inputs.open_probe || '' }}
-      MD_OPEN_EDGE: ${{ inputs.open_probe == 'small' && '2048' || inputs.open_probe == 'medium' && '4096' || inputs.open_probe == 'large' && '8192' || '' }}
-      MD_OPEN_MEMORY: ${{ inputs.open_probe == 'small' && '1536' || inputs.open_probe == 'medium' && '2560' || inputs.open_probe == 'large' && '4096' || '' }}
+      MD_OPEN_EDGE: ${{ inputs.open_probe == 'small' && '2048' || (inputs.open_probe == 'medium' || inputs.open_probe == 'reopen') && '4096' || inputs.open_probe == 'large' && '8192' || '' }}
+      MD_OPEN_STRESS: ${{ inputs.open_probe == 'reopen' && '1' || '0' }}
+      MD_OPEN_MEMORY: ${{ inputs.open_probe == 'small' && '1536' || (inputs.open_probe == 'medium' || inputs.open_probe == 'reopen') && '2560' || inputs.open_probe == 'large' && '4096' || '' }}
       CARGO_INCREMENTAL: '0'
       # Keep the smoke build quick. No changes to the shipping build profile.
       CARGO_PROFILE_RELEASE_LTO: 'false'

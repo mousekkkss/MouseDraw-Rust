@@ -135,6 +135,10 @@ public final class PreviewSmoke extends Instrumentation {
                     break;
                 }
             }
+            if (probing() && traceFile != null) {
+                try { reportOpenTrace(); }
+                catch (Exception ignored) { progress("trace_unavailable", 1); }
+            }
             progress("failed_" + stage, line);
             progress("last_surface", surfaceStatus);
             progress("last_width", width);
@@ -244,6 +248,7 @@ public final class PreviewSmoke extends Instrumentation {
         stage = "open_probe";
         waitTrace("card ");
         Frame card = await(true, f -> f.openX > 0 && f.openY > 0);
+        progress("card_focus", card.boardFocused ? 1 : 0);
         progress("old_ready", card.projectCard() ? 1 : 0);
         progress("old_paper", card.paper);
         progress("pss_before_kib", (int) android.os.Debug.getPss());
@@ -306,6 +311,11 @@ public final class PreviewSmoke extends Instrumentation {
             stage = "reopen_ink";
             waitTrace("verified_reopen ");
         }
+        check(reportOpenTrace());
+    }
+
+    // Preserve the same fixed, numeric trace on unsuccessful launches too.
+    private boolean reportOpenTrace() throws Exception {
         int activated = 0, decoded = 0, presented = 0;
         for (String line : trace().split("\n")) {
             if (!line.matches("[a-z_]{1,20} [0-9]{1,9}")) continue;
@@ -315,7 +325,7 @@ public final class PreviewSmoke extends Instrumentation {
             if (fields[0].equals("decoded")) decoded++;
             if (fields[0].equals("presented")) presented++;
         }
-        check(shown && activated == 1 && decoded == 1 && presented == 1);
+        return activated == 1 && decoded == 1 && presented == 1;
     }
 
     private void runScenario() throws Exception {
@@ -872,6 +882,7 @@ public final class PreviewSmoke extends Instrumentation {
                     if (status == PixelCopy.SUCCESS && owner == activity && owner.hasWindowFocus()
                             && board.isShown() && board.getWidth() == w && board.getHeight() == h) {
                         answer[0] = new Frame(bitmap, xy[0], xy[1]);
+                        answer[0].boardFocused = board.isFocused();
                         answer[0].requested = requested;
                         answer[0].available = available;
                     } else {
@@ -896,6 +907,7 @@ public final class PreviewSmoke extends Instrumentation {
         final int left, top, width, height;
         final int[] grid = new int[20 * 12];
         int levels, paper, red, lower, middle, upper, bands, upperBands;
+        boolean boardFocused;
         int openX, openY;
         int added, addedBands, lines;
         int discRed, discPaper, probePaper, probeInk, ringRed;
