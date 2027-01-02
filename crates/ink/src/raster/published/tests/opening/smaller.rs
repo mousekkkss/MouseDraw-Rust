@@ -223,8 +223,11 @@ fn smaller_display_cannot_substitute_for_a_missing_register_header() {
     let b = Brush { size: 1024., ..material() };
     let mut screen = Grid::new();
     let mut t = pressure::raster();
+    // first() itself drives a helper stroke. Arm the one-shot refusal
+    // only for the raster whose published table we inspect below.
+    let contact = first();
     DENY_HEADER.set(Some(0));
-    with_room(0, || t.coated_packet(&mut screen, &b, INK, 157, &[first()], false));
+    with_room(0, || t.coated_packet(&mut screen, &b, INK, 157, &[contact], false));
     assert!(DENY_HEADER.take().is_none());
     assert!(t.memory.refused());
     assert!(screen.blocks().next().is_none());
