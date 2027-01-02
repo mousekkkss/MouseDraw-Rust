@@ -10,7 +10,7 @@ impl Editor {
     pub fn pack_on_release(&mut self) {
         if let Some(live) = &mut self.live {
             live.pack_stroke = true;
-            if live.mask_row.is_none() && live.before.base.selection.is_none()
+            if live.mask_default.is_none() && live.before.base.selection.is_none()
                 && live.restore.is_none() && live.lower.is_none()
                 && !live.before.base.active_layer().alpha_lock
             {

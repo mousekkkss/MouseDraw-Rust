@@ -109,7 +109,6 @@ struct Live {
     // Reserved only if the owner starts archiving this immutable before-image.
     // Cancellation and empty transactions discard it with the contact.
     archive_id: Option<HistoryId>,
-    discarded: Box<[Color; tiles::SIDE]>,
     pack_stroke: bool,
     raster_only: bool,
     retry: bool,
@@ -119,7 +118,7 @@ struct Live {
     constrained_return: bool,
     wide: bool,
     pigment: Option<[u16; 3]>,
-    mask_row: Option<Box<[Color; tiles::SIDE]>>,
+    mask_default: Option<u16>,
     stroke: Stroke,
     dirty: BTreeSet<Coord>,
     lower: Option<Underlay>,
@@ -218,7 +217,9 @@ struct Target<'a> {
     tail: tiles::CoatTail,
     transient: bool,
     memory: &'a mousedraw_ink::StrokeMemory,
-    discarded: &'a mut [Color; tiles::SIDE],
+    // The worker can fail to allocate even one more row. Keep the
+    // refusal sink on this call's stack, uninitialized on the hot path.
+    discarded: Option<[Color; tiles::SIDE]>,
     pixels: &'a mut Tiles,
     pigment: Option<[u16; 3]>,
     mask_row: Option<&'a [Color; tiles::SIDE]>,
@@ -397,7 +398,8 @@ impl Surface for Target<'_> {
         }
         // The Surface contract still needs a full writable span while
         // unwinding the current algorithm. Never publish this scratch row.
-        &mut self.discarded[..tiles::span(x, self.size[0])]
+        let sink = self.discarded.get_or_insert_with(|| [tiles::CLEAR; tiles::SIDE]);
+        &mut sink[..tiles::span(x, self.size[0])]
     }
     fn write_span(&mut self, x: u32, y: u32, src: &[Color]) -> usize {
         if let Some(rgb) = self.pigment {
@@ -782,7 +784,6 @@ impl Editor {
         );
         self.memory = stroke.track_memory();
         self.live = Some(Live {
-            discarded: Box::new([tiles::CLEAR; tiles::SIDE]),
             before: self.capture_plane(),
             archive_id: None,
             pack_stroke: false,
@@ -794,7 +795,7 @@ impl Editor {
             constrained_return: false,
             wide,
             pigment: None,
-            mask_row: mask.then(|| Box::new([[0, 0, 0, mask_default]; tiles::SIDE])),
+            mask_default: mask.then_some(mask_default),
             lower: (!mask && sample_lower && self.doc.active_index() != Some(0))
                 .then(|| Underlay::new(&self.doc)),
             stroke,
@@ -868,7 +869,7 @@ impl Editor {
             allow_mask: false, initial_mask: None,
             tail: tiles::CoatTail::default(),
             share_coats: live.compact_wide && live.stroke.needs_projection(live.before.pixels.is_empty()),
-            memory: &self.memory, discarded: &mut live.discarded,
+            memory: &self.memory, discarded: None,
             pigment: live.pigment,
             pixels: self.doc.active_mut().plane_mut(false),
             baseline: &live.before.pixels,
@@ -893,6 +894,7 @@ impl Editor {
         let layer = self.doc.active_mut();
         let lock = !mask && layer.alpha_lock;
         let pixels = layer.plane_mut(mask);
+        let mask_row = live.mask_default.map(|alpha| [[0, 0, 0, alpha]; tiles::SIDE]);
         let mut target = Target {
             reclaim: None,
             transient: live.pack_stroke && live.wide,
@@ -901,12 +903,12 @@ impl Editor {
             allow_mask: false, initial_mask: None,
             tail: tiles::CoatTail::default(),
             share_coats: false,
-            memory: &self.memory, discarded: &mut live.discarded,
+            memory: &self.memory, discarded: None,
             pigment: live.pigment,
             pixels,
             baseline: &live.before.pixels,
             selection: live.before.base.selection.as_ref(),
-            mask_row: live.mask_row.as_deref(),
+            mask_row: mask_row.as_ref(),
             lower: live.lower.as_ref(),
             size,
             lock,
@@ -975,6 +977,7 @@ impl Editor {
                 eprintln!("lean_step settle_prefix pages={_settled}");
             }
         }
+        let mask_row = live.mask_default.map(|alpha| [[0, 0, 0, alpha]; tiles::SIDE]);
         let mut target = Target {
             reclaim,
             // Prefer recycling the colour prefix's heap as bands finish.
@@ -994,12 +997,12 @@ impl Editor {
             retry_multiply: (live.retry || live.compact_wide) && !eight && pending.is_some() && !mask && !lock
                 && live.before.base.selection.is_none() && live.lower.is_none() && live.restore.is_none(),
             allow_mask: live.compact_wide && !live.retry, initial_mask: None,
-            memory: &self.memory, discarded: &mut live.discarded,
+            memory: &self.memory, discarded: None,
             pigment: live.pigment,
             pixels,
             baseline: &live.before.pixels,
             selection: live.before.base.selection.as_ref(),
-            mask_row: live.mask_row.as_deref(),
+            mask_row: mask_row.as_ref(),
             lower: live.lower.as_ref(),
             size,
             lock,
@@ -1039,12 +1042,12 @@ impl Editor {
             self.change = Change::All;
             return (false, false);
         };
-        let compatible = !withdrawn || live.mask_row.as_deref().is_none_or(|r|r[0][3]==0);
-        if let Some(blank) = live.mask_row.as_deref() {
+        let compatible = !withdrawn || live.mask_default.is_none_or(|alpha| alpha == 0);
+        if let Some(blank) = live.mask_default {
             for &key in &live.dirty {
                 if pixels
                     .tile(key)
-                    .is_some_and(|page| mask_is_default(page, blank[0][3]))
+                    .is_some_and(|page| mask_is_default(page, blank))
                 {
                     pixels.set(key, None);
                 }

@@ -200,3 +200,64 @@ fn worker_only_mask_and_restoration_strokes_cannot_reserve_a_receipt() {
     e.cancel();
     assert!(!e.can_undo() && !e.can_redo());
 }
+
+#[test]
+fn mask_rows_across_tiles_survive_refusal_undo_and_replay_with_exact_defaults() {
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        for alpha in [0, 43_719, u16::MAX] {
+            let mut doc = Document::new(201, 43, depth).unwrap();
+            doc.edit_mask = true;
+            doc.active_mut().mask_default = alpha;
+            doc.active_mut().mask = Some(Tiles::default());
+            doc.active_mut().pixels.row_mut(123, 20, 201)[0] = HIDDEN;
+            let mut filled = doc.clone();
+            for y in 0..43 {
+                for x in [0, 128] {
+                    filled.active_mut().mask.as_mut().unwrap().row_mut(x, y, 201)
+                        .fill([0, 0, 0, alpha]);
+                }
+            }
+            let mut sparse = Editor::new(doc);
+            let mut dense = Editor::new(filled);
+            let mut brush = spec();
+            brush.color = if alpha == 0 { [65535; 4] } else { [0, 0, 0, 65535] };
+            brush.brush.stabilization = 0.;
+            if alpha == u16::MAX { brush.tool = Tool::Eraser; }
+            let p = |x, time| InkPoint::new(x, 20.5, 0.87, time);
+            let check = |e: &Editor| {
+                assert!(e.doc().edit_mask);
+                assert_eq!(e.doc().active_layer().mask_default, alpha);
+                assert_eq!(e.doc().active_layer().pixels.pixel(123, 20), HIDDEN);
+            };
+            assert!(sparse.begin(brush.clone()));
+            sparse.push(p(120.5, 0));
+            sparse.test_stroke_memory().refuse();
+            sparse.push(p(146.5, 10_000));
+            assert!(!sparse.drawing() && sparse.stroke_refused());
+            assert!(sparse.doc().current_plane().is_empty() && !sparse.can_undo());
+            check(&sparse);
+            for e in [&mut sparse, &mut dense] {
+                assert!(e.begin(brush.clone()));
+                e.pack_on_release();
+                e.push(p(120.5, 0));
+                e.push(p(130.5, 9_000));
+                assert!(e.end_at(p(146.5, 18_000)));
+                check(e);
+            }
+            let compare = |e: &Editor| {
+                let want = dense.doc().current_plane();
+                for y in 0..43 {
+                    for x in [0, 128] {
+                        assert_eq!(e.doc().current_plane().row(x, y, 201), want.row(x, y, 201));
+                    }
+                }
+            };
+            compare(&sparse);
+            assert!(sparse.undo() && sparse.doc().current_plane().is_empty());
+            check(&sparse);
+            assert!(sparse.redo());
+            compare(&sparse);
+            check(&sparse);
+        }
+    }
+}
