@@ -4,6 +4,7 @@
 //! oracles so a shared clamp/sampling defect cannot hide behind equality.
 use super::*;
 use crate::{View,gpu::Gpu,paint::Paint};
+mod adaptive;
 mod handoff;
 use egui::{Color32,Pos2,Rect,pos2,vec2};
 use mousedraw_canvas::{Blend,Editor,Layer,Tiles};
@@ -92,6 +93,10 @@ impl Pair{
             assert_eq!(stats.reused_tiles,0);
             std::mem::swap(&mut d.renderer,&mut self.other);
         }
+        (self.read_screen(),stats)
+    }
+    fn read_screen(&self)->Vec<u8>{
+        let d=&self.device;
         let mut encoder=d.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(self.tex.as_image_copy(),wgpu::TexelCopyBufferInfo{
             buffer:&self.read,layout:wgpu::TexelCopyBufferLayout{
@@ -104,7 +109,7 @@ impl Pair{
         rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
         let raw=self.read.slice(..).get_mapped_range().to_vec();
         self.read.unmap();
-        (raw,stats)
+        raw
     }
 }
 

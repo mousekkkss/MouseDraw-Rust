@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [park-replay, export-strips, export-pick, late-lift, open-limits, proof-check, save-retry, retirement, heat-begin, gpu-spans, gpu-sparse, cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-trim, gpu-raster, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
+        options: [park-replay, export-strips, export-pick, late-lift, open-limits, proof-check, save-retry, retirement, heat-begin, gpu-spans, gpu-sparse, cold-directory, lock-graph, gpu-columns, gpu-motion, gpu-trim, gpu-raster, gpu-budget, gpu-zoom, gpu-navigation, mask-conflict, termination, peer, diagnostics, rust-workspace, cpu-masks, framing, link, pages, ink-bench, trial, workspace, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback, leaks, brush-leaks]
 permissions:
   contents: read
 concurrency:
@@ -223,6 +223,15 @@ jobs:
                   diff -u "$RUNNER_TEMP/reference" "$RUNNER_TEMP/frame-digests"
                 fi
               done
+              ;;
+            gpu-budget)
+              bash tools/runner-packages.sh projection &
+              setup=$!
+              cargo test --locked -p mousedraw-studio --lib --no-run
+              wait "$setup"
+              cargo test --locked -p mousedraw-studio --lib tests::acceptance::projection::adaptive:: -- --include-ignored --nocapture --test-threads=1 2>&1 |
+                tee "$RUNNER_TEMP/budget.log"
+              grep -Fq 'test result: ok. 4 passed; 0 failed;' "$RUNNER_TEMP/budget.log"
               ;;
             gpu-motion|gpu-trim|gpu-raster)
               filters=(layered_motion_frames)
