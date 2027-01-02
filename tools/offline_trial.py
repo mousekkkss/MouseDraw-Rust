@@ -167,14 +167,36 @@ def submission(sheet):
         total += n
         elapsed += us
         buckets.append(dict(upper_hz=ceiling, interval_sum_us=us, **interval))
-    require(active <= frames["all"]["n"], "Too many interactive frames")
+    all_frames = counter(frames["all"]["n"], "all frames")
+    require(active <= all_frames, "Too many interactive frames")
     # Durations are additive. Quantiles from distinct histograms are not.
     single = buckets[0] if len(buckets) == 1 else {}
-    return dict(intervals=total, interval_sum_us=elapsed,
+    return dict(all_frames=all_frames, interactive_frames=active, interactive_runs=active - total,
+                intervals=total, interval_sum_us=elapsed,
                 submitted_hz=round(total * 1_000_000 / elapsed, 2) if total else None,
                 interval_us=single.get("p95_us"), interval_p99=single.get("p99_us"),
                 interval_scope="none" if not total else "single" if single else "per_refresh_bucket",
                 interval_buckets=buckets)
+
+
+def stroke_window(record, settle, strokes):
+    """Serial synthetic Down deadlines through observed idle ticks, in integer us."""
+    if "scheduled_stroke_window" not in record:
+        return None  # Historical reports only contain ranks.
+    window = record["scheduled_stroke_window"]
+    require(type(window) is dict and strokes > 0, "Incomplete scheduled stroke window")
+    span = counter(window["span_us"], "scheduled stroke span")
+    total = counter(window["sum_us"], "scheduled stroke sum")
+    # Each stroke has 40 scheduled intervals plus the measured Up-to-idle wait.
+    waits = total - strokes * 40 * 4167
+    median, peak = settle["p50_us"], settle["max_us"]
+    rank = (strokes + 1) // 2
+    require(peak + (strokes - rank) * median <= waits <= rank * median + (strokes - rank) * peak
+            and total <= span and (strokes != 1 or span == total),
+            "Inconsistent scheduled stroke window")
+    # Each addend in total was truncated separately. The residual includes
+    # the inter-stroke driver work and sub-microsecond rounding per stroke.
+    return dict(span_us=span, sum_us=total, gap_residual_us=span - total)
 
 
 def playback_observations(record, pen, series, strokes, reference):
@@ -212,6 +234,7 @@ def playback_observations(record, pen, series, strokes, reference):
     # evidence. A stationary pulse can add worker points without another
     # pointer, and a clean batch can leave a real input without an ink frame.
     for key in ("moves", "raw_merged", "raw_no_frame", "drawn_by_preview", "drawn_by_raster",
+                "point_clean_batch", "point_dirty_batch",
                 "worker_batches", "synthetic_ends", "changes", "unchanged"):
         row[key] = counter(pen[key], key)
     visible = row["drawn_by_preview"] + row["drawn_by_raster"]
@@ -223,6 +246,9 @@ def playback_observations(record, pen, series, strokes, reference):
             and visible + row["raw_no_frame"] == series["point_worker"]["n"]
             and series["point_worker"]["n"] + row["raw_merged"] == strokes * 40,
             "Incomplete original pen observations")
+    row["point_frame_coverage"] = ("complete" if visible == strokes * 40
+                                   else "partial" if visible else "none")
+    row["scheduled_stroke_window"] = stroke_window(record, row["scheduled_lift_to_settle"], strokes)
     require(series["point_dispatch"]["n"] == series["point_start"]["n"] <= series["point_worker"]["n"]
             and series["batch_queue"]["n"] == series["batch_compute"]["n"]
             == series["batch_delivery"]["n"] <= row["worker_batches"]
@@ -276,6 +302,12 @@ def observations(sheet, expected, phase, *, playback_version=0, reference=False)
     # Preserve the existing P95 field names. Include sample sizes and the
     # corresponding maxima so short phases never appear to have zero latency.
     metrics = {k: v["p95_us"] for k, v in series.items()}
+    duration = counter(sheet["duration_ms"], "phase duration") if "duration_ms" in sheet else None
+    frames = submission(sheet)
+    # This is a phase-wide ratio. Even a pen phase can contain other
+    # interactive submissions, as well as frames with no new pigment.
+    active = frames["interactive_frames"]
+    metrics["interactive_frames_per_stroke"] = round(active / expected, 3) if expected and active else None
     for k in ("point_worker", "point_adoption", "lift_projection"):
         metrics[k + "_p99"] = series[k]["p99_us"]
     require(("playback" in sheet) == bool(playback_version and expected),
@@ -283,13 +315,17 @@ def observations(sheet, expected, phase, *, playback_version=0, reference=False)
     if playback_version and expected:
         require(counter(op["unmatched_source"], "unmatched_source") == 0, "Unmatched pen input")
         metrics["playback"] = playback_observations(sheet["playback"], pen, series, expected, reference)
+        window = metrics["playback"]["scheduled_stroke_window"]
+        if window is not None:
+            require(duration is not None and window["span_us"] // 1000 <= duration,
+                    "Scheduled stroke window outside phase")
     series["frame"] = overall
     return dict(frame_p50=overall["p50_us"], frame_us=overall["p95_us"], frame_p99=overall["p99_us"],
                 samples={k: v["n"] for k, v in series.items()},
                 max_us={k: v["max_us"] for k, v in series.items()},
                 worker_resets=counter(op["worker_resets"], "worker resets"),
                 worker_replays=counter(pen["worker_replays"], "worker replays"),
-                **submission(sheet), **metrics)
+                phase_duration_ms=duration, **frames, **metrics)
 
 
 CLOCKS = {False: "synthetic_monotonic_frame_thread_us", True: "synthetic_monotonic_owner_wake_us"}
@@ -336,6 +372,10 @@ def measurements(data, count, reference, layered, failed, *, stream=False):
             or data.get("playback_clock") != CLOCKS[stream]
             or data.get("playback_precision") != "exact_nearest_rank_truncated_us"):
         raise failed("Unexpected playback clock or precision")
+    try:
+        elapsed = counter(data["elapsed_ms"], "trial elapsed") if "elapsed_ms" in data else None
+    except ValueError as error:
+        raise failed(str(error)) from None
     rows = []
     for phase, expected in (("controls", 8), ("imports", count), ("navigation", 0), ("interface", 0)):
         if len(data[phase]) != 2:
@@ -353,7 +393,12 @@ def measurements(data, count, reference, layered, failed, *, stream=False):
                                            driver_precision=data["playback_precision"],
                                            present_precision="histogram_upper_bound_exact_max_us")
             rows.append(dict(engine=engine, phase=phase, depth=depth, presets_per_depth=count,
-                             playback_version=version, **metrics))
+                             playback_version=version, trial_elapsed_ms=elapsed, **metrics))
+    windows = {row["playback"]["scheduled_stroke_window"] is not None for row in rows if "playback" in row}
+    if len(windows) > 1:
+        raise failed("Partial scheduled stroke windows across phases")
+    if elapsed is not None and sum(row["phase_duration_ms"] or 0 for row in rows) > elapsed:
+        raise failed("Phase durations exceed trial elapsed time")
     return rows
 
 
@@ -385,6 +430,10 @@ def publish(results, report, failed, *, delivery=None):
     versions = {row.get("playback_version", 0) for result in results for row in result.rows}
     if len(versions) != 1:
         raise failed("Playback protocols differ between engines")
+    windows = {row["playback"].get("scheduled_stroke_window") is not None
+               for result in results for row in result.rows if "playback" in row}
+    if len(windows) > 1:
+        raise failed("Scheduled stroke windows differ between engines")
     if paired:
         expected, actual = results
         if not expected.paths or expected.paths != actual.paths:
@@ -404,10 +453,18 @@ def publish(results, report, failed, *, delivery=None):
                     origin="synthetic_avd_present_return")
     report("App submissions only. No optical latency or screen FPS. Null means unavailable. "
            "P95 needs 20 samples and P99 needs 100. Mixed refresh tails are per bucket.")
+    report("trial_elapsed_ms is repeated per run. Phase duration includes idle gaps, and imports include "
+           "undo, redo and save. submitted_hz uses only consecutive same-refresh interactive returns. "
+           "Interactive frames per stroke is a phase ratio, not a count of visible updates on each stroke.")
     if versions == {1}:
         report("Synthetic deadlines every 4167 us on the reported clock. Playback queue and settle ranks "
                "use every observation, truncated to integer us. Settle is the next idle check. "
                "Present and worker ranks use histogram upper bounds. No Android input or sensor latency.")
+        report("Point frame coverage counts original Down/Move inputs with projection evidence. "
+               "Clean and dirty identify their covering worker batch. Neither measures visible pixel changes.")
+    if windows == {True}:
+        report("Scheduled stroke span runs from the first planned Down to the last observed settle. "
+               "Sum excludes time between strokes. First visible ink to final completion is unavailable.")
     for index, (result, engine) in enumerate(zip(results, engines)):
         if delivery:
             identity.update(delivery="owner" if delivery[index] else "frame", position=index + 1)

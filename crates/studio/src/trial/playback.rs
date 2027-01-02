@@ -3,7 +3,7 @@
 //! measurement of a physical sensor. Slow frames collect more pending points.
 //! Record every original call before entering pointer_at, even if it produces
 //! no new ink. No per-point timestamps leave this recorder.
-use super::{LAST, Outcome, Pointer};
+use super::{LAST, Outcome, Pointer, STEP};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Condvar, Mutex},
@@ -143,6 +143,9 @@ pub(super) struct Playback {
     scheduled_to_pointer: Vec<u64>,
     pointer_batch: Vec<u64>,
     scheduled_lift_to_settle: Vec<u64>,
+    // (first scheduled Up, last observed settle) for one serial phase.
+    // No per-stroke clocks or timestamps leave this recorder.
+    window: Option<(Instant, Instant)>,
 }
 
 fn us(start: Instant, end: Instant) -> Outcome<u64> {
@@ -203,7 +206,19 @@ impl Playback {
     // The next driver tick that observes a committed stroke may be later
     // than its presentation. This is a scheduling bound, never a display time.
     pub(super) fn settled(&mut self, lift: Instant, now: Instant) -> Outcome<()> {
-        self.scheduled_lift_to_settle.push(us(lift, now)?);
+        let wait = us(lift, now)?;
+        self.window = if self.scheduled_lift_to_settle.is_empty() {
+            Some((lift, now))
+        } else {
+            // Every synthetic Down precedes its scheduled Up by exactly
+            // LAST periods. Independent or overlapping clocks still have
+            // valid point ranks, but cannot describe a serial time window.
+            self.window.and_then(|(first, last)| {
+                let gap = lift.checked_duration_since(last)?;
+                (gap.as_micros() >= u128::from(LAST * STEP)).then_some((first, now))
+            })
+        };
+        self.scheduled_lift_to_settle.push(wait);
         Ok(())
     }
 
@@ -215,6 +230,15 @@ impl Playback {
         {
             return Err("samples");
         }
+        let window = if let Some((first, last)) = self.window.take() {
+            let span = us(first, last)?.checked_add(LAST * STEP).ok_or("clock")?;
+            let sum = self.scheduled_lift_to_settle.iter().try_fold(0_u64, |total, wait| {
+                total.checked_add(LAST * STEP)?.checked_add(*wait)
+            }).ok_or("clock")?;
+            json!({"span_us": span, "sum_us": sum})
+        } else {
+            Value::Null
+        };
         report["playback"] = json!({
             "samples": std::mem::take(&mut self.samples),
             "packets": self.pointer_batch.len(),
@@ -228,7 +252,55 @@ impl Playback {
             "scheduled_to_pointer": summary(&mut self.scheduled_to_pointer),
             "pointer_batch": summary(&mut self.pointer_batch),
             "scheduled_lift_to_settle": summary(&mut self.scheduled_lift_to_settle),
+            "scheduled_stroke_window": window,
         });
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn stroke(p: &mut Playback, start: Instant, wait_us: u64) {
+        let lift = start + Duration::from_micros(LAST * STEP);
+        for i in 0..=LAST {
+            p.point(start + Duration::from_micros(i * STEP), lift, lift).unwrap();
+        }
+        p.packet(lift, lift, LAST as usize + 1, false, false).unwrap();
+        p.settled(lift, lift + Duration::from_micros(wait_us)).unwrap();
+    }
+
+    #[test]
+    fn scheduled_window_counts_gaps_once_and_resets_per_phase() {
+        let mut p = Playback::new(3);
+        let start = Instant::now();
+        let period = LAST * STEP;
+        stroke(&mut p, start, 301);
+        stroke(&mut p, start + Duration::from_micros(period + 301 + 717), 529);
+        let first = p.finish(json!({})).unwrap();
+        let sum = 2 * period + 301 + 529;
+        assert_eq!(first["playback"]["scheduled_stroke_window"],
+                   json!({"span_us": sum + 717, "sum_us": sum}));
+        assert_eq!(first["playback"]["scheduled_lift_to_settle"]["max_us"], 529);
+        stroke(&mut p, start, 0);
+        let second = p.finish(json!({})).unwrap();
+        assert_eq!(second["playback"]["scheduled_stroke_window"],
+                   json!({"span_us": period, "sum_us": period}));
+        assert!(p.finish(json!({})).unwrap()["playback"]["scheduled_stroke_window"].is_null());
+    }
+
+    #[test]
+    fn overlapping_deadlines_never_create_a_partial_phase_duration() {
+        let mut p = Playback::new(3);
+        let start = Instant::now();
+        stroke(&mut p, start, 10);
+        stroke(&mut p, start + Duration::from_micros(LAST * STEP + 9), 15);
+        stroke(&mut p, start + Duration::from_secs(1), 17);
+        let report = p.finish(json!({})).unwrap();
+        assert!(report["playback"]["scheduled_stroke_window"].is_null());
+        assert_eq!(report["playback"]["scheduled_lift_to_settle"]["n"], 3);
+        assert_eq!(report["playback"]["scheduled_lift_to_settle"]["max_us"], 17);
     }
 }

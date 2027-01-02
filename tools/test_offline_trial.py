@@ -72,6 +72,19 @@ def measured_sample(reference=False):
     return data
 
 
+def window_sample(reference=False):
+    data = measured_sample(reference)
+    data["elapsed_ms"] = 24900
+    for phase in ("controls", "imports", "navigation", "interface"):
+        for sheet_data in data[phase]:
+            sheet_data["duration_ms"] = 3000
+            if "playback" in sheet_data:
+                p = sheet_data["playback"]
+                total = p["scheduled_lift_to_settle"]["n"] * (40 * 4167 + 70)
+                p["scheduled_stroke_window"] = dict(span_us=total + 955, sum_us=total)
+    return data
+
+
 class Timing(unittest.TestCase):
     def test_acquire_breakdown_includes_every_resume(self):
         sample = [2, 3, 5, 5, 2, 4, 4]
@@ -106,6 +119,28 @@ class Timing(unittest.TestCase):
         self.assertIsNone(row["submitted_hz"])
         self.assertIsNone(row["interval_us"])
         self.assertIsNone(row["interval_p99"])
+        self.assertIsNone(row["phase_duration_ms"])
+        self.assertIsNone(row["interactive_frames_per_stroke"])
+        self.assertEqual((row["all_frames"], row["interactive_frames"], row["interactive_runs"]), (120, 0, 0))
+
+    def test_disjoint_active_runs_include_singletons_but_do_not_add_intervals(self):
+        item = sheet()
+        buckets = item["aggregate"]["frames"]["interactive"]
+        buckets[0] = dict(rate(2, 20_000), frames=5)
+        buckets[3] = dict(rate(0), frames=1)
+        metrics = trial.observations(item, 8, "controls")
+        self.assertEqual(metrics["all_frames"], 120)
+        self.assertEqual(metrics["interactive_frames"], 6)
+        self.assertEqual(metrics["interactive_runs"], 4)
+        self.assertEqual(metrics["interactive_frames_per_stroke"], 0.75)
+        self.assertEqual(metrics["intervals"], 2)
+        self.assertEqual(metrics["submitted_hz"], 50)
+        nav = sheet(0)
+        nav["aggregate"]["frames"]["interactive"][0] = dict(rate(0), frames=1)
+        metrics = trial.observations(nav, 0, "navigation")
+        self.assertEqual(metrics["interactive_frames"], 1)
+        self.assertIsNone(metrics["interactive_frames_per_stroke"])
+        self.assertIsNone(metrics["submitted_hz"])
 
     def test_single_and_mixed_refresh_use_duration_weighted_intervals(self):
         item = sheet()
@@ -139,6 +174,58 @@ class Timing(unittest.TestCase):
 
 
 class Integrity(unittest.TestCase):
+    def test_elapsed_and_stroke_windows_are_aligned_across_engines_and_scoped_to_pen_phases(self):
+        pair = []
+        for reference in (True, False):
+            data = window_sample(reference)
+            data["imports"][1]["playback"]["scheduled_stroke_window"]["private"] = ["omit-me"]
+            rows = trial.measurements(data, 2, reference, True, ValueError)
+            pair.append(trial.Playback([123], [[1], [2]], dict(reload_us=[1, 2]), rows))
+            self.assertNotIn("omit-me", json.dumps(rows))
+            self.assertTrue(all(r["trial_elapsed_ms"] == 24900 and r["phase_duration_ms"] == 3000 for r in rows))
+            self.assertTrue(all("playback" not in r for r in rows[4:]))
+            for row in rows[:4]:
+                p = row["playback"]
+                self.assertEqual(p["point_frame_coverage"], "complete")
+                total = (8 if row["phase"] == "controls" else 2) * (40 * 4167 + 70)
+                self.assertEqual(p["scheduled_stroke_window"],
+                                 dict(span_us=total + 955, sum_us=total, gap_residual_us=955))
+        log = []
+        with patch.dict(os.environ, GITHUB_RUN_ID="900", GITHUB_RUN_ATTEMPT="1"):
+            trial.publish(pair, log.append, ValueError)
+        self.assertTrue(any("First visible ink" in line and "unavailable" in line for line in log))
+        self.assertNotIn("omit-me", "".join(log))
+
+    def test_legacy_ranks_cannot_supply_or_mix_with_scheduled_windows(self):
+        old = trial.measurements(measured_sample(True), 2, True, True, ValueError)
+        self.assertIsNone(old[0]["trial_elapsed_ms"])
+        self.assertIsNone(old[0]["playback"]["scheduled_stroke_window"])
+        new = trial.measurements(window_sample(), 2, False, True, ValueError)
+        pair = [trial.Playback([123], [[1], [2]], {}, rows) for rows in (old, new)]
+        with self.assertRaisesRegex(ValueError, "windows differ"):
+            trial.publish(pair, self.fail, ValueError)
+        data = window_sample()
+        del data["imports"][1]["playback"]["scheduled_stroke_window"]
+        with self.assertRaisesRegex(ValueError, "Partial scheduled"):
+            trial.measurements(data, 2, False, True, ValueError)
+
+    def test_malformed_or_partial_phase_durations_are_rejected(self):
+        total = 2 * (40 * 4167 + 70)
+        for bad in (None, {}, dict(span_us=True, sum_us=total), dict(span_us=total - 1, sum_us=total),
+                    dict(span_us=total + 10, sum_us=total - 1), dict(span_us=total + 10, sum_us=total + 1),
+                    dict(span_us=3001000, sum_us=total)):
+            data = window_sample()
+            data["imports"][1]["playback"]["scheduled_stroke_window"] = bad
+            with self.subTest(window=bad), self.assertRaisesRegex(ValueError, "current imports 16-bit"):
+                trial.measurements(data, 2, False, True, ValueError)
+        for elapsed in (False, -1, 23999):
+            with self.subTest(elapsed=elapsed), self.assertRaises(ValueError):
+                trial.measurements(dict(window_sample(), elapsed_ms=elapsed), 2, False, True, ValueError)
+        data = window_sample()
+        data["controls"][1]["duration_ms"] = None
+        with self.assertRaisesRegex(ValueError, "phase duration"):
+            trial.measurements(data, 2, False, True, ValueError)
+
     def test_synthetic_waits_have_separate_counts_and_no_private_fields(self):
         for reference in (False, True):
             data = measured_sample(reference)
@@ -210,10 +297,14 @@ class Integrity(unittest.TestCase):
         data = measured_sample()
         lane = data["imports"][1]["aggregate"]["lanes"][0]
         lane.update(drawn_by_preview=19, raw_no_frame=1, motion=series(77), device_motion=series(77, 40),
+                    point_clean_batch=1, point_dirty_batch=79,
                     point_start=series(0), point_dispatch=series(0), batch_queue=series(0),
                     batch_delivery=series(0), batch_compute=series(0), batch_seal_compute=series(0))
         row = trial.measurements(data, 2, False, True, ValueError)[3]
         self.assertEqual(row["playback"]["raw_no_frame"], 1)
+        self.assertEqual(row["playback"]["point_frame_coverage"], "partial")
+        self.assertEqual(row["playback"]["point_clean_batch"], 1)
+        self.assertEqual(row["playback"]["point_dirty_batch"], 79)
         self.assertEqual(row["samples"]["point_worker"], 80)
         self.assertEqual(row["samples"]["batch_compute"], 0)
         self.assertIsNone(row["batch_compute"])
