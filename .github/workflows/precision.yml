@@ -32,7 +32,7 @@ on:
       build_probe:
         type: choice
         description: Optional shallow diagnostic only, excluded from normal qualification
-        options: [normal, measure, watch, one, full, balanced, fold, readers, cold, formats, hybrid, front, signal-gap, signal-prefix, signal-pages, signal-wide, signal-plane, kernel]
+        options: [normal, measure, watch, attached, one, full, balanced, fold, readers, cold, formats, hybrid, front, signal-gap, signal-prefix, signal-pages, signal-wide, signal-plane, kernel]
         default: normal
       tight_trials:
         type: choice
@@ -141,7 +141,7 @@ jobs:
           if [[ "$MD_FOOTPRINT_VARIANT" != normal ]]; then
             [[ "$SUITE" == shallow* && "${{ inputs.repeat_tight }}" == true ]]
           fi
-          if [[ "$SUITE" == shallow-trace || "$MD_FOOTPRINT_VARIANT" == watch ]]; then
+          if [[ "$SUITE" == shallow-trace || "$MD_FOOTPRINT_VARIANT" == watch || "$MD_FOOTPRINT_VARIANT" == attached ]]; then
             if ! command -v gdb >/dev/null; then
               sudo apt-get update -qq
               sudo apt-get install --no-install-recommends -y gdb

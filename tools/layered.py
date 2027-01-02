@@ -176,6 +176,10 @@ def run(binary, label, case, seq, seed, single):
                 (seed / "serial").write_text(" ".join(truth))
     env["MD_TEST_SEED_DIGEST"] = (seed / "digest").read_text()
 
+    if os.environ.get("MD_FOOTPRINT_VARIANT") == "attached":
+        from release_probe import observed
+        return observed(binary, TEST, seed, env, limit, seq)
+
     def restrict():
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         resource.setrlimit(resource.RLIMIT_AS, (limit << 20, limit << 20))
