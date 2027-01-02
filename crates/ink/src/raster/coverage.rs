@@ -155,26 +155,30 @@ impl Coverage {
         terminal: bool,
         line: &[u16],
     ) -> (usize, usize) {
-        debug_assert!(!row.erase && row.pixels.len() == line.len());
+        if !self.1.space(out, line.len().saturating_sub(out.len())) { return (0, 0); }
+        out.resize(line.len(), [0; 4]);
+        self.accumulated_into(out, row, terminal, line)
+    }
+
+    fn accumulated_into(
+        &mut self, out: &mut [Color], row: Span<'_>, terminal: bool, line: &[u16],
+    ) -> (usize, usize) {
+        debug_assert!(!row.erase && row.pixels.len() == line.len() && out.len() == line.len());
         const BLANK: [Color; TILE_ROW] = [[0; 4]; TILE_ROW];
         if row.mask.is_some()
             || !row.base[..line.len()]
                 .chunks(TILE_ROW)
                 .all(|chunk| *chunk == BLANK[..chunk.len()])
         {
-            return self.apply(out, row, terminal, |i, _| line[i]);
+            out.copy_from_slice(row.pixels);
+            return self.apply_to(out, row, terminal, |i, _| line[i]);
         }
         if !terminal { self.retain_line(row.x, row.y, line); }
         let [r, g, b, _] = row.ink;
-        out.clear();
-        out.extend(line.iter().map(|&a| {
+        for (pixel, &a) in out.iter_mut().zip(line) {
             let weight = mul(a, row.cap);
-            if weight == 0 {
-                [0; 4]
-            } else {
-                [r, g, b, weight]
-            }
-        }));
+            *pixel = if weight == 0 { [0; 4] } else { [r, g, b, weight] };
+        }
         // Preserve the exact dirty range, including the case where a
         // small density change rounds to the same effective opacity.
         let mut changed = out.iter().zip(row.pixels);
@@ -194,10 +198,18 @@ impl Coverage {
         terminal: bool,
         coverage: impl Fn(usize, u16) -> u16,
     ) -> (usize, usize) {
+        out.clear();
+        if !self.1.space(out, row.pixels.len()) { return (0, 0); }
+        out.extend_from_slice(row.pixels);
+        self.apply_to(out, row, terminal, coverage)
+    }
+
+    fn apply_to(
+        &mut self, out: &mut [Color], row: Span<'_>, terminal: bool,
+        coverage: impl Fn(usize, u16) -> u16,
+    ) -> (usize, usize) {
         let mut first = row.pixels.len();
         let mut end = 0;
-        out.clear();
-        out.extend_from_slice(row.pixels);
         let mut start = 0;
         while start < out.len() {
             let x = row.x as usize + start;
@@ -317,6 +329,7 @@ impl Raster {
     ) {
         let mut current_scan = crate::EMPTY_SCAN;
         let mut prior_scan = crate::EMPTY_SCAN;
+        let mut output = crate::EMPTY_SCAN;
         while !line.is_empty() {
             if !self.capture && self.epochs.is_empty() {
                 let n = surface.write_blank_coverage(x, y, ink, cap, line);
@@ -334,7 +347,7 @@ impl Raster {
             let base = surface
                 .scan_baseline(x, y, &mut prior_scan)
                 .expect("immutable pickup requires a baseline");
-            let mut n = pixels.len().min(base.len()).min(line.len());
+            let mut n = pixels.len().min(base.len()).min(line.len()).min(output.len());
             if let Some(m) = mask {
                 n = n.min(m.len());
             }
@@ -351,8 +364,8 @@ impl Raster {
             };
             let (first, end) =
                 self.coverage
-                    .accumulated(&mut self.changes, span, terminal, &line[..n]);
-            self.flush(surface, x, y, first, end);
+                    .accumulated_into(&mut output[..n], span, terminal, &line[..n]);
+            self.flush_row(surface, x, y, first, end, Some(&output[..n]));
             line = &line[n..];
             x += n as u32;
         }
