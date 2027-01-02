@@ -7,6 +7,7 @@ mod runs;
 mod headers;
 mod pressure;
 mod smaller;
+mod standard;
 mod multiply;
 use crate::{Brush, Contact, InkPoint, Paper, Stroke, Texture, Tool};
 
