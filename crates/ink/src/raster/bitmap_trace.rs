@@ -26,7 +26,7 @@ impl Trace {
     pub(super) fn new(b: &Brush, ink: Color, partition: Option<(u32, bool)>, terminal: Option<bool>) -> Self {
         static ENABLED: OnceLock<bool> = OnceLock::new();
         let active = *ENABLED.get_or_init(|| std::env::var_os("MD_TEST_SHALLOW_TRACE").is_some());
-        let kind = if !active || b.size < 1024. || !b.supports_coated_packets(ink) {
+        let kind = if !active || b.size < 256. || !b.supports_coated_packets(ink) {
             None
         } else {
             match (b.tip.as_ref().map(|t| t.rgb().is_some()), b.paint_mode) {
