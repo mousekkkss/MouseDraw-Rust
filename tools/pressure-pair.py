@@ -58,6 +58,13 @@ def main(experiment):
         cases = [CASES["shallow512"][1],
                  CASES["shallow512"][0],
                  CASES["shallow-budget"][0]]
+    elif experiment in ("held-mono-bank", "held-mono-bank-trace",):
+        base = "0393ae64cf4c5a8be9f7abe0902bca2ccb5cfb40"
+        compare = "c19adbd83901eb3fb200118e4d4ae55f3654131f"
+        cases = [CASES["shallow512"][0],
+                 CASES["shallow512"][1],
+                 (512, 224, 4096, 48, 16, 1280, 0, 0),
+                 (4096, 1536, 4096, 48, 16, 1024, 0, 0)]
     elif experiment in ("held-growth", "held-growth-trace"):
         base = "04592e4f2efc3cc07f5256ed39e0026ecafcbd8f"
         compare = "a1358f6a5fec9198d645c0c75481b57b3845968f"
@@ -160,7 +167,7 @@ def main(experiment):
             current = root / "comparison"
             subprocess.run(["git", "merge-base", "--is-ancestor", compare, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", current, compare], check=True)
-        tracing = experiment in ("trim-trace", "held-middle-trace", "held-small-trace", "held-room-trace", "held-growth-trace", "held-prime-trace")
+        tracing = experiment in ("trim-trace", "held-middle-trace", "held-small-trace", "held-room-trace", "held-growth-trace", "held-prime-trace", "held-mono-bank-trace")
         if tracing:
             os.environ["MD_TEST_SHALLOW_TRACE"] = "1"
         for name, source in (("prior", prior), ("current", current)):
@@ -180,6 +187,8 @@ def main(experiment):
             order = ("prior", "current", "current", "prior", "current", "prior", "prior", "current")
             if experiment.startswith(("held-middle", "held-small", "held-room", "held-growth")) and i == 0:
                 order = order * 4 + order[:4]
+            elif experiment.startswith("held-mono-bank") and i == 0:
+                order = order * 2
             elif experiment.startswith("held-prime") and i == 0:
                 order = order * 2
             elif experiment.startswith("held-standard") and i == 0:
