@@ -105,7 +105,7 @@ def main():
         if selected != "all":
             assert 1 <= int(selected) <= len(cases)
         order = 3 if selected == "all" else int(os.environ.get("MD_TIGHT_TRIALS", 6))
-        assert order in (3, 6, 18)
+        assert order in (3, 6, 18, 30)
         for index, case in enumerate(cases):
             if selected != "all" and int(selected) != index + 1:
                 continue
