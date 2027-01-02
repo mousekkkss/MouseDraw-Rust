@@ -238,11 +238,13 @@ class Emulator:
         pids = set()
         # Each activation must pass by itself, even on a cold process.
         # The sequence aborts at its first failure. Never retry an open.
+        interleave = os.environ.get("MD_OPEN_STRESS") == "thumbnail"
         repeats = 12 if os.environ.get("MD_OPEN_STRESS") == "1" else 1
-        for phase in ("open_tap",) + ("open_key",) * repeats:
+        gates = ["hold", "ready", "ready", "hold"] * 2 if interleave else ["normal"] * repeats
+        for phase, gate in [("open_tap", "normal")] + [("open_key", g) for g in gates]:
             self.command("shell", "am", "force-stop", APP)
             output = self.command("shell", "am", "instrument", "-w", "-r", "--no-window-animation",
-                                  "-e", "mdPhase", phase, RUNNER, timeout=330, required=False)
+                                  "-e", "mdPhase", phase, "-e", "mdThumb", gate, RUNNER, timeout=330, required=False)
             checks = re.findall(r"(?m)^INSTRUMENTATION_STATUS: mdSmoke=([a-z_]{1,36})\.(\d{1,9})\s*$", output)
             times = {k: int(v) for k, v in checks if k not in ("started", "alive")}
             report(f"layered_open {phase} {times}")
@@ -251,6 +253,14 @@ class Emulator:
                     or checks[0][0] != "started" or checks[-1][0] != "alive"
                     or checks[0][1] != checks[-1][1] or checks[0][1] in pids):
                 raise Failed("Single activation on the generated project failed")
+            if gate == "hold":
+                if ("trace_thumb_timeout" in times or not
+                        times["trace_thumb_hold"] <= times["trace_key_received"] <= times["trace_enter"] <= times["trace_activate"]):
+                    raise Failed("Enter did not interrupt a pending thumbnail")
+            if gate == "ready" and times["trace_thumb_ready"] > times["trace_key_received"]:
+                raise Failed("Expected a completed thumbnail before Enter")
+            if phase == "open_key" and times.get("trace_enter", 0) <= 0:
+                raise Failed("Expected exactly one gallery Enter")
             pids.add(checks[0][1])
             self.app_errors(checks[0][1])
             keys = ["activate", "admit", "read", "decoded", "adopt", "installed", "presented"]

@@ -49,6 +49,7 @@ public final class PreviewSmoke extends Instrumentation {
     private volatile Activity activity;
     private volatile Activity destroyed;
     private String phase;
+    private String cover;
     private File project;
     private String stage = "startup";
     private volatile int pauses, resumes, instances;
@@ -59,6 +60,7 @@ public final class PreviewSmoke extends Instrumentation {
         previewPackage = getTargetContext().getPackageName();
         check(previewPackage.matches("studio[.]mousedraw[.]rust[.]preview(?:[.]r[1-9][0-9]{3,19})?"));
         phase = args.getString("mdPhase", "");
+        cover = args.getString("mdThumb", "normal");
         start();
     }
 
@@ -161,6 +163,12 @@ public final class PreviewSmoke extends Instrumentation {
     private File traceFile;
     private void prepareProbe(File root) throws Exception {
         check(previewPackage.contains(".preview.r") && android.os.Build.SUPPORTED_ABIS[0].equals("x86_64"));
+        File gate = new File(root, "open.cover");
+        if ("hold".equals(cover)) {
+            check("open_key".equals(phase) && (gate.isFile() || gate.createNewFile()));
+        } else if (gate.isFile()) {
+            check(gate.delete());
+        }
         traceFile = new File(root, "open.trace");
         File marker = new File(root, "open.synthetic");
         if (!marker.isFile()) {
@@ -247,6 +255,8 @@ public final class PreviewSmoke extends Instrumentation {
     private void openOnce(Frame gallery) throws Exception {
         stage = "open_probe";
         waitTrace("card ");
+        if ("hold".equals(cover)) waitTrace("thumb_hold ");
+        if ("ready".equals(cover)) waitTrace("thumb_ready ");
         Frame card = await(true, f -> f.openX > 0 && f.openY > 0);
         progress("card_focus", card.boardFocused ? 1 : 0);
         progress("old_ready", card.projectCard() ? 1 : 0);
@@ -316,16 +326,18 @@ public final class PreviewSmoke extends Instrumentation {
 
     // Preserve the same fixed, numeric trace on unsuccessful launches too.
     private boolean reportOpenTrace() throws Exception {
-        int activated = 0, decoded = 0, presented = 0;
+        int entered = 0, activated = 0, decoded = 0, presented = 0;
         for (String line : trace().split("\n")) {
             if (!line.matches("[a-z_]{1,20} [0-9]{1,9}")) continue;
             String[] fields = line.split(" ");
             if (!"cursor".equals(fields[0])) progress("trace_" + fields[0], Integer.parseInt(fields[1]));
+            if (fields[0].equals("enter")) entered++;
             if (fields[0].equals("activate")) activated++;
             if (fields[0].equals("decoded")) decoded++;
             if (fields[0].equals("presented")) presented++;
         }
-        return activated == 1 && decoded == 1 && presented == 1;
+        return activated == 1 && decoded == 1 && presented == 1
+                && entered == ("open_key".equals(phase) ? 1 : 0);
     }
 
     private void runScenario() throws Exception {

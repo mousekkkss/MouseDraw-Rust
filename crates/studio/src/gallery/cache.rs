@@ -303,6 +303,8 @@ impl Cache {
             match pool.submit(priority, cap, move |work| {
                 #[cfg(feature = "open-probe")]
                 crate::open_probe::event(if large { "large_started" } else { "thumb_started" });
+                #[cfg(feature = "open-probe")]
+                if !large { crate::open_probe::pending_thumbnail(); }
                 let picture = model::thumbnail(&folder, &c, edge, cap, work);
                 #[cfg(feature = "open-probe")]
                 crate::open_probe::event(if large { "large_loaded" } else { "thumb_loaded" });

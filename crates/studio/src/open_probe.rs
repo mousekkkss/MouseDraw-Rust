@@ -14,6 +14,8 @@ struct Trace {
     ready: AtomicBool,
     installed: AtomicBool,
     shown: AtomicBool,
+    hold_thumbnail: bool,
+    activated: AtomicBool,
     prior: AtomicUsize,
     phase: AtomicUsize,
 }
@@ -27,6 +29,7 @@ pub fn start(data: &Path, android: bool) {
         let _ = TRACE.set(Trace {
             start: Instant::now(), sink: Mutex::new(file),
             ready: false.into(), installed: false.into(), shown: false.into(),
+            hold_thumbnail: data.join("open.cover").is_file(), activated: false.into(),
             prior: 0.into(), phase: 0.into(),
         });
         event("created");
@@ -35,10 +38,28 @@ pub fn start(data: &Path, android: bool) {
 
 pub fn event(label: &'static str) {
     if let Some(t) = TRACE.get() {
+        if label == "activate" { t.activated.store(true, Ordering::Release); }
         if label == "installed" { t.installed.store(true, Ordering::Release); }
         if let Ok(mut file) = t.sink.lock() {
             let _ = writeln!(file, "{label} {}", t.start.elapsed().as_micros());
         }
+    }
+}
+
+/// A single synthetic worker can be held before decoding, so the emulator
+/// can deliberately activate with a cover outstanding. Never block a UI
+/// thread. The test fails on timeout even if a later frame would succeed.
+pub(super) fn pending_thumbnail() {
+    let Some(t) = TRACE.get() else { return; };
+    if !t.hold_thumbnail || t.activated.load(Ordering::Acquire) { return; }
+    let since = Instant::now();
+    event("thumb_hold");
+    while !t.activated.load(Ordering::Acquire) {
+        if since.elapsed() >= std::time::Duration::from_secs(10) {
+            event("thumb_timeout");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4));
     }
 }
 
