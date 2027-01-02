@@ -74,6 +74,8 @@ macro_rules! writer_result {
     }};
 }
 
+mod a16;
+
 // No counters, environment checks or formatting in ordinary builds.
 macro_rules! trace_decode {
     ($event:expr) => {{
@@ -868,23 +870,6 @@ impl<'a> Writer<'a> {
         Ok(true)
     }
 
-    fn selection(&mut self, selection: &Selection) -> Result<(), String> {
-        for (coord, page) in selection.shared_pages() {
-            self.step()?;
-            let key = writer_result!(self, "scratch_selection",
-                self.capture("selection_retry", |codec| {
-                    #[cfg(test)]
-                    tests::selection::capture();
-                    codec.mask(page.values())
-                }))?;
-            let block = self.stage(key, Resident::Selection(Arc::downgrade(page)))?;
-            self.page(coord, &block, &[])?;
-            writer_result!(self, "selection_slot", WriteIndex::slot(&mut self.index, &mut self.directory.selection))?;
-            self.directory.selection.push((coord, block));
-        }
-        Ok(())
-    }
-
     fn finish(mut self) -> Result<Archive, String> {
         let scanned = self.index.is_none();
         self.index = None;
@@ -1576,16 +1561,7 @@ impl FrozenDocument {
             return Err(BAD.into());
         }
         if let Some(base) = self.0.selection {
-            let mut selection = Selection::new(doc.dimensions(), base);
-            let mut codec = buffers::Workspace::take(self.0.pages.0.pool.clone());
-            for (coord, block) in &self.0.pages.0.selection {
-                context.checkpoint()?;
-                if block.header.key.kind != Kind::Selection {
-                    return Err(BAD.into());
-                }
-                selection.set_shared_page(*coord, block.selection(&mut codec)?)?;
-            }
-            doc.selection = Some(selection);
+            doc.selection = Some(self.0.pages.read_selection(context, doc.dimensions(), base)?);
         }
         context.checkpoint()?;
         doc.validate()?;
