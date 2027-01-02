@@ -4,6 +4,8 @@ use super::*;
 use crate::{EDGE, PIXELS, Tile};
 use std::sync::Weak;
 
+mod standard;
+
 fn material(kind: &str) -> StrokeSpec {
     let mut spec = specimen(1024, "paper");
     let b = &mut spec.brush;
