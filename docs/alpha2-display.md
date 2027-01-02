@@ -48,3 +48,35 @@
 准备缓冲含中途提交。激活从图库收到操作开始，到 `present` 返回为止。测试进程从注入开始计时，另含主线程排队、抓取表面和像素分析。不同起点、不同终点，不能相加。上述各次都只激活、解码和提交首帧一次。8K 重开在提交返回后测试端仍可能观察旧画面。[另一组 4K](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53213423307)中重开在约 1034 ms 提交，测试端到 7271 ms 才观察通过，旧规则会再按一次。现在只记录“会重试”，不实际补发。
 
 [还出现过一次不同的 4K 失败](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53219144127)。首开至提交为 539.6 ms，重开在 65 秒内未满足首帧与表面双重校验，693 次抓取仍识别出打开按钮。该次失败没有保留 Rust 阶段，不能据此推断是否已经激活。后续增加 `reopen` 模式，依次新建 12 个进程，任一激活失败即停止。失败时保留固定事件名和数值，不记录路径、图片或异常原文。
+
+## 补测图库激活
+
+[12 次独立进程](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53221719917)的 4K、48 层重开均只收到一次回车，激活到提交返回 689.61–865.83 ms。[交叉控制缩略图完成状态](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53223026318)的另 8 次中，4 次让缩略图保持加载中，4 次等它就绪再按回车，激活到提交返回 1,144.46–1,512.45 ms。以上 20 次无补发操作，旧判定也未触发。不能据此排除先前那一次原因未明的超时。用 `emulator.yml` 的 `reopen` 和 `thumbnail` 复现。保留单次激活、等待超时、阶段记录及画面复查，不靠二次操作覆盖失败。
+
+## 应用分档与模拟器可见内存
+
+早期表格中的“模拟器内存”是启动参数。后续同时读取来宾系统的 `/proc/meminfo`。例如[请求 512 MiB 的模拟器](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53222035675)实际返回 2,532,896 KiB。下表前两行改在来宾进程使用较小应用预算，并核对首开和重开的 `trace_app_mib`，未限制系统到同样大小。后两行不覆盖应用预算。使用 `emulator.yml` 的对应模式，`extended=true`、`side_by_side=true`，每组画 24 笔并执行 8 次内存告警。PSS 是绘制后的单次取样。首开和重开均按激活到首次提交返回计时。
+
+| 模式 | 画布 / 层 / 位 | 请求 MiB | 来宾 KiB | 应用预算覆盖 MiB | 绘画后 PSS KiB | 首开 / 重开 ms |
+|---|---|---:|---:|---:|---:|---:|
+| [budget512](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53223463083) | 2K / 24 / 16 | 1536 | 2532896 | 512 | 137967 | 405.11 / 399.62 |
+| [budget1024](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53223463740) | 4K / 48 / 8 | 1536 | 2532892 | 1024 | 164758 | 485.77 / 947.74 |
+| [budget2048](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53223463127) | 8K / 128 / 16 | 2048 | 2532888 | — | 210934 | 1404.43 / 2718.89 |
+| [budget3072](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53223542898) | 8K / 128 / 16 | 3072 | 3048988 | — | 211681 | 882.98 / 2045.12 |
+
+## 延迟分配缩放用的中间图集
+
+`e39d617` 只在批次确实需要暂存重叠图层时创建中间页。[8K 离屏逐像素验证](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53222764141)显示单层直接缩小时图集从 36 MiB 降至 34 MiB。重叠区域仍分配需要的中间页。另见[完整合成](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53223027063)、[内存收紧](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53223026274)和[预算调整](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53223363626)。这 2 MiB 只计该配置的图集，没有估算整机显存。
+
+## 工作器、接收与提交之间的间隔
+
+[同一台 Android API 35 模拟器的前后对照](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53220925570)使用 `emulator.yml` 的 `trial=true`、`open_probe=paired`。在临时检出的 `987dde0` 与 `d309627` 里用同一套定时器和回放程序，先旧后新。每个位深导入程序生成的 8 个预设，各画 1 笔，每笔 1 个落笔、39 个移动和 1 个抬笔，点间隔 4,167 μs。图层含重叠图块、蒙版、剪贴及混色。在这个软件 GPU 环境中每帧可耗时数秒，不能外推为硬件触笔延迟。
+
+| 画布 / 层 / 位 | 工作器 P95 ms | 编辑器采纳 P95 ms | 计划移动至提交 P95 ms | 8 笔跨度 ms | 交互帧 | 连续间隔样本 | 间隔换算 Hz |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 4K / 48 / 8 | 1765 → 599 | 1888 → 1299 | 3441 → 2982 | 27932 → 24884 | 39 → 18 | 31 → 10 | 3.07 → 1.30 |
+| 8K / 128 / 16 | 1882 → 718 | 2032 → 1691 | 4129 → 3834 | 33669 → 32201 | 29 → 17 | 21 → 9 | 1.89 → 0.92 |
+
+两版各组均有 320 个点到工作器、8 次提交完成，0 次工作器重置或重放。4K 的移动到提交覆盖 312 / 312。8K 为 312 / 312 和 309 / 312，新版有 3 个移动缺少明确的单帧投影依据，不能据此声称全部移动都单独显示。工作器和采纳时间从输入已送到程序后计时，计划到提交包含等待接收。P95 取直方图分桶上界，最大值单独记录。8 笔跨度包含笔间等待。交互帧可含尚在等待新像素的帧，频率只按同一连续段中相邻提交的间隔计算，样本少时不要由频率推断是否掉点。
+
+8K 组全阶段的取帧 P95 从 1851 变为 2015 ms，编码和提交从 168 变为 418 ms。此统计含准备、切层及绘画外的帧，无法单独定位到 GPU 计算。另有[逐帧输入在前](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53221025514)与[独立时钟输入在前](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53221100877)的回放。两组均使用同一版代码，对比的是到点时刻。8K 独立时钟下的跨度分别为 19,611 和 25,498 ms，对应的逐帧驱动为 24,850 和 33,383 ms。软件输入调度会影响结果。

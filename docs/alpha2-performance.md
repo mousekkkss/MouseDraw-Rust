@@ -24,7 +24,7 @@
 
 在 Android API 35、x86_64、软件渲染的模拟器内，分别对新进程执行一次点击或一次键盘激活。通过仅用于测试的原生阶段标记区分事件处理、后台读取校验、文档切换和首帧提交返回。计时终点不包含屏幕扫描输出。
 
-|画布与层数|模拟器内存 MiB|点击到提交 ms|键盘到提交 ms|
+|画布与层数|模拟器请求内存 MiB|点击到提交 ms|键盘到提交 ms|
 |---|---:|---:|---:|
 |[2K × 24](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53016262749)，16 位|1536|294.8|196.0|
 |[4K × 48](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/53016262769)，8 位|2560|560.9|722.2|
