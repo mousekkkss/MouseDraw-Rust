@@ -217,6 +217,7 @@ pub struct Resources {
     pub frame_ms: f32,
     pub gpu: Option<mousedraw_composite_gpu::Stats>,
     transfer: bool,
+    gpu_critical: bool,
     pub trim_gpu: bool,
     pub pressure_until: f64,
     pub warning: String,
@@ -246,6 +247,7 @@ impl Resources {
             trim_gpu: false,
             gpu: None,
             transfer: false,
+            gpu_critical: false,
             pressure_until: 0.,
             warning: String::new(),
         }
@@ -261,6 +263,10 @@ impl Resources {
     // Count traffic against the active atlas. Never infer GPU utilization
     // from device names or include the time spent waiting on the display.
     pub(crate) fn observe_projection(&mut self, stats: Option<mousedraw_composite_gpu::Stats>) {
+        // An empty stack or a clipped-out view may schedule no callback at
+        // all. Retire the previous atlas on that first idle frame under
+        // pressure, even if layout considered the GPU path successful.
+        self.trim_gpu |= stats.is_none() && self.gpu.is_some() && self.adaptive.limited();
         self.gpu = stats;
         self.transfer = stats.is_some_and(|s| {
             let threshold = (s.atlas_bytes / 8).clamp(1 << 20, 8 << 20);
@@ -551,9 +557,19 @@ impl Desk {
         let drawing = self.input.contact.is_some() || self.paint.busy() || self.editor.drawing();
         let limited = self.resources.adaptive.limited();
         let load = self.resource_load(low, self.paint.backlog());
+        // A severe sample can arrive after the advisory threshold was
+        // crossed. Explicit OS alarms already trim when delivered.
+        let critical = load.critical_memory();
+        self.resources.trim_gpu |= !low && critical && !self.resources.gpu_critical;
+        self.resources.gpu_critical = critical;
         if !low && !limited && self.resources.adaptive.limited() {
             mousedraw_canvas::trim_layer_caches();
-            self.resources.trim_gpu |= self.resources.limits.vram > 48
+            // A live projection revalidates each atlas against its own new
+            // budget. Let it retain exact outputs or replace its sources.
+            // No callback this frame is handled by observe_projection.
+            let active = self.gpu_enabled && self.resources.limits.accelerated
+                && self.resources.gpu.is_some();
+            self.resources.trim_gpu |= !active && self.resources.limits.vram > 48
                 && self.resources.device.is_none_or(|d| d.atlas_mib > 48);
         }
         self.projection.background.set_limit(if low { 0 } else if self.resources.compact() {

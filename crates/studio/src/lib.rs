@@ -425,6 +425,7 @@ impl App {
             .record(intake + rendered.duration_since(acquired));
         if std::mem::take(&mut self.desk.resources.trim_gpu) {
             mousedraw_composite_gpu::trim(&mut target.gpu.renderer);
+            self.desk.resources.gpu = None;
         }
         let material_budget = self.desk.limit_previews().then(|| {
             (self.desk.resources.active_budget(self.desk.low_memory()) / 2) as usize
@@ -460,6 +461,11 @@ impl App {
         }
         let projection = mousedraw_composite_gpu::take_prepared(&mut target.gpu.renderer);
         self.desk.resources.observe_projection(projection);
+        // An advisory budget change can leave a previously visible canvas
+        // without any callback. Release it even if there is no next frame.
+        if projection.is_none() && std::mem::take(&mut self.desk.resources.trim_gpu) {
+            mousedraw_composite_gpu::trim(&mut target.gpu.renderer);
+        }
         self.desk.timing.present(start, self.desk.editor.drawing());
         if self.publish_layout() {
             return Ok(Some(Duration::ZERO));
