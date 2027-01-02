@@ -113,7 +113,7 @@ enum Samples {
     // the enum tag fits beside it, as for the Pair representation.
     First(multiply::First, [u16; 2]),
     Ramps(Box<runs::Ramps>),
-    Sparse(Box<Sparse>),
+    Sparse(sparse::Record),
     Palette(Box<Palette>),
     Pair(duo::Order, [u16; 2], RawPage<[u16; 2]>),
     Rgba8(RawPage<[u8; 4]>),

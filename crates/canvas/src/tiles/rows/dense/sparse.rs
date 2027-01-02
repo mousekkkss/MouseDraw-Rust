@@ -120,10 +120,36 @@ pub(super) struct Sparse {
     pixels: Words,
 }
 
+// Keep a single pointer in Samples. Even after the payload fits, the
+// 128-row directory can still be refused at the end of a stroke.
+pub(super) struct Record(Box<[Sparse; 1]>);
+
+impl std::ops::Deref for Record {
+    type Target = Sparse;
+    fn deref(&self) -> &Sparse { &self.0[0] }
+}
+
+#[cfg(test)]
+thread_local! {
+    static DENY_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+fn reserved<T>(count: usize) -> Option<Vec<T>> {
+    #[cfg(test)]
+    let count = DENY_AFTER.with(|slot| {
+        let Some(left) = slot.get() else { return count; };
+        slot.set(left.checked_sub(1));
+        if left == 0 { usize::MAX } else { count }
+    });
+    let mut data = Vec::new();
+    data.try_reserve_exact(count).ok()?;
+    Some(data)
+}
+
 impl Sparse {
     // One cheap rejection sample per region. A negative can only skip
     // optional compression. The full pass below proves every omitted word.
-    pub(super) fn pack(src: &[Color], limit: usize, bytes: bool) -> Option<Box<Self>> {
+    pub(super) fn pack(src: &[Color], limit: usize, bytes: bool) -> Option<Record> {
         if clear_probes(src).next().is_none() { return None; }
         let stride = if bytes {4} else {8};
         let max = (limit*3/4 - size_of::<Self>()) / stride;
@@ -138,21 +164,21 @@ impl Sparse {
             if count > max { return None; }
         }
         let pixels = if bytes {
-            let mut data = Vec::new();
-            data.try_reserve_exact(count).ok()?;
+            let mut data = reserved(count)?;
             for (row, line) in src.chunks_exact(SIDE).zip(&rows) {
                 line.spans(|x,_,n| data.extend(row[x..x+n].iter().map(|p| p.map(|v| v as u8))));
             }
             Words::Eight(data.into_boxed_slice())
         } else {
-            let mut data = Vec::new();
-            data.try_reserve_exact(count).ok()?;
+            let mut data = reserved(count)?;
             for (row, line) in src.chunks_exact(SIDE).zip(&rows) {
                 line.spans(|x,_,n| data.extend_from_slice(&row[x..x+n]));
             }
             Words::Full(data.into_boxed_slice())
         };
-        Some(Box::new(Self { rows,pixels }))
+        let mut slot = reserved(1)?;
+        slot.push(Self { rows, pixels });
+        Some(Record(slot.into_boxed_slice().try_into().ok()?))
     }
 
     pub(super) fn bytes(&self) -> usize {
@@ -206,6 +232,45 @@ impl Sparse {
             Words::Eight(v) => self.copy(at,out,|i,d| {
                 for (a,p) in d.iter_mut().zip(&v[i..]) { *a = u16::from(p[3])*257; }
             }),
+        }
+    }
+}
+
+#[test]
+fn sparse_reservation_failures_keep_the_original_edge_and_allow_a_retry() {
+    assert_eq!(size_of::<Record>(), size_of::<Box<Sparse>>());
+    for eight in [false, true] {
+        // One occupied group per distinct row. Preserve hidden RGB as
+        // well as the other pixels in the same eight-word group.
+        let mut data = vec![CLEAR; PIXELS];
+        for (y, row) in data.chunks_exact_mut(SIDE).enumerate() {
+            for (x, pixel) in row[..WIDTH].iter_mut().enumerate() {
+                let p = [y as u16 + 1, x as u16 + 9, (x ^ y) as u16, if x == 0 { 0 } else { 173 }];
+                *pixel = if eight { p.map(|v| v * 257) } else { p };
+            }
+        }
+        let mut page = Arc::new(Tile::from_pixels(data.clone()).unwrap());
+        let raw = page.contiguous_pixels().unwrap().as_ptr();
+        for after in [0, 1] {
+            // Refuse the payload, then the descriptor after the entire
+            // payload has already been gathered.
+            DENY_AFTER.set(Some(after));
+            assert!(seal_private_edge(&mut page));
+            assert_eq!(DENY_AFTER.replace(None), None, "missed reservation {after}");
+            assert_eq!(page.contiguous_pixels().unwrap().as_ptr(), raw);
+            assert_eq!(page.buffer_bytes(), BYTES);
+            assert!(page.matches_pixels(&data));
+        }
+        assert!(seal_private_edge(&mut page));
+        let stride = if eight { 4 } else { 8 };
+        let bytes = size_of::<Dense>() + size_of::<Sparse>() + SIDE * WIDTH * stride;
+        let cold = Tile::compact_mapped_samples(&data).unwrap();
+        for tile in [page.as_ref(), &cold] {
+            assert_eq!(tile.buffer_bytes(), bytes);
+            assert_eq!(tile.restore_payload_bytes(), bytes);
+            assert!(tile.matches_pixels(&data));
+            assert_eq!(tile.pixel(0), data[0]);
+            assert!(tile.contiguous_pixels().is_none());
         }
     }
 }
