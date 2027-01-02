@@ -49,14 +49,20 @@ fn run(gpu: &mut Gpu, case: &str, doc: &Document, zoom: f32, angle: f32, budget:
         if let Some(old) = &expected {
             assert!(old.atlas == seen.atlas, "{case} atlas");
             assert!(old.screen == seen.screen, "{case} screen");
-            assert_eq!(controls, Some(s));
+            let mut comparable = s;
+            // L2 flat batches never needed a native intermediate.
+            if count == s.composited_tiles && count != 0 && s.level >= 3 {
+                comparable.resident_bytes += PAGE_BYTES;
+                comparable.atlas_bytes += PAGE_BYTES;
+            }
+            assert_eq!(controls, Some(comparable));
         } else {
             expected = Some(seen);
             controls = Some(s);
         }
         if i >= 2 {
             let digest = expected.as_ref().unwrap().digest();
-            sample.log(&format!("gpu_direct case={case} i={i} direct={count} digest={digest:016x}"),
+            sample.log(&format!("gpu_direct case={case} i={i} direct={count} digest={digest:016x} resident_bytes={}", s.resident_bytes),
                        if direct { "raster" } else { "general" });
         }
     }
@@ -74,4 +80,32 @@ fn isolated_raster_frames() {
     run(&mut gpu, "near", &doc, NEAR, 0.17, LOW);
     run(&mut gpu, "mixed", &sparse(), FAR, -0.08, NORMAL);
     run(&mut gpu, "painted", &covered(), FAR, 0., NORMAL);
+    first_overlap(&mut gpu, &doc);
+}
+
+// Start without an overview attachment, edit one masked stack over an
+// existing tile, then restore it. The first real overlap must create a
+// native intermediate without invalidating unrelated output slots.
+fn first_overlap(gpu: &mut Gpu, base: &Document) {
+    crate::trim(&mut gpu.renderer);
+    let first = project(gpu, base, LOW).stats;
+    let plain = Pixels::capture(gpu, first);
+    let warm = project(gpu, base, LOW).stats;
+    assert_eq!((warm.upload_bytes, warm.resident_bytes), (0, first.resident_bytes));
+    let mut edit = base.clone();
+    mark(&mut edit.active_mut().pixels, position(122, 2));
+    let overlap = project(gpu, &edit, LOW).stats;
+    assert_eq!(overlap.composited_tiles, 1);
+    assert_eq!(overlap.resident_bytes, first.resident_bytes + PAGE_BYTES);
+    let expected = Pixels::capture(gpu, overlap);
+    assert_eq!(expected.changes(Some(&plain)).0, 1);
+    let back = project(gpu, base, LOW).stats;
+    let restored = Pixels::capture(gpu, back);
+    assert_eq!(back.composited_tiles, 1);
+    assert_eq!(back.resident_bytes, overlap.resident_bytes);
+    assert!(plain.atlas == restored.atlas && plain.screen == restored.screen);
+    crate::trim(&mut gpu.renderer);
+    let cold = project(gpu, &edit, LOW).stats;
+    let check = Pixels::capture(gpu, cold);
+    assert!(expected.atlas == check.atlas && expected.screen == check.screen);
 }

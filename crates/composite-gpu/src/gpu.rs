@@ -587,19 +587,11 @@ impl Frame {
         // bypass the intermediate native page. Avoid splitting a mixed
         // batch for a few isolated outliers. A wholly eligible small
         // edit costs one draw and may take the direct path immediately.
-        let eligible = |job: &Job<'_>| {
-            let [leaf] = job.stack.leaves.as_slice() else { return false; };
-            let s = leaf.style;
-            !job.stack.grouped && s.mode == 0 && s.adjustment == 0 && !s.clipped
-                && leaf.color.is_some() && leaf.channels.is_none()
-        };
-        let enabled = (2..=4).contains(&scene.level);
-        #[cfg(test)]
-        let enabled = enabled && USE_RASTER.get();
+        let enabled = raster_enabled(scene);
         let threshold = jobs.len().min(RAW_PER_PAGE as usize / 2);
         let separate = enabled
-            && jobs.iter().filter(|j| eligible(j)).take(threshold).count() == threshold;
-        let direct = |job: &Job<'_>| separate && eligible(job);
+            && jobs.iter().filter(|j| raster_tile(j)).take(threshold).count() == threshold;
+        let direct = |job: &Job<'_>| separate && raster_tile(job);
         let side = EDGE >> scene.level;
         // Preserve focus order across batches. Within one batch all
         // destination slots are disjoint, including partial rectangles.
@@ -821,6 +813,20 @@ pub(crate) fn pages(scene: &Scene) -> Option<Allocation> {
     })
 }
 
+fn raster_enabled(scene: &Scene) -> bool {
+    let enabled = (2..=4).contains(&scene.level);
+    #[cfg(test)]
+    let enabled = enabled && USE_RASTER.get();
+    enabled
+}
+
+fn raster_tile(job: &Job<'_>) -> bool {
+    let [leaf] = job.stack.leaves.as_slice() else { return false; };
+    let s = leaf.style;
+    !job.stack.grouped && s.mode == 0 && s.adjustment == 0 && !s.clipped
+        && leaf.color.is_some() && leaf.channels.is_none()
+}
+
 impl CallbackTrait for Scene {
     fn prepare(
         &self,
@@ -882,10 +888,12 @@ impl CallbackTrait for Scene {
         let mut update = frame.output_cache.update(self, capacity);
         let visible = self.tiles.len() as u32;
         let dirty = update.dirty.len() as u32;
-        // Admission still reserves an overview target for the worst case.
-        // A warm zoom back after a direct pass has no reduction work and
-        // can reuse the resolved atlas without recreating that target.
-        let staging = overview && (dirty != 0 || frame.scratch.is_some());
+        // Keep the worst-case reservation in pages(). A wholly direct
+        // batch never touches the native intermediate, even after it is
+        // split across source uploads. Allocate it on the first overlap
+        // and keep it warm while drawing within the same overview budget.
+        let staging = overview && (frame.scratch.is_some() || (dirty != 0
+            && (!raster_enabled(self) || !update.dirty.iter().all(raster_tile))));
         frame.bindings(programs, device, staging);
         let atlas_bytes =
             u64::from(frame.sources.pages + frame.merged.pages + u32::from(staging)) * PAGE_BYTES;
