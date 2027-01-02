@@ -14,6 +14,7 @@ struct Trace {
     ready: AtomicBool,
     installed: AtomicBool,
     shown: AtomicBool,
+    reported: AtomicBool,
     hold_thumbnail: bool,
     activated: AtomicBool,
     prior: AtomicUsize,
@@ -29,6 +30,7 @@ pub fn start(data: &Path, android: bool) {
         let _ = TRACE.set(Trace {
             start: Instant::now(), sink: Mutex::new(file),
             ready: false.into(), installed: false.into(), shown: false.into(),
+            reported: false.into(),
             hold_thumbnail: data.join("open.cover").is_file(), activated: false.into(),
             prior: 0.into(), phase: 0.into(),
         });
@@ -61,6 +63,26 @@ pub(super) fn pending_thumbnail() {
         }
         std::thread::sleep(std::time::Duration::from_millis(4));
     }
+}
+
+/// Only the instrumented x86_64 emulator can request smaller *app* tiers.
+/// The guest's kernel still enforces its own memory limit. Preserve real
+/// critical reports and clamp normal readings from that larger guest.
+pub(super) fn app_limit(available: u32, total: u32) -> (u32, u32) {
+    let Some(t) = TRACE.get() else { return (available, total); };
+    let ceiling = match option_env!("MD_OPEN_TEST_TIER") {
+        Some("512") => 512_u32,
+        Some("1024") => 1024_u32,
+        _ => return (available, total),
+    };
+    let tier = total.min(ceiling);
+    let free = available.min(tier * 2 / 3);
+    if !t.reported.swap(true, Ordering::Relaxed)
+        && let Ok(mut out) = t.sink.lock()
+    {
+        let _ = writeln!(out, "app_mib {tier}\nfree_mib {free}");
+    }
+    (free, tier)
 }
 
 pub fn admission(stats: mousedraw_workset::Stats) {

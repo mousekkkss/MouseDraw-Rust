@@ -263,6 +263,10 @@ class Emulator:
                 raise Failed("Expected exactly one gallery Enter")
             pids.add(checks[0][1])
             self.app_errors(checks[0][1])
+            if ceiling := os.environ.get("MD_OPEN_TEST_TIER"):
+                if (times.get("trace_app_mib") != int(ceiling)
+                        or not 0 <= times["trace_free_mib"] <= int(ceiling) * 2 // 3):
+                    raise Failed("Expected an explicitly limited app tier on a larger guest")
             keys = ["activate", "admit", "read", "decoded", "adopt", "installed", "presented"]
             frame = ("installed", "widgets", "view_ready", "textures", "tessellated", "refined",
                      "buffers", "encoded", "enqueued", "submitted", "presented")
@@ -343,7 +347,7 @@ def main() -> None:
             stdin="no\n", timeout=60)
         run("ADB server", sdk / "platform-tools/adb", "start-server")
         mb = env.get("MD_OPEN_MEMORY") or ("4096" if trial else "3072")
-        if mb not in ("512", "1024", "1536", "2048", "2560", "3072", "4096"):
+        if mb not in ("1536", "2048", "2560", "3072", "4096"):
             raise Failed("Unsupported AVD memory")
         report(f"Requested AVD RAM {mb} MiB")
         args = [

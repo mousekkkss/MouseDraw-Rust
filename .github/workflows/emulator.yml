@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       open_probe:
-        description: Measure opening a generated MDS or pair an Android process with a Linux desktop
+        description: Generated MDS (512/1024 use app budgets on a 1536 MiB guest), offline trials or LAN
         type: choice
         options: [none, small, medium, large, reopen, thumbnail, budget512, budget1024, budget2048, budget3072, sync, layers, paired, stream, stream-first]
         default: none
@@ -41,7 +41,9 @@ jobs:
       MD_CLOCK_STREAM: ${{ inputs.trial && startsWith(inputs.open_probe, 'stream') && inputs.open_probe || '' }}
       MD_OPEN_EDGE: ${{ (inputs.open_probe == 'small' || inputs.open_probe == 'budget512') && '2048' || (inputs.open_probe == 'medium' || inputs.open_probe == 'reopen' || inputs.open_probe == 'thumbnail' || inputs.open_probe == 'budget1024') && '4096' || (inputs.open_probe == 'large' || inputs.open_probe == 'budget2048' || inputs.open_probe == 'budget3072') && '8192' || '' }}
       MD_OPEN_STRESS: ${{ inputs.open_probe == 'thumbnail' && 'thumbnail' || inputs.open_probe == 'reopen' && '1' || '0' }}
-      MD_OPEN_MEMORY: ${{ inputs.open_probe == 'budget512' && '512' || inputs.open_probe == 'budget1024' && '1024' || inputs.open_probe == 'budget2048' && '2048' || inputs.open_probe == 'budget3072' && '3072' || inputs.open_probe == 'small' && '1536' || (inputs.open_probe == 'medium' || inputs.open_probe == 'reopen' || inputs.open_probe == 'thumbnail') && '2560' || inputs.open_probe == 'large' && '4096' || '' }}
+      # Lower profiles are application-only. Measure the actual guest separately.
+      MD_OPEN_TEST_TIER: ${{ inputs.open_probe == 'budget512' && '512' || inputs.open_probe == 'budget1024' && '1024' || '' }}
+      MD_OPEN_MEMORY: ${{ (inputs.open_probe == 'budget512' || inputs.open_probe == 'budget1024') && '1536' || inputs.open_probe == 'budget2048' && '2048' || inputs.open_probe == 'budget3072' && '3072' || inputs.open_probe == 'small' && '1536' || (inputs.open_probe == 'medium' || inputs.open_probe == 'reopen' || inputs.open_probe == 'thumbnail') && '2560' || inputs.open_probe == 'large' && '4096' || '' }}
       CARGO_INCREMENTAL: '0'
       # Keep the smoke build quick. No changes to the shipping build profile.
       CARGO_PROFILE_RELEASE_LTO: 'false'

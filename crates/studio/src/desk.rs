@@ -392,6 +392,8 @@ impl Desk {
                 total_mib,
                 low,
             } => {
+                #[cfg(feature = "open-probe")]
+                let (available_mib, total_mib) = crate::open_probe::app_limit(available_mib, total_mib);
                 let already_low = self.memory.is_some_and(|m| m.2);
                 self.resources.observe_capacity(total_mib);
                 self.memory = Some((available_mib, total_mib, low));
