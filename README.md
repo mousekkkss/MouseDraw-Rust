@@ -2,7 +2,7 @@
 
 面向 Windows x64 和 Android ARM64 的原生二维绘画工作台。当前开发版本为 **1.0.0-alpha.2**，目标稳定版为 **1.0.0**。稳定版 0.10.19 继续保留。在完成兼容性、性能与恢复验收前，请仅使用工程副本。
 
-本轮开发中的[性能与资源分档测量](docs/alpha2-performance.md)、[工程打开和撤销记录](docs/alpha2-open-history.md)、[绘画和图层合成对照](docs/alpha2-interaction.md)均列出了测试环境与限制。
+本轮开发中的[性能与资源分档测量](docs/alpha2-performance.md)、[工程打开和撤销记录](docs/alpha2-open-history.md)、[绘画和图层合成对照](docs/alpha2-interaction.md)、[彩色笔尖与大笔刷](docs/alpha2-brush-memory.md)均列出了测试环境与限制。
 
 > **Android 预览版存档提示**
 > 包括 `d312c33` 在内的早期预览版可能无法写入已有工程。测试时请使用副本，保留应用数据，优先另存到新文件并重新打开检查。此问题只涉及 Rust 预览版。`53c9143` 已包含文件锁及工程目录修复。[独立模拟器验证](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52715658144)在另一进程读回了全部三笔，实体平板待验。请勿为了换包卸载含有草稿的预览应用。
