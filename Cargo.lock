@@ -1981,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-actions"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2004,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-android"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "egui",
  "jni 0.21.1",
@@ -2015,7 +2015,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-assist"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "mousedraw-canvas",
  "mousedraw-workset",
@@ -2024,7 +2024,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-brushio"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "crc32c",
@@ -2043,7 +2043,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-canvas"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "bytemuck",
  "memmap2",
@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-composite-gpu"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2073,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-coop"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "crc32fast",
  "mousedraw-canvas",
@@ -2089,7 +2089,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-delta"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "bytemuck",
  "crc32fast",
@@ -2103,7 +2103,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-detail"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "bytemuck",
  "half",
@@ -2120,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-edits"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2142,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-exchange"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "fs2",
  "getrandom 0.4.4",
@@ -2162,7 +2162,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-fill"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2176,7 +2176,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-filters"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-fusion"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "bytemuck",
  "image",
@@ -2209,7 +2209,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-gallery"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "getrandom 0.4.4",
  "image",
@@ -2231,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-generation"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.4",
@@ -2255,7 +2255,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-guides"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "mousedraw-canvas",
  "mousedraw-paths",
@@ -2266,7 +2266,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-ink"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "bytemuck",
  "memmap2",
@@ -2278,7 +2278,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-interchange"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "flashraw",
  "flate2",
@@ -2307,7 +2307,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-legacy"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",
@@ -2328,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-materials"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "crc32fast",
  "getrandom 0.4.4",
@@ -2348,7 +2348,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-mds"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "adler2",
  "bytemuck",
@@ -2367,7 +2367,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-measure"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "mousedraw-canvas",
  "mousedraw-paths",
@@ -2379,7 +2379,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-output"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "flate2",
  "gif",
@@ -2400,7 +2400,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-paths"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "i_overlay",
  "mousedraw-canvas",
@@ -2415,7 +2415,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-preview"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2429,7 +2429,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-psd"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2451,14 +2451,14 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-ramp"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "mousedraw-rat"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.4",
@@ -2471,7 +2471,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-refine"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",
@@ -2486,7 +2486,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-refine-output"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "epaint_default_fonts",
  "image",
@@ -2503,7 +2503,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-repeat"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "mousedraw-canvas",
  "mousedraw-workset",
@@ -2512,7 +2512,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-rulers"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "mousedraw-ink",
  "serde",
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-selection"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "mousedraw-canvas",
  "mousedraw-workset",
@@ -2530,7 +2530,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-smart"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "mousedraw-canvas",
  "mousedraw-fill",
@@ -2550,7 +2550,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-studio"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2611,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-style"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "mousedraw-ink",
@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-tone"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-typography"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "epaint_default_fonts",
  "flate2",
@@ -2652,7 +2652,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-vault"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "jni 0.21.1",
  "tempfile",
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-windows"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "arboard",
  "egui",
@@ -2679,7 +2679,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-wire"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.4",
@@ -2691,7 +2691,7 @@ dependencies = [
 
 [[package]]
 name = "mousedraw-workset"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.2.1"
 dependencies = [
  "blake3",
  "bytemuck",

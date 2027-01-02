@@ -101,14 +101,16 @@ fn editing_composition_keeps_escape_during_a_layout_change() {
     a.resize(1024, 720, 1.25);
     let ctx = a.desk.context.clone();
     let mut value = String::new();
-    let output = ctx.run(Default::default(), |ctx| {
+    let mut editor = None;
+    let _ = ctx.run(Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let id = egui::Id::new("layout-ime");
             ui.memory_mut(|m| m.request_focus(id));
             ui.add(egui::TextEdit::singleline(&mut value).id(id));
         });
+        editor = crate::ime::editor_target(ctx);
     });
-    a.desk.sync_editor(output.platform_output.ime.map(|i| (i.rect, i.cursor_rect)));
+    a.desk.sync_editor(editor);
     assert!(a.desk.ime.active());
     a.event(Event::Ui(egui::Event::Ime(egui::ImeEvent::Preedit("拼".into()))));
     a.event(Event::Pointer(point(Source::Finger, Phase::Down, 12)));

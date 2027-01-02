@@ -5,6 +5,26 @@ use egui::{Context, Event as Ui, Id, ImeEvent, Key, Pos2, Rect, vec2};
 
 mod masked;
 
+pub(crate) struct EditorTarget {
+    id: Id,
+    area: Rect,
+    cursor: Rect,
+}
+
+// Read the response while the current pass still owns its widget table.
+// After Context::run, read_response can return last frame's bounds for a
+// moving dialog, turning the keyboard's own resize into a spurious blur.
+pub(crate) fn editor_target(ctx: &Context) -> Option<EditorTarget> {
+    let output = ctx.output(|o| o.ime)?;
+    let id = ctx.memory(|m| m.focused())?;
+    let area = output.rect;
+    let cursor = output.cursor_rect;
+    (area.is_positive() && area.min.is_finite() && area.max.is_finite()
+        && cursor.min.is_finite() && cursor.max.is_finite()
+        && ctx.read_response(id)?.rect.intersects(area))
+        .then_some(EditorTarget { id, area, cursor })
+}
+
 #[derive(Default)]
 pub struct Editor {
     field: Option<Id>,
@@ -189,17 +209,14 @@ impl Desk {
         }
     }
 
-    pub fn sync_editor(&mut self, output: Option<(Rect, Rect)>) {
+    pub(crate) fn sync_editor(&mut self, target: Option<EditorTarget>) {
         if !self.raw.focused || self.ime.defer_blur.is_some() {
             self.suspend_editor();
             return;
         }
         let mut caret = [0;4];
-        if let Some((area, cursor)) = output
-            && let Some(id) = self.context.memory(|m| m.focused())
-            && area.is_positive() && area.min.is_finite() && area.max.is_finite()
-            && cursor.min.is_finite() && cursor.max.is_finite()
-            && self.context.read_response(id).is_some_and(|r| r.rect.intersects(area))
+        if let Some(EditorTarget { id, area, cursor }) = target
+            && self.context.memory(|m| m.focused() == Some(id))
         {
             if self.ime.field != Some(id) {
                 self.clear_preedit();

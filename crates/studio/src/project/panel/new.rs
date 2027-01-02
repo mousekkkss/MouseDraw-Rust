@@ -219,7 +219,9 @@ impl New {
         ui.horizontal(|ui| {
             let title = ui.add_sized(
                 [(ui.available_width() - 41.).max(80.), 34.],
-                TextEdit::singleline(&mut self.title).char_limit(80),
+                TextEdit::singleline(&mut self.title)
+                    .id(egui::Id::new("new-project-title"))
+                    .char_limit(80),
             );
             if self.focus {
                 title.request_focus();
@@ -231,7 +233,9 @@ impl New {
         ui.label(RichText::new("保存位置").color(c.sub).size(12.));
         ui.add_sized(
             [ui.available_width(), 33.],
-            TextEdit::singleline(&mut self.folder).hint_text("绘画工程 /    可填写子文件夹"),
+            TextEdit::singleline(&mut self.folder)
+                .id(egui::Id::new("new-project-folder"))
+                .hint_text("绘画工程 /    可填写子文件夹"),
         );
         ui.add_space(5.);
         let w = ((ui.available_width() - 82.) * 0.5).max(63.);
@@ -375,6 +379,10 @@ impl Desk {
         let Some(mut new) = self.projects.new_dialog.take() else {
             return;
         };
+        // On tablets a preset can be used without opening the keyboard.
+        if self.android {
+            new.focus = false;
+        }
         let mut close = false;
         let mut ok = false;
         let rect = ctx.screen_rect();
@@ -519,11 +527,13 @@ impl Desk {
                         || new.pending.is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             });
         if close {
+            self.dismiss_editor();
             return;
         }
         if ok && !self.keep_canvas_draft() {
             match new.build() {
                 Ok(opened) => {
+                    self.dismiss_editor();
                     let dir = new.folder(&self.projects.root).unwrap();
                     self.finish_ink();
                     self.install_project(opened);

@@ -1,6 +1,6 @@
 # MouseDraw · Rust
 
-面向 Windows x64 和 Android ARM64 的原生二维绘画工作台。当前开发版本为 **1.0.0-alpha.2**，目标稳定版为 **1.0.0**。稳定版 0.10.19 继续保留。在完成兼容性、性能与恢复验收前，请仅使用工程副本。
+面向 Windows x64 和 Android ARM64 的原生二维绘画工作台。当前开发版本为 **1.0.0-alpha.2.1**，目标稳定版为 **1.0.0**。稳定版 0.10.19 继续保留。在完成兼容性、性能与恢复验收前，请仅使用工程副本。
 
 本轮开发中的[性能与资源分档测量](docs/alpha2-performance.md)、[工程打开和撤销记录](docs/alpha2-open-history.md)、[绘画和图层合成对照](docs/alpha2-interaction.md)、[彩色笔尖与大笔刷](docs/alpha2-brush-memory.md)、[第二轮验收](docs/alpha2-acceptance.md)均列出了测试环境与限制。
 

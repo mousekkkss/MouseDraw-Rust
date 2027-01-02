@@ -9,6 +9,7 @@ struct Page {
     areas: Vec<Rect>,
     taps: [u32;2],
     lost: [bool;2],
+    offset: f32,
 }
 
 impl Page {
@@ -17,10 +18,12 @@ impl Page {
         raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(520.,320.)));
         let delay = desk.ime.delay_blur(&raw);
         let ctx = desk.context.clone();
-        let out = ctx.run(raw, |ctx| {
+        let mut editor = None;
+        let _ = ctx.run(raw, |ctx| {
             desk.ime.begin(ctx,delay);
             self.areas.clear();
             CentralPanel::default().show(ctx,|ui| {
+                ui.add_space(self.offset);
                 for i in 0..2 {
                     let id = Id::new(("session",i));
                     if focus == Some(i) { ui.memory_mut(|m| m.request_focus(id)); }
@@ -38,8 +41,9 @@ impl Page {
                 }
             });
             desk.ime.draw(ctx);
+            editor = editor_target(ctx);
         });
-        desk.sync_editor(out.platform_output.ime.map(|i| (i.rect,i.cursor_rect)));
+        desk.sync_editor(editor);
     }
 }
 
@@ -63,6 +67,71 @@ fn tap(d:&mut Desk, area:Rect, source:Source, release:Phase) {
             id:1, phase, source, x:pos.x,y:pos.y,time_us:100+time as u64,
             buttons:1, pressure:0.8,tilt_x:0.,tilt_y:0.,azimuth:0.,
         }));
+    }
+}
+
+#[test]
+fn keyboard_resize_keeps_the_moving_editor_and_its_composition() {
+    let (mut d, mut page) = setup(true);
+    page.show(&mut d, Some(0));
+    let initial = d.ime.session;
+    assert!(d.ime.accepts(initial));
+    d.requests.clear();
+    ime(&mut d, ImeEvent::Preedit("pin".into()));
+    for offset in [120., 10., 75., 0.] {
+        let old = page.areas[0];
+        page.offset = offset;
+        page.show(&mut d, None);
+        assert!(!old.intersects(page.areas[0]));
+        assert!(d.ime.accepts(initial));
+        assert_eq!(d.ime.draft, "pin");
+        assert!(!d.requests.iter().any(|r| matches!(r, Request::Keyboard { .. })));
+    }
+    ime(&mut d, ImeEvent::Commit("拼".into()));
+    page.show(&mut d, None);
+    assert_eq!(page.fields[0], "拼");
+}
+
+#[test]
+fn new_project_autofocus_is_desktop_only_and_tablet_tap_survives_insets() {
+    for android in [true, false] {
+        let mut d = Desk::new(PathBuf::new(), android, None);
+        d.size = [960, 1280];
+        d.ppp = 1.;
+        d.new_project_dialog();
+        let mut tick = 0;
+        let mut frame = |d: &mut Desk| {
+            tick += 16;
+            let _ = d.run(std::time::Duration::from_millis(tick));
+        };
+        for _ in 0..4 { frame(&mut d); }
+        let title = Id::new("new-project-title");
+        if !android {
+            assert_eq!(d.ime.field, Some(title));
+            continue;
+        }
+        assert!(!d.ime.active());
+        assert!(!d.requests.iter().any(|r| matches!(r, Request::Keyboard { .. })));
+        let area = d.context.read_response(title).unwrap().rect;
+        tap(&mut d, area, Source::Finger, Phase::Up);
+        frame(&mut d);
+        frame(&mut d);
+        assert_eq!(d.ime.field, Some(title));
+        let initial = d.ime.session;
+        ime(&mut d, ImeEvent::Preedit("gong".into()));
+        for height in [1024, 800, 720, 720, 800] {
+            d.size[1] = height;
+            frame(&mut d);
+            assert!(d.ime.accepts(initial));
+            assert_eq!(d.ime.draft, "gong");
+        }
+        assert_eq!(d.requests.iter().filter(|r| matches!(r, Request::Keyboard { .. })).count(), 1);
+        d.event(Event::Back);
+        d.size[1] = 1280;
+        for _ in 0..3 { frame(&mut d); }
+        assert!(d.projects.new_dialog.is_some());
+        assert!(!d.ime.active());
+        assert_eq!(d.requests.iter().filter(|r| matches!(r, Request::Keyboard { .. })).count(), 2);
     }
 }
 
@@ -260,6 +329,7 @@ fn masked_frame(d:&mut Desk, field:&mut zeroize::Zeroizing<String>, focus:bool) 
     let mut raw = d.take_frame_input();
     raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO,vec2(460.,220.)));
     let delay = d.ime.delay_blur(&raw);
+    let mut editor = None;
     let out = ctx.run(raw,|ctx| {
         d.ime.begin(ctx,delay);
         CentralPanel::default().show(ctx,|ui| {
@@ -270,10 +340,11 @@ fn masked_frame(d:&mut Desk, field:&mut zeroize::Zeroizing<String>, focus:bool) 
             d.ime.secret(ui,"synthetic",field,"masked",32);
         });
         d.ime.draw(ctx);
+        editor = editor_target(ctx);
     });
     assert!(!out.platform_output.commands.iter()
         .any(|command| matches!(command,egui::OutputCommand::CopyText(_))));
-    d.sync_editor(out.platform_output.ime.map(|data|(data.rect,data.cursor_rect)));
+    d.sync_editor(editor);
 }
 
 #[test]

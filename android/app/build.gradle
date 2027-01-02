@@ -37,7 +37,7 @@ if (!previewInstance.isEmpty() && (approved || offlineTrial || !(previewInstance
 }
 def previewId = "studio.mousedraw.rust.preview" + (previewInstance.isEmpty() ? "" : ".r" + previewInstance)
 def previewTitle = previewInstance.isEmpty() ? "MouseDraw Preview" : "MouseDraw R" + previewInstance.takeRight(5)
-def codeText = providers.gradleProperty("versionCode").getOrElse(approved ? "" : "100")
+def codeText = providers.gradleProperty("versionCode").getOrElse(approved ? "" : "101")
 if (!(codeText ==~ /[1-9][0-9]{0,9}/) || codeText.toLong() > 2100000000L) {
     throw new GradleException("Supply a valid Android version code")
 }

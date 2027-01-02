@@ -608,6 +608,7 @@ impl Desk {
         let ctx = self.context.clone();
         let raw = self.take_frame_input();
         let delay_blur = self.ime.delay_blur(&raw);
+        let mut editor = None;
         let out = ctx.run(raw, |ctx| {
             self.ime.begin(ctx, delay_blur);
             crate::widgets::begin_clicks(ctx);
@@ -618,6 +619,8 @@ impl Desk {
             self.ui(ctx);
             self.tick_brush_button(ctx);
             self.ime.draw(ctx);
+            // Only publish the last layout pass to the platform.
+            editor = crate::ime::editor_target(ctx);
             if !self.raw.events.is_empty() {
                 ctx.request_repaint();
             }
@@ -649,7 +652,7 @@ impl Desk {
             self.applied_touch = (profile, palm);
             self.requests.push(Request::TouchPolicy { profile, palm });
         }
-        self.sync_editor(out.platform_output.ime.map(|i| (i.rect, i.cursor_rect)));
+        self.sync_editor(editor);
         if !self.android && self.shell.cursor != Some(out.platform_output.cursor_icon) {
             self.shell.cursor = Some(out.platform_output.cursor_icon);
             self.requests.push(Request::Window(crate::WindowOp::Cursor(

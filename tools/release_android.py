@@ -121,7 +121,7 @@ def main(mode):
     if mode == "preview":
         path = OUTPUTS / "preview/release/app-preview-release.apk"
         package = preview_package(os.environ.get("ORG_GRADLE_PROJECT_previewInstance", ""))
-        check(path, package, number, 100, preview=True)
+        check(path, package, number, 101, preview=True)
         print(f"Verified preview package {package}.")
         print("Verified temporary preview signature, identity, ARM64 payload and 16 KiB alignment.")
         return
