@@ -38,8 +38,11 @@ fn transfer(amount: f32) -> Curve {
 
 #[test]
 fn only_sampled_profiles_are_retained_and_incomplete_planes_cannot_be_previewed() {
-    isolated(LIMIT, || {
-        let raw = source(513, 515, true);
+    let check = |raw: Texture, joined| isolated(LIMIT, || {
+        assert!(raw.rgb().is_some());
+        assert_eq!(raw.rgb.is_none(), joined);
+        let n = (513 * 515) as usize;
+        assert_eq!(raw.coverage.capacity(), if joined { 4 * n } else { n });
         let curve = transfer(0.19);
         let first = raw.with_profile(&curve, false).unwrap();
         assert_eq!(reserved(), 0);
@@ -70,13 +73,22 @@ fn only_sampled_profiles_are_retained_and_incomplete_planes_cannot_be_previewed(
         let token = raw.preview_owner();
         let mapped = other.preview_owner();
         let pixels = Arc::downgrade(&raw.coverage);
-        let colors = Arc::downgrade(raw.rgb.as_ref().unwrap());
+        let colors: std::sync::Weak<dyn Send + Sync> = match raw.rgb.as_ref() {
+            Some(rgb) => Arc::downgrade::<Vec<[u16; 3]>>(rgb),
+            None => Arc::downgrade::<Vec<u16>>(&raw.coverage),
+        };
         drop((raw, other));
         assert!(token.upgrade().is_none());
         assert!(mapped.upgrade().is_none());
         assert_eq!(pixels.strong_count(), 0);
         assert_eq!(colors.strong_count(), 0);
     });
+    check(source(513, 515, true), true);
+    let words = (0..513 * 515u32).map(|i| {
+        let v = (i.wrapping_mul(91127) ^ i.rotate_left(13)) as u16;
+        [!v, v.rotate_left(7), v ^ 0x7359, v]
+    });
+    check(Texture::colored_from_iter(513, 515, words).unwrap(), false);
 }
 
 #[test]
