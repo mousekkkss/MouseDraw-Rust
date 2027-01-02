@@ -55,6 +55,7 @@ fn real_pressure_samples_and_release_keep_the_order_and_only_pack_fine_mono() {
             (stroke, mem)
         };
         let (mut reference, old_mem) = new_stroke();
+        Material::take_reused();
         let (mut active, mem) = new_stroke();
         let mut gold = Target(Sheet::new(), ROOM);
         let mut display = Target(Sheet::new(), ROOM - 1);
@@ -72,6 +73,7 @@ fn real_pressure_samples_and_release_keep_the_order_and_only_pack_fine_mono() {
         let a = reference.finish_batch_at_into(&events[20..], up, &mut gold, &mut expected);
         let b = active.finish_batch_at_into(&events[20..], up, &mut display, &mut actual);
         assert!(b.is_some() && a == b);
+        assert_eq!(Material::take_reused() > 0, sixteen);
         assert!(!old_mem.refused() && !mem.refused());
         assert_eq!(actual, expected);
         assert!(display.0.pixels == gold.0.pixels);
@@ -198,7 +200,7 @@ fn all_row_bits_crossings_and_zero_alpha_preserve_exact_low_words() {
             }
             for span in [0..1, 1..31, 31..32] {
                 assert!(m.write(&mut t.pages, key, &t.memory, INK, CAP, at + span.start,
-                    &paint[span.clone()], &words[at + span.start..at + span.end]));
+                    &paint[span.clone()], &words[at + span.start..at + span.end], None));
             }
         }
         assert_eq!(alpha[0], 0);
@@ -209,8 +211,8 @@ fn all_row_bits_crossings_and_zero_alpha_preserve_exact_low_words() {
         let record = before.frozen.as_ref().unwrap();
         let mut invalid = words[..SIDE].to_vec();
         invalid[SIDE-1] -= 1;
-        assert!(!m.write(&mut t.pages, key, &t.memory, INK, CAP, 0, &[INK; SIDE], &invalid));
-        assert!(!m.write(&mut t.pages, key, &t.memory, INK, CAP, 0, &[NEW], &words[..1]));
+        assert!(!m.write(&mut t.pages, key, &t.memory, INK, CAP, 0, &[INK; SIDE], &invalid, None));
+        assert!(!m.write(&mut t.pages, key, &t.memory, INK, CAP, 0, &[NEW], &words[..1], None));
         let Stored::Compact(saved) = record else { panic!("expected compact paper") };
         let view = CoatBlock(DisplayBlock::Compact(saved.clone()));
         let mut pixels = [[32113, 217, 60001, 0]; N];
@@ -229,12 +231,80 @@ fn all_row_bits_crossings_and_zero_alpha_preserve_exact_low_words() {
 }
 
 #[test]
+fn fixed_row_reuse_requires_identical_data_transform_position_and_length() {
+    for (w, h) in [(67, 59), (64, 32)] {
+        let make = || Texture::new(w, h,
+            (0..w * h).map(|i| (i as u16).wrapping_mul(23501)).collect());
+        let b = Brush { texture: make(), texture_angle: -1.23, ..mono() };
+        let separate = Brush { texture: make(), ..b.clone() };
+        let rotated = Brush { texture_angle: 0.13, ..b.clone() };
+        let dab = first();
+        let head = |brush, dab| Head::new(brush, Mark::fixed(dab, 157), false, Arm::Original, SIZE);
+        let source = head(&b, dab);
+        let other = head(&separate, dab);
+        let shifted = head(&rotated, dab);
+        let faded = head(&b, Dab { texture: 0.37, ..dab });
+        let p = source.texture().unwrap();
+        let m = Material::capture(&Target(Sheet::new(), 0), &b, p, &[dab]).unwrap();
+        let mut repeat = crate::texture::Repeat::default();
+        let mut row = [0.; W];
+        let mut t = writer();
+        let key = (2047, 2047);
+        // Exercise the direct projection and then the precomputed bilinear
+        // table. The late reader always projects from the original texels.
+        for warm in [false, true] {
+            if warm {
+                for y in 0..160 { p.factor_row(&mut repeat, 65408, y, &mut row); }
+            }
+            p.factor_row(&mut repeat, 65408, 65535, &mut row);
+            for (col, len) in [(0, 32), (1, 13), (29, 3), (31, 1)] {
+                let at = N - SIDE + col;
+                let pos = [65504 + col as u32, 65535];
+                let start = W - SIDE + col;
+                let values = &row[start..start + len];
+                let mut words = [0; SIDE];
+                for (i, dst) in words[..len].iter_mut().enumerate() {
+                    let exact = p.factor((pos[0] + i as u32) as f32 + 0.5, 65535.5);
+                    assert_eq!(values[i].to_bits(), exact.to_bits());
+                    *dst = unit(dab.ceiling * exact);
+                    assert!(*dst > 1);
+                }
+                let paint = [[0; 4]; SIDE];
+                let mut put = |sheet, origin, factors, peaks: &[u16]| m.write(
+                    &mut t.pages, key, &t.memory, INK, CAP, at, &paint[..len], peaks,
+                    Some((sheet, origin, factors)));
+                Material::take_reused();
+                assert!(put(p, pos, values, &words[..len]));
+                assert_eq!(Material::take_reused(), len);
+                let mut off = words;
+                off[len-1] -= 1;
+                assert!(!put(p, pos, values, &off[..len]));
+                assert_eq!(Material::take_reused(), len);
+                // Invalid metadata must use the captured decoder even if
+                // the supplied row would have produced a plausible peak.
+                let wrong = [0.; SIDE];
+                for next in [other.texture(), shifted.texture(), faded.texture()] {
+                    assert!(put(next.unwrap(), pos, &wrong[..len], &words[..len]));
+                }
+                assert!(put(p, [pos[0] - 1, pos[1]], &wrong[..len], &words[..len]));
+                assert!(put(p, [pos[0], pos[1] - 1], &wrong[..len], &words[..len]));
+                assert!(put(p, pos, &wrong[..len-1], &words[..len]));
+                assert_eq!(Material::take_reused(), 0);
+                let raw = t.pages[&key].frozen.as_ref().unwrap().expand(&t.memory).unwrap();
+                assert_eq!(&raw.channels().1.unwrap()[at..at + len], &words[..len]);
+                assert!(raw.read_mono().unwrap().alpha.iter().all(|&v| v == 0));
+            }
+        }
+    }
+}
+
+#[test]
 fn held_prefix_survives_failed_alpha_header_and_expansion() {
     with_material(|m, p, dab| {
         let peak = unit(dab.ceiling * p.factor(0.5, 0.5));
         for mode in 0..3 {
             let mut t = writer();
-            assert!(m.write(&mut t.pages, KEY, &t.memory, INK, CAP, 0, &[INK], &[peak]));
+            assert!(m.write(&mut t.pages, KEY, &t.memory, INK, CAP, 0, &[INK], &[peak], None));
             let old = t.pages[&KEY].snapshot().unwrap();
             let mut next = INK;
             next[3] -= 1;
@@ -243,7 +313,7 @@ fn held_prefix_survives_failed_alpha_header_and_expansion() {
                 if mode == 2 {
                     assert!(Page::prepare(&mut t.pages, KEY, &t.memory, true, true, Some(INK)).is_none());
                 } else {
-                    m.write(&mut t.pages, KEY, &t.memory, INK, CAP, 0, &[next], &[peak]);
+                    m.write(&mut t.pages, KEY, &t.memory, INK, CAP, 0, &[next], &[peak], None);
                 }
             });
             assert_eq!(count, [0, 1]);

@@ -624,7 +624,8 @@ impl Raster {
                             }
                             if let Some(c) = &compact && c.write(&mut self.pages, key,
                                 &self.memory, ink, cap, at, &line.paint[range.clone()],
-                                &line.peak[range.clone()]) { return; }
+                                &line.peak[range.clone()], sheet.map(|p| (p,
+                                    [x + range.start as u32, y], &line.sheet[range.clone()]))) { return; }
                             let Some(page) = Page::prepare(&mut self.pages, key, &self.memory,
                                 peak, true, (!color).then_some(ink)) else { return; };
                             let dst = at..at + range.len();

@@ -8,6 +8,10 @@ use crate::{
 };
 
 const COUNT: usize = SIDE * SIDE;
+#[cfg(test)]
+thread_local! {
+    static REUSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 const HEADER: usize = size_of::<Registers>() + 2 * size_of::<usize>();
 #[cfg(any(feature = "heap-trace", test))]
 const DENSE: usize = 2 * COUNT * size_of::<u16>() + size_of::<Channels<Mono>>()
@@ -55,22 +59,42 @@ impl Material {
         Some(Self { sheet: FixedSheet::capture(brush, paper)?, ceiling })
     }
 
-    // This is also the decoder used by a late reader. Compare *all* new
-    // nonzero words with it, without relying on alpha, flow or a tolerance.
+    #[cfg(test)]
+    pub(in crate::raster) fn take_reused() -> usize { REUSED.replace(0) }
+
+    #[inline]
+    fn origin(key: Key, at: usize) -> [u32; 2] {
+        [key.0 * SIDE as u32 + (at % SIDE) as u32, key.1 * SIDE as u32 + (at / SIDE) as u32]
+    }
+
     fn factors(&self, key: Key, at: usize, factors: &mut [f32]) {
         debug_assert!(at % SIDE + factors.len() <= SIDE);
-        let x = key.0 * SIDE as u32 + (at % SIDE) as u32;
-        let y = key.1 * SIDE as u32 + (at / SIDE) as u32;
+        let [x, y] = Self::origin(key, at);
         self.sheet.bind().opening_row(x, y, factors);
     }
 
-    fn bits(&self, key: Key, at: usize, peaks: &[u16]) -> Option<u32> {
+    // The writer already projected the row at these absolute centres.
+    // Reuse only that exact immutable source, transfer and subspan. A
+    // stale frame, shifted row or unavailable plane uses the late reader.
+    fn bits(&self, key: Key, at: usize, peaks: &[u16],
+            projected: Option<(&Paper<'_>, [u32; 2], &[f32])>) -> Option<u32> {
         let mut row = [0.; SIDE];
-        self.factors(key, at, &mut row[..peaks.len()]);
+        let factors = match projected {
+            Some((sheet, pos, values)) if values.len() == peaks.len()
+                && pos == Self::origin(key, at) && self.sheet.matches(sheet) => {
+                    #[cfg(test)]
+                    REUSED.set(REUSED.get() + values.len());
+                    values
+                }
+            _ => {
+                self.factors(key, at, &mut row[..peaks.len()]);
+                &row[..peaks.len()]
+            }
+        };
         let mut bits = 0;
         for (i, &word) in peaks.iter().enumerate() {
             if word == 0 { continue; }
-            if word != unit(self.ceiling * row[i]) { return None; }
+            if word != unit(self.ceiling * factors[i]) { return None; }
             bits |= 1 << (at % SIDE + i);
         }
         Some(bits)
@@ -80,13 +104,13 @@ impl Material {
     /// replace an earlier dense page, or combine recipes within a block.
     pub(in crate::raster) fn write(
         &self, pages: &mut Pages, key: Key, mem: &StrokeMemory, tint: Color, cap: u16,
-        at: usize, paint: &[Color], peaks: &[u16],
+        at: usize, paint: &[Color], peaks: &[u16], projected: Option<(&Paper<'_>, [u32; 2], &[f32])>,
     ) -> bool {
         debug_assert_eq!(paint.len(), peaks.len());
         debug_assert!(at < COUNT && !paint.is_empty() && at % SIDE + paint.len() <= SIDE);
         if mem.refused() { return true; }
         if paint.iter().any(|c| c[3] != 0 && c[..3] != tint[..3]) { return false; }
-        let Some(bits) = self.bits(key, at, peaks) else { return false; };
+        let Some(bits) = self.bits(key, at, peaks, projected) else { return false; };
         let Some(page) = Page::slot(pages, key, mem, || {
             let mono = Mono { tint, alpha: mem.words(0, COUNT)? };
             let v = Compact::new(mem, Registers {
