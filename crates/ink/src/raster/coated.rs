@@ -17,6 +17,7 @@ mod timing;
 thread_local! {
     pub(in crate::raster) static JOINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(in crate::raster) static RECORDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(in crate::raster) static FRESH_STANDARD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(in crate::raster) static SEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(in crate::raster) static FIRST_ROOM: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
@@ -385,6 +386,11 @@ impl Raster {
                 Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap, previous)
             };
             let opening = if replay && material { capture(None) } else { None };
+            // This captured Standard down began with no registers and a
+            // single dab. Rows advance once and each row consumes disjoint
+            // spans. A block created earlier in this pass is either still
+            // clear at this span or describes this very same impression.
+            let fresh_standard = first_rgb && !fine && opening.is_some() && prior.is_none();
             // A retained small deposit can lend an exact view of a
             // complete, short packet on the same fixed paper.
             let display = if first_rgb && !replay && material && color && !self.memory.refused() {
@@ -520,6 +526,8 @@ impl Raster {
                     line.touched[..n].fill(false);
                     line.paint[..n].fill([0; 4]);
                     if peak { line.peak[..n].fill(0); }
+                    #[cfg(test)]
+                    if fresh_standard { FRESH_STANDARD.set(FRESH_STANDARD.get() + n); }
                     #[cfg(feature = "heap-trace")]
                     cost.mark(1);
                     // The full terminal pigment is still reconstructed in path
@@ -531,7 +539,7 @@ impl Raster {
                     {
                         #[cfg(test)]
                         JOINED.with(|v| v.set(v.get() + n));
-                    } else {
+                    } else if !fresh_standard {
                         parts(x, y, n, |key, at, range| {
                             if let Some(page) = self.pages.get(&key) {
                                 if let Some(super::published::Stored::Stamp { source, key }) = &page.frozen {

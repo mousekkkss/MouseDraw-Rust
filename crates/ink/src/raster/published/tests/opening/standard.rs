@@ -72,6 +72,55 @@ fn mixed(pen: &mut Stroke, screen: &mut Bands, point: InkPoint) -> [Table; 2] {
 }
 
 #[test]
+fn standard4096_only_a_fresh_single_stamp_skips_register_reads() {
+    use crate::raster::coated::FRESH_STANDARD;
+
+    // Revisit the same block on this row, then on the next 31 rows.
+    // Each 11-pixel piece still addresses previously untouched cells.
+    struct Split(Sheet);
+    impl Surface for Split {
+        fn size(&self) -> [u32; 2] { self.0.size() }
+        fn row(&self, x: u32, y: u32) -> &[Color] { self.0.row(x, y) }
+        fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] { self.0.row_mut(x, y) }
+        fn baseline_row(&self, x: u32, y: u32) -> Option<&[Color]> { self.0.baseline_row(x, y) }
+        fn has_baseline(&self) -> bool { true }
+        fn immutable_pickup(&self) -> bool { true }
+        fn unmasked_layer(&self) -> bool { true }
+        fn share_coats(&self) -> bool { true }
+        fn coated_span(&self, x: u32, _: u32) -> Option<usize> { Some(11.min(W - x as usize)) }
+        fn publish_coat(&mut self, key: [u32; 2], table: Table) -> bool {
+            self.0.publish_coat(key, table)
+        }
+    }
+
+    let b = brush();
+    let first = Dab { x: 55.5, radius: 2048., flow: 0.63, ceiling: 0.79, ..pressure::stamp() };
+    let second = Dab { x: 451.5, flow: 0.42, ceiling: 0.13, ..first };
+    let mut writer = pressure::raster();
+    let mut reference = Raster { memory: StrokeMemory::tracked(), ..Default::default() };
+    let (mut image, mut gold) = (Split(Sheet::new()), Sheet::new());
+    for (i, dab) in [first, second].into_iter().enumerate() {
+        // Even a repeated hint must not clear the first deposit.
+        writer.opening_replay = true;
+        FRESH_STANDARD.set(0);
+        pressure_from(EDGE, || writer.coated_packet(&mut image, &b, INK, 157, &[dab], false));
+        assert_eq!(FRESH_STANDARD.replace(0), if i == 0 { W * W } else { 0 });
+        reference.coated_packet(&mut gold, &b, INK, 157, &[dab], false);
+        assert_eq!(FRESH_STANDARD.get(), 0);
+        assert!(!writer.memory.refused() && image.0.pixels == gold.pixels);
+        assert_eq!(writer.pages.len(), 16);
+        for (key, page) in writer.pages.iter() {
+            assert!(page.channels() == reference.pages[key].channels());
+        }
+    }
+    let mut combined = pressure::raster();
+    let mut both = Sheet::new();
+    combined.coated_packet(&mut both, &b, INK, 157, &[first, second], false);
+    assert_eq!(FRESH_STANDARD.replace(0), 0);
+    assert!(both.pixels == gold.pixels);
+}
+
+#[test]
 fn standard4096_mixed_bands_match_ordered_ink_and_an_expired_reader() {
     for terminal in [false, true] {
         let mut pen = Stroke::new(brush(), Tool::Brush, INK, 157);
