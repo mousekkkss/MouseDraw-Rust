@@ -7,6 +7,7 @@ pub(crate) struct OpeningHead {
     tip: NativePlane,
     sheet: NativePlane,
     reflected: bool,
+    fine: bool,
     center: [f32; 2],
     axes: [f32; 4],
     area: f32,
@@ -39,10 +40,14 @@ impl OpeningHead {
     #[inline]
     pub(crate) fn is_mask(&self) -> bool { !self.tip.view().colored() }
 
+    #[inline]
+    pub(crate) fn fine(&self) -> bool { self.fine }
+
     fn capture_bitmap(b: &Brush, head: &Head<'_>, material: bool) -> Option<Self> {
         let p = &head.primary;
         let paper = head.texture()?;
-        if !head.fine || head.secondary.is_some() || head.contour.is_some()
+        let standard = material && b.size == 4096. && b.contact == crate::Contact::Standard;
+        if !(head.fine || standard) || head.secondary.is_some() || head.contour.is_some()
             || head.depth != 0. || head.grain != 0. || p.shape != DabShape::Rectangle
             || p.tip?.colored() != material || paper.material() != material || !paper.stationary()
             || paper.gradient.is_some() || paper.view.colored()
@@ -53,7 +58,7 @@ impl OpeningHead {
         let sheet = NativePlane::capture(b.texture.as_ref()?, paper.view)?;
         if tip.bytes() + sheet.bytes() > 1 << 20 { return None; }
         Some(Self {
-            tip, sheet, reflected: p.reflected, center: [p.x, p.y],
+            tip, sheet, reflected: p.reflected, fine: head.fine, center: [p.x, p.y],
             axes: [p.sin, p.cos, p.inv_x, p.inv_y], area: p.area,
             address: paper.address, paper_u: paper.u, paper_v: paper.v,
             strength: paper.strength, transfer: paper.transfer,
@@ -81,7 +86,7 @@ impl OpeningHead {
                 u: self.paper_u, v: self.paper_v, anchor: None,
                 strength: self.strength, transfer: self.transfer, gradient: None,
             }),
-            grain: 0., depth: 0., seed: 0, fine: true,
+            grain: 0., depth: 0., seed: 0, fine: self.fine,
         }
     }
 }

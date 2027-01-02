@@ -282,7 +282,8 @@ impl Raster {
         #[cfg(feature = "heap-trace")]
         let mut cost = timing::Timing::new(b.size >= 1024. && color && !dabs.is_empty(), terminal, publish);
         let first_rgb = std::mem::take(&mut self.opening_replay) && publish && !terminal
-            && dabs.len() == 1 && self.pages.is_empty() && peak && fine;
+            && dabs.len() == 1 && self.pages.is_empty() && peak
+            && (fine || color && b.size == 4096. && b.contact == Contact::Standard);
         let replay = first_rgb && b.size >= 2048.;
         // Just one new motion dab after a recoverable down. If the
         // address space is tight, its untouched blocks may be replayed

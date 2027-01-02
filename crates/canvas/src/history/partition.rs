@@ -44,10 +44,11 @@ impl Editor {
     /// bitmap footprint with a delayed reader. Never change a retry or a
     /// contact already in flight. The raster verifies material and geometry.
     pub fn enable_opening_replay(&mut self) {
-        if self.doc.depth == crate::Depth::Sixteen
-            && let Some(live) = &mut self.live
-            && live.compact_wide && !live.retry
-        {
+        if let Some(live) = &mut self.live && live.compact_wide && !live.retry {
+            if self.doc.depth == crate::Depth::Eight {
+                live.stroke.enable_standard_display();
+                return;
+            }
             // From 128 existing pages the next history read may have
             // to reconstruct at least a 16 MiB raw plane. Make final
             // pages independently releasable by the last reader, even

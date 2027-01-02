@@ -345,3 +345,39 @@ fn restrict_the_opening_of_a_large_retained_plane_at_the_lowest_tiers() {
         assert!(down.compact && !down.retry);
     }
 }
+
+#[test]
+fn byte_target_shares_standard_color_only_without_reassigning_the_writer() {
+    use mousedraw_canvas::Tile;
+    let tile = Arc::new(Tile::default());
+    for (single, pages, total, free, paper, expected) in [
+        (true, 767, 1024, 384, true, Opening::Off),
+        (true, 768, 1024, 384, true, Opening::Shared),
+        (false, 768, 1024, 384, true, Opening::Off),
+        (true, 768, 1024, 512, true, Opening::Shared),
+        (true, 768, 1024, 513, true, Opening::Off),
+        (true, 768, 1024, 384, false, Opening::Off),
+        (true, 768, 2048, 384, true, Opening::Off),
+    ] {
+        let mut doc = Document::new(4096, 4096, Depth::Eight).unwrap();
+        for i in 0..pages { doc.active_mut().pixels.set([i % 32, i / 32], Some(tile.clone())); }
+        let mut spec = rgb();
+        if paper {
+            spec.brush.texture = Texture::new(2, 2, vec![42, 91, 716, 150]);
+            spec.brush.texture_strength = 0.7;
+            spec.brush.paper = Some(mousedraw_ink::Paper { depth: 0.61, stretch: 1.25 });
+        }
+        let (mut paint, inbox) = writer(single, true);
+        paint.opening_budget(Some((free, total, false)));
+        let mut ui = Editor::new(doc);
+        assert!(paint.start(&mut ui, spec, InkPoint::new(2001., 2072., 0.8, 101)));
+        let down = inbox.try_recv().unwrap();
+        assert_eq!(down.opening, expected, "{single}/{pages}/{total}/{free}/{paper}");
+        assert_eq!(down.parallel, !single);
+        assert!(!down.return_partitions && !down.retry && !paint.trails[0].initial_constrained);
+        paint.point(&mut ui, InkPoint::new(2018., 2059., 0.9, 4125));
+        paint.dispatch(&ui);
+        let next = inbox.try_recv().unwrap();
+        assert!(next.init.is_none() && next.opening == Opening::Off);
+    }
+}

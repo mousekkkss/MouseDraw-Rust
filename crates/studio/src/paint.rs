@@ -279,8 +279,12 @@ enum Opening {
 }
 
 fn budgeted_rgb(doc: &Document, spec: &StrokeSpec) -> bool {
+    doc.depth == mousedraw_canvas::Depth::Sixteen && unmasked_wide_rgb(doc, spec)
+}
+
+fn unmasked_wide_rgb(doc: &Document, spec: &StrokeSpec) -> bool {
     let brush = &spec.brush;
-    if brush.size != 4096. || doc.depth != mousedraw_canvas::Depth::Sixteen
+    if brush.size != 4096.
         || spec.tool != Tool::Brush || doc.edit_mask || doc.selection.is_some()
         || brush.paint_mode != Default::default()
         || !brush.tip.as_ref().is_some_and(|tip| tip.rgb().is_some())
@@ -1138,7 +1142,14 @@ impl Paint {
                 || limited_rgb && self.rgb_available_mib.is_some_and(|mib| pages >= mib as usize * 4);
             if (self.scarce_memory || wide_base) && history.is_none() && budgeted_rgb(doc, spec) {
                 Opening::Budgeted
-            } else if self.shared_opening || limited_rgb {
+            } else if self.shared_opening || limited_rgb
+                // A Standard press also keeps full precision until release.
+                // Only share the initial display of an already single writer.
+                // Do not change batching, ownership or the retry window.
+                || self.rgb_available_mib.is_some() && pages >= 768 && history.is_none()
+                    && doc.depth == mousedraw_canvas::Depth::Eight && spec.brush.paper_enabled()
+                    && unmasked_wide_rgb(doc, spec)
+            {
                 Opening::Shared
             } else {
                 Opening::Off

@@ -268,6 +268,19 @@ impl Opening {
         Some(self.bytes())
     }
 
+    // A Standard dab rounds coverage × flow to a word *before* it can
+    // raise the ceiling. Fine material keeps sub-word density alive.
+    // Late display, live register seeding and the full-block path must
+    // agree at both zero and the first nonzero coverage word.
+    #[inline]
+    fn deposit_rgb<const N: usize>(&self, line: &mut Line<N>, run: Run<'_>, x: u32, n: usize) {
+        if self.head.fine() {
+            line.merge::<true, true, true>(&[run], x, n, true, false);
+        } else {
+            line.merge::<false, true, true>(&[run], x, n, true, false);
+        }
+    }
+
     /// Reconstruct a single, disjoint block directly in a clean
     /// register row. Keep its coverage and peak, never its dirty bits.
     /// Those describe only the new packet, including at transparent
@@ -297,7 +310,7 @@ impl Opening {
         if self.head.is_mask() {
             line.merge::<true, false, false>(&[run], x, range.end, false, true);
         } else {
-            line.merge::<true, true, true>(&[run], x, range.end, true, false);
+            self.deposit_rgb(line, run, x, range.end);
         }
         line.touched[range].fill(false);
         #[cfg(test)]
@@ -379,7 +392,7 @@ impl Opening {
                     sheet.opening_row(left, y, &mut line.sheet[(left - x) as usize..(right - x) as usize]);
                     let row = head.image_row(y).expect("captured rectangular head");
                     let run = Run { stamp: Stamp::Image(row), dab: &self.dab, left, right };
-                    line.merge::<true, true, true>(&[run], x, count, true, false);
+                    self.deposit_rgb(&mut line, run, x, count);
                 }
             }
             apply(written, &line.paint[..count], &line.peak[..count]);
@@ -469,7 +482,7 @@ impl Opening {
                     if self.head.is_mask() {
                         line.merge::<true, false, false>(&[run], left, n, false, true);
                     } else {
-                        line.merge::<true, true, true>(&[run], left, n, true, false);
+                        self.deposit_rgb(&mut line, run, left, n);
                     }
                     apply(written + start, &line.paint[..n], &line.peak[..n]);
                 }

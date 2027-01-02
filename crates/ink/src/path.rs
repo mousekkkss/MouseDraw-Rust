@@ -291,7 +291,7 @@ impl Stroke {
     pub fn enable_opening_replay(&mut self) {
         if self.cursor.point.is_some() || self.cursor.break_before { return; }
         if self.live_color() {
-            self.raster.opening_replay = true;
+            self.raster.opening_replay = self.brush.contact == crate::Contact::Fine;
         } else if (1024.0..=4096.).contains(&self.brush.size)
             && self.raster.partition.is_none() && self.brush.paper_enabled()
             && self.brush.paint_mode == crate::PaintMode::default()
@@ -299,6 +299,17 @@ impl Stroke {
             && self.raster.can_coat(&self.brush, self.color) && self.can_batch_layer()
         {
             self.raster.shared_material = true;
+        }
+    }
+
+    /// Only a resolved byte-target RGB press may offer a Standard
+    /// display. Never opt a mask, a retry or a later packet into this mode.
+    pub fn enable_standard_display(&mut self) {
+        if self.cursor.point.is_none() && !self.cursor.break_before
+            && self.brush.size == 4096. && self.brush.contact == crate::Contact::Standard
+            && self.brush.paper_enabled() && self.live_color()
+        {
+            self.raster.opening_replay = true;
         }
     }
 
