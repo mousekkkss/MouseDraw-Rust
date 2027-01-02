@@ -172,7 +172,11 @@ fn rotated_mirrored_edges_and_sparse_fine_peaks_keep_every_channel() {
 // terminal packet. Keep the two owners' untouched halves observable.
 #[test]
 fn alternating_direct_and_packets_keep_ownership_pressure_and_release() {
-    let points: Vec<_> = [73., 153., -6., 134., 4., 149., 15., 125., -7., 143.]
+    // On the 4096 px advanced brush, pitch can reach 4096 * 0.065
+    // despite the authored 1.1% spacing. Travel 297 px after the packet
+    // so even its longest residual gap must yield a new direct impression.
+    // The wide tip still covers both owners with its centre off the sheet.
+    let points: Vec<_> = [73., 153., -6., 134., 4., 301., 15., 125., -7., 143.]
         .into_iter().enumerate().map(|(i, x)| InkPoint::new(
             x + 0.375, (i * 7 % H) as f32 + 0.125, 0.92 - 0.13 * (i % 4) as f32,
             i as u64 * 4167,
@@ -198,43 +202,56 @@ fn alternating_direct_and_packets_keep_ownership_pressure_and_release() {
                     }
                 }
                 let end = serial.finish_at_into(up, &mut reference, &mut raw);
-                assert!(end.is_some());
+                let mode = if color { "color" } else { "multiply" };
+                let bits = if fine { 16 } else { 8 };
+                let case = format!("mode={mode}, bits={bits}, size={size}");
+                assert!(end.is_some(), "{case}");
                 for owner in [None, Some(false), Some(true)] {
+                    let case = format!("{case}, owner={owner:?}");
                     let mut stroke = pen();
-                    if let Some(odd) = owner { assert!(stroke.partition_image(128, odd)); }
-                    assert!(stroke.can_batch_layer());
+                    if let Some(odd) = owner { assert!(stroke.partition_image(128, odd), "{case}"); }
+                    assert!(stroke.can_batch_layer(), "{case}");
                     let mut output = Sheet::new(fine, 59);
                     let mut dabs = Vec::new();
-                    let verify = |s: &Sheet, rgba: &[Color]| {
+                    let verify = |s: &Sheet, rgba: &[Color], phase: &str| {
                         for (i, &pixel) in rgba.iter().enumerate() {
                             let owned = owner.is_none_or(|odd| odd == (i % W >= 128));
-                            assert_eq!(s.now[i], if owned { pixel } else { s.base[i] },
-                                "pixel={i}, owner={owner:?}, size={size}, fine={fine}, color={color}");
+                            assert_eq!(s.now[i], if owned { pixel } else { s.base[i] }, "{phase}, pixel={i}");
                         }
                     };
                     for (step, (pixels, count)) in expected.iter().enumerate() {
+                        let stage = ["down", "packet", "direct"][step];
+                        let first = dabs.len();
+                        let phase = format!("{case}, stage={stage}, expected_dabs={first}..{count}");
+                        assert!(*count > first, "no new scalar impression: {phase}");
                         QUAD_TAPS.set(0);
                         output.packets.set(0);
                         if step == 1 {
                             stroke.push_batch_into(&points[1..5], &mut output, &mut dabs);
-                            assert!(output.packets.get() > 0);
-                            assert_eq!(QUAD_TAPS.get(), 0);
                         } else {
                             let p = if step == 0 { points[0] } else { points[5] };
                             stroke.push_into(p, &mut output, &mut dabs);
-                            assert_eq!(output.packets.get(), 0);
-                            assert!(QUAD_TAPS.get() > 0);
                         }
-                        assert_eq!(dabs.as_slice(), &raw[..*count]);
-                        verify(&output, pixels);
+                        assert_eq!(dabs.as_slice(), &raw[..*count], "{phase}");
+                        if step == 1 {
+                            assert!(output.packets.get() > 0, "{phase}");
+                            assert_eq!(QUAD_TAPS.get(), 0, "{phase}");
+                        } else {
+                            assert_eq!(output.packets.get(), 0, "{phase}");
+                            assert!(QUAD_TAPS.get() > 0, "{phase}");
+                        }
+                        verify(&output, pixels, &phase);
                     }
+                    let phase = format!("{case}, stage=lift, expected_dabs={}..{}", dabs.len(), raw.len());
+                    assert!(raw.len() > dabs.len(), "no terminal scalar impression: {phase}");
                     QUAD_TAPS.set(0);
+                    output.packets.set(0);
                     let at = stroke.finish_batch_at_into(&points[6..], up, &mut output, &mut dabs);
-                    assert!(output.packets.get() > 0);
-                    assert_eq!(QUAD_TAPS.get(), 0);
-                    assert_eq!(at, end);
-                    assert_eq!(dabs, raw);
-                    verify(&output, &reference.now);
+                    assert!(output.packets.get() > 0, "{phase}");
+                    assert_eq!(QUAD_TAPS.get(), 0, "{phase}");
+                    assert_eq!(at, end, "{phase}");
+                    assert_eq!(dabs, raw, "{phase}");
+                    verify(&output, &reference.now, &phase);
                 }
             }
         }
