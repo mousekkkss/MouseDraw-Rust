@@ -9,7 +9,7 @@ mod inverse;
 
 #[cfg(target_os = "linux")]
 fn invert_task(s: &Selection, work: Work<'_>) -> Result<Selection> {
-    remap(s, |v| !v, work)
+    inverted(s, work)
 }
 fn sum(m:&Selection)->u64{
     let [w,h]=m.size();

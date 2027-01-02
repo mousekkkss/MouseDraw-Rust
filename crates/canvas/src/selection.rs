@@ -19,6 +19,29 @@ impl SelectionPage {
     pub fn values(&self) -> &[u16] {
         &self.0
     }
+
+    /// One immutable inverse per recently used input page. Borrow keys
+    /// from this traversal so neither address reuse nor a later mutation
+    /// can produce a hit. Equal samples in separate allocations stay separate.
+    pub fn inverter<'a>() -> impl FnMut(&'a Arc<Self>) -> Arc<Self> {
+        let mut recent: [Option<(&'a Arc<Self>, Arc<Self>)>; 16] = [const { None }; 16];
+        let mut next = 0;
+        move |page: &'a Arc<Self>| {
+            // All occurrences in the immutable directory remain alive.
+            let shared = Arc::strong_count(page) > 1;
+            if shared && let Some((_, output)) = recent.iter().flatten()
+                .find(|(source, _)| Arc::ptr_eq(source, page))
+            {
+                return Arc::clone(output);
+            }
+            let output = Arc::new(Self(page.values().iter().map(|&a| !a).collect()));
+            if shared {
+                recent[next] = Some((page, Arc::clone(&output)));
+                next = (next + 1) % recent.len();
+            }
+            output
+        }
+    }
 }
 
 type Page = Arc<SelectionPage>;
@@ -138,6 +161,20 @@ impl Selection {
     pub fn invert(&mut self) {
         let fill = !self.base();
         self.base = Arc::new([fill; SIDE]);
+        if Arc::strong_count(&self.pages) > 1 {
+            // The editor retains the old directory for undo. Construct its
+            // inverse from immutable handles without detaching every alias.
+            // Keep even explicit background pages on this in-place API.
+            let mut pages = BTreeMap::new();
+            {
+                let mut invert = SelectionPage::inverter();
+                for (&key, page) in self.pages.iter() {
+                    pages.insert(key, invert(page));
+                }
+            }
+            self.pages = Arc::new(pages);
+            return;
+        }
         for page in Arc::make_mut(&mut self.pages).values_mut() {
             for alpha in &mut Arc::make_mut(page).0 {
                 *alpha = !*alpha;

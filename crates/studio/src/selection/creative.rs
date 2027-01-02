@@ -191,7 +191,7 @@ impl Desk{
             }
             179=>self.select_job("反向",|d,_,w|{
                 let m=d.selection.as_ref().ok_or("请先建立选区")?;
-                Ok(Answer::Selection(Some(mask::remap(m,|v|!v,w)?)))
+                Ok(Answer::Selection(Some(mask::inverted(m,w)?)))
             }),
             198..=200|203=>self.open_selection_dialog(code),
             29..=36|45|113|114|259=>{

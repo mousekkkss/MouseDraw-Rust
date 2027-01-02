@@ -23,6 +23,9 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/combine_shared.rs"]
 mod combine_shared;
+#[cfg(test)]
+#[path = "tests/inverse_shared.rs"]
+mod inverse_shared;
 
 pub const PAGE_BYTES: usize = 2 * PIXELS;
 const FULL: u16 = u16::MAX;
@@ -129,6 +132,20 @@ pub fn combine(before: Option<&Selection>, next: &Selection, mode: Mode, work: W
                 work.write(&mut out, key, page)?;
             }
         }
+    }
+    Ok(out)
+}
+
+/// Checked inverse for the floating selection controls. The complement is
+/// one-to-one, so a background-only input can be skipped before allocation.
+pub fn inverted(mask: &Selection, work: Work<'_>) -> Result<Selection> {
+    let mut out = Selection::new(mask.size(), !mask.base());
+    let mut invert = SelectionPage::inverter();
+    for (key, page) in mask.shared_pages() {
+        work.check()?;
+        if page.values().iter().all(|&v| v == mask.base()) { continue; }
+        work.reserve(out.bytes() + PAGE_BYTES)?;
+        out.set_shared_page(key, invert(page))?;
     }
     Ok(out)
 }
