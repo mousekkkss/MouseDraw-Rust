@@ -37,9 +37,12 @@ def main(experiment):
         base = "1de92b3e4a5b50b6efdb10701a18a1fdb8e273fd"
         cases = [CASES["shallow512"][2], CASES["shallow-budget"][0], CASES["shallow-dense"][0],
                  (4096, 1536, 4096, 48, 16, 2048, 0, 0)]
-    elif experiment in ("held-small", "held-small-trace"):
+    elif experiment in ("held-small", "held-small-trace", "held-room", "held-room-trace"):
         base = "cfccd8e74865376ffab172f55432d00c6fe5cf05"
         compare = "69bcacd5587fd17e352d72fb82a60cdb0d3af472"
+        if experiment.startswith("held-room"):
+            base = "5fbabf0cf008ead884aa213930d78708152f0cca"
+            compare = "d68cb69cc874a028bd78bfc37593e9bd4e266ce4"
         cases = [CASES["shallow512"][0], CASES["shallow512"][1], CASES["shallow-budget"][0],
                  (512, 224, 4096, 48, 16, 1280, 0, 0),
                  (4096, 1536, 8192, 128, 16, 1024, 0, 0)]
@@ -139,7 +142,7 @@ def main(experiment):
             current = root / "comparison"
             subprocess.run(["git", "merge-base", "--is-ancestor", compare, "HEAD"], check=True)
             subprocess.run(["git", "worktree", "add", "--detach", current, compare], check=True)
-        tracing = experiment in ("trim-trace", "held-middle-trace", "held-small-trace")
+        tracing = experiment in ("trim-trace", "held-middle-trace", "held-small-trace", "held-room-trace")
         if tracing:
             os.environ["MD_TEST_SHALLOW_TRACE"] = "1"
         for name, source in (("prior", prior), ("current", current)):
@@ -157,7 +160,7 @@ def main(experiment):
             os.environ["MD_TEST_FREE"] = str(case[1])
             first = None
             order = ("prior", "current", "current", "prior", "current", "prior", "prior", "current")
-            if experiment.startswith(("held-middle", "held-small")) and i == 0:
+            if experiment.startswith(("held-middle", "held-small", "held-room")) and i == 0:
                 order = order * 4 + order[:4]
             for seq, name in enumerate(order):
                 print("case_pair", experiment, i, name, seq, flush=True)
