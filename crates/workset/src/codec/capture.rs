@@ -31,6 +31,12 @@ fn planned<T>(steps: &'static [(usize, bool)], f: impl FnOnce() -> T) -> T {
     result
 }
 
+impl Codec {
+    pub(crate) fn deny_capture_twice_for_test<T>(f: impl FnOnce() -> T) -> T {
+        planned(&[DENY, DENY], f)
+    }
+}
+
 fn record(codec: &Codec, header: Header) -> Vec<u8> {
     let mut bytes = header.wire().to_vec();
     bytes.extend_from_slice(codec.payload(header));

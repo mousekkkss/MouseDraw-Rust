@@ -105,6 +105,7 @@ struct Disk {
     stale: AtomicUsize,
     // Per spool, not per segment or layer. Count verified archives only.
     index_fallbacks: AtomicUsize,
+    scratch_restarts: AtomicUsize,
 }
 
 // During undo a restored version can leave the archive directory before
@@ -902,6 +903,8 @@ impl<'a> Writer<'a> {
         #[cfg(feature = "heap-trace")]
         spill_time::phase(spill_time::Phase::Readback);
         self.codec.begin_validation();
+        #[cfg(test)]
+        if self.history && !self.created.files.is_empty() { snapshot::tests::before_readback()?; }
         for (segment, slot) in self.created.locations() {
             self.step()?;
             let record = segment.records.get(slot).ok_or(BAD)?;
@@ -971,6 +974,7 @@ impl Spool {
                 blocks: Mutex::default(),
                 stale: AtomicUsize::new(0),
                 index_fallbacks: AtomicUsize::new(0),
+                scratch_restarts: AtomicUsize::new(0),
             }),
             recent,
         })
@@ -981,6 +985,13 @@ impl Spool {
     #[doc(hidden)]
     pub fn index_fallbacks(&self) -> usize {
         self.disk.index_fallbacks.load(Ordering::Relaxed)
+    }
+
+    /// Verified archives that needed a fresh writer after a scratch
+    /// allocation failed. Never include cancelled or incomplete attempts.
+    #[doc(hidden)]
+    pub fn scratch_restarts(&self) -> usize {
+        self.disk.scratch_restarts.load(Ordering::Relaxed)
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -1209,7 +1220,7 @@ impl Spool {
         if planes.len() > MAX_LAYERS * 2 {
             return Err("暂存图层数量超出上限".into());
         }
-        let write = |prior: Option<Prior<'_>>| -> Result<Archive, String> {
+        let write = |prior: Option<Prior<'_>>, restart: bool| -> Result<Archive, String> {
             #[cfg(feature = "heap-trace")]
             spill_time::phase(spill_time::Phase::Encode);
             let pool = if charge.is_some() { Arc::downgrade(&self.buffers) } else { Weak::new() };
@@ -1220,12 +1231,15 @@ impl Spool {
             {
                 writer.last_yield = Some(std::cell::Cell::new(writer.work.get()));
             }
-            if writer.history && snapshot::anticipate_capture(previous.active_pages,
+            if restart || writer.history && snapshot::anticipate_capture(previous.active_pages,
                 prior.map_or(0, |p| p.pages().page_count()))
             {
                 let _ready = writer.codec.anticipate_plane();
                 writer_note!("early_page", "ready={} reserved={} active={}",
                     _ready, writer.codec.reserved(), previous.active_pages);
+                // Only repeat work if the second writer can actually
+                // secure a full page before touching the first record.
+                if restart && !_ready { return Err(SCRATCH_MEMORY.into()); }
             }
             if writer.history { writer.index = Some(WriteIndex::for_history(planes)); }
             writer.sibling = previous.sibling;
@@ -1250,16 +1264,31 @@ impl Spool {
             writer.finish()
         };
         let normal = previous.frozen.map(Prior::Frozen);
-        let pages = if let Some(recent) = previous.recent {
+        let attempt = if let Some(recent) = previous.recent {
             // On a full disk, release the old candidate and reuse the
             // original input planes. Never rebuild the document directory.
-            let result = write(Some(Prior::Restored(&recent)));
+            let result = write(Some(Prior::Restored(&recent)), false);
             drop(recent);
             match result {
-                Err(reason) if reason == FULL => write(normal)?,
-                other => other?,
+                Err(reason) if reason == FULL => write(normal, false),
+                other => other,
             }
-        } else { write(normal)? };
+        } else { write(normal, false) };
+        let pages = match attempt {
+            // All unpublished records, temporary indexes and borrowed
+            // codec slots have been returned. Use only the same immutable
+            // roots, with one new cancellation point. No I/O, corruption
+            // or budget refusal can trigger this restart.
+            Err(reason) if reason == SCRATCH_MEMORY && charge.is_some() && !previous.sibling => {
+                drop(reason);
+                context.checkpoint()?;
+                writer_note!("scratch_restart", "active={}", previous.active_pages);
+                let pages = write(normal, true)?;
+                self.disk.scratch_restarts.fetch_add(1, Ordering::Relaxed);
+                pages
+            }
+            result => result?,
+        };
         let (restore, references, tokens) = charge
             .unwrap_or_else(|| (pages.raw_bytes(), pages.raw_bytes(), Vec::new()));
         #[cfg(feature = "heap-trace")]

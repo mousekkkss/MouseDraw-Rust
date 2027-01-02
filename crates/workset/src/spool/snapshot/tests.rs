@@ -357,3 +357,99 @@ fn replacement_plane_aliases_an_extension_under_the_exact_shared_budget() {
     check_scene(&old.thaw(&ctx).unwrap(), 1);
     check_scene(&new.thaw(&ctx).unwrap(), 903);
 }
+
+thread_local! {
+    static READBACK_DENIAL: std::cell::Cell<Option<(&'static str, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(in crate::spool) fn before_readback() -> Result<(), String> {
+    if let Some((reason, count)) = READBACK_DENIAL.get() {
+        assert!(count != 0, "unexpected extra writer");
+        READBACK_DENIAL.set(Some((reason, count - 1)));
+        return Err(reason.into());
+    }
+    Ok(())
+}
+
+fn deny_readback<T>(reason: &'static str, count: usize, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { READBACK_DENIAL.set(None); }
+    }
+    assert!(READBACK_DENIAL.replace(Some((reason, count))).is_none());
+    let _reset = Reset;
+    let result = f();
+    assert_eq!(READBACK_DENIAL.get(), Some((reason, 0)));
+    result
+}
+
+#[test]
+fn only_scratch_refusal_can_restart_an_unpublished_history_writer_once() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 16 << 20).unwrap();
+    let ctx = Context::standalone();
+    let mut e = scene(4);
+    stroke(&mut e, 2);
+    stroke(&mut e, 3);
+    let (first, snapshot) = e.cold_snapshot(0).unwrap();
+    let old = spool.freeze_snapshot(snapshot, None, LIMIT, &ctx).unwrap();
+    assert!(e.park(first));
+    let used = spool.used_bytes();
+    assert_ne!(used, 0);
+    let second = e.cold_candidate(0).unwrap().0;
+    for (reason, times) in [(SCRATCH_MEMORY, 2), (BAD, 1), (NO_MEMORY, 1), (FULL, 1), (WRITE, 1)] {
+        let (key, next) = e.cold_snapshot(0).unwrap();
+        assert_eq!(key, second);
+        let result = deny_readback(reason, times, || {
+            spool.freeze_snapshot(next, Some(&old), LIMIT, &ctx)
+        });
+        assert_eq!(result.err().as_deref(), Some(reason));
+        assert_eq!(spool.used_bytes(), used);
+        assert_eq!(spool.scratch_restarts(), 0);
+        assert!(e.parked().eq([first]));
+        check_scene(e.doc(), 3);
+        check_scene(&old.thaw(&ctx).unwrap(), 1);
+    }
+    let (key, next) = e.cold_snapshot(0).unwrap();
+    assert_eq!(key, second);
+    let new = deny_readback(SCRATCH_MEMORY, 1, || {
+        spool.freeze_snapshot(next, Some(&old), LIMIT, &ctx)
+    }).unwrap();
+    assert_eq!(spool.scratch_restarts(), 1);
+    assert!(e.park(second));
+    for (key, record, value) in [(second, &new, 2), (first, &old, 1)] {
+        assert_eq!(e.waiting_for(false), Some(key));
+        assert!(e.resume_history(false, key, record.thaw(&ctx).unwrap()).unwrap());
+        check_scene(e.doc(), value);
+    }
+    for value in [2, 3] {
+        assert!(e.redo());
+        check_scene(e.doc(), value);
+    }
+    drop((e, old, new));
+    assert_eq!(spool.used_bytes(), 0);
+}
+
+#[test]
+fn failed_page_reservation_stops_before_replaying_the_directory() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::new(dir.path(), 16 << 20).unwrap();
+    let ctx = Context::standalone();
+    let mut e = scene(4);
+    stroke(&mut e, 2);
+    let (first, snapshot) = e.cold_snapshot(0).unwrap();
+    let result = Codec::deny_capture_twice_for_test(|| {
+        spool.freeze_snapshot(snapshot, None, LIMIT, &ctx)
+    });
+    assert_eq!(result.err().as_deref(), Some(SCRATCH_MEMORY));
+    assert_eq!(spool.used_bytes(), 0);
+    assert_eq!(spool.scratch_restarts(), 0);
+    let (key, next) = e.cold_snapshot(0).unwrap();
+    assert_eq!(key, first);
+    check_scene(e.doc(), 2);
+    let saved = spool.freeze_snapshot(next, None, LIMIT, &ctx).unwrap();
+    assert!(e.park(key));
+    check_scene(&saved.thaw(&ctx).unwrap(), 1);
+    assert_eq!(spool.scratch_restarts(), 0);
+}

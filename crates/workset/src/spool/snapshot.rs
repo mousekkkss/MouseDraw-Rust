@@ -4,7 +4,7 @@ use super::*;
 use mousedraw_canvas::history::ColdSnapshot;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 const KEEP: &str = "暂存工作内存不足，已保留原有历史记录";
 

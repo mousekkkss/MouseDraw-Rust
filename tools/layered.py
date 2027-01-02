@@ -272,6 +272,10 @@ def run(binary, label, case, seq, seed, single):
             print("serial_exact", case, seq, len(info["samples"]), len(info["switch_us"]), flush=True)
             scans = int(result.split("writer_scans ", 1)[1].splitlines()[0])
             info.update(writer_scans=scans)
+            if "writer_restarts " in result:
+                restarts = int(result.split("writer_restarts ", 1)[1].splitlines()[0])
+                info.update(scratch_restarts=restarts)
+                print("scratch_restarts", label, case, seq, restarts, flush=True)
             print("scratch_scans", label, case, seq, scans, flush=True)
         if env.get("MD_TEST_PACED_PAINT"):
             timed = json.loads("{" + result.split("paced_paint {", 1)[1].splitlines()[0])
@@ -402,7 +406,7 @@ def main():
                     text = text.replace("mod paced;", "")
                     # Additional counters are collected only by proof runs.
                     text = "".join(line for line in text.splitlines(keepends=True)
-                                   if "writer_scans " not in line)
+                                   if "writer_scans " not in line and "writer_restarts " not in line)
                     for start, end, block in [
                         ("    let mut paced = ", "    for (i, name) in names.split", ""),
                         ("        let first_mark = paced.", "        let start = Instant::now();", ""),
