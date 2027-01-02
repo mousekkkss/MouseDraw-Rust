@@ -375,9 +375,8 @@ impl Raster {
                 Opening::capture(b, &heads[0].0, *heads[0].3, heads[0].4, cap, previous)
             };
             let opening = if replay && material { capture(None) } else { None };
-            // For smaller deposits under sustained address pressure,
-            // keep the writer fully materialized. Extend just its display
-            // across a complete, short packet on the same fixed paper.
+            // A retained small deposit can lend an exact view of a
+            // complete, short packet on the same fixed paper.
             let display = if first_rgb && !replay && material && color && !self.memory.refused() {
                 Opening::first_display(b, &heads[0].0, *heads[0].3, heads[0].4, cap)
             } else if share && !terminal && fine && peak && color && material
@@ -444,14 +443,17 @@ impl Raster {
             {
                 tail_recipe = Some(true);
             }
-            let together = prior.as_ref().zip(pair.as_ref());
+            // A failed growth probe allows only NEW blocks of a small
+            // move to use this exact prefix. Older real registers stay real.
+            let growth = display.as_ref().filter(|_| prior.is_some() && self.tight_display_growth());
+            let together = prior.as_ref().zip(pair.as_ref().or(growth));
             let mut current_scan = crate::EMPTY_SCAN;
             let mut prior_scan = crate::EMPTY_SCAN;
             for y in top..bottom {
                 if tail_recipe.is_none() && (y == top || y.is_multiple_of(EDGE)) {
                     tail_recipe = self.opening_pressure(y, wide, color && y == top);
                 }
-                let deferred = if tail_recipe == Some(true) { opening.as_ref() } else { extension.as_ref() };
+                let deferred = if tail_recipe == Some(true) { opening.as_ref() } else { extension.as_ref().or(growth) };
                 runs.clear();
                 let (mut x, mut stop) = (right, left);
                 for (head, circle, rectangle, dab, [l, t, r, end]) in &heads {
@@ -764,9 +766,11 @@ impl Raster {
                 self.carry_deferred(old, &next);
                 self.opening_live = Some(next);
             }
+            if let Some((first, next)) = prior.as_ref().zip(growth) {
+                self.carry_deferred(first, next);
+            }
             if let Some(first) = display && !self.memory.refused() {
-                // Sparse tips may hit far fewer blocks than their bounds.
-                // Pen-up still transfers the real registers.
+                // Keep sparse tips cheap and hand off any live registers.
                 if Opening::keep_display(self.pages.len()) {
                     self.opening_live = Some(first);
                 } else {

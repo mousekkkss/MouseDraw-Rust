@@ -233,3 +233,63 @@ fn smaller_display_cannot_substitute_for_a_missing_register_header() {
     assert!(screen.blocks().next().is_none());
     assert!(!t.pages.values().any(pressure::implicit));
 }
+
+#[test]
+fn new_blocks_of_a_pressured_small_move_keep_the_exact_short_prefix() {
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { DEFER_MOTION.set(false); } }
+    let _reset = Reset;
+    let b = Brush { size: 1024., ..material() };
+    let one = Dab { x: 286.75, y: 294.125, radius: 307., ..first() };
+    let contacts = [
+        one,
+        Dab { x: 414., y: 427., angle: 0.4, flow: 0.3, ceiling: 0.82, ..one },
+        Dab { x: 295., y: 343., angle: -0.63, flow: 0.0000007, ceiling: 1., ..one },
+        Dab { x: 555., y: 451., mirror: [true, false], ceiling: 0.55, ..one },
+        Dab { x: 469., y: 382., angle: -0.37, flow: 0.55, ceiling: 0.94, ..one },
+        Dab { x: 537., y: 428., radius: 365., flow: 0.5, ceiling: 0.39, ..one },
+        Dab { x: 361., y: 331., radius: 388., flow: 0.9, ceiling: 0.31, ..one },
+    ];
+    for flip in [false, true] {
+        let (mut control, mut active) = (pressure::raster(), pressure::raster());
+        let (mut truth, mut display) = (Grid::new(), Grid::new());
+        let mut old_frames = Vec::new();
+        let mut original = Vec::new();
+        for span in [0..1, 1..5, 5..6, 6..7] {
+            let marks = &contacts[span.clone()];
+            let last = !flip && span.end == 7;
+            DEFER_MOTION.set(false);
+            with_room(usize::MAX, || control.coated_packet(&mut truth, &b, INK, 157, marks, last));
+            DEFER_MOTION.set(true);
+            with_room(0, || active.coated_packet(&mut display, &b, INK, 157, marks, last));
+            assert!(!active.memory.refused() && !control.memory.refused());
+            display.check(&truth);
+            if last { break; }
+            if span.end == 1 {
+                original.extend(active.pages.iter().map(|(&k, _)| k));
+                assert!(original.len() >= 256 && !active.pages.values().any(pressure::implicit));
+            } else if span.end <= 6 {
+                assert!(active.pages.values().any(pressure::implicit));
+                assert!(original.iter().all(|k| !pressure::implicit(&active.pages[k])));
+            }
+            assert_eq!(active.pages.len(), control.pages.len());
+            for (k, page) in active.pages.iter() {
+                let mut decoded = page.snapshot().unwrap();
+                decoded.thaw(&active.memory).unwrap();
+                assert!(decoded.channels() == control.pages[k].channels());
+            }
+            old_frames.push(display.0.iter()
+                .map(|sheet| (sheet.table.clone(), sheet.pixels.clone())).collect::<Vec<_>>());
+        }
+        if flip {
+            active.finish_opening(&mut display);
+            display.check(&truth);
+        }
+        drop(active);
+        for frame in old_frames {
+            for ((table, pixels), sheet) in frame.iter().zip(&display.0) {
+                assert!(render(&sheet.original, table) == *pixels);
+            }
+        }
+    }
+}

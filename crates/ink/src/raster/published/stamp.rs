@@ -261,6 +261,20 @@ impl Raster {
         false
     }
 
+    // A small motion stamp can still add hundreds of new 10 KiB
+    // registers. Keep the first impression materialized. When less than
+    // one small growth window fits, only newly covered blocks can borrow
+    // the already validated recipe. Never force a writer to drop a page.
+    pub(in crate::raster) fn tight_display_growth(&self) -> bool {
+        if self.pages.len() < 256 { return false; }
+        #[cfg(test)]
+        if super::tests::DEFER_MOTION.get() { return true; }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        { memmap2::MmapMut::map_anon(4 << 20).is_err() }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        { false }
+    }
+
     // Called once, only after a real first mark and a successful ordinary
     // motion probe. Keep the writer's registers fully materialized.
     pub(in crate::raster) fn tight_retained_motion(&self) -> bool {

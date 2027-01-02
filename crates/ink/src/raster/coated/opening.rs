@@ -150,9 +150,8 @@ impl Opening {
         Self::display_pressure(blocks, 1)
     }
 
-    // A constrained reader may outlive a short packet of smaller stamps.
-    // Only the reader can reproduce them. No deposit may be deferred or
-    // replaced by an implicit page on this path.
+    // Keep the complete ordered packet for a retained reader. Only
+    // severe address pressure can use it for newly covered writer blocks.
     pub(super) fn follow_display(b: &Brush, head: &Head<'_>, dab: Dab, bounds: [u32; 4],
                                  cap: u16, prior: Arc<Self>) -> Option<Arc<Self>> {
         if !(1024.0..2048.0).contains(&b.size) || dab.radius <= 0. || !dab.radius.is_finite()
