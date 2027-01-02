@@ -346,8 +346,14 @@ impl Raster {
                 continue;
             }
             let sheet = heads[0].0.texture();
-            if recover && !last && b.size >= 3072. && self.pages.is_empty()
-                && u64::from(width) * u64::from(height) >= 2048 * 2048
+            // A pressure-managed mono footprint can cross 448 real
+            // blocks during the very first packet. Split only the empty
+            // directory, preserving the exact alpha and peak of each cell.
+            let area = u64::from(width) * u64::from(height);
+            if !last && self.pages.is_empty()
+                && (recover && b.size >= 3072. && area >= 2048 * 2048
+                    || publish && self.shared_material && !color && (1024.0..2048.).contains(&b.size)
+                        && area >= 448 * SIDE as u64 * SIDE as u64)
             {
                 self.pages.partition();
             }

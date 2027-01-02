@@ -60,6 +60,42 @@ fn with_room<T>(room: usize, draw: impl FnOnce() -> T) -> T {
 }
 
 #[test]
+fn full_mono_directory_keeps_coverage_and_pressure_after_the_first_growth_boundary() {
+    let mut brush = Brush { size: 1024., ..material() };
+    brush.tip = Texture::new(97, 89, (0..97*89).map(|i: u16| i.wrapping_mul(10519).max(1)).collect());
+    let mut t = pressure::raster();
+    let mut control = pressure::raster();
+    t.shared_material = true;
+    control.shared_material = true;
+    control.pages.reserve(600);
+    let (mut frame, mut gold) = (Grid::new(), Grid::new());
+    let one = first();
+    t.coated_packet(&mut frame, &brush, INK, 157, &[one], false);
+    control.coated_packet(&mut gold, &brush, INK, 157, &[one], false);
+    assert_eq!(t.pages.len(), 506);
+    assert!(t.pages.maps_mut().iter().all(|map| map.capacity() < 32));
+    assert_eq!(control.pages.maps_mut().len(), 1);
+    frame.check(&gold);
+    let first_display = frame.0.iter().map(|s| (s.pixels.clone(), s.table.clone())).collect::<Vec<_>>();
+    let moves = [Dab { x: 173., ceiling: 0.94, ..one }, Dab { x: 512., flow: 0.01, ..one }];
+    for (part, terminal) in [(&moves[..], false), (&moves[1..], true)] {
+        t.coated_packet(&mut frame, &brush, INK, 157, part, terminal);
+        control.coated_packet(&mut gold, &brush, INK, 157, part, terminal);
+        frame.check(&gold);
+        assert_eq!(t.pages.len(), control.pages.len());
+        for (key, page) in t.pages.iter() {
+            let reference = &control.pages[key];
+            assert_eq!(page.channels(), reference.channels());
+            assert!(page.read_mono().unwrap().alpha == reference.read_mono().unwrap().alpha);
+        }
+    }
+    assert!(!t.memory.refused() && !control.memory.refused());
+    for ((pixels, table), s) in first_display.iter().zip(&frame.0) {
+        assert!(render(&s.original, table) == *pixels);
+    }
+}
+
+#[test]
 fn first_frame_reuses_all_506_blocks_without_deferring_pigment_or_motion() {
     let b = Brush { size: 1024., ..material() };
     let one = first();
