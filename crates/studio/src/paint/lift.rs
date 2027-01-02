@@ -239,7 +239,7 @@ impl Offer {
             if points.len() > batch.points.len() {
                 lift_suffix = Some((batch.offset + batch.points.len(), published));
             }
-            batch.points = points;
+            batch.points = super::InputLog::Owned(points);
             batch.end = up.is_some();
             batch.up = up;
             #[cfg(test)]

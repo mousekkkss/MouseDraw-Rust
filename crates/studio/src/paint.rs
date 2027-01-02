@@ -6,6 +6,8 @@ pub(crate) mod diagnostics;
 mod pacing;
 mod lift;
 mod recovery;
+mod input;
+use input::InputLog;
 use mousedraw_canvas::{Change, Document, Editor, InkPoint, StrokeSpec, Tiles, Tool, rgba8};
 use mousedraw_canvas::history::HistoryInk;
 use mousedraw_ink::{Dab, PreviewSampler};
@@ -346,8 +348,8 @@ struct Batch {
     redirect: Option<SyncSender<Packet>>,
     init: Option<Box<(Document, StrokeSpec,Option<HistoryInk>)>>,
     offset: usize,
-    points: Vec<InkPoint>,
-    gaps:Vec<usize>,
+    points: InputLog<InkPoint>,
+    gaps: InputLog<usize>,
     end: bool,
     up: Option<InkPoint>,
 }
@@ -398,7 +400,7 @@ impl Lane {
             return_partitions: false,
             submitted: Instant::now(),
             id: 0, ticket: std::sync::Weak::new(), redirect: None,
-            init: None, offset: 0, points: vec![], gaps: vec![], end: false, up: None,
+            init: None, offset: 0, points: InputLog::default(), gaps: InputLog::default(), end: false, up: None,
         });
     }
 
@@ -475,8 +477,8 @@ impl Lane {
                         if batch.id != split_id { continue; }
                         let count = batch.points.len();
                         let Some(joined) = split.render(crate::dry::Input {
-                            samples: std::sync::Arc::new(batch.points), start: 0,
-                            count, offset: batch.offset, gaps: batch.gaps,
+                            samples: batch.points.into_shared(), start: 0,
+                            count, offset: batch.offset, gaps: batch.gaps.into_owned(),
                             end: batch.end.then_some(batch.up), ticket: Some(batch.ticket.clone()),
                         }) else {
                             if batch.ticket.strong_count() == 0 {
@@ -553,6 +555,9 @@ impl Lane {
                             mousedraw_workset::Spool::writer_clock_us());
                         tests::memory::complex::trace_heap("packet");
                     }
+                    // Return sole ownership of the sealed input before
+                    // either kind of reply can race a recording or retry.
+                    if batch.retry { drop((batch.points, batch.gaps)); }
                     let packet = if editor.stroke_refused() {
                         Self::refused(&mut active, ack, work)
                     } else {
@@ -608,10 +613,10 @@ struct Trail {
     ticket: std::sync::Arc<()>,
     spec: StrokeSpec,
     history:Option<HistoryInk>,
-    points: Vec<InkPoint>,
+    points: InputLog<InkPoint>,
     // Sorted indices of first points after a lifted return. The usual
     // unbroken stroke keeps an empty vector and allocates no side buffer.
-    gaps:Vec<usize>,
+    gaps: InputLog<usize>,
     ack: usize,
     sent: usize,
     in_flight: usize,
@@ -846,8 +851,8 @@ impl Paint {
             baseline,
             spec,
             history,
-            points: vec![point],
-            gaps:Vec::new(),
+            points: InputLog::Owned(vec![point]),
+            gaps: InputLog::default(),
             ack: 0,
             sent: 0,
             in_flight: 0,
@@ -1157,6 +1162,7 @@ impl Paint {
         } else {
             Opening::Off
         };
+        let replay = t.retry && end && t.sent == 0;
         let batch = Batch {
             // An offered motion packet uses this only if a real lift
             // arrives before rasterization. Never delay a live preview.
@@ -1181,8 +1187,8 @@ impl Paint {
             ticket: std::sync::Arc::downgrade(&t.ticket),
             redirect: lane.redirect.take(),
             init,
-            points: t.points[t.sent..through].to_vec(),
-            gaps: t.gaps[gaps].to_vec(),
+            points: t.points.packet(t.sent..through, replay),
+            gaps: t.gaps.packet(gaps, replay),
             offset: t.sent,
             end,
             up: if end { t.up } else { None },
@@ -1383,9 +1389,9 @@ impl Paint {
                 queue.skipped += 1;
             } else {
                 let mut points = if self.sharing&&replayable {
-                    trail.points.clone()
+                    trail.points.to_vec()
                 } else {
-                    std::mem::take(&mut trail.points)
+                    std::mem::take(&mut trail.points).into_owned()
                 };
                 points.extend(trail.up);
                 let spec = StrokeSpec {
@@ -1396,7 +1402,7 @@ impl Paint {
                 };
                 queue.samples += count;
                 queue.strokes.push_back((editor.revision(),Box::new(ActionInk{
-                    spec,points,gaps:std::mem::take(&mut trail.gaps),
+                    spec,points,gaps:std::mem::take(&mut trail.gaps).into_owned(),
                     size:editor.doc().dimensions(),release:trail.up.is_some(),
                 })));
             }
@@ -1406,7 +1412,7 @@ impl Paint {
         // MDC6 has no pen-lift markers inside a stroke. A tile delta retains
         // the exact gaps for peers running that protocol.
         if self.sharing && changed && replayable {
-            self.record_lan(editor, trail.spec, trail.points, trail.up, Editor::try_snapshot);
+            self.record_lan(editor, trail.spec, trail.points.into_owned(), trail.up, Editor::try_snapshot);
         }
     }
     // Only the optional replay can be skipped. LAN compares committed
