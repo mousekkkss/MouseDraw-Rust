@@ -186,7 +186,15 @@ jobs:
             gpu-sparse|gpu-spans)
               base=07baaf6161a0c93d2454916bdf74431de356f42c
               git merge-base --is-ancestor "$base" HEAD
-              files=(crates/composite-gpu/src/{gpu.rs,present.wgsl,gpu/offscreen.rs})
+              # The old projector has no direct-raster counters. Keep its
+              # original module declarations and both matching shader files.
+              # Verify that adding the newer pressure tests did not change
+              # any of the measured motion inputs or assertions.
+              motion=crates/composite-gpu/src/gpu/offscreen/navigation/motion.rs
+              diff -u <(git show "$base:$motion" | sed -n '/^fn specimen()/,$p') \
+                      <(git show "HEAD:$motion" | sed -n '/^fn specimen()/,$p')
+              git diff --exit-code "$base" HEAD -- crates/composite-gpu/src/gpu/offscreen/navigation.rs
+              files=(crates/composite-gpu/src/{gpu.rs,present.wgsl,composite.wgsl,gpu/offscreen.rs} "$motion")
               bash tools/runner-packages.sh projection &
               setup=$!
               export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
