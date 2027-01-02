@@ -9,6 +9,8 @@ use crate::{
 
 mod opening;
 mod quad;
+#[cfg(test)]
+mod fixed;
 #[cfg(feature = "heap-trace")]
 mod timing;
 #[cfg(test)]
@@ -76,6 +78,27 @@ struct Line<const N: usize> {
 }
 
 impl<const N: usize> Line<N> {
+    // Select the transfer once per span. The original high precision
+    // deposit and per-pixel ceiling are rounded before either transfer.
+    #[inline]
+    fn project(&self, output: &mut [Color], cap: u16, peak: bool,
+               blend: impl Fn(usize, Color, u16) -> Color) -> (usize, usize) {
+        let mut first = output.len();
+        let mut limit = 0;
+        for (i, dst) in output.iter_mut().enumerate() {
+            if !self.touched[i] { continue; }
+            let pigment = self.paint[i];
+            let ceiling = if peak { mul(cap, self.peak[i]) } else { cap };
+            let value = blend(i, pigment, mul(pigment[3], ceiling));
+            if *dst != value {
+                *dst = value;
+                first = first.min(i);
+                limit = i + 1;
+            }
+        }
+        (first, limit)
+    }
+
     // No intermediate blend over a layer. A later stamp in this packet
     // depends only on accumulated pigment and the highest local ceiling.
     #[inline]
@@ -246,6 +269,7 @@ impl Raster {
         let fine = b.contact == Contact::Fine;
         let color = b.tip.as_ref().is_some_and(|tip| tip.rgb().is_some());
         let custom = b.paint_mode != PaintMode::default();
+        let fixed = if custom && !color { super::bitmap_multiply::Fixed::bitmap(b, ink) } else { None };
         #[cfg(feature = "heap-trace")]
         let footprint = super::bitmap_trace::Trace::new(b, ink, self.partition, Some(terminal));
         let recover = !color && custom && surface.recover_multiply()
@@ -666,26 +690,27 @@ impl Raster {
                     let current = surface.scan(x, y, &mut current_scan);
                     self.changes.clear();
                     self.changes.extend_from_slice(&current[..n]);
-                    let mut first = n;
-                    let mut limit = 0;
-                    for i in 0..n {
-                        if !line.touched[i] { continue; }
-                        let pigment = line.paint[i];
-                        let ceiling = if peak { mul(cap, line.peak[i]) } else { cap };
-                        let weight = mul(pigment[3], ceiling);
-                        let dst = if custom {
+                    let (first, limit) = if !custom {
+                        line.project(&mut self.changes, cap, peak, |i, pigment, weight|
+                            over_span(before[i], pigment, weight))
+                    } else if let Some(tint) = &fixed {
+                        // Eligible dabs have the same source color. Every
+                        // touched mono slot was assigned that RGB by ink().
+                        #[cfg(test)]
+                        super::bitmap_multiply::PACKETS.with(|v| v.set(v.get() + 1));
+                        line.project(&mut self.changes, cap, peak, |i, pigment, weight| {
+                            debug_assert_eq!(pigment[..3], ink[..3]);
+                            #[cfg(feature = "heap-trace")]
+                            footprint.blend(before[i], pigment, weight);
+                            tint.apply(before[i], weight)
+                        })
+                    } else {
+                        line.project(&mut self.changes, cap, peak, |i, pigment, weight| {
                             #[cfg(feature = "heap-trace")]
                             footprint.blend(before[i], pigment, weight);
                             b.lay_ink(before[i], pigment, weight, false, x + i as u32, y)
-                        } else {
-                            over_span(before[i], pigment, weight)
-                        };
-                        if current[i] != dst {
-                            self.changes[i] = dst;
-                            first = first.min(i);
-                            limit = i + 1;
-                        }
-                    }
+                        })
+                    };
                     if recover && last && first < limit {
                         let mut weights = [0; WIDTH];
                         let solid = (first..limit).all(|i| {

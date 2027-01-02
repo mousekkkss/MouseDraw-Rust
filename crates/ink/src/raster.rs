@@ -11,6 +11,7 @@ use bands::Pages;
 mod round;
 mod packet;
 mod coated;
+mod bitmap_multiply;
 #[cfg(feature = "heap-trace")]
 mod bitmap_trace;
 #[cfg(test)]
@@ -697,6 +698,7 @@ impl Raster {
             && (brush.tip.is_some() || brush.sequence.is_some());
         #[cfg(test)]
         let image = image && !crate::tests::measurement::original_image();
+        let image_blend = (image && custom).then(|| bitmap_multiply::Custom::new(brush, dab.color));
         #[cfg(feature = "heap-trace")]
         let footprint = bitmap_trace::Trace::new(brush, dab.color, self.partition, None);
         // The same inset disc that permits skipping a confirmed interior
@@ -833,10 +835,10 @@ impl Raster {
                     assert!(n > 0, "empty image scanline");
                     let (first, end) = if dynamic {
                         self.image_row::<true>(row, x, y, &pixels[..n], &dab, cap, fine, cache, original,
-                            custom.then_some(brush), #[cfg(feature = "heap-trace")] &footprint)
+                            image_blend.as_ref(), #[cfg(feature = "heap-trace")] &footprint)
                     } else {
                         self.image_row::<false>(row, x, y, &pixels[..n], &dab, cap, fine, cache, original,
-                            custom.then_some(brush), #[cfg(feature = "heap-trace")] &footprint)
+                            image_blend.as_ref(), #[cfg(feature = "heap-trace")] &footprint)
                     };
                     self.flush(surface, x, y, first, end);
                     x += n as u32;

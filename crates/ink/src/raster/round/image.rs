@@ -1,7 +1,8 @@
 //! A bitmap shares the round kernel's ordinary foreground-over and
 //! per-stroke coverage logic. Only image stamps can change ink per pixel.
 use super::{Alpha, Block, Color, Deposit, Raster, SIDE, over_span};
-use crate::{Brush, Dab};
+use crate::Dab;
+use crate::raster::bitmap_multiply::Custom;
 use crate::color::unit;
 use crate::head::ImageRow;
 
@@ -28,7 +29,7 @@ impl Raster {
     pub(in crate::raster) fn image_row<const PEAK: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, pixels: &[Color],
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
-        custom: Option<&Brush>,
+        custom: Option<&Custom<'_>>,
         #[cfg(feature = "heap-trace")] footprint: &crate::raster::bitmap_trace::Trace,
     ) -> (usize, usize) {
         // Use the same origin as the contact block even for an unaligned
@@ -47,7 +48,7 @@ impl Raster {
     fn image_span<const PEAK: bool, const INNER: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, pixels: &[Color],
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
-        custom: Option<&Brush>,
+        custom: Option<&Custom<'_>>,
         #[cfg(feature = "heap-trace")] footprint: &crate::raster::bitmap_trace::Trace,
     ) -> (usize, usize) {
         self.changes.clear();
@@ -115,7 +116,7 @@ impl Raster {
     fn image_block<const PEAK: bool, const INNER: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, start: usize, n: usize,
         dab: &Dab, cap: u16, fine: bool, cache: bool, original: Option<&[Color]>,
-        custom: Option<&Brush>,
+        custom: Option<&Custom<'_>>,
         #[cfg(feature = "heap-trace")] footprint: &crate::raster::bitmap_trace::Trace,
     ) -> Option<(usize, usize)> {
         #[cfg(feature = "heap-trace")]
@@ -155,10 +156,10 @@ impl Raster {
         // pixel. Preserve absolute coordinates (dissolve) and apply the
         // effective pigment mode *after* quantizing the stroke ceiling.
         let composite = |i, base, pigment, weight| {
-            if let Some(brush) = custom {
+            if let Some(blend) = custom {
                 #[cfg(feature = "heap-trace")]
                 footprint.blend(base, pigment, weight);
-                brush.lay_ink(base, pigment, weight, false, x + i as u32, y)
+                blend.apply(base, pigment, weight, x + i as u32, y)
             } else {
                 over_span(base, pigment, weight)
             }
